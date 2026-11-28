@@ -191,11 +191,10 @@ retries rendezvous instead of failing the run.
 
 UPnP is best-effort and never fatal. When the router offers no UPnP/IGD, or
 refuses the mapping, the client keeps running with the LAN candidate and prints
-a warning naming the port to forward. The mapping is re-checked every five
-minutes while the device serves as primary, so a router reboot (which drops
-every mapping) is repaired automatically; a lost mapping withdraws the dead
-public candidate and the warning returns until the router accepts a mapping
-again.
+a warning naming the port to forward. While the device serves as primary the
+mapping is re-checked periodically, so a router reboot (which drops every
+mapping) is repaired automatically; a lost mapping withdraws the dead public
+candidate and the warning returns until the router accepts a mapping again.
 
 ## Behind carrier-grade NAT (mobile, hotspot, guest network)
 

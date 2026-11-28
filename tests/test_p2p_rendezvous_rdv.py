@@ -149,10 +149,14 @@ class FakeUpnp:
         self.verifies = 0
         self.reachable = reachable
         self.verify_result = verify
+        # Mirrors ``UpnpMapper.external_port``: the live port, ``None`` when the
+        # router holds no mapping.
+        self.external_port: int | None = None
 
     def map_port(self, port):
         self.mapped.append(port)
-        return port if self.reachable else None
+        self.external_port = port if self.reachable else None
+        return self.external_port
 
     def verify(self) -> bool:
         self.verifies += 1
@@ -160,6 +164,7 @@ class FakeUpnp:
 
     def unmap(self):
         self.unmapped = True
+        self.external_port = None
 
 
 @pytest.fixture(autouse=True)
@@ -1255,6 +1260,31 @@ class TestUpnpLifecycle:
             <= (time.monotonic() + UPNP_VERIFY_INTERVAL_S)
         )
 
+    def test_the_recheck_never_runs_on_every_lease_tick(self):
+        """The blocking SSDP probe is one per interval, not one per lease cycle."""
+        plan, fake_upnp = make_plan(upnp_enabled=True)
+        plan.update_endpoint_ready(True)
+        plan._publish_endpoint()
+
+        action, _first = plan._lease_action(False)
+
+        assert action == "refresh"
+        assert fake_upnp.verifies == 0
+        assert plan._upnp_recheck_due() is False
+
+    def test_a_failed_recheck_rearms_the_interval(self, monkeypatch):
+        """A lost mapping is not re-probed until the next interval elapses."""
+        monkeypatch.setattr("hsync_client.p2p_rendezvous_rdv.emit_warning", lambda *_a, **_k: None)
+        plan, fake_upnp = make_plan(upnp_enabled=True)
+        plan.update_endpoint_ready(True)
+        plan._publish_endpoint()
+        fake_upnp.verify_result = False
+
+        plan._verify_upnp_mapping()
+
+        assert fake_upnp.verifies == 1
+        assert plan._upnp_recheck_due() is False
+
     def test_a_mapping_that_survives_the_recheck_keeps_the_endpoint(self, monkeypatch):
         cleared: list[str] = []
         monkeypatch.setattr(
@@ -1272,6 +1302,14 @@ class TestUpnpLifecycle:
         assert plan._published_endpoints is True
         assert plan._inbound is True
         assert plan._next_upnp_verify_at > time.monotonic()
+
+    def test_the_shared_mapping_returns_the_recovered_port(self):
+        """A mapper that healed through rediscovery updates the shared cache."""
+        plan, fake_upnp = make_plan(upnp_enabled=True)
+        assert plan._shared_upnp.external_port(8443) == 8443
+        fake_upnp.external_port = 9443  # the router came back behind another port
+
+        assert plan._shared_upnp.verify() == 9443
 
     def test_a_lost_mapping_withdraws_the_external_candidate_and_warns(self, monkeypatch):
         """A router reboot drops the mapping: only the external candidate must go."""

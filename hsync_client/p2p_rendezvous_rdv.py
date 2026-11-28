@@ -207,6 +207,9 @@ class SharedUpnpMapping:
             if not self._mapper.verify():
                 self._external_port = None
                 return None
+            # The mapper may have recovered through a rediscovery, so read its
+            # port instead of the value cached before the previous failure.
+            self._external_port = self._mapper.external_port
             return self._external_port
 
     def unmap(self) -> None:

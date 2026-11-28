@@ -100,8 +100,8 @@ def test_verify_reports_failure_when_no_igd_is_found_after_rediscovery(monkeypat
     assert mapper.active is False
 
 
-def test_verify_recovers_a_mapping_after_a_failed_recheck(monkeypatch):
-    """A failed verify leaves the mapper inactive; the next map rebuilds it."""
+def test_verify_recovers_by_itself_after_a_failed_recheck(monkeypatch):
+    """A failed verify keeps the requested port, so the next check re-maps it."""
     router = FakeRouter(igds=[OLD])
     mapper = _install(monkeypatch, router)
     assert mapper.map_port(8080) == 8080
@@ -112,8 +112,13 @@ def test_verify_recovers_a_mapping_after_a_failed_recheck(monkeypatch):
     router.refuse.clear()
     router.igds.append(NEW)
 
-    assert mapper.map_port(8080) == 8080
+    # No explicit map_port: the periodic check rediscovers on its own.
+    assert mapper.verify() is True
+
+    assert router.added == [OLD, OLD, NEW]
+    assert router.discovered == 3
     assert mapper.active is True
+    assert mapper.external_port == 8080
 
 
 def test_unmap_drops_the_mapping_and_the_active_state(monkeypatch):
@@ -125,4 +130,8 @@ def test_unmap_drops_the_mapping_and_the_active_state(monkeypatch):
 
     assert router.deleted == [OLD]
     assert mapper.active is False
+    assert mapper.external_port is None
     assert mapper.verify() is False
+    # A deliberate teardown is never resurrected: no discovery, no re-map.
+    assert router.discovered == 1
+    assert router.added == [OLD]

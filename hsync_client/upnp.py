@@ -39,18 +39,29 @@ class UpnpMapper:
         self._description = description
         self._service: IgdService | None = None
         self._external_port: int | None = None
+        # The port the caller asked to map: kept after a failure so ``verify`` can
+        # re-map from scratch once the router is back. ``unmap`` clears it, so a
+        # deliberate teardown is never resurrected by the next check.
+        self._internal_port: int | None = None
 
     @property
     def active(self) -> bool:
         """True while a mapping is believed to be installed."""
         return self._service is not None and self._external_port is not None
 
+    @property
+    def external_port(self) -> int | None:
+        """The mapped external port, or ``None`` while no mapping is installed."""
+        return self._external_port
+
     def map_port(self, internal_port: int) -> int | None:
         """Map ``internal_port`` on the IGD; return the external port or ``None``.
 
         A failure leaves the mapper inactive (the node must then stay
-        slave-only rather than advertise an unreachable endpoint).
+        slave-only rather than advertise an unreachable endpoint), but the
+        requested port is remembered so ``verify`` can retry it.
         """
+        self._internal_port = internal_port
         try:
             service = discover_igd()
         except UpnpError as exc:
@@ -80,43 +91,46 @@ class UpnpMapper:
 
         ``AddPortMapping`` is idempotent, so re-adding the same port both detects
         a router reboot (which drops every mapping) and restores it in one step.
-        The cached IGD is tried first; when it no longer answers, discovery runs
-        again because a reboot may have moved the gateway. Returns whether a
-        mapping is installed afterwards.
+        The cached IGD is tried first; when it no longer answers — or when an
+        earlier check left none — discovery runs again, because a reboot may have
+        moved the gateway. Returns whether a mapping is installed afterwards; a
+        mapper that never mapped (or was unmapped) has nothing to check.
         """
-        if self._service is None or self._external_port is None:
+        if self._internal_port is None:
             return False
-        port = self._external_port
-        try:
-            add_port_mapping(
-                self._service,
-                internal_port=port,
-                external_port=port,
-                protocol=self._protocol,
-                description=self._description,
-            )
-        except UpnpError as exc:
-            log.debug(f"UPnP verify: cached IGD refused the mapping ({exc}); rediscovering")
-        else:
-            return True
-        # The cached IGD is gone or refuses the mapping: forget it so ``active``
-        # never reports a mapping the router no longer has, then rediscover.
-        self._service = None
-        self._external_port = None
-        return self.map_port(port) is not None
+        if self._service is not None and self._external_port is not None:
+            port = self._external_port
+            try:
+                add_port_mapping(
+                    self._service,
+                    internal_port=port,
+                    external_port=port,
+                    protocol=self._protocol,
+                    description=self._description,
+                )
+            except UpnpError as exc:
+                log.debug(f"UPnP verify: cached IGD refused the mapping ({exc}); rediscovering")
+            else:
+                return True
+            # The cached IGD is gone or refuses the mapping: forget it so
+            # ``active`` never reports a mapping the router no longer has.
+            self._service = None
+            self._external_port = None
+        return self.map_port(self._internal_port) is not None
 
     def unmap(self) -> None:
         """Remove the mapping if one is installed (idempotent)."""
-        if self._service is None or self._external_port is None:
+        service, external_port = self._service, self._external_port
+        self._service = None
+        self._external_port = None
+        self._internal_port = None
+        if service is None or external_port is None:
             return
         try:
             delete_port_mapping(
-                self._service,
-                external_port=self._external_port,
+                service,
+                external_port=external_port,
                 protocol=self._protocol,
             )
         except UpnpError as exc:
             log.debug(f"UPnP unmap failed: {exc}")
-        finally:
-            self._service = None
-            self._external_port = None
