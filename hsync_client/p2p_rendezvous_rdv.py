@@ -56,6 +56,7 @@ from hsync_client.constants import (
     RENDEZVOUS_REFRESH_INTERVAL_MIN,
     RENDEZVOUS_SOURCE_LEASE_S,
     RENDEZVOUS_UNPUBLISHED_SAMPLE_RETRIES,
+    UPNP_VERIFY_INTERVAL_S,
 )
 from hsync_client.events import emit_warning, emit_warning_cleared
 from hsync_client.nat_traversal import CandidateEndpoint, candidate_endpoints
@@ -103,6 +104,10 @@ __all__ = ["RdvRendezvous", "SharedUpnpMapping"]
 # is a small fraction of the node's per-source budgets (§Auth of the spec), so
 # the cadence is a freshness choice.
 _DEFAULT_REFRESH_S = RENDEZVOUS_REFRESH_INTERVAL
+
+# Stable warning source for the UPnP port-mapping condition. The front-end keys
+# its badge entry on this value (``warning_cleared`` retracts the same source).
+_UPNP_WARNING_SOURCE = "upnp"
 
 # Test-only override of the endpoint list a master publishes. Test-only: no CLI
 # flag, no config field, no packaging/docs surface — it exists so a black-box
@@ -185,6 +190,23 @@ class SharedUpnpMapping:
                 if self._mapper is None:
                     self._mapper = self._factory()
                 self._external_port = self._mapper.map_port(local_port)
+            return self._external_port
+
+    def verify(self) -> int | None:
+        """Re-confirm the shared mapping; return its external port or ``None``.
+
+        A router reboot drops every mapping while the lease keeps advertising the
+        external endpoint, so the lease loop re-checks periodically. ``UpnpMapper.verify``
+        re-creates the mapping when the router accepts one (``AddPortMapping`` is
+        idempotent); a ``None`` result also drops the cached port so the next
+        ``external_port`` call maps from scratch.
+        """
+        with self._lock:
+            if self._mapper is None:
+                return None
+            if not self._mapper.verify():
+                self._external_port = None
+                return None
             return self._external_port
 
     def unmap(self) -> None:
@@ -319,6 +341,10 @@ class RdvRendezvous(RendezvousPlanState):
         self._published_endpoints_sig: tuple[tuple[str, int], ...] | None = None
         self._external_port: int | None = None
         self._inbound = False
+        # Earliest monotonic time the next periodic UPnP re-check may run (see
+        # ``_verify_upnp_mapping``). 0.0 means "not armed yet": the first
+        # publication arms it one interval ahead.
+        self._next_upnp_verify_at = 0.0
         # Master-claim gate state: whether a query round has been answered, and
         # when the plan started (see ``discovery_settled``).
         self._observed_sample = False
@@ -428,6 +454,9 @@ class RdvRendezvous(RendezvousPlanState):
             self._send_leave()
         if self._owns_upnp_mapping and self._shared_upnp is not None:
             self._shared_upnp.unmap()
+            # The mapping is gone with the run: retract the badge entry so a
+            # stale "port not reachable" warning never outlives the process.
+            emit_warning_cleared(_UPNP_WARNING_SOURCE)
 
     def wait_for_rendezvous(self, timeout: float) -> None:
         """Block until at least one live peer is known, or ``timeout`` elapses.
@@ -694,37 +723,7 @@ class RdvRendezvous(RendezvousPlanState):
             backoff = 0.0
             action = "query"
             try:
-                if first:
-                    action = "register"
-                    # A re-register after an unreachable node is also the first
-                    # chance to republish endpoints that a network change made
-                    # stale: publish them in this frame (which re-creates the
-                    # UPnP mapping for the new network) instead of one tick later.
-                    if self._republish_stale_endpoint():
-                        self._publish_endpoint()
-                    else:
-                        self._register(publish_endpoint=False)
-                    first = False
-                elif self._republish_stale_endpoint():
-                    action = "publish endpoint"
-                    self._publish_endpoint()
-                elif self._sent_advert_generation != self._advert_generation:
-                    # The role changed (promotion or yield): re-register so the
-                    # node relays the fresh advertisement immediately instead of
-                    # advertising a stale role until the next full register.
-                    action = "republish"
-                    self._republish_advert()
-                elif self._advertises_endpoints() and not self._published_endpoints:
-                    action = "publish endpoint"
-                    self._publish_endpoint()
-                elif self._published_endpoints and not self._advertises_endpoints():
-                    # The record mirrors the data plane: a node that stopped
-                    # serving stops being dialled now, not at the record TTL.
-                    action = "retract endpoint"
-                    self._retract_endpoint()
-                elif self._server_ready or self._published_endpoints:
-                    action = "refresh"
-                    self._refresh()
+                action, first = self._lease_action(first)
                 self._query_peers()
             except RendezvousNotTrusted as exc:
                 # Policy ``ask`` could not establish trust (declined, or no
@@ -783,6 +782,48 @@ class RdvRendezvous(RendezvousPlanState):
                 self._clear_lease_failure()
             self._wake.wait(timeout=self._next_wake_delay(backoff))
             self._wake.clear()
+
+    def _lease_action(self, first: bool) -> tuple[str, bool]:
+        """Run this lease cycle's action and return its name plus the new ``first``.
+
+        The branches are ordered by urgency: a stale endpoint or a role change must
+        be republished before a plain refresh, and the periodic UPnP re-check only
+        runs when nothing else needs the frame.
+        """
+        if first:
+            # A re-register after an unreachable node is also the first
+            # chance to republish endpoints that a network change made
+            # stale: publish them in this frame (which re-creates the
+            # UPnP mapping for the new network) instead of one tick later.
+            if self._republish_stale_endpoint():
+                self._publish_endpoint()
+            else:
+                self._register(publish_endpoint=False)
+            return "register", False
+        if self._republish_stale_endpoint():
+            self._publish_endpoint()
+            return "publish endpoint", first
+        if self._sent_advert_generation != self._advert_generation:
+            # The role changed (promotion or yield): re-register so the
+            # node relays the fresh advertisement immediately instead of
+            # advertising a stale role until the next full register.
+            self._republish_advert()
+            return "republish", first
+        if self._advertises_endpoints() and not self._published_endpoints:
+            self._publish_endpoint()
+            return "publish endpoint", first
+        if self._published_endpoints and not self._advertises_endpoints():
+            # The record mirrors the data plane: a node that stopped
+            # serving stops being dialled now, not at the record TTL.
+            self._retract_endpoint()
+            return "retract endpoint", first
+        if self._upnp_recheck_due():
+            self._verify_upnp_mapping()
+            return "verify upnp", first
+        if self._server_ready or self._published_endpoints:
+            self._refresh()
+            return "refresh", first
+        return "query", first
 
     def _arm_burst(self) -> None:
         """Arm the start-up sample burst, delayed by a per-process jitter.
@@ -1055,8 +1096,70 @@ class RdvRendezvous(RendezvousPlanState):
     def _publish_endpoint(self) -> None:
         if self._shared_upnp is not None:
             self._external_port = self._shared_upnp.external_port(self._port)
+            # Arm the periodic re-check from the publication, not from process
+            # start: a fresh mapping is valid now, and a failed one must not be
+            # retried on every lease tick (each attempt is a blocking SSDP probe).
+            self._next_upnp_verify_at = time.monotonic() + UPNP_VERIFY_INTERVAL_S
+            if self._external_port is None:
+                self._warn_upnp_unavailable()
+            else:
+                emit_warning_cleared(_UPNP_WARNING_SOURCE)
         self._set_inbound(self._external_port is not None)
         self._register(publish_endpoint=True)
+
+    def _upnp_recheck_due(self) -> bool:
+        """Whether the periodic UPnP re-check is due for an advertised endpoint."""
+        return (
+            self._shared_upnp is not None
+            and self._published_endpoints
+            and time.monotonic() >= self._next_upnp_verify_at
+        )
+
+    def _verify_upnp_mapping(self) -> None:
+        """Re-confirm the UPnP mapping a serving master advertises.
+
+        A router reboot drops every mapping while the lease keeps advertising the
+        external endpoint, so peers dial a port nothing answers on. The periodic
+        re-check re-creates the mapping when the router accepts one; when it does
+        not, the external candidate is withdrawn while the LAN ones stay published,
+        the next interval re-maps from scratch, and the warning tells the operator
+        why the port is not reachable.
+        """
+        self._next_upnp_verify_at = time.monotonic() + UPNP_VERIFY_INTERVAL_S
+        if self._shared_upnp is None:
+            return
+        if self._external_port is None:
+            # The previous check found no usable mapping: retry it now that the
+            # interval elapsed, so a router that came back is picked up.
+            self._publish_endpoint()
+            return
+        if self._shared_upnp.verify() is not None:
+            emit_warning_cleared(_UPNP_WARNING_SOURCE)
+            return
+        log.warning("UPnP mapping lost; withdrawing the advertised external endpoint")
+        self._warn_upnp_unavailable()
+        # Only the external candidate died: the LAN candidates still serve the
+        # local network, so re-register them instead of retracting the whole
+        # record. That also keeps ``_published_endpoints`` true, so the next
+        # interval retries the mapping (``verify`` already dropped the dead IGD,
+        # and ``_publish_endpoint`` maps from scratch).
+        self._external_port = None
+        self._set_inbound(False)
+        self._register(publish_endpoint=True)
+
+    def _warn_upnp_unavailable(self) -> None:
+        """Report a failed UPnP mapping to the structured channel.
+
+        UPnP is opt-in, so this only fires when the user asked for automatic port
+        opening: the run continues over the LAN/relay candidates, but the operator
+        must know the port is not reachable from outside and open it manually.
+        """
+        emit_warning(
+            "UPnP port mapping unavailable: the router did not accept the mapping; "
+            "the p2p endpoint is not reachable from outside (open the port manually)",
+            source=_UPNP_WARNING_SOURCE,
+            reason="unavailable",
+        )
 
     def _retract_endpoint(self) -> None:
         """Re-``register`` without candidates so the node stops relaying them.

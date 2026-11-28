@@ -298,6 +298,13 @@ RENDEZVOUS_QUERY_ACTIVE_INTERVAL = 12.0
 # cannot spend the source's budget indefinitely.
 RENDEZVOUS_UNPUBLISHED_SAMPLE_RETRIES = 3
 
+# How often a serving master re-confirms its UPnP port mapping. A router reboot
+# drops every mapping while the lease keeps the external endpoint advertised, so
+# a bounded re-check (AddPortMapping is idempotent) re-creates it and reports a
+# router that no longer accepts one. It is a cheap safety net spanning many lease
+# refreshes (``RENDEZVOUS_REFRESH_INTERVAL``), not a liveness probe.
+UPNP_VERIFY_INTERVAL_S = 300.0
+
 # Reply budget for one rendezvous exchange (the ack/response answering a
 # register/refresh/query). It must cover the transport's own loss recovery: a
 # QUIC reply lost on a saturated uplink is retransmitted by its PTO ladder

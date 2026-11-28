@@ -5,9 +5,10 @@
 
 The SSDP/SOAP implementation (including the SSRF hardening) is the
 ``hsync_common.upnp`` SSOT shared with ``hsync-rendezvous``; this module only adds
-``UpnpMapper`` — the best-effort TCP mapping lifecycle with clean teardown.
-Every failure degrades to the documented "no UPnP" state: the node stays
-slave-only instead of advertising an endpoint it cannot serve.
+``UpnpMapper`` — the best-effort TCP mapping lifecycle with clean teardown and a
+periodic re-check that survives a router reboot. Every failure degrades to the
+documented "no UPnP" state: the node stays slave-only instead of advertising an
+endpoint it cannot serve.
 
 Consumers: ``hsync-client`` (p2p_rendezvous_rdv), tests.
 """
@@ -73,6 +74,36 @@ class UpnpMapper:
         self._external_port = internal_port
         log.info(f"UPnP mapped {self._protocol} {internal_port} for the p2p master")
         return internal_port
+
+    def verify(self) -> bool:
+        """Re-confirm the mapping, re-creating it when the router lost it.
+
+        ``AddPortMapping`` is idempotent, so re-adding the same port both detects
+        a router reboot (which drops every mapping) and restores it in one step.
+        The cached IGD is tried first; when it no longer answers, discovery runs
+        again because a reboot may have moved the gateway. Returns whether a
+        mapping is installed afterwards.
+        """
+        if self._service is None or self._external_port is None:
+            return False
+        port = self._external_port
+        try:
+            add_port_mapping(
+                self._service,
+                internal_port=port,
+                external_port=port,
+                protocol=self._protocol,
+                description=self._description,
+            )
+        except UpnpError as exc:
+            log.debug(f"UPnP verify: cached IGD refused the mapping ({exc}); rediscovering")
+        else:
+            return True
+        # The cached IGD is gone or refuses the mapping: forget it so ``active``
+        # never reports a mapping the router no longer has, then rediscover.
+        self._service = None
+        self._external_port = None
+        return self.map_port(port) is not None
 
     def unmap(self) -> None:
         """Remove the mapping if one is installed (idempotent)."""

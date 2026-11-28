@@ -29,6 +29,7 @@ from hsync_client.constants import (
     RENDEZVOUS_QUERY_BURST_INTERVAL,
     RENDEZVOUS_QUERY_BURST_JITTER_S,
     RENDEZVOUS_UNPUBLISHED_SAMPLE_RETRIES,
+    UPNP_VERIFY_INTERVAL_S,
 )
 from hsync_client.net_utils import LocalAddresses
 from hsync_client.p2p_peers import Peer, PeerManager
@@ -136,13 +137,26 @@ class FakeClient:
 
 
 class FakeUpnp:
-    def __init__(self):
+    """Router stand-in for the UPnP lifecycle.
+
+    ``reachable=False`` refuses the mapping (no IGD); ``verify`` reports whether
+    the router still holds a mapping created earlier.
+    """
+
+    def __init__(self, *, reachable: bool = True, verify: bool = True) -> None:
         self.mapped: list[int] = []
         self.unmapped = False
+        self.verifies = 0
+        self.reachable = reachable
+        self.verify_result = verify
 
     def map_port(self, port):
         self.mapped.append(port)
-        return port
+        return port if self.reachable else None
+
+    def verify(self) -> bool:
+        self.verifies += 1
+        return self.verify_result
 
     def unmap(self):
         self.unmapped = True
@@ -159,7 +173,9 @@ def _clean_clock():
 
 
 def make_plan(**overrides):
-    fake_upnp = FakeUpnp()
+    fake_upnp = overrides.pop("fake_upnp", None)
+    if fake_upnp is None:
+        fake_upnp = FakeUpnp()
     kwargs = {
         "cid": CID,
         "bucket": "shared",
@@ -1180,6 +1196,135 @@ class TestUntrustedNodeDisablesTheSource:
                 "reason": "untrusted",
             }
         ]
+
+
+class TestUpnpLifecycle:
+    """A router that refuses or loses the mapping must be visible and recoverable."""
+
+    def test_a_router_without_igd_warns_and_stays_relay_only(self, monkeypatch):
+        """No IGD is not fatal: the LAN candidates still publish, the operator hears."""
+        warnings: list[dict] = []
+        monkeypatch.setattr(
+            "hsync_client.p2p_rendezvous_rdv.emit_warning",
+            lambda message, **kwargs: warnings.append({"message": message, **kwargs}),
+        )
+        plan, _ = make_plan(upnp_enabled=True, fake_upnp=FakeUpnp(reachable=False))
+        plan.update_endpoint_ready(True)
+
+        plan._publish_endpoint()
+
+        assert warnings == [
+            {
+                "message": "UPnP port mapping unavailable: the router did not accept the "
+                "mapping; the p2p endpoint is not reachable from outside "
+                "(open the port manually)",
+                "source": "upnp",
+                "reason": "unavailable",
+            }
+        ]
+        kind, frame = plan._client.calls[-1]
+        assert kind == "register"
+        assert frame["inbound"] is False
+        assert plan._inbound is False
+        assert frame["endpoints"], "the LAN candidates must still be advertised"
+
+    def test_a_confirmed_mapping_clears_the_warning(self, monkeypatch):
+        cleared: list[str] = []
+        monkeypatch.setattr(
+            "hsync_client.p2p_rendezvous_rdv.emit_warning_cleared",
+            cleared.append,
+        )
+        plan, _ = make_plan(upnp_enabled=True)
+        plan.update_endpoint_ready(True)
+
+        plan._publish_endpoint()
+
+        assert cleared == ["upnp"]
+        assert plan._inbound is True
+
+    def test_the_recheck_is_armed_one_interval_ahead(self):
+        plan, _ = make_plan(upnp_enabled=True)
+        plan.update_endpoint_ready(True)
+        before = time.monotonic()
+
+        plan._publish_endpoint()
+
+        assert (
+            before + UPNP_VERIFY_INTERVAL_S
+            <= plan._next_upnp_verify_at
+            <= (time.monotonic() + UPNP_VERIFY_INTERVAL_S)
+        )
+
+    def test_a_mapping_that_survives_the_recheck_keeps_the_endpoint(self, monkeypatch):
+        cleared: list[str] = []
+        monkeypatch.setattr(
+            "hsync_client.p2p_rendezvous_rdv.emit_warning_cleared",
+            cleared.append,
+        )
+        plan, fake_upnp = make_plan(upnp_enabled=True)
+        plan.update_endpoint_ready(True)
+        plan._publish_endpoint()
+
+        plan._verify_upnp_mapping()
+
+        assert fake_upnp.verifies == 1
+        assert "upnp" in cleared
+        assert plan._published_endpoints is True
+        assert plan._inbound is True
+        assert plan._next_upnp_verify_at > time.monotonic()
+
+    def test_a_lost_mapping_withdraws_the_external_candidate_and_warns(self, monkeypatch):
+        """A router reboot drops the mapping: only the external candidate must go."""
+        warnings: list[dict] = []
+        monkeypatch.setattr(
+            "hsync_client.p2p_rendezvous_rdv.emit_warning",
+            lambda message, **kwargs: warnings.append({"message": message, **kwargs}),
+        )
+        plan, fake_upnp = make_plan(upnp_enabled=True)
+        plan.update_endpoint_ready(True)
+        plan._publish_endpoint()
+        assert plan._inbound is True
+        fake_upnp.verify_result = False
+
+        plan._verify_upnp_mapping()
+
+        assert fake_upnp.verifies == 1
+        assert warnings and warnings[-1]["source"] == "upnp"
+        assert warnings[-1]["reason"] == "unavailable"
+        assert plan._external_port is None
+        assert plan._inbound is False
+        _kind, frame = plan._client.calls[-1]
+        assert frame["inbound"] is False
+        assert frame["endpoints"], "the LAN candidates must still be advertised"
+        # The record stays published, so the periodic re-check stays armed and
+        # the next interval re-maps from scratch: a reboot heals by itself.
+        assert plan._published_endpoints is True
+        plan._next_upnp_verify_at = 0.0
+        assert plan._upnp_recheck_due() is True
+
+        fake_upnp.reachable = True
+        plan._verify_upnp_mapping()
+
+        assert fake_upnp.mapped == [8443, 8443]
+        assert plan._inbound is True
+
+    def test_a_failed_publication_is_retried_after_the_interval(self, monkeypatch):
+        """A router that comes back is picked up by the next re-check, not a tick."""
+        monkeypatch.setattr("hsync_client.p2p_rendezvous_rdv.emit_warning", lambda *_a, **_k: None)
+        monkeypatch.setattr(
+            "hsync_client.p2p_rendezvous_rdv.emit_warning_cleared", lambda *_a, **_k: None
+        )
+        plan, fake_upnp = make_plan(upnp_enabled=True, fake_upnp=FakeUpnp(reachable=False))
+        plan.update_endpoint_ready(True)
+        plan._publish_endpoint()
+        assert plan._external_port is None
+        fake_upnp.reachable = True
+
+        plan._verify_upnp_mapping()
+
+        assert plan._external_port == 8443
+        assert plan._inbound is True
+        assert fake_upnp.mapped == [8443, 8443]
 
 
 class TestStop:

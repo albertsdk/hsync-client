@@ -520,3 +520,17 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   attempt — it is measured on `time.monotonic()`, i.e. the host uptime, so the
   "never probed" sentinel (`timesync.py::_NEVER_PROBED`) keeps the first cycle
   of a freshly booted host due immediately.
+- **UPnP port mapping is best-effort, observable, and periodically re-checked.**
+  The mapping is opt-in (`--map-data-port` / `HSYNC_MAP_DATA_PORT`) and a router
+  without UPnP/IGD, a CGNAT, or a refusal must never end the run: the node keeps
+  its LAN candidate and stays slave-only. A failed mapping publishes a structured
+  warning (`source="upnp"`, `reason="unavailable"`, `RdvRendezvous._warn_upnp_unavailable`)
+  so the front-end can tell the operator to forward the port; a confirmed mapping
+  clears it (`emit_warning_cleared`). While a master advertises an external
+  endpoint the lease loop re-checks the mapping every `UPNP_VERIFY_INTERVAL_S`
+  (`RdvRendezvous._verify_upnp_mapping`): `AddPortMapping` is idempotent, so
+  `UpnpMapper.verify` both detects a router reboot (which drops every mapping) and
+  repairs it, rediscovering the gateway when the cached IGD no longer answers. A
+  lost mapping withdraws the dead external candidate and warns again. The re-check
+  is armed from the publication, never from process start, so a failed mapping is
+  not re-probed on every lease tick (each probe is a blocking SSDP exchange).
