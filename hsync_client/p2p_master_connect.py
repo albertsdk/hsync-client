@@ -45,6 +45,7 @@ from hsync_client.events import (
     emit_warning,
     emit_warning_cleared,
 )
+from hsync_client.nat_traversal import CandidateEndpoint
 from hsync_client.net_utils import get_local_addresses
 from hsync_client.p2p_peers import dial_candidates
 from hsync_client.p2p_rendezvous import (
@@ -263,8 +264,8 @@ def _probe_master_endpoint(host: str, port: int, fingerprint: str, timeout: floa
 
 
 def _probe_round(
-    candidates: tuple[tuple[str, int], ...], fingerprint: str, timeout: float
-) -> tuple[str, int] | None:
+    candidates: tuple[CandidateEndpoint, ...], fingerprint: str, timeout: float
+) -> CandidateEndpoint | None:
     """Probe every candidate at once and return the highest-priority reachable one.
 
     The candidate order is the *preference* (host/LAN candidates first, so two
@@ -278,12 +279,14 @@ def _probe_round(
     if not candidates:
         return None
     if len(candidates) == 1:
-        host, port = candidates[0]
-        return candidates[0] if _probe_master_endpoint(host, port, fingerprint, timeout) else None
+        only = candidates[0]
+        return only if _probe_master_endpoint(only.host, only.port, fingerprint, timeout) else None
     with ThreadPoolExecutor(max_workers=len(candidates)) as pool:
         futures = [
-            pool.submit(_probe_master_endpoint, host, port, fingerprint, timeout)
-            for host, port in candidates
+            pool.submit(
+                _probe_master_endpoint, candidate.host, candidate.port, fingerprint, timeout
+            )
+            for candidate in candidates
         ]
         reachable = [bool(future.result()) for future in futures]
     for index, ok in enumerate(reachable):
@@ -324,15 +327,17 @@ def _select_master_endpoint(master, log) -> tuple[str, int] | None:
     if not advertised and len(candidates) == 1:
         # mDNS: the peer announced one address directly; connect-time is the
         # check (no rendezvous relay exists for a LAN-only plan anyway).
-        return candidates[0]
+        only = candidates[0]
+        return only.host, only.port
     for timeout in (MASTER_PROBE_FAST_TIMEOUT_S, MASTER_CANDIDATE_PROBE_TIMEOUT_S):
         selected = _probe_round(candidates, master.cert_fingerprint, timeout)
         if selected is not None:
-            if selected != (master.address, master.port):
+            authority = (selected.host, selected.port)
+            if authority != (master.address, master.port):
                 log.info(
-                    f"Selected master endpoint {format_authority(*selected)} of {len(candidates)}"
+                    f"Selected master endpoint {format_authority(*authority)} of {len(candidates)}"
                 )
-            return selected
+            return authority
     return None
 
 

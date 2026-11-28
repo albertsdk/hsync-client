@@ -9,6 +9,7 @@ from unittest.mock import MagicMock
 
 from hsync_common.protocol.handshake import PROTOCOL_VERSION_P2P
 
+from hsync_client.nat_traversal import CandidateEndpoint
 from hsync_client.p2p_mdns_listener import HsyncServiceListener
 from hsync_client.p2p_peers import PeerManager
 
@@ -258,7 +259,10 @@ class TestMultiHomedDiscovery:
         assert peer is not None
         assert (peer.address, peer.port) == ("192.168.1.42", 9753)
         # The full list is kept so the dial probe can fall back on a wider LAN.
-        assert peer.endpoints == (("10.145.201.139", 9753), ("192.168.1.42", 9753))
+        assert peer.endpoints == (
+            CandidateEndpoint("tcp", "10.145.201.139", 9753),
+            CandidateEndpoint("tcp", "192.168.1.42", 9753),
+        )
 
     def test_a_single_address_peer_is_unchanged(self):
         pm = PeerManager(local_cid="local-cid", bucket="photos", group="team-a")

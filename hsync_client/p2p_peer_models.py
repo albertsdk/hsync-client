@@ -15,6 +15,8 @@ from typing import Literal
 
 from hsync_common.endpoint import build_url
 
+from hsync_client.nat_traversal import CandidateEndpoint
+
 # Name of the heartbeat source every manager has: the mDNS plan announces a peer
 # (and re-announces it every ``HEARTBEAT_INTERVAL``), so a peer it announced is
 # stale once ``peer_timeout`` passes without another announce.
@@ -22,15 +24,17 @@ HEARTBEAT_SOURCE = "heartbeat"
 
 
 def _endpoints_union(
-    by_source: Mapping[str, tuple[tuple[str, int], ...]],
-) -> tuple[tuple[str, int], ...]:
+    by_source: Mapping[str, tuple[CandidateEndpoint, ...]],
+) -> tuple[CandidateEndpoint, ...]:
     """Deduplicated union of the per-source candidate lists.
 
     Each source owns its list, so an address a source stops advertising
     disappears instead of accumulating forever (a DHCP change, a peer moving
     networks, a mobile peer's changing public address). The union is computed in
     stable source-insertion order, so a repeated heartbeat from either source
-    yields the same tuple and is not reported as a change.
+    yields the same tuple and is not reported as a change. Candidates are
+    de-duplicated on ``(proto, host, port)``: the same address is a different
+    dial path per protocol, and both are advertised.
     """
     return tuple(
         dict.fromkeys(candidate for candidates in by_source.values() for candidate in candidates)
@@ -112,17 +116,17 @@ class Peer:
     prefer_master: bool = False  # True if peer wants to prefer master role
     never_master: bool = False  # True if peer refuses to ever be master
     sync_direction: str = "bidirectional"  # bidirectional | upload-only | download-only
-    # Every dialable (host, port) candidate the peer advertised for its data
-    # plane, in advertised order. The two sources are merged (stable union): the
-    # rendezvous relays the advertised list and mDNS supplies one per advertised
-    # interface. A peer that announced a single address leaves this empty and
-    # keeps the no-probe fast path. ``address``/``port`` remain the primary
-    # endpoint for callers that need one URL.
-    endpoints: tuple[tuple[str, int], ...] = ()
+    # Every dialable data-plane candidate the peer advertised, in advertised
+    # order. The two sources are merged (stable union): the rendezvous relays the
+    # advertised list and mDNS supplies one per advertised interface. A peer that
+    # announced a single address leaves this empty and keeps the no-probe fast
+    # path. ``address``/``port`` remain the primary endpoint for callers that
+    # need one URL.
+    endpoints: tuple[CandidateEndpoint, ...] = ()
     # The candidate list as last announced by each discovery source. Each source
     # replaces its own entry, so the derived ``endpoints`` above never grows
     # without bound; it is a deduplicated union in stable source order.
-    endpoints_by_source: dict[str, tuple[tuple[str, int], ...]] = field(default_factory=dict)
+    endpoints_by_source: dict[str, tuple[CandidateEndpoint, ...]] = field(default_factory=dict)
 
     def note_evidence(self, source: str, stamp: float) -> None:
         """Record that *source* has just observed this peer, at its own stamp."""
@@ -144,13 +148,13 @@ class PeerSnapshot:
     cert_fingerprint: str | None
     compression_enabled: bool
     serves_blocks: bool
-    # Every data-plane endpoint the peer announced, in advertised order (the
+    # Every data-plane candidate the peer announced, in advertised order (the
     # union of the discovery sources). A multi-homed peer is discovered on one
     # interface and may open its master session from another, so a consumer
     # that has to recognise the peer by address reads the whole list. Empty
     # for a single-address peer, which keeps ``address``/``port`` as its only
     # endpoint.
-    endpoints: tuple[tuple[str, int], ...] = ()
+    endpoints: tuple[CandidateEndpoint, ...] = ()
 
 
 # Human-readable names for the election sort-key components, in the order of

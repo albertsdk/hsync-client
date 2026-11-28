@@ -18,6 +18,7 @@ import pytest
 from hsync_client.config import CONFIG, HsyncConfig
 from hsync_client.events import UiEventName
 from hsync_client.main_logic import run_sync
+from hsync_client.nat_traversal import TCP_PROTO, CandidateEndpoint
 from hsync_client.net_utils import LocalAddresses
 from hsync_client.p2p_peers import Peer
 from tests.test_main_logic_sync import _default_run_sync_kwargs
@@ -477,7 +478,7 @@ def _master_with_endpoints(endpoints, *, address=None, port=None):
         port=port or (endpoints[0][1] if endpoints else 9000),
         use_https=True,
         cert_fingerprint="a" * 64,
-        endpoints=tuple(endpoints),
+        endpoints=tuple(CandidateEndpoint(TCP_PROTO, host, port) for host, port in endpoints),
     )
 
 
@@ -574,10 +575,17 @@ class TestSelectMasterEndpoint:
 
         started = time.monotonic()
         with patch("hsync_client.p2p_master_connect._probe_master_endpoint", side_effect=probe):
-            selected = _probe_round((("10.0.0.1", 9000), ("203.0.113.7", 9000)), "aa", 3.0)
+            selected = _probe_round(
+                (
+                    CandidateEndpoint(TCP_PROTO, "10.0.0.1", 9000),
+                    CandidateEndpoint(TCP_PROTO, "203.0.113.7", 9000),
+                ),
+                "aa",
+                3.0,
+            )
         elapsed = time.monotonic() - started
 
-        assert selected == ("203.0.113.7", 9000)
+        assert selected == CandidateEndpoint(TCP_PROTO, "203.0.113.7", 9000)
         assert elapsed < 0.8, "the candidates were probed one after the other"
 
     def test_a_candidate_needing_longer_than_the_short_round_is_still_found(self):

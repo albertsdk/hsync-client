@@ -37,6 +37,7 @@ from hsync_client.constants import (
     ActionLabel,
 )
 from hsync_client.events import UiEventName, emit_event
+from hsync_client.nat_traversal import TCP_PROTO, CandidateEndpoint
 from hsync_client.net_utils import same_subnet
 from hsync_client.p2p_peer_models import (
     _ELECTION_REASON_LABELS,
@@ -75,38 +76,35 @@ def get_free_port() -> int:
 
 
 def dial_candidates(
-    endpoints: Iterable[tuple[str, int]] | None,
+    endpoints: Iterable[CandidateEndpoint] | None,
     address: str,
     port: int,
     local_ips: Sequence[str] | None = None,
-) -> tuple[tuple[str, int], ...]:
+) -> tuple[CandidateEndpoint, ...]:
     """Order a peer's dial candidates, host/LAN candidates first.
 
     Same-subnet candidates (and loopback) are tried before the externally
     advertised ones, so two peers behind the same NAT connect over the local
     path — the public endpoint has no hairpin route on most home routers.
     Candidates not known to be local keep their advertised order. Falls back to
-    the primary ``(address, port)`` when no candidate list is available (the
-    mDNS plan, or a caller that only knows one endpoint).
+    the primary ``(address, port)`` as a TCP candidate when no candidate list is
+    available (the mDNS plan, or a caller that only knows one endpoint).
 
     ``local_ips`` is every local interface address (a multi-homed node checks
     each, so an interface on the peer's subnet makes that candidate local).
-    ``endpoints`` is typed loosely because callers may pass any iterable of
-    ``(host, port)`` pairs (including an untyped test double); a missing or
-    non-iterable value degrades to the primary pair.
+    ``endpoints`` is typed loosely because the primary pair has to synthesize a
+    candidate when the list is empty.
     """
-    candidates: tuple[tuple[str, int], ...] = ()
-    if isinstance(endpoints, Iterable):
-        candidates = tuple(endpoints)
+    candidates: tuple[CandidateEndpoint, ...] = tuple(endpoints or ())
     if not candidates:
-        candidates = ((address, port),)
+        candidates = (CandidateEndpoint(TCP_PROTO, address, port),)
     if not local_ips:
         return candidates
     local = [
-        (host, candidate_port)
-        for host, candidate_port in candidates
-        if host in ("127.0.0.1", "::1")
-        or any(same_subnet(local_ip, host) for local_ip in local_ips)
+        candidate
+        for candidate in candidates
+        if candidate.host in ("127.0.0.1", "::1")
+        or any(same_subnet(local_ip, candidate.host) for local_ip in local_ips)
     ]
     remote = [candidate for candidate in candidates if candidate not in local]
     return tuple(local) + tuple(remote)

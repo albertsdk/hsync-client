@@ -17,6 +17,7 @@ from hsync_common.protocol.handshake import PROTOCOL_VERSION_P2P
 from loguru import logger as log
 from zeroconf import ServiceInfo, ServiceListener, Zeroconf
 
+from hsync_client.nat_traversal import TCP_PROTO, CandidateEndpoint
 from hsync_client.net_utils import get_local_addresses
 from hsync_client.p2p_peers import (
     HEARTBEAT_SOURCE,
@@ -210,10 +211,11 @@ class HsyncServiceListener(ServiceListener):
             # (``same_subnet`` is only a /24 heuristic, so on a wider LAN the
             # promoted address may not be the right one); a single-address peer
             # keeps the empty list and the no-probe fast path, unchanged.
-            candidates = tuple((address_ip, port) for address_ip in addresses)
-            address, primary_port = dial_candidates(
-                candidates, addresses[0], port, self._local_ips()
-            )[0]
+            candidates = tuple(
+                CandidateEndpoint(TCP_PROTO, address_ip, port) for address_ip in addresses
+            )
+            primary = dial_candidates(candidates, addresses[0], port, self._local_ips())[0]
+            address, primary_port = primary.host, primary.port
             endpoints = candidates if len(candidates) > 1 else ()
 
             peer = Peer(

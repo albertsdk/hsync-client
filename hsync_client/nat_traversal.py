@@ -21,9 +21,11 @@ from dataclasses import dataclass
 from hsync_client.constants import MAX_ADVERTISED_ENDPOINTS
 from hsync_client.stun import ObservedAddress
 
-__all__ = ["CandidateEndpoint", "candidate_endpoints"]
+__all__ = ["TCP_PROTO", "CandidateEndpoint", "candidate_endpoints"]
 
-_TCP = "tcp"
+# The wire ``proto`` of the HTTPS/WSS data plane, and the only protocol a dial
+# path has today (a UDP/QUIC candidate is a data plane of its own).
+TCP_PROTO = "tcp"
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,11 +67,11 @@ def candidate_endpoints(
     """
     candidates: list[CandidateEndpoint] = []
     if observed is not None:
-        candidates.append(CandidateEndpoint(_TCP, observed.host, external_port or listen_port))
+        candidates.append(CandidateEndpoint(TCP_PROTO, observed.host, external_port or listen_port))
     primary = local_ips[0] if local_ips else None
     if external_port and primary is not None:
-        candidates.append(CandidateEndpoint(_TCP, primary, external_port))
-    candidates.extend(CandidateEndpoint(_TCP, host, listen_port) for host in local_ips)
+        candidates.append(CandidateEndpoint(TCP_PROTO, primary, external_port))
+    candidates.extend(CandidateEndpoint(TCP_PROTO, host, listen_port) for host in local_ips)
 
     seen: set[tuple[str, int]] = set()
     unique: list[CandidateEndpoint] = []

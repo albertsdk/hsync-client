@@ -534,3 +534,18 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   lost mapping withdraws the dead external candidate and warns again. The re-check
   is armed from the publication, never from process start, so a failed mapping is
   not re-probed on every lease tick (each probe is a blocking SSDP exchange).
+- **A peer's advertised candidates are typed `CandidateEndpoint` records, not
+  bare `(host, port)` pairs.** `Peer.endpoints`, `PeerSnapshot.endpoints` and
+  `Peer.endpoints_by_source` hold `tuple[CandidateEndpoint, ...]`, the same
+  dataclass the register frame's `endpoints[]` is built from
+  (`hsync_client/nat_traversal.py::CandidateEndpoint`, `proto`/`host`/`port`).
+  The per-source union de-duplicates on `(proto, host, port)`
+  (`hsync_client/p2p_peer_models.py::_endpoints_union`), so the same address over
+  two protocols is two dial paths instead of one collision, and
+  `hsync_client/p2p_peers.py::dial_candidates` orders typed candidates and
+  synthesizes a `tcp` candidate for the primary pair when a source knows only
+  one address. A `proto`-blind pair model cannot express the direct data plane
+  (TCP dial path + UDP/QUIC punch candidate at the same host:port) without
+  silently dropping one of them, and every consumer — the mDNS listener, the
+  rendezvous `RdvPeer` mapping, the endpoint guard signature, the source-address
+  match — would have to re-derive the protocol it is looking at.

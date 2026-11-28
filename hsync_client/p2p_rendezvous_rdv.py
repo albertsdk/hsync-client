@@ -59,7 +59,7 @@ from hsync_client.constants import (
     UPNP_VERIFY_INTERVAL_S,
 )
 from hsync_client.events import emit_warning, emit_warning_cleared
-from hsync_client.nat_traversal import CandidateEndpoint, candidate_endpoints
+from hsync_client.nat_traversal import TCP_PROTO, CandidateEndpoint, candidate_endpoints
 from hsync_client.net_utils import get_local_ip
 from hsync_client.net_watch import (
     OFFLINE_SOURCE_IP,
@@ -1329,23 +1329,23 @@ class RdvRendezvous(RendezvousPlanState):
         if not wire.get("reachable", True):
             return None
         candidates = tuple(
-            (endpoint["host"], endpoint["port"])
+            CandidateEndpoint(endpoint["proto"], endpoint["host"], endpoint["port"])
             for endpoint in wire["endpoints"]
-            if endpoint["proto"] == "tcp" and is_valid_endpoint_host(endpoint["host"])
+            if endpoint["proto"] == TCP_PROTO and is_valid_endpoint_host(endpoint["host"])
         )
         if not candidates:
             return None
         # Promote a same-subnet/loopback candidate to the primary address (the
         # ordering policy lives once, in dial_candidates), so a same-NAT peer
         # dials the local path; the full list is kept for connect-time fallback.
-        primary_host, primary_port = dial_candidates(
-            candidates, candidates[0][0], candidates[0][1], self._advertised_local_addresses()
+        primary = dial_candidates(
+            candidates, candidates[0].host, candidates[0].port, self._advertised_local_addresses()
         )[0]
         return Peer(
             cid=wire["cid"],
             bucket=wire["bucket"],
-            address=primary_host,
-            port=primary_port,
+            address=primary.host,
+            port=primary.port,
             version=wire.get("version", "0.0.0"),
             group=wire.get("group"),
             use_https=True,

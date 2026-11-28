@@ -31,6 +31,7 @@ from hsync_client.constants import (
     RENDEZVOUS_UNPUBLISHED_SAMPLE_RETRIES,
     UPNP_VERIFY_INTERVAL_S,
 )
+from hsync_client.nat_traversal import CandidateEndpoint
 from hsync_client.net_utils import LocalAddresses
 from hsync_client.p2p_peers import Peer, PeerManager
 from hsync_client.p2p_rendezvous_rdv import (
@@ -424,8 +425,8 @@ class TestPeerFeed:
         assert peer is not None
         assert (peer.address, peer.port) == ("192.168.1.42", 8443)
         assert peer.endpoints == (
-            ("203.0.113.10", 8443),
-            ("192.168.1.42", 8443),
+            CandidateEndpoint("tcp", "203.0.113.10", 8443),
+            CandidateEndpoint("tcp", "192.168.1.42", 8443),
         )
 
     def test_remote_candidate_keeps_the_advertised_order(self, monkeypatch):

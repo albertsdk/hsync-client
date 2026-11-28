@@ -22,6 +22,7 @@ from hsync_common.protocol.peer_download import (
 )
 from hsync_common.text import compact_json_bytes
 
+from hsync_client.nat_traversal import TCP_PROTO, CandidateEndpoint
 from hsync_client.p2p_inventory import P2PInventoryStore
 from hsync_client.p2p_peers import Peer, PeerManager, PeerSnapshot
 from hsync_client.p2p_server import P2PServer
@@ -136,7 +137,10 @@ def _multi_homed_snapshot(cid: str, primary: str, *other: str) -> PeerSnapshot:
     """A snapshot for a peer that announced several interfaces."""
     return replace(
         _snapshot(cid, primary),
-        endpoints=((primary, 8443), *((address, 8443) for address in other)),
+        endpoints=(
+            CandidateEndpoint(TCP_PROTO, primary, 8443),
+            *(CandidateEndpoint(TCP_PROTO, address, 8443) for address in other),
+        ),
     )
 
 

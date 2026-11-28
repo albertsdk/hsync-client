@@ -43,6 +43,7 @@ from hsync_common.text import compact_json_bytes
 from loguru import logger as log
 from requests import RequestException, Response
 
+from hsync_client.nat_traversal import CandidateEndpoint
 from hsync_client.net_utils import same_subnet
 from hsync_client.p2p_inventory import P2PInventoryStore
 from hsync_client.pinning import PinStore, PinStoreError, default_pin_store
@@ -88,7 +89,7 @@ class PeerSourceSnapshot(Protocol):
     def serves_blocks(self) -> bool: ...
 
     @property
-    def endpoints(self) -> tuple[tuple[str, int], ...]: ...
+    def endpoints(self) -> tuple[CandidateEndpoint, ...]: ...
 
 
 class ShuffleRng(Protocol):
@@ -109,9 +110,9 @@ _SOURCE_FILE_JSON_OVERHEAD = len(
 def _announced_ip_set(peer: PeerSourceSnapshot) -> frozenset[object]:
     """Every address *peer* announced, parsed once (invalid entries skipped)."""
     parsed: set[object] = set()
-    for candidate in (peer.address, *(address for address, _port in peer.endpoints)):
+    for announced in (peer.address, *(candidate.host for candidate in peer.endpoints)):
         try:
-            parsed.add(ip_address(candidate))
+            parsed.add(ip_address(announced))
         except ValueError:
             continue
     return frozenset(parsed)
