@@ -75,6 +75,7 @@ from hsync_client.p2p_peers import (
     get_free_port,
 )
 from hsync_client.p2p_rendezvous import RendezvousPlanState
+from hsync_client.p2p_udp import P2pUdpSocket
 from hsync_client.rdv_client import (
     RendezvousClient,
     RendezvousError,
@@ -268,6 +269,7 @@ class RdvRendezvous(RendezvousPlanState):
         prompt: TrustPrompt | None = None,
         upnp_enabled: bool = False,
         shared_upnp: SharedUpnpMapping | None = None,
+        udp_socket: P2pUdpSocket | None = None,
         capacity: int = 0,
         serve_blocks: bool = False,
         client_factory: Callable[..., RendezvousClient] = RendezvousClient,
@@ -323,6 +325,10 @@ class RdvRendezvous(RendezvousPlanState):
         if self._shared_upnp is None and upnp_enabled:
             self._shared_upnp = SharedUpnpMapping(upnp_factory)
         self._owns_upnp_mapping = shared_upnp is None
+        # One UDP socket per process, same rule as the mapping: the multi-source
+        # plan passes the shared one, a single-source plan owns what it opens.
+        self._udp = udp_socket if udp_socket is not None else P2pUdpSocket()
+        self._owns_udp_socket = udp_socket is None
         self._token = derive_bucket_token(p2p_key.encode("utf-8"), bucket) if p2p_key else None
 
         self._peer_manager: PeerManager | None = None
@@ -460,6 +466,9 @@ class RdvRendezvous(RendezvousPlanState):
             # The mapping is gone with the run: retract the badge entry so a
             # stale "port not reachable" warning never outlives the process.
             emit_warning_cleared(_UPNP_WARNING_SOURCE)
+        if self._owns_udp_socket:
+            # The shared holder (multi-source run) outlives every source.
+            self._udp.close()
 
     def wait_for_rendezvous(self, timeout: float) -> None:
         """Block until at least one live peer is known, or ``timeout`` elapses.
@@ -711,11 +720,14 @@ class RdvRendezvous(RendezvousPlanState):
         else:
             log.info("Advertised endpoint list changed; republishing the rendezvous endpoint")
         self._published_endpoints = False
-        if self._shared_upnp is not None and address_changed:
-            # The mapping was created on the previous network (another router or
-            # external address): drop it so the next publish maps the live port.
-            self._shared_upnp.unmap()
-            self._external_port = None
+        if address_changed:
+            # Both external views belonged to the previous network (another
+            # router or public address): drop them so the next publish re-maps
+            # the TCP port and re-probes the UDP one.
+            if self._shared_upnp is not None:
+                self._shared_upnp.unmap()
+                self._external_port = None
+            self._udp.reset_observation()
         return True
 
     # -- Lease loop ------------------------------------------------------------
@@ -1107,6 +1119,11 @@ class RdvRendezvous(RendezvousPlanState):
                 self._warn_upnp_unavailable()
             else:
                 emit_warning_cleared(_UPNP_WARNING_SOURCE)
+        # The udp candidate must name the socket the direct tier will punch from,
+        # so the observation runs before the frame is built. A node that does not
+        # answer (STUN disabled, TLS/TCP only) leaves the tier unpublished: the
+        # tcp and LAN candidates still carry the run.
+        self._udp.observe(self._rendezvous_host, self._rendezvous_port)
         self._set_inbound(self._external_port is not None)
         self._register(publish_endpoint=True)
 
@@ -1381,6 +1398,8 @@ class RdvRendezvous(RendezvousPlanState):
                 listen_port=self._port,
                 observed=self._observed if include_observed else None,
                 external_port=self._external_port,
+                udp_port=self._udp.port,
+                udp_observed=self._udp.external if include_observed else None,
             )
         )
         # Only advertise hosts a remote peer can actually dial: a non-routable

@@ -181,9 +181,10 @@ public IP) plus its LAN address, which is enough whenever that public address
 forwards anything the group can use — a home router with a forwarded port, an
 APN that hands out a public IPv4.
 
-The client publishes its **full candidate list** to the node (the UPnP/public
-endpoint *and* the LAN address); the node relays the first four of them, and a
-peer tries them host/LAN-first. Two
+The client publishes its **full candidate list** to the node — a `tcp` candidate
+for every dial path of the HTTPS/WSS data plane and a `udp` one for the direct
+data plane's own socket — and the node relays the first four, which is why both
+kinds are ordered most-useful-first. A peer tries them host/LAN-first. Two
 devices behind the same NAT therefore connect over the local path even when the
 router's public IP has no hairpin (NAT loopback) route — the public endpoint is
 simply the last candidate. If no advertised candidate is reachable, the client

@@ -178,10 +178,51 @@ def _clean_clock():
     offset_store.clear()
 
 
+class FakeUdpSocket:
+    """Direct data plane stand-in: a bound port and a canned STUN answer.
+
+    ``external=None`` models a node that does not answer the probe (STUN
+    disabled, or a firewall in the way): the udp candidate is then unpublished
+    while the tcp/LAN ones still carry the run.
+    """
+
+    def __init__(self, *, port: int | None = 51820, external=None) -> None:
+        self._port = port
+        self._external = external
+        self.observations = 0
+        self.resets = 0
+        self.closed = False
+
+    @property
+    def port(self) -> int | None:
+        return self._port
+
+    @property
+    def external(self):
+        return self._external
+
+    def ensure_open(self) -> bool:
+        return self._port is not None
+
+    def observe(self, host, port):
+        self.observations += 1
+        return self._external
+
+    def reset_observation(self) -> None:
+        self.resets += 1
+        self._external = None
+
+    def close(self) -> None:
+        self.closed = True
+
+
 def make_plan(**overrides):
     fake_upnp = overrides.pop("fake_upnp", None)
     if fake_upnp is None:
         fake_upnp = FakeUpnp()
+    fake_udp = overrides.pop("fake_udp", None)
+    if fake_udp is None:
+        fake_udp = FakeUdpSocket()
     kwargs = {
         "cid": CID,
         "bucket": "shared",
@@ -195,6 +236,7 @@ def make_plan(**overrides):
         "capacity": 7,
         "client_factory": FakeClient,
         "upnp_factory": lambda: fake_upnp,
+        "udp_socket": fake_udp,
     }
     kwargs.update(overrides)
     plan = RdvRendezvous(**kwargs)
@@ -1366,6 +1408,91 @@ class TestUpnpLifecycle:
         assert fake_upnp.mapped == [8443, 8443]
 
 
+class TestUdpCandidatePublication:
+    """The direct tier's udp candidate is published from the socket's STUN view."""
+
+    def test_the_public_udp_candidate_is_published_first(self):
+        fake_udp = FakeUdpSocket(port=51820, external=ObservedAddress("203.0.113.9", 51820))
+        plan, _ = make_plan(fake_udp=fake_udp)
+        plan.update_endpoint_ready(True)
+
+        plan._publish_endpoint()
+
+        assert fake_udp.observations == 1
+        _kind, frame = plan._client.calls[-1]
+        assert frame["endpoints"][0] == {"proto": "udp", "host": "203.0.113.9", "port": 51820}
+        assert validate_rdv_frame(frame) is not None
+
+    def test_an_unanswered_probe_publishes_only_the_lan_udp_candidate(self):
+        """A node without STUN (or a firewall) degrades to the LAN candidates."""
+        fake_udp = FakeUdpSocket(port=51820, external=None)
+        plan, _ = make_plan(fake_udp=fake_udp)
+        plan.update_endpoint_ready(True)
+
+        plan._publish_endpoint()
+
+        _kind, frame = plan._client.calls[-1]
+        udp = [endpoint for endpoint in frame["endpoints"] if endpoint["proto"] == "udp"]
+        assert len(udp) == 1
+        assert udp[0]["port"] == 51820
+        assert udp[0]["host"] != "203.0.113.9", "no public endpoint was learned"
+        assert validate_rdv_frame(frame) is not None
+
+    def test_no_socket_means_no_udp_candidate(self):
+        plan, _ = make_plan(fake_udp=FakeUdpSocket(port=None, external=None))
+        plan.update_endpoint_ready(True)
+
+        plan._publish_endpoint()
+
+        _kind, frame = plan._client.calls[-1]
+        assert all(endpoint["proto"] == "tcp" for endpoint in frame["endpoints"])
+        assert validate_rdv_frame(frame) is not None
+
+    def test_a_network_change_forgets_the_udp_observation(self, monkeypatch):
+        fake_udp = FakeUdpSocket(port=51820, external=ObservedAddress("203.0.113.9", 51820))
+        plan, _ = make_plan(fake_udp=fake_udp)
+        monkeypatch.setattr("hsync_client.p2p_rendezvous_rdv.get_local_ip", lambda: "10.0.0.5")
+        monkeypatch.setattr(
+            "hsync_client.p2p_rendezvous.get_local_addresses",
+            lambda: LocalAddresses(ipv4=("10.0.0.5",), ipv6=()),
+        )
+        plan.update_endpoint_ready(True)
+        plan._publish_endpoint()
+        assert fake_udp.external is not None
+
+        monkeypatch.setattr("hsync_client.p2p_rendezvous_rdv.get_local_ip", lambda: "10.1.0.5")
+        monkeypatch.setattr(
+            "hsync_client.p2p_rendezvous.get_local_addresses",
+            lambda: LocalAddresses(ipv4=("10.1.0.5",), ipv6=()),
+        )
+
+        assert plan._republish_stale_endpoint() is True
+        assert fake_udp.resets == 1
+        assert fake_udp.external is None
+
+    def test_stop_leaves_a_shared_socket_open(self):
+        """A multi-source run owns the socket above the plans."""
+        fake_udp = FakeUdpSocket()
+        plan, _ = make_plan(fake_udp=fake_udp)
+        plan._running = True
+        plan._thread = None
+
+        plan.stop()
+
+        assert plan._owns_udp_socket is False
+        assert fake_udp.closed is False
+
+    def test_stop_closes_an_owned_socket(self):
+        plan, _ = make_plan(udp_socket=None)
+        assert plan._owns_udp_socket is True
+        plan._running = True
+        plan._thread = None
+
+        plan.stop()
+
+        assert plan._udp.port is None
+
+
 class TestStop:
     def test_stop_sends_leave_and_unmaps(self):
         plan, fake_upnp = make_plan(upnp_enabled=True)
@@ -1489,6 +1616,7 @@ class TestAdvertisedEndpointsOverride:
         assert plan._endpoint_wire(["192.0.2.10"]) == [
             {"proto": "tcp", "host": "203.0.113.9", "port": 8443},
             {"proto": "tcp", "host": "192.0.2.10", "port": 8443},
+            {"proto": "udp", "host": "192.0.2.10", "port": 51820},
         ]
 
     def test_override_replaces_the_derived_candidates(self, monkeypatch):

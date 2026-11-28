@@ -18,6 +18,7 @@ from loguru import logger as log
 from hsync_client.p2p_peers import PeerManager
 from hsync_client.p2p_rendezvous import RendezvousPlanState
 from hsync_client.p2p_rendezvous_rdv import RdvRendezvous, SharedUpnpMapping
+from hsync_client.p2p_udp import P2pUdpSocket
 from hsync_client.rdv_relay import FailoverRelayDialer, GroupRelayAcceptor
 
 
@@ -44,11 +45,13 @@ class MultiRdvRendezvous(RendezvousPlanState):
         sources: Sequence[RdvRendezvous],
         *,
         shared_upnp: SharedUpnpMapping | None = None,
+        shared_udp: P2pUdpSocket | None = None,
     ) -> None:
         if not sources:
             raise ValueError("at least one rendezvous source is required")
         self._sources = list(sources)
         self._shared_upnp = shared_upnp
+        self._shared_udp = shared_udp
         self._port = self._sources[0].port
         self._peer_manager: PeerManager | None = None
         self._connected_clients_provider: Callable[[], int] | None = None
@@ -94,11 +97,14 @@ class MultiRdvRendezvous(RendezvousPlanState):
         return manager
 
     def stop(self) -> None:
-        """Stop every lease loop and drop the shared UPnP mapping (reverse order)."""
+        """Stop every lease loop and drop the shared process-wide holders."""
         for source in reversed(self._sources):
             source.stop()
         if self._shared_upnp is not None:
             self._shared_upnp.unmap()
+        if self._shared_udp is not None:
+            # The composite created it for all sources, so it closes it.
+            self._shared_udp.close()
 
     def wait_for_rendezvous(self, timeout: float) -> None:
         """Wait once on the shared manager: peers can arrive from any source."""

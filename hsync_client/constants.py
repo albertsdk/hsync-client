@@ -305,6 +305,14 @@ RENDEZVOUS_UNPUBLISHED_SAMPLE_RETRIES = 3
 # refreshes (``RENDEZVOUS_REFRESH_INTERVAL``), not a liveness probe.
 UPNP_VERIFY_INTERVAL_S = 300.0
 
+# Budget of one STUN binding exchange on the direct data plane's own UDP socket:
+# a single datagram to the node and its answer, retried a few times because the
+# first one can be lost while a NAT mapping is being created. Each attempt is a
+# blocking send/recv pair on the socket, kept short so publication is never
+# delayed by a firewall silently dropping the probe.
+STUN_TIMEOUT_S = 2.0
+STUN_RETRIES = 2
+
 # Reply budget for one rendezvous exchange (the ack/response answering a
 # register/refresh/query). It must cover the transport's own loss recovery: a
 # QUIC reply lost on a saturated uplink is retransmitted by its PTO ladder

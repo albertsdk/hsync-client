@@ -88,3 +88,48 @@ def test_the_list_is_capped_at_the_rendezvous_relay_bound():
     assert candidates[0] == CandidateEndpoint("tcp", "203.0.113.9", 8443)
     assert CandidateEndpoint("tcp", "10.0.0.1", 8443) in candidates
     assert CandidateEndpoint("tcp", "192.168.1.8", 8443) not in candidates
+
+
+def test_the_public_udp_endpoint_outranks_every_tcp_candidate():
+    """Both direct tiers are represented, the punched path first.
+
+    The udp server-reflexive endpoint is the only candidate that needs neither an
+    inbound TCP port nor a NAT hairpin, so it must survive the relay's four-slot
+    bound even when the node is single-homed.
+    """
+    observed = ObservedAddress(host="203.0.113.9", port=51000)
+    udp_observed = ObservedAddress(host="198.51.100.4", port=61000)
+    candidates = candidate_endpoints(
+        local_ips=["192.168.1.5"],
+        listen_port=8443,
+        observed=observed,
+        udp_port=61000,
+        udp_observed=udp_observed,
+    )
+    assert candidates == [
+        CandidateEndpoint("udp", "198.51.100.4", 61000),
+        CandidateEndpoint("tcp", "203.0.113.9", 8443),
+        CandidateEndpoint("tcp", "192.168.1.5", 8443),
+        CandidateEndpoint("udp", "192.168.1.5", 61000),
+    ]
+
+
+def test_the_local_udp_candidate_is_published_without_an_observation():
+    """A LAN peer punches the local udp port even when the STUN probe failed."""
+    candidates = candidate_endpoints(local_ips=["192.168.1.5"], listen_port=8443, udp_port=61000)
+    assert candidates == [
+        CandidateEndpoint("tcp", "192.168.1.5", 8443),
+        CandidateEndpoint("udp", "192.168.1.5", 61000),
+    ]
+
+
+def test_the_same_host_and_port_over_both_protocols_is_not_a_duplicate():
+    """A udp candidate is a dial path of its own, not a repeat of the tcp one."""
+    udp_observed = ObservedAddress(host="192.168.1.5", port=8443)
+    candidates = candidate_endpoints(
+        local_ips=["192.168.1.5"], listen_port=8443, udp_port=8443, udp_observed=udp_observed
+    )
+    assert candidates == [
+        CandidateEndpoint("udp", "192.168.1.5", 8443),
+        CandidateEndpoint("tcp", "192.168.1.5", 8443),
+    ]

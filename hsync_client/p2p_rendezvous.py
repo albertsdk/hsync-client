@@ -457,6 +457,7 @@ def build_rendezvous_plan(
         RdvRendezvous,
         SharedUpnpMapping,
     )
+    from hsync_client.p2p_udp import P2pUdpSocket
 
     resolved_port = config["P2P_LISTEN_PORT"] if port is None else port
     endpoints = tuple(config.get("RENDEZVOUS_SERVER_ENDPOINTS") or ())
@@ -503,6 +504,9 @@ def build_rendezvous_plan(
     # data-plane port, so a mapper per source would create N mappings. With a
     # single source the child owns the mapping it creates.
     shared_upnp = SharedUpnpMapping() if map_data_port and len(endpoints) > 1 else None
+    # Same rule for the direct data plane's UDP socket: every source advertises
+    # the same port, and the punch will dial from it, so there is exactly one.
+    shared_udp = P2pUdpSocket() if len(endpoints) > 1 else None
     sources = [
         RdvRendezvous(
             **rendezvous_shared,  # type: ignore[arg-type]
@@ -518,6 +522,7 @@ def build_rendezvous_plan(
             prompt=build_trust_prompt(config),
             upnp_enabled=map_data_port,
             shared_upnp=shared_upnp,
+            udp_socket=shared_udp,
             capacity=config.get("P2P_PEER_READ_CAP", 0),
             serve_blocks=serve_blocks(config),
             rendezvous_transport=str(config.get("RENDEZVOUS_TRANSPORT") or "auto"),
@@ -525,7 +530,9 @@ def build_rendezvous_plan(
         for endpoint in endpoints
     ]
     rendezvous_plan = (
-        sources[0] if len(sources) == 1 else MultiRdvRendezvous(sources, shared_upnp=shared_upnp)
+        sources[0]
+        if len(sources) == 1
+        else MultiRdvRendezvous(sources, shared_upnp=shared_upnp, shared_udp=shared_udp)
     )
     if not bool(config.get("MDNS_ENABLED", True)):
         # Exclude the local network: only the discovery servers find peers.

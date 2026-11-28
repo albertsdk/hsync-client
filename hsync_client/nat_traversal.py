@@ -21,11 +21,13 @@ from dataclasses import dataclass
 from hsync_client.constants import MAX_ADVERTISED_ENDPOINTS
 from hsync_client.stun import ObservedAddress
 
-__all__ = ["TCP_PROTO", "CandidateEndpoint", "candidate_endpoints"]
+__all__ = ["TCP_PROTO", "UDP_PROTO", "CandidateEndpoint", "candidate_endpoints"]
 
-# The wire ``proto`` of the HTTPS/WSS data plane, and the only protocol a dial
-# path has today (a UDP/QUIC candidate is a data plane of its own).
+# Wire ``proto`` values of the two direct data planes: the HTTPS/WSS listener
+# (``tcp``) and the QUIC socket the peers hole-punch to (``udp``). A candidate is
+# a dial path, so the same host:port over both protocols is two candidates.
 TCP_PROTO = "tcp"
+UDP_PROTO = "udp"
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,36 +49,52 @@ def candidate_endpoints(
     listen_port: int,
     observed: ObservedAddress | None = None,
     external_port: int | None = None,
+    udp_port: int | None = None,
+    udp_observed: ObservedAddress | None = None,
 ) -> list[CandidateEndpoint]:
     """Ordered, de-duplicated dialable endpoints for the register frame.
 
-    Order: the server-reflexive ``observed`` address first (reached through the
-    public NAT), then the UPnP-mapped endpoint, then one local-address candidate
-    per active interface (the default-route address first) as a same-network
-    fallback. A multi-homed node advertises every interface so a peer on any of
-    its networks can dial it directly instead of falling back to the relay.
+    Both direct tiers are represented, most useful first, because the rendezvous
+    relays only the first ``MAX_ADVERTISED_ENDPOINTS`` declared endpoints
+    (rdv-1.md):
 
-    The UPnP external port maps the *default-route* interface's router, so it is
-    combined only with that interface; other interfaces always advertise the
-    listen port. The dialable port is never ``observed.port`` (the ephemeral
-    QUIC/UDP source port). Duplicates are collapsed and the result is capped at
-    ``MAX_ADVERTISED_ENDPOINTS``: the rendezvous relays only the first four
-    declared endpoints (rdv-1.md), so the list is ordered so the most useful
-    four — the public address, the default-route interface, then the other
-    interfaces — are the ones that survive.
+    1. the ``udp`` server-reflexive endpoint — the punched path, reached without
+       a NAT hairpin and with no inbound TCP port;
+    2. the ``tcp`` server-reflexive endpoint — the HTTPS/WSS data plane through
+       the public NAT (the UPnP-mapped port when the router accepted one);
+    3. the ``tcp`` endpoint of the default-route interface — a same-network peer
+       dials it directly;
+    4. the ``udp`` endpoint of the default-route interface, then the remaining
+       interfaces for both protocols.
+
+    A multi-homed node advertises every interface so a peer on any of its
+    networks can dial it directly. The UPnP external port maps the *default-route*
+    interface's router, so it is combined only with that interface; the ``udp``
+    candidates all use the direct data plane's own socket port. The dialable port
+    is never ``observed.port`` (the ephemeral QUIC/UDP source port). Duplicates
+    are collapsed on ``(proto, host, port)``.
     """
     candidates: list[CandidateEndpoint] = []
+    if udp_observed is not None:
+        candidates.append(CandidateEndpoint(UDP_PROTO, udp_observed.host, udp_observed.port))
     if observed is not None:
         candidates.append(CandidateEndpoint(TCP_PROTO, observed.host, external_port or listen_port))
     primary = local_ips[0] if local_ips else None
     if external_port and primary is not None:
         candidates.append(CandidateEndpoint(TCP_PROTO, primary, external_port))
-    candidates.extend(CandidateEndpoint(TCP_PROTO, host, listen_port) for host in local_ips)
+    if primary is not None:
+        candidates.append(CandidateEndpoint(TCP_PROTO, primary, listen_port))
+        if udp_port:
+            candidates.append(CandidateEndpoint(UDP_PROTO, primary, udp_port))
+    for host in local_ips[1:]:
+        candidates.append(CandidateEndpoint(TCP_PROTO, host, listen_port))
+        if udp_port:
+            candidates.append(CandidateEndpoint(UDP_PROTO, host, udp_port))
 
-    seen: set[tuple[str, int]] = set()
+    seen: set[tuple[str, str, int]] = set()
     unique: list[CandidateEndpoint] = []
     for candidate in candidates:
-        key = (candidate.host, candidate.port)
+        key = (candidate.proto, candidate.host, candidate.port)
         if key in seen:
             continue
         seen.add(key)

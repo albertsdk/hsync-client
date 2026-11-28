@@ -1903,14 +1903,19 @@ class TestOfflineEndpointRepublish:
         plan._server_ready = False
         plan._shared_upnp = None
         plan._external_port = None
+        # The direct tier's socket: its observation must be dropped on a network
+        # change exactly like the UPnP mapping.
+        plan._udp = MagicMock()
         return plan
 
     def test_an_offline_sample_is_not_a_change(self, monkeypatch):
         plan = self._plan(monkeypatch, "127.0.0.1")
 
         assert plan._republish_stale_endpoint() is False
+        plan._udp.reset_observation.assert_not_called()
 
     def test_a_real_new_address_is_still_a_change(self, monkeypatch):
         plan = self._plan(monkeypatch, "10.0.0.9")
 
         assert plan._republish_stale_endpoint() is True
+        plan._udp.reset_observation.assert_called_once()

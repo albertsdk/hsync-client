@@ -549,3 +549,18 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   silently dropping one of them, and every consumer — the mDNS listener, the
   rendezvous `RdvPeer` mapping, the endpoint guard signature, the source-address
   match — would have to re-derive the protocol it is looking at.
+
+- **A candidate is a dial path, and the direct tier publishes its own `udp`
+  candidate.** The client holds one process-wide UDP socket
+  (`hsync_client/p2p_udp.py::P2pUdpSocket`, port `P_udp`) whose public endpoint it
+  learns from the node with a STUN binding exchange
+  (`hsync_client/stun.py::binding_request` / `parse_xor_mapped_address`,
+  transaction id verified), and publishes it first in the register list, followed
+  by the `tcp` observed and UPnP endpoints and the LAN candidates of both
+  protocols. The probe is bounded (`STUN_TIMEOUT_S` × `STUN_RETRIES`) and a silent
+  node simply leaves the `udp` tier unpublished: the candidate list is an
+  advertisement, so a probe must never delay or fail the publication. The port is
+  bound once and kept, because the punch will dial from the same socket — a port
+  learned through one socket and advertised from another would be a mapping
+  nobody can reach — and a network change clears the observation so the next
+  publication measures the new router.
