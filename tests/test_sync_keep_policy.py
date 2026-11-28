@@ -94,6 +94,12 @@ def _run_with_a_tracked_missing_file(tmp_path, policy: str):
     from unittest.mock import MagicMock
 
     recorded: list[str] = []
+
+    def _capture(items, **kw):
+        keys = [item[0] for item in items]
+        recorded.extend(keys)
+        return len(keys)
+
     state = MagicMock()
     state.iter_merge_bases.return_value = [("deadbeef", "abc123", {"cid-a": 1})]
     config = {
@@ -117,10 +123,7 @@ def _run_with_a_tracked_missing_file(tmp_path, policy: str):
         patch("hsync_client.sync._cleanup_partial_files"),
         patch("hsync_client.sync.ensure_hsynckeep_files"),
         patch("hsync_client.sync.sync_state", state),
-        patch(
-            "hsync_client.tombstones.record_deletion_by_key",
-            side_effect=lambda key, **kw: recorded.append(key),
-        ),
+        patch("hsync_client.tombstones.record_deletions_by_key", side_effect=_capture),
         patch("hsync_client.tombstones.flush"),
     ):
         asyncio.run(sync_module.sync())

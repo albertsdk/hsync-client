@@ -692,18 +692,18 @@ def mint_missing_base_deletions(
         return existing_paths, False
 
     from hsync_client.tombstones import flush as flush_tombstones
-    from hsync_client.tombstones import record_deletion_by_key
+    from hsync_client.tombstones import record_deletions_by_key
 
     origin_cid = _local_cid_or_none()
-    for key, base_hash, vclock in offline_deletions:
-        record_deletion_by_key(
-            key,
-            sha256sum=base_hash or None,
-            origin_cid=origin_cid,
-            prev_vclock=vclock,
-            persist=False,
-        )
-    # One SQLite transaction for the whole bulk mint instead of a write per marker.
+    record_deletions_by_key(
+        (
+            (key, base_hash or None, origin_cid, vclock, None)
+            for key, base_hash, vclock in offline_deletions
+        ),
+        persist=False,
+    )
+    # One store resolution, one counter write and one SQLite transaction for the
+    # whole bulk mint instead of one per marker.
     flush_tombstones()
     return existing_paths, True
 

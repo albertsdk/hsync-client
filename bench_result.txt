@@ -1,113 +1,114 @@
 hsync-client L1 benchmark suite — count=2000
 python 3.14.4 — linux
-generated 2026-09-26 11:11:16 by bench/run_all.py
+generated 2026-11-28 14:58:55 by bench/run_all.py
 comparative figures (this machine, warm page cache), not SLAs
 
 === bench_autotune (exit=0, 0.1s) ===
 autotune policy micro-benchmark (ops=2000, pure CPU, no I/O)
 operation                          ops/s   mean_ms    p50_ms    p99_ms  stdev_ms    min_ms    max_ms       n
 ------------------------------------------------------------------------------------------------------------
-classify_network(mixed)        4995741.1    0.0002    0.0002    0.0003    0.0001    0.0002    0.0034    2000
-classify_bandwidth(mixed)      4682831.6    0.0002    0.0002    0.0003    0.0001    0.0002    0.0047    2000
-derive_timeout(lan)            4190772.1    0.0002    0.0002    0.0003    0.0000    0.0002    0.0020    2000
-derive_timeout(unknown)        9270887.5    0.0001    0.0001    0.0001    0.0000    0.0001    0.0003    2000
-derive_retry(lan)              1609624.3    0.0006    0.0006    0.0007    0.0001    0.0006    0.0030    2000
-derive_concurrency(ssd,mid)    2795544.9    0.0004    0.0004    0.0004    0.0001    0.0003    0.0055    2000
-derive_profile                  511711.9    0.0020    0.0019    0.0031    0.0002    0.0018    0.0069    2000
-profile_queue(many_small)       193035.7    0.0052    0.0041    0.0094    0.0017    0.0039    0.0121    2000
-profile_queue(few_large)       1961957.6    0.0005    0.0005    0.0006    0.0001    0.0005    0.0042    2000
-profile_queue(mixed)            469455.1    0.0021    0.0021    0.0035    0.0005    0.0020    0.0206    2000
+classify_network(mixed)        4866664.7    0.0002    0.0002    0.0003    0.0003    0.0002    0.0145    2000
+classify_bandwidth(mixed)      4583356.4    0.0002    0.0002    0.0003    0.0002    0.0002    0.0085    2000
+derive_timeout(lan)            4340727.2    0.0002    0.0002    0.0003    0.0001    0.0002    0.0028    2000
+derive_timeout(unknown)        9335865.6    0.0001    0.0001    0.0001    0.0001    0.0001    0.0043    2000
+derive_retry(lan)              1611930.3    0.0006    0.0006    0.0007    0.0001    0.0006    0.0040    2000
+derive_concurrency(ssd,mid)    2779659.4    0.0004    0.0004    0.0004    0.0000    0.0003    0.0006    2000
+derive_profile                  506320.1    0.0020    0.0019    0.0033    0.0003    0.0018    0.0086    2000
+profile_queue(many_small)       245348.5    0.0041    0.0040    0.0073    0.0005    0.0039    0.0090    2000
+profile_queue(few_large)       2091009.3    0.0005    0.0005    0.0005    0.0001    0.0004    0.0041    2000
+profile_queue(mixed)            484709.9    0.0021    0.0020    0.0027    0.0003    0.0020    0.0089    2000
 
 === bench_utils (exit=0, 0.2s) ===
 utils micro-benchmark (ops=2000, pure CPU, no I/O)
 operation                          ops/s   mean_ms    p50_ms    p99_ms  stdev_ms    min_ms    max_ms       n
 ------------------------------------------------------------------------------------------------------------
-http_to_ws(http)                906356.2    0.0011    0.0011    0.0014    0.0002    0.0010    0.0068    2000
-http_to_ws(https)               879317.2    0.0011    0.0011    0.0021    0.0003    0.0010    0.0083    2000
-redact_headers(auth)           5041085.2    0.0002    0.0002    0.0004    0.0001    0.0002    0.0005    2000
-redact_headers(plain)          5534004.4    0.0002    0.0002    0.0002    0.0000    0.0002    0.0004    2000
-request_headers                2941211.1    0.0003    0.0003    0.0004    0.0000    0.0003    0.0006    2000
-inbound_size_cap(declared)    11392896.8    0.0001    0.0001    0.0001    0.0000    0.0001    0.0002    2000
-inbound_size_cap(capped)       9715063.8    0.0001    0.0001    0.0001    0.0000    0.0001    0.0003    2000
-inbound_size_cap(unknown)     11927977.1    0.0001    0.0001    0.0001    0.0000    0.0001    0.0002    2000
-http_connect_timeout           8711637.7    0.0001    0.0001    0.0002    0.0000    0.0001    0.0003    2000
-upload_timeout                 6170687.8    0.0002    0.0002    0.0002    0.0001    0.0001    0.0038    2000
-is_same_paths                  2424518.5    0.0004    0.0004    0.0008    0.0001    0.0004    0.0054    2000
-ensure_str_path                8076403.1    0.0001    0.0001    0.0002    0.0000    0.0001    0.0004    2000
-normalize_bucket_relpath(in)    396411.2    0.0025    0.0025    0.0030    0.0003    0.0023    0.0087    2000
-normalize_bucket_relpath(out)   1078200.2    0.0009    0.0009    0.0010    0.0001    0.0009    0.0041    2000
+http_to_ws(http)               6389267.3    0.0002    0.0001    0.0002    0.0001    0.0001    0.0040    2000
+http_to_ws(https)              7295888.4    0.0001    0.0001    0.0002    0.0001    0.0001    0.0032    2000
+redact_headers(auth)           5395058.5    0.0002    0.0002    0.0002    0.0001    0.0002    0.0049    2000
+redact_headers(plain)          5405280.9    0.0002    0.0002    0.0002    0.0001    0.0002    0.0030    2000
+request_headers                2768728.9    0.0004    0.0003    0.0006    0.0001    0.0003    0.0045    2000
+inbound_size_cap(declared)    11345136.4    0.0001    0.0001    0.0001    0.0000    0.0001    0.0002    2000
+inbound_size_cap(capped)       9386597.4    0.0001    0.0001    0.0001    0.0000    0.0001    0.0003    2000
+inbound_size_cap(unknown)     11818313.8    0.0001    0.0001    0.0001    0.0000    0.0001    0.0003    2000
+http_connect_timeout           8372643.6    0.0001    0.0001    0.0002    0.0000    0.0001    0.0002    2000
+upload_timeout                 3455775.1    0.0003    0.0003    0.0005    0.0000    0.0003    0.0006    2000
+is_same_paths                  2347147.2    0.0004    0.0004    0.0005    0.0001    0.0004    0.0048    2000
+ensure_str_path                7940405.5    0.0001    0.0001    0.0002    0.0000    0.0001    0.0002    2000
+normalize_bucket_relpath(in)    483701.2    0.0021    0.0020    0.0029    0.0003    0.0019    0.0078    2000
+normalize_bucket_relpath(out)   1510216.7    0.0007    0.0007    0.0007    0.0001    0.0006    0.0046    2000
 
 === bench_event_queue (exit=0, 0.1s) ===
 event-queue micro-benchmark (ops=2000, in-memory socket stub)
 operation                          ops/s   mean_ms    p50_ms    p99_ms  stdev_ms    min_ms    max_ms       n
 ------------------------------------------------------------------------------------------------------------
-get_backoff_delay(mixed)       2142986.6    0.0005    0.0004    0.0007    0.0002    0.0004    0.0065    2000
-enqueue                        1381517.9    0.0007    0.0007    0.0018    0.0002    0.0006    0.0045    2000
-send_event(success)             571929.3    0.0017    0.0017    0.0020    0.0003    0.0016    0.0089    2000
-send_event(failure)             506714.1    0.0020    0.0019    0.0022    0.0003    0.0018    0.0104    2000
-send_event(unserializable)      426631.5    0.0023    0.0023    0.0035    0.0005    0.0022    0.0180    2000
+get_backoff_delay(mixed)       2385494.7    0.0004    0.0004    0.0006    0.0002    0.0004    0.0087    2000
+enqueue                        1095121.2    0.0009    0.0007    0.0017    0.0093    0.0006    0.4155    2000
+send_event(success)             558508.6    0.0018    0.0017    0.0033    0.0003    0.0016    0.0068    2000
+send_event(failure)             503827.4    0.0020    0.0019    0.0034    0.0003    0.0018    0.0064    2000
+send_event(unserializable)      416792.3    0.0024    0.0023    0.0044    0.0004    0.0022    0.0082    2000
 
-=== bench_pinning (exit=0, 0.4s) ===
+=== bench_pinning (exit=0, 0.5s) ===
 pinning micro-benchmark (ops=2000, temp pin file)
 operation                          ops/s   mean_ms    p50_ms    p99_ms  stdev_ms    min_ms    max_ms       n
 ------------------------------------------------------------------------------------------------------------
-PinStore.get(hit)                59929.5    0.0167    0.0158    0.0288    0.0060    0.0146    0.2284    2000
-PinStore.get(miss)               61623.9    0.0162    0.0157    0.0254    0.0020    0.0145    0.0388    2000
-PinStore.check_and_record(match)     59938.2    0.0167    0.0161    0.0267    0.0021    0.0152    0.0435    2000
-PinStore.check_and_record(changed)     53754.9    0.0186    0.0170    0.0338    0.0050    0.0154    0.1160    2000
-PinStore.check_and_record(first_use)      7729.6    0.1294    0.1252    0.2364    0.0306    0.0788    0.2974     200
-PinStore.set(repin)              12765.3    0.0783    0.0745    0.1420    0.0147    0.0695    0.2463    2000
+PinStore.get(hit)                46402.5    0.0216    0.0212    0.0292    0.0036    0.0202    0.1628    2000
+PinStore.get(miss)               47180.4    0.0212    0.0209    0.0281    0.0015    0.0197    0.0403    2000
+PinStore.check_and_record(match)     46031.3    0.0217    0.0214    0.0297    0.0017    0.0203    0.0444    2000
+PinStore.check_and_record(changed)     45589.2    0.0219    0.0216    0.0308    0.0019    0.0202    0.0472    2000
+PinStore.check_and_record(first_use)      3670.3    0.2725    0.2796    0.4361    0.0868    0.1235    0.4500     200
+PinStore.set(repin)              10218.2    0.0979    0.0959    0.1468    0.0087    0.0911    0.2127    2000
 
-=== bench_sync_state (exit=0, 0.2s) ===
+=== bench_sync_state (exit=0, 0.3s) ===
 sync-state wrapper micro-benchmark (ops=2000, temp bucket + state dir)
 operation                          ops/s   mean_ms    p50_ms    p99_ms  stdev_ms    min_ms    max_ms       n
 ------------------------------------------------------------------------------------------------------------
-get_sync_state_store(cached)   3053835.9    0.0003    0.0003    0.0007    0.0002    0.0003    0.0072    2000
-get_base_hash(hit)              484531.0    0.0021    0.0018    0.0035    0.0006    0.0016    0.0078    2000
-local_version_and_base(same)    465982.8    0.0021    0.0020    0.0036    0.0014    0.0018    0.0642    2000
-local_version_and_base(ticked)    243664.2    0.0041    0.0040    0.0047    0.0003    0.0038    0.0081    2000
-upload_version_fields(same)     309576.3    0.0032    0.0032    0.0038    0.0002    0.0030    0.0074    2000
-upload_version_fields(ticked)    163191.8    0.0061    0.0057    0.0127    0.0050    0.0050    0.2096    2000
-record_base                     353039.8    0.0028    0.0028    0.0036    0.0005    0.0026    0.0187    2000
-merge_and_record                268274.6    0.0037    0.0035    0.0064    0.0008    0.0032    0.0200    2000
-flush                          2315779.7    0.0004    0.0004    0.0006    0.0000    0.0004    0.0006      50
+get_sync_state_store(cached)   3062207.0    0.0003    0.0003    0.0007    0.0002    0.0003    0.0088    2000
+get_base_hash(hit)              540192.0    0.0019    0.0018    0.0035    0.0003    0.0017    0.0057    2000
+local_version_and_base(same)    499643.4    0.0020    0.0019    0.0035    0.0005    0.0019    0.0187    2000
+local_version_and_base(ticked)    246510.4    0.0041    0.0040    0.0071    0.0006    0.0037    0.0108    2000
+upload_version_fields(same)     302409.1    0.0033    0.0032    0.0054    0.0005    0.0030    0.0138    2000
+upload_version_fields(ticked)    188115.4    0.0053    0.0052    0.0081    0.0007    0.0049    0.0167    2000
+record_base                     139526.9    0.0072    0.0070    0.0105    0.0008    0.0066    0.0171    2000
+merge_and_record                127556.7    0.0078    0.0077    0.0123    0.0010    0.0073    0.0237    2000
+flush                          2245684.6    0.0004    0.0004    0.0007    0.0000    0.0004    0.0007      50
 
-=== bench_tombstones (exit=0, 0.2s) ===
+=== bench_tombstones (exit=0, 0.3s) ===
 tombstone wrapper micro-benchmark (ops=2000, temp bucket + state dir)
 operation                          ops/s   mean_ms    p50_ms    p99_ms  stdev_ms    min_ms    max_ms       n
 ------------------------------------------------------------------------------------------------------------
-get_tombstone_store(cached)    3372340.1    0.0003    0.0003    0.0004    0.0002    0.0003    0.0050    2000
-get_payload                    1097077.6    0.0009    0.0009    0.0011    0.0005    0.0008    0.0232    2000
-record_deletion(persist)         46901.0    0.0213    0.0210    0.0266    0.0012    0.0194    0.0280     200
-merge_payload(dominant)          62299.4    0.0161    0.0157    0.0236    0.0016    0.0148    0.0312     200
-mint_50(memory)                  12396.1    0.0807    0.0804    0.0905    0.0022    0.0777    0.0905      50
-mint_50_then_flush                3284.4    0.3045    0.3029    0.3398    0.0071    0.2967    0.3398      50
+get_tombstone_store(cached)    3248691.5    0.0003    0.0003    0.0007    0.0002    0.0003    0.0055    2000
+get_payload                    1132473.3    0.0009    0.0009    0.0010    0.0001    0.0008    0.0055    2000
+record_deletion(persist)         27975.8    0.0357    0.0351    0.0430    0.0026    0.0334    0.0615     200
+merge_payload(dominant)          49812.2    0.0201    0.0194    0.0257    0.0042    0.0181    0.0722     200
+mint_50(memory)                   3473.4    0.2879    0.2868    0.3042    0.0041    0.2836    0.3042      50
+mint_50_batch(memory)            14607.9    0.0685    0.0682    0.0741    0.0013    0.0667    0.0741      50
+mint_50_then_flush                1928.7    0.5185    0.5164    0.5855    0.0125    0.5080    0.5855      50
 
-=== bench_arbitration (exit=0, 0.2s) ===
+=== bench_arbitration (exit=0, 0.3s) ===
 arbitration micro-benchmark (ops=2000, temp bucket + state dir)
 operation                          ops/s   mean_ms    p50_ms    p99_ms  stdev_ms    min_ms    max_ms       n
 ------------------------------------------------------------------------------------------------------------
-arbitrate_upload(first)         214695.7    0.0047    0.0046    0.0057    0.0003    0.0043    0.0104    2000
-arbitrate_upload(dominant)      201298.3    0.0050    0.0049    0.0058    0.0003    0.0046    0.0110    2000
-arbitrate_upload(superseded)    209310.1    0.0048    0.0047    0.0055    0.0002    0.0043    0.0076    2000
-arbitrate_upload(conflict)      188577.3    0.0053    0.0053    0.0060    0.0003    0.0048    0.0081    2000
-conflicted_copy_name            335252.5    0.0030    0.0029    0.0035    0.0003    0.0027    0.0153    2000
+arbitrate_upload(first)         203302.1    0.0049    0.0049    0.0062    0.0004    0.0045    0.0102    2000
+arbitrate_upload(dominant)      197485.9    0.0051    0.0050    0.0059    0.0003    0.0046    0.0094    2000
+arbitrate_upload(superseded)    206713.3    0.0048    0.0048    0.0056    0.0003    0.0044    0.0121    2000
+arbitrate_upload(conflict)      184124.5    0.0054    0.0054    0.0063    0.0004    0.0050    0.0107    2000
+conflicted_copy_name            336581.4    0.0030    0.0029    0.0036    0.0002    0.0027    0.0078    2000
 
-=== bench_reconcile (exit=0, 0.3s) ===
+=== bench_reconcile (exit=0, 0.4s) ===
 reconcile micro-benchmark (ops=2000, decision leaves + bulk diff)
 operation                          ops/s   mean_ms    p50_ms    p99_ms  stdev_ms    min_ms    max_ms       n
 ------------------------------------------------------------------------------------------------------------
-compare_files(in_sync)         4166736.3    0.0002    0.0002    0.0006    0.0001    0.0002    0.0032    2000
-compare_files(download)        4205612.1    0.0002    0.0002    0.0003    0.0000    0.0002    0.0004    2000
-compare_files(upload)          3854373.7    0.0003    0.0003    0.0003    0.0001    0.0002    0.0045    2000
-compare_files(conflict_upload)   1125669.1    0.0009    0.0009    0.0015    0.0002    0.0007    0.0038    2000
-compare_files(conflict_download)    932370.9    0.0011    0.0011    0.0013    0.0001    0.0009    0.0053    2000
-tombstone_clock_dominates(dom)   2035693.9    0.0005    0.0005    0.0009    0.0001    0.0004    0.0044    2000
-tombstone_clock_dominates(sub)   2173154.7    0.0005    0.0005    0.0005    0.0001    0.0004    0.0037    2000
-tombstone_clock_dominates(invalid)   5446993.9    0.0002    0.0002    0.0002    0.0000    0.0002    0.0004    2000
-tombstone_deletes_local(delete)   2003891.5    0.0005    0.0005    0.0008    0.0001    0.0004    0.0055    2000
-tombstone_deletes_local(keep)   2039357.6    0.0005    0.0005    0.0008    0.0001    0.0004    0.0030    2000
-parse_advertised_version(valid)    640884.5    0.0016    0.0015    0.0017    0.0002    0.0014    0.0062    2000
-parse_advertised_version(absent)  10066589.9    0.0001    0.0001    0.0001    0.0001    0.0001    0.0047    2000
-parse_advertised_version(malformed)  10156201.2    0.0001    0.0001    0.0001    0.0000    0.0001    0.0004    2000
-get_sync_actions(100 in_sync)       722.8    1.3834    1.3661    1.5670    0.0718    1.3099    1.5670      20
+compare_files(in_sync)         3093073.0    0.0003    0.0003    0.0006    0.0001    0.0003    0.0031    2000
+compare_files(download)        3413889.2    0.0003    0.0003    0.0004    0.0001    0.0003    0.0042    2000
+compare_files(upload)          3286639.3    0.0003    0.0003    0.0004    0.0001    0.0003    0.0028    2000
+compare_files(conflict_upload)   1087459.2    0.0009    0.0009    0.0012    0.0001    0.0008    0.0044    2000
+compare_files(conflict_download)    929266.9    0.0011    0.0011    0.0013    0.0001    0.0010    0.0046    2000
+tombstone_clock_dominates(dom)   2066436.6    0.0005    0.0005    0.0009    0.0001    0.0004    0.0037    2000
+tombstone_clock_dominates(sub)   2139794.9    0.0005    0.0005    0.0006    0.0001    0.0004    0.0037    2000
+tombstone_clock_dominates(invalid)   4851870.1    0.0002    0.0002    0.0003    0.0001    0.0002    0.0019    2000
+tombstone_deletes_local(delete)   1997110.9    0.0005    0.0005    0.0006    0.0001    0.0004    0.0051    2000
+tombstone_deletes_local(keep)   2070287.9    0.0005    0.0005    0.0006    0.0001    0.0004    0.0045    2000
+parse_advertised_version(valid)    571406.6    0.0018    0.0017    0.0020    0.0001    0.0016    0.0050    2000
+parse_advertised_version(absent)   9988914.5    0.0001    0.0001    0.0001    0.0000    0.0001    0.0003    2000
+parse_advertised_version(malformed)   9578253.5    0.0001    0.0001    0.0001    0.0001    0.0001    0.0032    2000
+get_sync_actions(100 in_sync)       640.7    1.5609    1.5598    1.5944    0.0173    1.5383    1.5944      20

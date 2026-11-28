@@ -110,6 +110,11 @@ def main() -> None:
             for key in mint_keys:
                 tombstones.record_deletion_by_key(key, origin_cid=cid_a, persist=False)
 
+        def op_mint_memory_batch() -> None:
+            tombstones.record_deletions_by_key(
+                ((key, None, cid_a, None, None) for key in mint_keys), persist=False
+            )
+
         def op_mint_then_flush() -> None:
             for key in mint_keys:
                 tombstones.record_deletion_by_key(key, origin_cid=cid_a, persist=False)
@@ -121,6 +126,7 @@ def main() -> None:
             measure("record_deletion(persist)", op_record_deletion, count=200),
             measure("merge_payload(dominant)", op_merge_payload, count=200),
             measure("mint_50(memory)", op_mint_memory, count=50),
+            measure("mint_50_batch(memory)", op_mint_memory_batch, count=50),
             measure("mint_50_then_flush", op_mint_then_flush, count=50),
         ]
 

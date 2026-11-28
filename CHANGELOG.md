@@ -54,6 +54,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The offline-deletion mint records its markers in one batch: one store
+  resolution and one installation counter write for the whole wave instead of
+  one per marker, so a bulk deletion converges several times faster.
+
 - A removed **directory** keeps the bytes of the files it held: the tree is parked
   in the trash (up to 1000 files / 1 GiB per removal, with the remainder logged)
   before it is deleted, so a folder a peer removed is as recoverable as a single

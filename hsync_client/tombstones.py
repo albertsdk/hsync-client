@@ -19,6 +19,7 @@ mutation so a full sync flushes once instead of per file.
 """
 
 import threading
+from collections.abc import Iterable
 
 from hsync_common.models.tombstone import (
     MarkerSnapshot,
@@ -130,6 +131,31 @@ def record_deletion_by_key(
         )
         if persist:
             _persist(store)
+
+
+def record_deletions_by_key(
+    items: Iterable[tuple[str, str | None, str | None, dict[str, int] | None, int | float | None]],
+    *,
+    persist: bool = True,
+) -> int:
+    """Record many deletion markers by key with one store resolution and one flush.
+
+    ``items`` yields ``(key, sha256sum, origin_cid, prev_vclock, timestamp)`` in
+    the :func:`record_deletion_by_key` argument order. The store is resolved once
+    (not per marker) and the installation clock floor is raised a single time for
+    the whole batch (``TombstoneStore.record_many_by_key``), so the
+    offline-deletion mint loop pays one store resolution and one counter write
+    instead of one per marker. Returns the number of markers recorded.
+    """
+    resolved = [item for item in items if item[0]]
+    if not resolved:
+        return 0
+    with _lock:
+        store = get_tombstone_store()
+        store.record_many_by_key(resolved)
+        if persist:
+            _persist(store)
+    return len(resolved)
 
 
 def flush() -> None:

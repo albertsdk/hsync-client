@@ -2102,6 +2102,22 @@ class TestClientTombstonesModule:
             ts_mod._stores.clear()
             assert key in ts_mod.get_payload()
 
+    def test_record_deletions_by_key_batch_records_all_markers(self, tmp_path):
+        """The batch wrapper records every marker and persists on the single flush."""
+        keys = [tombstone_key(f"gone-{i}.txt") for i in range(3)]
+        with patch(
+            "hsync_client.state_backend.CONFIG",
+            {"LOCAL_BUCKET": str(tmp_path), "CID": _peer_cid("L")},
+        ):
+            count = ts_mod.record_deletions_by_key(
+                ((key, None, _peer_cid("L"), None, None) for key in keys), persist=False
+            )
+            ts_mod.flush()
+            ts_mod._stores.clear()
+
+            assert count == 3
+            assert set(keys) <= set(ts_mod.get_payload())
+
     def test_clear_removes_marker(self, tmp_path):
         """clear_deletion drops a previously recorded marker."""
         with patch("hsync_client.state_backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
