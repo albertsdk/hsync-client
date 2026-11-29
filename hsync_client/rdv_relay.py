@@ -45,6 +45,7 @@ from hsync_common.protocol.rendezvous import (
 )
 from loguru import logger as log
 
+from hsync_client.asyncio_utils import signal_thread_stop
 from hsync_client.constants import RELAY_KEEPALIVE_INTERVAL, RELAY_RETRY_BACKOFF_S
 from hsync_client.p2p_tunnel import LoopbackTunnel, bridge_stream_to_local, close_writer
 from hsync_client.rdv_client import (
@@ -106,11 +107,7 @@ class _RelayEndpoint:
     def _teardown(self) -> None:
         """Stop the endpoint's loop and join its thread (idempotent)."""
         loop, stop, thread = self._loop, self._stop, self._thread
-        if loop is not None and stop is not None and not loop.is_closed():
-            try:
-                loop.call_soon_threadsafe(stop.set)
-            except RuntimeError:
-                pass
+        signal_thread_stop(loop, stop)
         if thread is not None and thread.is_alive():
             thread.join(timeout=5.0)
         self._thread = None

@@ -49,6 +49,7 @@ from hsync_common.ssl_utils import fingerprint_from_der
 from hsync_common.stun import binding_response
 from loguru import logger as log
 
+from hsync_client.asyncio_utils import signal_thread_stop
 from hsync_client.constants import (
     DIRECT_ALPN,
     P2P_QUIC_HANDSHAKE_TIMEOUT_S,
@@ -447,11 +448,7 @@ class DirectAcceptor:
         """Close the direct listener and its socket (idempotent)."""
         self._stopping.set()
         loop, stop = self._loop, self._stop
-        if loop is not None and stop is not None and not loop.is_closed():
-            try:
-                loop.call_soon_threadsafe(stop.set)
-            except RuntimeError:
-                pass
+        signal_thread_stop(loop, stop)
         thread = self._thread
         if thread is not None and thread.is_alive():
             thread.join(timeout=5.0)
@@ -619,11 +616,7 @@ class DirectTunnel:
         self._stopping.set()
         self._session_up.clear()
         loop, stop = self._loop, self._stop
-        if loop is not None and stop is not None and not loop.is_closed():
-            try:
-                loop.call_soon_threadsafe(stop.set)
-            except RuntimeError:
-                pass
+        signal_thread_stop(loop, stop)
         thread = self._thread
         if thread is not None and thread.is_alive():
             thread.join(timeout=5.0)

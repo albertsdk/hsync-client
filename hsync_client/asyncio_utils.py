@@ -27,6 +27,7 @@ __all__ = [
     "TEARDOWN_LOOP_ERRORS",
     "is_event_loop_teardown_error",
     "run_on_fresh_loop",
+    "signal_thread_stop",
 ]
 
 # The ``RuntimeError`` messages asyncio raises when the loop is interrupted or
@@ -59,3 +60,16 @@ def run_on_fresh_loop[T](coro: Coroutine[Any, Any, T]) -> T:
         return asyncio.run(coro)
     coro.close()
     raise RuntimeError("asyncio.run() cannot be called from a running event loop")
+
+
+def signal_thread_stop(loop: asyncio.AbstractEventLoop | None, stop: asyncio.Event | None) -> None:
+    """Ask a private loop to set *stop*, tolerating an already-closed loop.
+
+    Callable from another thread; a closed loop is a no-op and a stop racing
+    with teardown is swallowed.
+    """
+    if loop is not None and stop is not None and not loop.is_closed():
+        try:
+            loop.call_soon_threadsafe(stop.set)
+        except RuntimeError:
+            pass
