@@ -99,6 +99,9 @@ class TestDeletedTreeStaysDeletedAfterRestart:
         self, p2p_master_dir, p2p_slave_dir, p2p_bucket
     ):
         """Baseline: the deletion propagates while the link is live."""
+        # Given a share fully synced on both peers over a live link
+        # When the tree is deleted on a live link and both peers restart
+        # Then the deleted tree must not come back
         _run_scenario(p2p_master_dir, p2p_slave_dir, p2p_bucket, link_down_delete=False)
 
     def test_a_tree_deleted_while_the_link_is_down_does_not_come_back_after_settling(
@@ -110,6 +113,9 @@ class TestDeletedTreeStaysDeletedAfterRestart:
         base, so the deletion marker should dominate the remote version and the
         deletion propagate (``was deleted locally while offline``).
         """
+        # Given a share settled for a cycle, so the merge base carries the master's clock
+        # When the share settles, then the master goes down and the tree is deleted
+        # Then the deleted tree must not come back after both peers restart
         _run_scenario(
             p2p_master_dir,
             p2p_slave_dir,
@@ -122,6 +128,9 @@ class TestDeletedTreeStaysDeletedAfterRestart:
         self, p2p_master_dir, p2p_slave_dir, p2p_bucket
     ):
         """Same sequence without settling: the merge base is still local-only."""
+        # Given a freshly uploaded share whose merge base is still local-only
+        # When the master goes down right after the upload and the tree is deleted
+        # Then the deleted tree must not come back after both peers restart
         _run_scenario(p2p_master_dir, p2p_slave_dir, p2p_bucket, link_down_delete=True)
 
 

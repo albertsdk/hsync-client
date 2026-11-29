@@ -87,16 +87,20 @@ def _peers(client: RendezvousClient) -> set[str]:
 
 def test_each_node_only_knows_its_own_peers(tmp_path):
     """Two live nodes never share their tables: the union lives in the client."""
+    # Given two live rendezvous nodes on loopback
     proc_a, node_a = _node(tmp_path, "a")
     try:
         proc_b, node_b = _node(tmp_path, "b")
         try:
+            # When a distinct peer registers on each node
             _register(_client(node_a), CID_C)
             _register(_client(node_b), CID_D)
 
+            # Then each node only lists the peer registered on itself
             assert _peers(_client(node_a)) == {CID_C}
             assert _peers(_client(node_b)) == {CID_D}
 
+            # And the client-side union of both samples holds both
             # The fan-out the client performs: query every configured node and
             # union the samples (deduplicated by CID).
             merged = _peers(_client(node_a)) | _peers(_client(node_b))
@@ -109,14 +113,17 @@ def test_each_node_only_knows_its_own_peers(tmp_path):
 
 def test_a_dead_node_does_not_hide_the_other_nodes_peers(tmp_path):
     """Availability: the surviving node still answers for its own peers."""
+    # Given two live nodes with one distinct peer registered on each
     proc_a, node_a = _node(tmp_path, "a")
     proc_b, node_b = _node(tmp_path, "b")
     try:
         _register(_client(node_a), CID_C)
         _register(_client(node_b), CID_D)
     finally:
+        # When node B is taken away
         _stop_rendezvous(proc_b)
 
+    # Then node A is untouched and still answers for its own peer
     # Node A is untouched by B's disappearance, and B's peers are simply gone
     # from B's table (the client re-registers there when it comes back).
     assert _peers(_client(node_a)) == {CID_C}
@@ -125,13 +132,16 @@ def test_a_dead_node_does_not_hide_the_other_nodes_peers(tmp_path):
 
 def test_the_same_peer_seen_through_both_nodes_is_one_candidate(tmp_path):
     """One CID registered on both nodes dedupes when the samples are merged."""
+    # Given two live rendezvous nodes
     proc_a, node_a = _node(tmp_path, "a")
     try:
         proc_b, node_b = _node(tmp_path, "b")
         try:
+            # When the same peer registers on both nodes
             _register(_client(node_a), CID_C)
             _register(_client(node_b), CID_C)
 
+            # Then merging both samples yields a single candidate
             peers = _peers(_client(node_a)) | _peers(_client(node_b))
             assert peers == {CID_C}
         finally:
@@ -148,6 +158,7 @@ def test_a_leave_on_one_node_does_not_touch_the_other(tmp_path):
     the *other* node keeps serving its own table, so one lease ending (or one
     node being poked) never removes a peer from the client's union.
     """
+    # Given the same peer registered on two live nodes
     proc_a, node_a = _node(tmp_path, "a")
     try:
         proc_b, node_b = _node(tmp_path, "b")
@@ -155,8 +166,10 @@ def test_a_leave_on_one_node_does_not_touch_the_other(tmp_path):
             _register(_client(node_a), CID_C)
             _register(_client(node_b), CID_C)
 
+            # When the peer leaves through node A
             _client(node_a).leave(build_leave_frame(cid=CID_C, bucket=BUCKET))
 
+            # Then node B still serves the peer from its own table
             assert _peers(_client(node_b)) == {CID_C}
         finally:
             _stop_rendezvous(proc_b)

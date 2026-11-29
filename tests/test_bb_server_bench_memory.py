@@ -6,7 +6,7 @@
 Gated (never runs in CI):
 
     HSYNC_BB_SERVER=1 HSYNC_BENCH=1 .venv/bin/python -m pytest -q -s \\
-        tests/test_bb_bench_memory.py
+        tests/test_bb_server_bench_memory.py
 
 Tunables: ``HSYNC_BENCH_FILE_MB`` (default 32) and ``HSYNC_BENCH_CHANGE``
 (default 0.25 = 25% of the file rewritten in place).
@@ -88,6 +88,7 @@ class TestDeltaUploadBenchmark:
         changed = max(1, int(size * CHANGE_FRACTION))
         log_path = tmp_path / "client.log"
         delta_log = tmp_path / "client_delta.log"
+        # Given a live server, a bucket and a continuous client watching an empty folder
         proc = watch_sync(bb_bucket, local_dir, "--log-file", str(delta_log))
         try:
             assert _wait_for(lambda: Path(_ready_path(local_dir)).exists(), timeout=60), (
@@ -111,6 +112,8 @@ class TestDeltaUploadBenchmark:
             # initial upload completes on the client side).
             time.sleep(2)
 
+            # When a full upload has converged, a large contiguous region is
+            # rewritten in place (same size → delta)
             # Rewrite a large contiguous region in place (same size → delta).
             with local_path.open("r+b") as fh:
                 fh.seek(size // 2)
@@ -144,6 +147,7 @@ class TestDeltaUploadBenchmark:
                 f"growth={growth:.1f} MB delta_attempted={delta_attempted} delta_ok={delta_ok}"
             )
 
+            # Then the delta path ran and applied, and client RSS stayed bounded
             # The per-path scheduler + the causal-clock self-record make the
             # delta deterministic in this controlled flow: assert that the
             # delta path ran AND applied (no 409 fallback), so the benchmark is

@@ -58,6 +58,7 @@ class TestRendezvousRelay:
         guesses of a CGNAT master. All probes fail, so the slave's data plane is
         forced through the rendezvous.
         """
+        # Given a loopback rendezvous started with --relay and the rate limit off
         rendezvous_port = _reserve_udp_port()
         ready_file = tmp_path / "rendezvous.ready"
         try:
@@ -75,6 +76,8 @@ class TestRendezvousRelay:
             pytest.skip("hsync-rendezvous is not built (sibling repo venv missing)")
         try:
             assert _wait_for_rendezvous(rendezvous, ready_file), "rendezvous did not become ready"
+            # When both peers start with mDNS disabled and the master advertises
+            # only undialable candidates
             # ``--no-mdns`` is what makes the scenario real: without it, two
             # clients on the same host find each other over mDNS and the relay
             # is never exercised. The local network is excluded so the only
@@ -96,11 +99,13 @@ class TestRendezvousRelay:
                 },
             )
             try:
+                # Then the master selects the rendezvous-only plan
                 assert _wait_for_text_in_stderr(
                     master,
                     "Discovery: discovery server(s)",
                     timeout=15,
                 ), "the master did not select the rendezvous-only plan"
+                # And it registers a relay listener with the node
                 # The serving role registers a relay listener with the node: this
                 # is the master side of the tunnel.
                 assert _wait_for_text_in_stderr(
@@ -121,6 +126,7 @@ class TestRendezvousRelay:
                     ) or _wait_for_text_in_stderr(slave, "MASTER", timeout=10)
                     assert became_master, "Neither peer became master"
 
+                    # Then the slave falls back to the relayed tunnel
                     # The slave probes the dead candidates, fails them all, and
                     # opens the relayed tunnel: the two-leg path line is the
                     # observable proof that the data plane rides the node.
@@ -137,9 +143,11 @@ class TestRendezvousRelay:
                         "the slave never reported [READY] through the relayed tunnel"
                     )
 
+                    # When a file is written on the master
                     content = b"relayed-through-the-rendezvous\n"
                     (Path(p2p_master_dir) / "notes.txt").write_bytes(content)
 
+                    # Then it lands on the slave through the relay
                     assert _wait_for_file(str(Path(p2p_slave_dir) / "notes.txt"), timeout=120), (
                         "File did not sync from master to slave through the rendezvous relay"
                     )

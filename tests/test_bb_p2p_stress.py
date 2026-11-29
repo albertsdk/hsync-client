@@ -135,6 +135,7 @@ class TestP2PStress:
         p2p_bucket,
         iteration: int,
     ) -> None:
+        # Given a master–slave pair with a live realtime watcher on both peers
         seed = int(_K["seed"]) + iteration  # derived seed, plan §7
         master = _p2p_start(p2p_master_dir, p2p_bucket, prefer_master=True, extra_args=_DEBUG_ARGS)
         try:
@@ -160,6 +161,7 @@ class TestP2PStress:
                 assert_realtime_watcher(master, "Master")
                 assert_realtime_watcher(slave, "Slave")
 
+                # When a random tree is generated on the master after [READY]
                 # Generate AFTER [READY]: dir-mode parity is event-driven in
                 # P2P mode and the post-initial-sync blind spot would lose a
                 # burst written earlier (plan §13.3).
@@ -175,6 +177,8 @@ class TestP2PStress:
                 t_generate = time.perf_counter() - t0
                 n_files, n_dirs, total_bytes = stress_tree.manifest_totals(manifest)
 
+                # Then the slave converges to the full tree, byte-for-byte,
+                # without the master rate-limiting the burst
                 cpu_before = thread_cpu_totals(slave.pid) if _PROFILE_CPU else {}
                 mismatches, _stats, t_sync, t_verify = stress_tree.converge_quiet_poll(
                     Path(p2p_slave_dir),
@@ -207,6 +211,7 @@ class TestP2PStress:
                     "the master rate-limited a legitimate replica burst"
                 )
 
+                # When each mutation wave is applied to the master
                 for wave in range(int(_K["waves"])):
                     manifest, _primitives = stress_tree.apply_mutation(
                         Path(p2p_master_dir),
@@ -217,6 +222,8 @@ class TestP2PStress:
                         max_file_size=int(_K["max_file_size"]),
                     )
                     n_files, n_dirs, total_bytes = stress_tree.manifest_totals(manifest)
+                    # Then the slave reconverges to the mutated tree and
+                    # re-verifies without a rate-limited admission
                     mismatches, _stats, t_sync, t_verify = stress_tree.converge_quiet_poll(
                         Path(p2p_slave_dir),
                         manifest,

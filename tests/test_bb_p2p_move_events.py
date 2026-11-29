@@ -69,6 +69,7 @@ class TestP2PMoveEvents:
     @pytest.mark.flaky(reruns=3, reruns_delay=5)
     def test_move_in_from_outside_syncs(self, p2p_master_dir, p2p_slave_dir, p2p_bucket):
         """A file moved into the tree root (regression) or a subdir reaches the slave."""
+        # Given a serving master and a slave ready to watch for events
         master = _p2p_start(p2p_master_dir, p2p_bucket, prefer_master=True)
         try:
             assert _wait_for_text_in_stderr(master, "Registered mDNS service", timeout=15), (
@@ -82,6 +83,7 @@ class TestP2PMoveEvents:
 
                 root_content = b"moved into the root\n"
                 sub_content = b"moved into a subdir\n"
+                # When two files are moved into the tree (root and a subdir)
                 # The root-level deposit is the regression case: its event is
                 # an unmatched IN_MOVED_TO on the root watch.
                 _deposit(Path(p2p_master_dir), "root-file.bin", "root-file.bin", root_content)
@@ -89,6 +91,7 @@ class TestP2PMoveEvents:
 
                 root_slave = str(Path(p2p_slave_dir) / "root-file.bin")
                 sub_slave = str(Path(p2p_slave_dir) / "sub" / "sub-file.bin")
+                # Then both reach the slave with the same content
                 assert _wait_for_file(root_slave, timeout=30), (
                     "File moved into the tree root never reached the slave"
                 )
@@ -105,6 +108,7 @@ class TestP2PMoveEvents:
     @pytest.mark.flaky(reruns=3, reruns_delay=5)
     def test_move_out_of_tree_deletes_on_slave(self, p2p_master_dir, p2p_slave_dir, p2p_bucket):
         """A file moved out of the tree is deleted on the slave."""
+        # Given a serving master and a slave ready to watch for events
         master = _p2p_start(p2p_master_dir, p2p_bucket, prefer_master=True)
         try:
             assert _wait_for_text_in_stderr(master, "Registered mDNS service", timeout=15), (
@@ -116,6 +120,7 @@ class TestP2PMoveEvents:
                     "Slave did not become ready (watcher live + handshake done)"
                 )
 
+                # Given the baseline file already synced on the slave
                 # Establish the file first (ordinary in-place write → close).
                 (Path(p2p_master_dir) / "leaving.txt").write_bytes(b"leaving\n")
                 slave_copy = str(Path(p2p_slave_dir) / "leaving.txt")
@@ -123,10 +128,12 @@ class TestP2PMoveEvents:
                     "Baseline file never reached the slave"
                 )
 
+                # When the file is moved out of the tree
                 # Move it out of the tree: an unmatched IN_MOVED_FROM.
                 staging = _staging_dir(Path(p2p_master_dir))
                 os.replace(Path(p2p_master_dir) / "leaving.txt", staging / "leaving.txt")
 
+                # Then it is deleted on the slave
                 assert _wait_for_file_removed(slave_copy, timeout=30), (
                     "File moved out of the tree was not deleted on the slave"
                 )

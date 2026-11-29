@@ -76,6 +76,7 @@ class TestDirectTier:
         self, p2p_master_dir, p2p_slave_dir, p2p_bucket, tmp_path
     ):
         """No relay on the node and no dialable tcp candidate: direct tier or nothing."""
+        # Given a host with a routable LAN address (a loopback candidate cannot be punched)
         local_ip = get_local_ip()
         if local_ip.startswith("127."):
             pytest.skip("the test seam refuses a loopback candidate; this host has no LAN route")
@@ -85,6 +86,7 @@ class TestDirectTier:
         # Until the master's data socket exists, publish a dead candidate: the
         # slave must never reach it over TCP in the meantime.
         seam.write_text("tcp:198.51.100.7:8443\n", encoding="utf-8")
+        # Given a rendezvous node with the relay disabled, so only the direct tier can carry data
         try:
             # ``--no-relay`` is the point: the direct tier is the only cross-network
             # path (the daemon enables its data relay by default).
@@ -97,8 +99,10 @@ class TestDirectTier:
         except FileNotFoundError:
             pytest.skip("hsync-rendezvous is not built (sibling repo venv missing)")
         try:
+            # Given a ready rendezvous-only discovery plan
             assert _wait_for_rendezvous(rendezvous, ready_file), "rendezvous did not become ready"
             args = _rendezvous_args(rendezvous_port)
+            # When the master starts on the rendezvous-only plan
             master = _p2p_start(
                 p2p_master_dir,
                 p2p_bucket,
@@ -124,6 +128,7 @@ class TestDirectTier:
                     master, "[P2P QUIC] direct data plane listening", timeout=60
                 ), "the master never started the direct listener"
 
+                # When the slave starts on the rendezvous-only plan
                 slave = _p2p_start(p2p_slave_dir, p2p_bucket, never_master=True, extra_args=args)
                 try:
                     assert _wait_for_text_in_stderr(
@@ -133,6 +138,7 @@ class TestDirectTier:
                         master, "MASTER", timeout=60
                     ) or _wait_for_text_in_stderr(slave, "MASTER", timeout=10)
                     assert became_master, "Neither peer became master"
+                    # Then the slave punches the udp path and opens the direct tunnel
                     assert _wait_for_text_in_stderr(
                         slave, "reached over the direct path", timeout=120
                     ), f"the slave did not open the direct tier:\n{_diagnostics(slave)}"
@@ -143,8 +149,10 @@ class TestDirectTier:
                         "the slave never reported [READY] through the direct tunnel"
                     )
 
+                    # When a file is written on the master
                     content = b"through-the-punched-udp-path\n"
                     (Path(p2p_master_dir) / "notes.txt").write_bytes(content)
+                    # Then it reaches the slave over the direct tier, with no relay line
                     assert _wait_for_file(str(Path(p2p_slave_dir) / "notes.txt"), timeout=120), (
                         "File did not sync from master to slave over the direct tier"
                     )
@@ -164,6 +172,7 @@ class TestDirectTier:
         self, p2p_master_dir, p2p_slave_dir, p2p_bucket, tmp_path
     ):
         """``HSYNC_P2P_QUIC=0`` publishes no udp candidate and never probes."""
+        # Given a rendezvous node and the direct tier disabled on both clients
         rendezvous_port = _reserve_udp_port()
         ready_file = tmp_path / "rendezvous.ready"
         try:
@@ -176,6 +185,7 @@ class TestDirectTier:
             assert _wait_for_rendezvous(rendezvous, ready_file), "rendezvous did not become ready"
             args = _rendezvous_args(rendezvous_port)
             off = {"HSYNC_P2P_QUIC": "0"}
+            # When the master starts with HSYNC_P2P_QUIC=0
             master = _p2p_start(
                 p2p_master_dir,
                 p2p_bucket,
@@ -187,6 +197,7 @@ class TestDirectTier:
                 assert _wait_for_text_in_stderr(master, "MASTER", timeout=60), (
                     "the master never took the role"
                 )
+                # And a slave starts with the direct tier disabled too
                 slave = _p2p_start(
                     p2p_slave_dir,
                     p2p_bucket,
@@ -195,6 +206,7 @@ class TestDirectTier:
                     extra_env=off,
                 )
                 try:
+                    # Then it links over the tcp tier alone and syncs the file
                     assert _wait_for_slave_events(slave, timeout=120), (
                         "the slave never reported [READY] with the direct tier off"
                     )

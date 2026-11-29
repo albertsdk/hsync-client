@@ -64,9 +64,11 @@ def rendezvous_endpoint(tmp_path):
 
 def test_boot_1_roundtrip_against_real_rendezvous(rendezvous_endpoint):
     """register ack/STUN-echo, query relay, refresh and leave succeed."""
+    # Given a real loopback rendezvous and a client with trust disabled
     host, port = rendezvous_endpoint
     client = RendezvousClient(host, port, policy=TrustPolicy.none, timeout=10.0)
 
+    # When the client registers a peer
     ack = client.register(
         build_register_frame(
             cid=CID,
@@ -77,19 +79,28 @@ def test_boot_1_roundtrip_against_real_rendezvous(rendezvous_endpoint):
             endpoints=[{"proto": "tcp", "host": "198.51.100.7", "port": 8443}],
         )
     )
+
+    # Then the ack echoes the observed STUN endpoint and a positive TTL
     assert ack is not None
     assert ack["observed_endpoint"]["ip"] == "127.0.0.1"
     assert ack["observed_endpoint"]["port"] > 0
     assert ack["ttl"] > 0
 
+    # When the client queries the bucket
     response = client.query(build_query_frame(bucket=BUCKET))
+
+    # Then the peer it just registered is relayed back
     assert response is not None
     relayed = [peer for peer in response["peers"] if peer["cid"] == CID]
     assert relayed, "the rendezvous must relay the peer it just registered"
     assert relayed[0]["capacity"] == 5
     assert relayed[0]["reachable"] is True
 
+    # When the client refreshes its lease
     refreshed = client.refresh(build_refresh_frame(cid=CID, bucket=BUCKET, connected=2))
+
+    # Then the refresh is acknowledged
     assert refreshed is not None
 
+    # When the client leaves the bucket
     client.leave(build_leave_frame(cid=CID, bucket=BUCKET))

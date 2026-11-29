@@ -76,6 +76,14 @@ _MAX_NODE_RSS_DELTA_KB = 128 * 1024
 
 _CLIENTS = int(os.environ.get("HSYNC_BB_STRESS_RDV_CLIENTS", "8"))
 _SECONDS = float(os.environ.get("HSYNC_BB_STRESS_RDV_SECONDS", "5"))
+# Reproducible randomness: a fixed seed pins every generated CID, so a failing
+# run can be replayed with the seed printed in its report. Unset → random; a
+# malformed value (operator typo) falls back to a random seed rather than
+# aborting collection.
+try:
+    _SEED = int(os.environ.get("HSYNC_BB_STRESS_RDV_SEED", "0") or 0) or random.randrange(2**32)
+except ValueError:
+    _SEED = random.randrange(2**32)
 
 
 def _rss_kb(pid: int) -> int | None:
@@ -148,7 +156,7 @@ def _run_load(port: int, transport: str, clients: int, seconds: float) -> dict:
     lock = threading.Lock()
 
     def worker(index: int) -> None:
-        rng = random.Random(random.randrange(2**32))
+        rng = random.Random(_SEED + index)  # deterministic per worker; seed is logged
         client = RendezvousClient(
             HOST, port, policy=TrustPolicy.none, timeout=10.0, transport=transport
         )
@@ -187,7 +195,7 @@ def _run_load(port: int, transport: str, clients: int, seconds: float) -> dict:
 
 def _report(stats: dict, rss_before: int | None, rss_after: int | None) -> None:
     print(
-        f"\n[RDV-STRESS] transport={stats['transport']} clients={_CLIENTS} "
+        f"\n[RDV-STRESS] seed={_SEED} transport={stats['transport']} clients={_CLIENTS} "
         f"cycles={stats['cycles']} in {stats['elapsed_s']:.2f}s "
         f"({stats['cycles_per_s']:.1f} cycles/s) "
         f"p50={stats['p50_ms']:.2f}ms p99={stats['p99_ms']:.2f}ms "
@@ -211,7 +219,7 @@ def test_rendezvous_transport_sustains_concurrent_lease_cycles(
 
     # Then: every exchange was answered and throughput actually happened
     assert stats["cycles"] > 0, "no cycle completed"
-    assert stats["errors"] == [], stats["errors"][:5]
+    assert stats["errors"] == [], f"seed={_SEED}: {stats['errors'][:5]}"
 
     # And: no cycle hangs (a real close-drain regression is caught per exchange
     # by the single-client test below; here only a pathological stall matters)
@@ -244,7 +252,7 @@ def test_single_client_exchange_latency_has_no_close_drain(rendezvous_node, tran
     samples: list[float] = []
     # When: ten full lease cycles run back to back
     for index in range(10):
-        cid = _cid(random.Random(index))
+        cid = _cid(random.Random(_SEED + index))
         started = time.perf_counter()
         _cycle(client, cid)
         samples.append((time.perf_counter() - started) * 1000.0 / 4.0)  # per exchange

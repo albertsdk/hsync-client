@@ -41,6 +41,7 @@ class TestRdvRendezvous:
         self, p2p_master_dir, p2p_slave_dir, p2p_bucket, tmp_path
     ):
         """A prefer-master and a never-master peer find each other via the rendezvous."""
+        # Given a loopback rendezvous started for this test
         rendezvous_port = _reserve_udp_port()
         ready_file = tmp_path / "rendezvous.ready"
         try:
@@ -48,6 +49,7 @@ class TestRdvRendezvous:
         except FileNotFoundError:
             pytest.skip("hsync-rendezvous is not built (sibling repo venv missing)")
         try:
+            # When both peers start pointed at the rendezvous instead of mDNS
             assert _wait_for_rendezvous(rendezvous, ready_file), "rendezvous did not become ready"
             rendezvous_args = (
                 "--rendezvous-server",
@@ -59,6 +61,7 @@ class TestRdvRendezvous:
                 p2p_master_dir, p2p_bucket, prefer_master=True, extra_args=rendezvous_args
             )
             try:
+                # Then the master selects the rendezvous discovery plan
                 # The banner proves the rendezvous plan is the active one.
                 assert _wait_for_text_in_stderr(
                     master,
@@ -74,14 +77,17 @@ class TestRdvRendezvous:
                         "Discovery: mDNS on the local network + discovery server(s)",
                         timeout=15,
                     )
+                    # And one of the two peers wins the election
                     became_master = _wait_for_text_in_stderr(
                         master, "MASTER", timeout=60
                     ) or _wait_for_text_in_stderr(slave, "MASTER", timeout=10)
                     assert became_master, "Neither peer became master"
 
+                    # When a file is written on the master
                     content = b"rendezvous-origin\n"
                     (Path(p2p_master_dir) / "boot.txt").write_bytes(content)
 
+                    # Then it syncs to the slave through the rendezvous
                     # The rendezvous plan paces register/refresh/query on the
                     # spec's 30 s window (``rdv-1.md``): each peer spends its
                     # first lease cycle publishing its endpoint, so mutual
@@ -115,6 +121,7 @@ class TestRdvRendezvous:
         and the refusal policy (not the pull) would decide the timing. The budget
         is a node-side anti-abuse bound, not part of the client contract.
         """
+        # Given a loopback rendezvous started with the rate limit disabled
         rendezvous_port = _reserve_udp_port()
         ready_file = tmp_path / "rendezvous.ready"
         try:
@@ -134,6 +141,7 @@ class TestRdvRendezvous:
                 "--group",
                 "admission-pull",
             )
+            # When a master serves and a joiner admits to it
             master = _p2p_start(
                 p2p_master_dir, p2p_bucket, prefer_master=True, extra_args=common_args
             )
@@ -150,6 +158,7 @@ class TestRdvRendezvous:
                     ), "the joiner never reached the master"
                     joiner_cid = _device_id(joiner)
                     assert joiner_cid, "the joiner never logged its device ID"
+                    # Then the master lists the joiner at once, not after the cadence
                     # Well inside the 30 s refresh interval: only the
                     # admission-triggered pull can make the joiner visible here.
                     assert _wait_for_text_in_stderr(
@@ -180,19 +189,24 @@ class TestRdvRendezvousNat:
 
         from hsync_client.upnp import UpnpMapper
 
+        # Given a free local TCP port
         with socket.socket() as probe:
             probe.bind(("", 0))
             port = int(probe.getsockname()[1])
 
+        # When the mapper maps that port on the IGD
         mapper = UpnpMapper()
         external = mapper.map_port(port)
         try:
             if external is None:
                 pytest.skip("no UPnP/IGD reachable on this network")
+            # Then the external mapping uses the same port and is active
             assert external == port
             assert mapper.active is True
         finally:
+            # When the mapping is torn down
             mapper.unmap()
+        # Then the mapper is no longer active
         assert mapper.active is False
 
 
@@ -226,6 +240,7 @@ class TestMovedMasterEndpoint:
         between attempts (``RECONNECT_DELAY``) instead of iterating at CPU
         speed, and it must follow the moved endpoint.
         """
+        # Given a loopback rendezvous and two peers with mDNS disabled
         rendezvous_port = _reserve_udp_port()
         ready_file = tmp_path / "rendezvous.ready"
         try:
@@ -240,6 +255,7 @@ class TestMovedMasterEndpoint:
         )
         try:
             assert _wait_for_rendezvous(rendezvous, ready_file), "rendezvous did not become ready"
+            # When a master and a slave link through the rendezvous
             master = _p2p_start(p2p_master_dir, p2p_bucket, prefer_master=True, extra_args=args)
             try:
                 slave = _p2p_start(p2p_slave_dir, p2p_bucket, never_master=True, extra_args=args)
@@ -248,11 +264,15 @@ class TestMovedMasterEndpoint:
                         "the slave never linked to the first master\n" + _stderr_text(slave)
                     )
                     offset = len(_stderr_text(slave))
+
+                    # When the master restarts and comes back on a new port
                     _terminate(master)
                     time.sleep(2)
                     master = _p2p_start(
                         p2p_master_dir, p2p_bucket, prefer_master=True, extra_args=args
                     )
+
+                    # Then the dead-endpoint retry loop does not spin
                     # A handful of refusals is expected; one every ~10 ms is the
                     # busy loop this test exists for.
                     time.sleep(10)
@@ -261,6 +281,8 @@ class TestMovedMasterEndpoint:
                         f"the retry loop spun: {refusals} refusals in 10 s\n"
                         + self._tail(slave, offset)[:4000]
                     )
+
+                    # And the slave re-dials the moved master
                     assert self._wait_for_tail_text(slave, "Connecting to master", offset, 120), (
                         "the slave never re-dialed the moved master\n"
                         + self._tail(slave, offset)[-4000:]

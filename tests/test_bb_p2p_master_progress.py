@@ -40,6 +40,7 @@ class TestMasterProgressEvents:
     def test_master_reports_served_and_received_transfers(
         self, p2p_bucket, p2p_master_dir, p2p_slave_dir, tmp_path
     ):
+        # Given a large file the master serves and one the slave pushes
         content = (b"master-to-slave-" * 200_000)[: 3 * 1024 * 1024]
         (Path(p2p_master_dir) / "served.bin").write_bytes(content)
         pushed = b"slave-to-master\n" * 8_192
@@ -47,6 +48,7 @@ class TestMasterProgressEvents:
 
         events_path = str(tmp_path / "master-events.jsonl")
         slave_events_path = str(tmp_path / "slave-events.jsonl")
+        # Given a master and a one-shot slave, each capturing its event stream
         master = _p2p_start(
             p2p_master_dir,
             p2p_bucket,
@@ -63,10 +65,12 @@ class TestMasterProgressEvents:
                 events_path=slave_events_path,
             )
             try:
+                # When both transfers complete
                 assert _wait_for_file(str(Path(p2p_slave_dir) / "served.bin"), timeout=60)
                 assert _wait_for_file(str(Path(p2p_master_dir) / "pushed.bin"), timeout=60), (
                     "the slave's own file never reached the master"
                 )
+                # Then both peers report the terminal upload and download events
                 # Terminal events follow the commits: wait for both before
                 # asserting, so the check is not racing the response path.
                 assert _wait_until(
@@ -89,6 +93,7 @@ class TestMasterProgressEvents:
             finally:
                 _terminate(slave)
 
+            # Then the master's own stream reports the served upload
             events = _events(events_path)
             progress = [e for e in events if e.get("event") == "progress"]
             transfers = [e for e in events if e.get("event") == "transfer"]
@@ -113,6 +118,7 @@ class TestMasterProgressEvents:
             assert served_terminal, "the served file must end with a transfer event"
             assert all(e["size"] == len(content) for e in served_terminal)
 
+            # Then the master reports the download it receives from the slave
             received = [e for e in progress if e.get("file", "").endswith("pushed.bin")]
             assert received, "the master must report the upload it receives"
             assert all(e["op"] == "download" for e in received)
@@ -129,6 +135,7 @@ class TestMasterProgressEvents:
             # The sender side must report its own upload too: the first cycle
             # runs before the control WebSocket is up, so no delivery echo
             # exists yet and the local counter is the only source of progress.
+            # Then the uploading slave reports its own in-flight progress too
             slave_events = _events(slave_events_path)
             slave_progress = [
                 e
@@ -160,6 +167,7 @@ class TestMasterProgressEvents:
             # control WebSocket comes up after the initial sync: the link is the
             # HTTPS data plane, and waiting for the socket left a long first
             # transfer showing "Connecting…" with no role.
+            # Then the slave reports "connected" while it syncs
             status_idx = next(
                 i
                 for i, e in enumerate(slave_events)
@@ -175,6 +183,7 @@ class TestMasterProgressEvents:
             # The serving side must report the same link, and for the same
             # reason: the slave has not opened its control WebSocket yet, so the
             # HTTPS requests are the only evidence the master has a peer.
+            # Then the serving master reports the same connection
             master_events = _events(events_path)
             master_status_idx = next(
                 i

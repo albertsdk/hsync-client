@@ -77,7 +77,7 @@ tests/
 ├── test_bb_p2p_files.py                # Black‑Box: p2p file operations
 ├── test_bb_p2p_resumable.py            # Black‑Box: p2p resumable upload (REST)
 ├── test_bb_p2p_security.py             # Black‑Box: p2p security (TOFU, certs)
-├── test_bb_security.py                 # Black‑Box: p2p master pentest probes (opt‑in)
+├── test_bb_p2p_pentest.py              # Black‑Box: p2p master pentest probes (opt‑in)
 ├── test_bb_p2p_upload_negatives.py     # Black‑Box: p2p upload rejection paths (REST)
 ├── test_bb_p2p_websocket_relay.py      # Black‑Box: p2p WebSocket relay & handshake
 ├── test_bb_p2p_corrected_mtime.py      # Black‑Box: ADR-0023 tie‑break (p2p mode)
@@ -342,6 +342,9 @@ poetry install --with blackbox
 | `test_bb_server_safety_guards.py` | Mass‑deletion guard, mass‑deletion percent guard, insufficient disk‑space abort, download‑only interactive prompts. |
 | `test_bb_server_cli_surface.py` | CLI help output, error messages, and surface‑level argument validation. |
 | `test_bb_server_corrected_mtime.py` | ADR-0023 corrected‑mtime tie‑break: the corrected mtime decides conflicts, never the raw clock; the losing content is preserved as a conflicted copy. |
+| `test_bb_server_download_contract.py` | Download contract checks (bytes, headers) against the live server. |
+| `test_bb_server_trash.py` | The `hsync trash` verbs a front‑end drives (JSON listing, restore verdict, exit codes, refusal messages). |
+| `test_bb_server_bench_memory.py` | Opt‑in (`HSYNC_BENCH=1`) continuous‑sync + delta memory/time benchmark (RSS + delta attempted/applied). |
 
 To opt in:
 ```bash
@@ -352,7 +355,7 @@ HSYNC_BB_SERVER=1 .venv/bin/python -m pytest tests/test_bb_server_*
 
 Tests the p2p peer‑to‑peer sync use case: two real client instances that
 discover each other via mDNS/zeroconf, elect a master, and sync over
-HTTPS/WSS with TOFU certificate pinning. The suite is split across twelve
+HTTPS/WSS with TOFU certificate pinning. The suite is split across twenty‑seven
 files:
 
 | File | What it covers |
@@ -369,11 +372,21 @@ files:
 | `test_bb_p2p_upload_negatives.py` | p2p upload rejection paths over the public REST surface (checksum, traversal, engine artifacts, compressed+offset). |
 | `test_bb_p2p_websocket_relay.py` | p2p WebSocket relay, fan‑out, and handshake protocol. |
 | `test_bb_p2p_corrected_mtime.py` | ADR-0023 corrected‑mtime tie‑break in p2p mode: divergent edits converge on the newer corrected mtime with loser preservation; sync completes when NTP is unreachable. |
-
-| `test_bb_p2p_rendezvous_client.py` | the client's `RendezvousClient` against the **real** `hsync-rendezvous` (register → ack/STUN-echo, query relay, refresh, leave); skips when the sibling rendezvous is not built. |
-| `test_bb_p2p_rendezvous_rdv.py` | two clients discover **and sync through** a loopback rendezvous (`RENDEZVOUS 127.0.0.1 --port <p> --insecure`); also holds the opt-in real-NAT check. |
-| `test_bb_p2p_direct.py` | the **direct (punched UDP/QUIC) tier** end-to-end: the node runs **without** `--relay`, the master advertises only its udp data socket (seam `HSYNC_P2P_TEST_ADVERTISED_ENDPOINTS_FILE` with the `udp:` prefix), and the slave must punch/attach and sync through the tunnel — `[P2P QUIC]` lines and the file exchange, with no `[RELAY]` line. The second case pins the kill-switch (`HSYNC_P2P_QUIC=0`: no udp candidate, TCP/relay only). |
-| `test_bb_p2p_rendezvous_relay.py` | the **data relay** end-to-end: a master that advertises only undialable candidates (test seam `HSYNC_P2P_TEST_ADVERTISED_ENDPOINTS`) syncs with a slave **through** a `--relay` rendezvous — both `[RELAY]` lines plus the file exchange. |
+| `test_bb_p2p_master_endpoint_change.py` | The slave re‑selects the master when its endpoint changes. |
+| `test_bb_p2p_master_progress.py` | The serving master publishes transfer progress for its peers. |
+| `test_bb_p2p_move_events.py` | Files moved into/out of the synced tree over P2P. |
+| `test_bb_p2p_peer_roles.py` | The peer‑mesh role switches (`--peer-role` / `--no-*`). |
+| `test_bb_p2p_pentest.py` | p2p master security probes (opt‑in; see Security probes below). |
+| `test_bb_p2p_rendezvous_client.py` | The client's `RendezvousClient` against the **real** `hsync-rendezvous` (register → ack/STUN-echo, query relay, refresh, leave); skips when the sibling rendezvous is not built. |
+| `test_bb_p2p_rendezvous_degraded.py` | An unreachable rendezvous never stops local‑network sync. |
+| `test_bb_p2p_rendezvous_multi.py` | Two independent rendezvouss: tables are per node, the union is client state. |
+| `test_bb_p2p_rendezvous_rdv.py` | Two clients discover **and sync through** a loopback rendezvous (`RENDEZVOUS 127.0.0.1 --port <p> --insecure`); also holds the opt-in real-NAT check. |
+| `test_bb_p2p_rendezvous_relay.py` | Two real clients exchange files through the rendezvous data relay (both `[RELAY]` lines plus the file exchange). |
+| `test_bb_p2p_rendezvous_stress.py` | Stress: the rendezvous transport under concurrent lease cycles (TLS/TCP and QUIC/UDP). |
+| `test_bb_p2p_stress.py` | Stress: the P2P load/replication harness under burst load. |
+| `test_bb_p2p_tombstone_restart.py` | A deletion survives a restart of *both* peers. |
+| `test_bb_p2p_tree_delete.py` | Deleting a whole tree converges on both peers. |
+| `test_bb_p2p_direct.py` | The **direct (punched UDP/QUIC) tier** end-to-end: the node runs **without** `--relay`, the master advertises only its udp data socket (seam `HSYNC_P2P_TEST_ADVERTISED_ENDPOINTS_FILE` with the `udp:` prefix), and the slave must punch/attach and sync through the tunnel — `[P2P QUIC]` lines and the file exchange, with no `[RELAY]` line. The second case pins the kill-switch (`HSYNC_P2P_QUIC=0`: no udp candidate, TCP/relay only). |
 
 **These tests are disabled by default** because they are inherently
 environment‑sensitive (multicast on loopback, self‑signed certificate
@@ -501,16 +514,19 @@ design).
 
 ## Security probes (black‑box pentest)
 
-`tests/test_bb_security.py` drives the attack probes in `pentest/probes.py`
+`tests/test_bb_p2p_pentest.py` drives the attack probes in `pentest/probes.py`
 against an in‑process p2p master: authentication, path confinement, upload
 integrity/DoS, tombstone gossip, WebSocket handshake and information
 disclosure. The probes speak only the public HTTP/WS contract (no
 `hsync_client` import), so the same code runs standalone against a live master
-via `pentest/run_pentest.py`. Adversarial by nature, the suite is **opt‑in**:
+via `pentest/run_pentest.py`. The CI harness boots that master in‑process and
+injects its module‑level `CONFIG` from the `pt` fixture — the suite's only
+white‑box concession; the assertions inspect only the wire response.
+Adversarial by nature, the suite is **opt‑in**:
 
 ```bash
 # CI suite (in-process master)
-cd hsync-client && HSYNC_BB_SECURITY=1 .venv/bin/python -m pytest -q tests/test_bb_pentest.py
+cd hsync-client && HSYNC_BB_SECURITY=1 .venv/bin/python -m pytest -q tests/test_bb_p2p_pentest.py
 
 # standalone against a running master
 cd hsync-client && HSYNC_PENTEST_P2P_URL=https://127.0.0.1:8765 \

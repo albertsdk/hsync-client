@@ -49,6 +49,8 @@ class TestMasterEndpointChange:
         self, p2p_master_dir, p2p_slave_dir, p2p_bucket, tmp_path
     ):
         """The slave recovers after the master starts advertising a dead endpoint."""
+        # Given a relay-capable rendezvous node and a master publishing its
+        # endpoints through the seam file
         rendezvous_port = _reserve_udp_port()
         ready_file = tmp_path / "rendezvous.ready"
         try:
@@ -79,6 +81,7 @@ class TestMasterEndpointChange:
                     master, "[RELAY] listening on the rendezvous", timeout=60
                 ), "the master did not register a relay listener"
 
+                # When a slave links to the master over its real endpoints
                 slave = _p2p_start(
                     p2p_slave_dir, p2p_bucket, never_master=True, extra_args=rendezvous_args
                 )
@@ -88,26 +91,28 @@ class TestMasterEndpointChange:
                     )
                     # The slave reaches the master directly (its real endpoints).
                     assert _wait_for_slave_events(slave, timeout=120), "the slave never linked"
+                    # Then a file written on the master reaches the slave
                     first = Path(p2p_master_dir) / "before.txt"
                     first.write_bytes(b"before the move\n")
                     assert _wait_for_file(str(Path(p2p_slave_dir) / "before.txt"), timeout=120), (
                         "the direct path never delivered a file"
                     )
 
-                    # The master moves network: it now advertises dead candidates.
+                    # When the master moves network: it now advertises dead candidates.
                     seam.write_text("198.51.100.7:8443\n", encoding="utf-8")
                     assert _wait_for_text_in_stderr(
                         master,
                         "Advertised endpoint list changed; republishing",
                         timeout=120,
                     ), "the master did not republish the new candidates"
+                    # Then the slave drops and re-selects the changed endpoint
                     assert _wait_for_text_in_stderr(
                         slave,
                         "Master endpoint changed; closing the master WebSocket to re-select it",
                         timeout=180,
                     ), "the slave did not re-select the master endpoint"
 
-                    # Recovery: a new file still reaches the slave (via the relay).
+                    # Then a new file still reaches the slave (via the relay)
                     second = Path(p2p_master_dir) / "after.txt"
                     second.write_bytes(b"after the move\n")
                     assert _wait_for_file(str(Path(p2p_slave_dir) / "after.txt"), timeout=180), (

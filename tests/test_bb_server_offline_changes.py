@@ -113,11 +113,13 @@ class TestOfflineChangesServerDisconnect:
         # offline-deletion minting is race-free (it checks the live
         # ``existing_keys`` snapshot, not the stale listing). ``--log-file``
         # redirects loguru to a file for failure reports.
+        # Given a continuous client serving the restartable bucket into local_dir
         log_path = _client_log_path(local_dir)
         proc = watch_sync_restartable(
             bb_restartable_bucket, local_dir, "--interval", "20", "--log-file", log_path
         )
         try:
+            # Given the client and its watcher are ready
             assert _wait_for_client_ready(proc, _ready_path(local_dir)), (
                 f"watch mode did not become ready\n--- client log tail ---\n{_full_log(local_dir)}"
             )
@@ -133,6 +135,7 @@ class TestOfflineChangesServerDisconnect:
                 log_tail=_full_log(local_dir),
             )
 
+            # Given baseline files the client uploaded to the server
             # Baseline: a synced file the client uploaded (merge base recorded).
             (Path(local_dir) / "keep.txt").write_bytes(b"keep\n")
             (Path(local_dir) / "delete_me.txt").write_bytes(b"delete\n")
@@ -147,8 +150,10 @@ class TestOfflineChangesServerDisconnect:
             ), "baseline files did not reach the server"
 
             # --- outage: stop the server (client WS drops, watcher stops) ---
+            # When the server is stopped while the client is running
             restartable_live_server.stop()
 
+            # When the bucket is modified locally while disconnected
             # Local modifications while disconnected (watcher is stopped).
             (Path(local_dir) / "created.txt").write_bytes(b"new\n")
             (Path(local_dir) / "modify_me.txt").write_bytes(b"v2\n")
@@ -158,16 +163,20 @@ class TestOfflineChangesServerDisconnect:
             (new_dir / "inside.txt").write_bytes(b"inside\n")
 
             # --- restore the server; the client reconnects and reconciles ---
+            # When the server is restored and the client reconnects
             restartable_live_server.restart()
 
+            # Then the file created during the outage is uploaded after reconnect
             files = bb_restartable_server_files
             assert _wait_for(lambda: "created.txt" in files(bb_restartable_bucket), timeout=60), (
                 "file created during the outage was not uploaded after reconnect\n"
                 f"--- client log tail ---\n{_full_log(local_dir)}"
             )
+            # Then the directory created during the outage is uploaded
             assert _wait_for(
                 lambda: "newdir/inside.txt" in files(bb_restartable_bucket), timeout=60
             ), "directory created during the outage was not uploaded after reconnect"
+            # Then the file deleted during the outage is not resurrected
             assert _wait_for(
                 lambda: "delete_me.txt" not in files(bb_restartable_bucket), timeout=60
             ), (
@@ -176,6 +185,7 @@ class TestOfflineChangesServerDisconnect:
             )
             # The modified file must carry the new content.
 
+            # Then the file modified during the outage converges to v2
             base = restartable_live_server.base_url
             headers = {"Authorization": f"Bearer {restartable_live_server.api_key}"}
             assert _wait_for(
@@ -185,6 +195,7 @@ class TestOfflineChangesServerDisconnect:
                 ),
                 timeout=60,
             ), "file modified during the outage did not converge to v2"
+            # Then the client survived the outage and reconnect
             assert proc.poll() is None, "client crashed during the outage/reconnect"
         finally:
             _terminate(proc)
@@ -209,9 +220,11 @@ class TestOfflineChangesClientKill:
         converges to its new content."""
         # interval=3600 disables the periodic resync during the test so the
         # only reconcile is the initial full sync on restart (deterministic).
+        # Given a continuous client (periodic resync disabled) syncing the bucket
         log_path = _client_log_path(local_dir)
         proc = watch_sync(bb_bucket, local_dir, "--interval", "3600", "--log-file", log_path)
         try:
+            # Given the client and watcher are ready
             assert _wait_for_client_ready(proc, _ready_path(local_dir)), (
                 f"watch mode did not become ready\n--- client log tail ---\n{_full_log(local_dir)}"
             )
@@ -221,30 +234,37 @@ class TestOfflineChangesClientKill:
             _wait_for_watcher_pipeline(
                 bb_bucket, local_dir, bb_server_files, log_tail=_full_log(local_dir)
             )
+            # Given a baseline file the client uploaded to the server
             (Path(local_dir) / "modify_me.txt").write_bytes(b"v1\n")
             assert _wait_for(lambda: "modify_me.txt" in bb_server_files(bb_bucket), timeout=40), (
                 "baseline file did not reach the server"
             )
         finally:
+            # When the client is SIGKILLed (hard crash)
             _kill(proc)
 
+        # When the bucket is modified and a file created while the process is dead
         # --- process dead: modify + create locally ---
         (Path(local_dir) / "modify_me.txt").write_bytes(b"v2-killed\n")
         (Path(local_dir) / "created_while_dead.txt").write_bytes(b"born offline\n")
 
+        # When the client is restarted on the same directory
         # --- restart the client on the same directory ---
         proc2 = watch_sync(bb_bucket, local_dir, "--interval", "3600")
         try:
+            # Then the restarted client is ready
             assert _wait_for_client_ready(proc2, _ready_path(local_dir)), (
                 "restarted client did not become ready\n"
                 f"--- client log tail ---\n{_full_log(local_dir)}"
             )
+            # Then the file created while the client was dead is uploaded on restart
             assert _wait_for(
                 lambda: "created_while_dead.txt" in bb_server_files(bb_bucket), timeout=60
             ), (
                 "file created while the client was dead was not uploaded on restart\n"
                 f"--- client log tail ---\n{_full_log(local_dir)}"
             )
+            # Then the file modified while the client was dead converges to v2-killed
             base, api_key = live_server
             headers = {"Authorization": f"Bearer {api_key}"}
             assert _wait_for(
@@ -288,12 +308,14 @@ class TestOfflineChangesClientKill:
         # SIGKILL: the file can appear in the server listing a moment before the
         # client finishes flushing the merge base, and killing in that window
         # loses the base and makes the deletion resurrect on restart.
+        # Given a continuous verbose client (periodic resync disabled)
         log_path = _client_log_path(local_dir)
         kill_me_path = str(Path(local_dir) / "kill_me.txt")
         proc = watch_sync(
             bb_bucket, local_dir, "--interval", "3600", "--log-file", log_path, "--verbose"
         )
         try:
+            # Given the client and watcher are ready
             assert _wait_for_client_ready(proc, _ready_path(local_dir)), (
                 f"watch mode did not become ready\n--- client log tail ---\n{_full_log(local_dir)}"
             )
@@ -303,12 +325,15 @@ class TestOfflineChangesClientKill:
             _wait_for_watcher_pipeline(
                 bb_bucket, local_dir, bb_server_files, log_tail=_full_log(local_dir)
             )
+            # Given a local file the live watcher uploads to the server
             # File created locally and uploaded by the watcher (merge base only
             # in memory until a sync cycle flushes it).
             (Path(local_dir) / "kill_me.txt").write_bytes(b"kill\n")
             assert _wait_for(lambda: "kill_me.txt" in bb_server_files(bb_bucket), timeout=40), (
                 "watcher-uploaded file did not reach the server"
             )
+            # Given the merge base is durably persisted before the SIGKILL, so the
+            # offline-deletion minting on restart has a base to mint from
             # Wait for the merge base to be durable before the SIGKILL, so the
             # offline-deletion minting on restart has a base to mint from.
             assert _wait_for_log_text(local_dir, f'Merge base persisted for "{kill_me_path}"'), (
@@ -316,23 +341,29 @@ class TestOfflineChangesClientKill:
                 f"--- client log tail ---\n{_full_log(local_dir)}"
             )
         finally:
+            # When the client is SIGKILLed
             _kill(proc)
 
+        # When the file is deleted locally while the process is dead
         # --- process dead: delete the file locally ---
         (Path(local_dir) / "kill_me.txt").unlink()
 
+        # When the client is restarted on the same directory
         # --- restart the client on the same directory ---
         proc2 = watch_sync(bb_bucket, local_dir, "--interval", "3600")
         try:
+            # Then the restarted client is ready
             assert _wait_for_client_ready(proc2, _ready_path(local_dir)), (
                 "restarted client did not become ready\n"
                 f"--- client log tail ---\n{_full_log(local_dir)}"
             )
+            # Then the deletion propagates to the server (no resurrection)
             # The deletion must propagate to the server (no resurrection).
             assert _wait_for(lambda: "kill_me.txt" not in bb_server_files(bb_bucket), timeout=60), (
                 "file deleted while the client was dead was resurrected on restart\n"
                 f"--- client log tail ---\n{_full_log(local_dir)}"
             )
+            # Then the local file stays gone
             assert _wait_for_file_gone(str(Path(local_dir) / "kill_me.txt"), timeout=10)
         finally:
             _terminate(proc2)

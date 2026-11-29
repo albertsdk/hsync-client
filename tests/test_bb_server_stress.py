@@ -285,6 +285,9 @@ class TestServerModeStress:
         sync_runner,
         iteration: int,
     ) -> None:
+        # Given a generated tree (a derived seed) and a live server
+        # When it syncs, is verified, then mutated and re-synced per wave
+        # Then each verify matches the manifest (a mismatch fails the run)
         seed = int(_K["seed"]) + iteration  # derived seed, plan §7
         src = tmp_path / "src"
         t0 = time.perf_counter()
@@ -380,6 +383,9 @@ class TestServerModeStress:
     ) -> None:
         """Initial burst with an explicit ``--max-concurrent-transfers`` bound
         (plan §9): each N is its own test case with a fresh tree + bucket."""
+        # Given a generated tree and an explicit --max-concurrent-transfers bound
+        # When it syncs and is verified
+        # Then every file matches the manifest (a mismatch fails the run)
         seed = int(_K["seed"]) + iteration
         src = tmp_path / "src"
         manifest = stress_tree.generate(

@@ -57,6 +57,7 @@ class TestTreeDeleteConverges:
     def test_a_deleted_tree_stays_deleted_on_both_peers(
         self, variant, p2p_master_dir, p2p_slave_dir, p2p_bucket, tmp_path
     ):
+        # Given a tree planted on the slave and a serving master
         tree = Path(p2p_slave_dir) / "Peter Gabriel"
         _plant_tree(Path(p2p_slave_dir))
 
