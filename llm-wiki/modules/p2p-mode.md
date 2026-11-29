@@ -773,7 +773,7 @@ while the operator keeps seeing the master's own address, and the RTT/endpoint-g
 semantics are the tunnel's (no meaningful RTT, no reconnect on an endpoint change). Both
 tunnel kinds are data-plane liveness evidence (`PeerManager.mark_direct_tunnel` /
 `mark_relay_tunnel`), so a peer whose discovery samples go quiet is still held by its open
-tunnel. `hsync_client/constants.py::P2P_QUIC`-driven kill-switch (`--p2p-quic/--no-p2p-quic`,
+tunnel. `hsync_client/config.py::get_p2p_quic`-driven kill-switch (`--p2p-quic/--no-p2p-quic`,
 `HSYNC_P2P_QUIC`): off means no udp candidate is published, no probe runs and no direct
 tier is attempted — the TCP and relay tiers are unchanged.
 
