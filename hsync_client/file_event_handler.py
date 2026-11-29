@@ -47,6 +47,7 @@ from watchdog.events import (
 from hsync_client.config import CONFIG, deletions_are_kept
 from hsync_client.constants import HSYNCKEEP_FILENAME
 from hsync_client.events import UiEventName, emit_event
+from hsync_client.sync import prune_parent_sentinel
 from hsync_client.utils import cid_suffix, ensure_str_path, is_same_paths, path_present
 
 if TYPE_CHECKING:
@@ -475,7 +476,6 @@ class BaseFileEventHandler(FileSystemEventHandler):
             return
         change = classify_stat_change(src_path, self._last_mode, self._last_mtime)
         if change == "mode":
-            invalidate_sha256_cache(src_path)
             file_obj = File.get(src_path)
             if file_obj is None:
                 return
@@ -808,8 +808,6 @@ class BaseFileEventHandler(FileSystemEventHandler):
             # directory that still carries the marker of a momentary emptiness
             # (a copy creates the directory before its files). One stat when no
             # marker exists; the marker itself is never content.
-            from hsync_client.sync import prune_parent_sentinel
-
             prune_parent_sentinel(src_path, label=ActionLabel.LOCAL_KEEP)
 
             # Symlink branch: a symlink modify/close (retarget) is a symlink
@@ -820,17 +818,19 @@ class BaseFileEventHandler(FileSystemEventHandler):
                 self._broadcast_symlink(src_path)
                 return
 
-            if not path.exists():
-                log.warning(
-                    f'File "{src_path}" not found. It might have been altered by an external tool.'
-                )
-                return
-
             # Stage 1: stat pre-check (cheap, avoids re-hash on no-op close).
             # Uses st_mtime_ns (nanosecond precision) so two writes within the
             # same second with the same size are NOT falsely skipped. The mode
             # is part of the key so a pure chmod is never a stat no-op.
-            file_stat = path.stat()
+            # A single stat() replaces the previous path.exists() + path.stat()
+            # pair (one syscall saved); on OSError the file is gone.
+            try:
+                file_stat = path.stat()
+            except OSError:
+                log.warning(
+                    f'File "{src_path}" not found. It might have been altered by an external tool.'
+                )
+                return
             current_stat = self._stat_key(file_stat)
             if current_stat == self._last_broadcast_stat.get(src_path):
                 log.debug(f'Skip unchanged (stat): "{src_path}"')
@@ -838,7 +838,11 @@ class BaseFileEventHandler(FileSystemEventHandler):
 
             # Stage 2: hash compare (precise, catches mtime-touch without
             # content change and splits permission-only changes).
-            invalidate_sha256_cache(src_path)
+            # invalidate_sha256_cache removed: File.get() validates its own
+            # cache by (mtime_ns, ctime_ns, size). Stage 1 already detected a
+            # stat change, so the cache will miss on mtime_ns or size anyway;
+            # for chmod-only (mtime/size unchanged) the cache hits and we skip
+            # the full-file re-hash entirely — same behavior, fewer syscalls.
             file_obj = File.get(src_path)
             if file_obj:
                 if content_unchanged(file_obj.sha256sum, self._last_broadcast_hash.get(src_path)):
