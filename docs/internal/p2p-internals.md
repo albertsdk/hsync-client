@@ -135,6 +135,12 @@ A slave reaches its master over the first path that works, in this order
    peer that publishes several udp mappings is tried one candidate at a time,
    each bounded by a share of the punch window, so one stale mapping costs a
    fraction of the budget instead of the whole tier.
+
+   The punch is **bidirectional**: the dialer's burst opens its own mapping, and
+   the serving role bursts at every known peer's udp candidate once per window
+   (`_punch_known_peers`), because an address-restricted NAT drops the first
+   `Initial` from a peer it has never sent to. Without that second burst only
+   full-cone NATs on the master side would ever pair.
 3. **Relay** — the node's data relay, when neither of the above is reachable.
 
 Every step logs under one label (`hsync_common/labels.py::ActionLabel.P2P_QUIC`,

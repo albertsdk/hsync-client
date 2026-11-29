@@ -14,10 +14,13 @@ from __future__ import annotations
 
 import asyncio
 import socket
+from typing import Any
 
 import pytest
 from hsync_common.stun import is_binding_request
+from loguru import logger as log
 
+from hsync_client import p2p_master_connect
 from hsync_client.nat_traversal import TCP_PROTO, UDP_PROTO, CandidateEndpoint
 from hsync_client.p2p_direct import DirectAcceptor, DirectDialer, DirectTunnel
 from hsync_client.p2p_tunnel import LoopbackTunnel
@@ -341,4 +344,88 @@ async def test_a_tunnel_without_a_udp_candidate_reports_no_endpoint(tmp_path, mo
         assert tunnel.session_up is False
     finally:
         await asyncio.to_thread(tunnel.close)
+        udp.close()
+
+
+class _RecordingAcceptor:
+    """Stands in for the master's acceptor: records the punches it is asked for."""
+
+    active = True
+
+    def __init__(self) -> None:
+        self.punched: list[tuple[str, int]] = []
+
+    def punch(self, endpoint: CandidateEndpoint) -> None:
+        self.punched.append((endpoint.host, endpoint.port))
+
+
+class _PeerManagerStub:
+    def __init__(self, peers: list[Any]) -> None:
+        self._peers = peers
+
+    def get_alive_peers(self) -> list[Any]:
+        return self._peers
+
+
+class _PeerStub:
+    def __init__(self, endpoints: tuple[CandidateEndpoint, ...]) -> None:
+        self.endpoints = endpoints
+
+
+def test_the_serving_role_punches_every_udp_candidate_of_known_peers(monkeypatch):
+    """The master must open its own NAT filter: no peer can punch through it alone."""
+    acceptor = _RecordingAcceptor()
+    monkeypatch.setattr(p2p_master_connect, "_active_direct_acceptor", acceptor)
+    monkeypatch.setattr(p2p_master_connect, "_last_punch_pass", 0.0)
+    manager = _PeerManagerStub(
+        [
+            _PeerStub(
+                (
+                    CandidateEndpoint(UDP_PROTO, "198.51.100.7", 52000),
+                    CandidateEndpoint(TCP_PROTO, "198.51.100.7", 443),
+                )
+            ),
+            _PeerStub((CandidateEndpoint(UDP_PROTO, "198.51.100.8", 52001),)),
+        ]
+    )
+
+    p2p_master_connect._punch_known_peers(manager, log)
+
+    assert acceptor.punched == [("198.51.100.7", 52000), ("198.51.100.8", 52001)]
+    # The pass is rate limited: a second call inside the window punches nothing.
+    p2p_master_connect._punch_known_peers(manager, log)
+    assert len(acceptor.punched) == 2
+
+
+def test_the_punch_pass_is_a_noop_without_an_active_listener(monkeypatch):
+    """No direct listener means no filter to open: the pass must not touch the peers."""
+    acceptor = _RecordingAcceptor()
+    acceptor.active = False
+    monkeypatch.setattr(p2p_master_connect, "_active_direct_acceptor", acceptor)
+    p2p_master_connect._punch_known_peers(
+        _PeerManagerStub([_PeerStub((CandidateEndpoint(UDP_PROTO, "198.51.100.7", 52000),))]),
+        log,
+    )
+    assert acceptor.punched == []
+
+
+def test_a_listener_stops_cleanly_and_restarts_on_the_next_role():
+    """The master loop re-enters serving every second: stop/start must be safe."""
+    udp = P2pUdpSocket()
+    acceptor = DirectAcceptor(udp, local_port=9)
+    try:
+        assert acceptor.start(timeout=5.0) is True
+        assert acceptor.active is True
+        assert udp.port is not None
+
+        acceptor.stop()
+        acceptor.stop()  # idempotent
+
+        assert acceptor.active is False
+        assert udp.port is None, "the adopted socket died with the listener"
+
+        assert acceptor.start(timeout=5.0) is True
+        assert udp.port is not None, "a restart binds and adopts a fresh socket"
+    finally:
+        acceptor.stop()
         udp.close()

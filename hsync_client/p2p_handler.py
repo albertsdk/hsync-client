@@ -56,6 +56,7 @@ from hsync_client.p2p_master_connect import (
     _direct_master_endpoint,
     _evaluate_master_pin,
     _MasterEndpointGuard,
+    _punch_known_peers,
     _relay_master_endpoint,
     _select_master_endpoint,
     _start_master_direct,
@@ -739,6 +740,9 @@ def _run_as_master(
     if peer_manager.is_master():
         _start_master_relay(p2p_sync, log)
         _start_master_direct(p2p_sync, log)
+        # The punched path needs both sides to have sent to each other: a peer's
+        # Initial is dropped by an address-restricted NAT until we burst at it.
+        _punch_known_peers(peer_manager, log)
 
     if first_activation:
         log.info("Press Ctrl+C to stop...")

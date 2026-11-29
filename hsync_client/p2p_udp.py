@@ -72,7 +72,15 @@ class P2pUdpSocket:
             return self._open_locked()
 
     def observe(self, host: str, port: int) -> ObservedAddress | None:
-        """Learn (once) the public endpoint of this socket from *host*:*port*."""
+        """Learn (once) the public endpoint of this socket from *host*:*port*.
+
+        The state lock is held across the blocking probe on purpose: the probe
+        reads replies from the very socket a consumer would adopt, so letting
+        ``take_socket`` run mid-probe would hand the QUIC endpoint a socket whose
+        datagrams are being consumed here. The cost is that a concurrent
+        ``ensure_open``/``take_socket`` waits for at most one probe budget
+        (``timeout_s * retries``) — a publication-time delay, never a deadlock.
+        """
         with self._lock:
             if self._external is not None:
                 return self._external
@@ -121,7 +129,11 @@ class P2pUdpSocket:
             self._taken = False
 
     def close(self) -> None:
-        """Close the socket (the next ``ensure_open`` binds a fresh one)."""
+        """Close the socket (the next ``ensure_open`` binds a fresh one).
+
+        While a consumer owns the socket there is nothing to close here: the
+        owner closes it and reports ``released``, which is what frees the port.
+        """
         with self._lock:
             sock, self._sock, self._port, self._family = self._sock, None, None, None
             self._external = None

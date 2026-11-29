@@ -216,6 +216,10 @@ class LoopbackTunnel:
                 self._streams.pop(stream_id, None)
                 close_writer(tcp_writer)
                 continue
+            if kind != SUBSTREAM_DATA:
+                # An unknown frame kind is a protocol error, never a payload: a
+                # lenient reading would splice foreign bytes into the connection.
+                continue
             try:
                 tcp_writer.write(payload)
                 await tcp_writer.drain()
@@ -291,6 +295,9 @@ async def _pump_frames(
             continue
         if kind == SUBSTREAM_CLOSE:
             await close_stream(stream_id)
+            continue
+        if kind != SUBSTREAM_DATA:
+            # Only DATA carries payload; an unknown kind is a protocol error.
             continue
         local_writer = local_writers.get(stream_id)
         if local_writer is None:

@@ -33,6 +33,7 @@ import asyncio
 import socket
 import ssl
 import threading
+import time
 from collections.abc import Callable, Sequence
 from ipaddress import ip_address
 from typing import Any
@@ -76,6 +77,8 @@ __all__ = [
 _PUNCH_PAYLOAD = b"\x00" * 8
 # Probes per burst: enough to survive a small loss without a retry timer.
 _PUNCH_BURST = 4
+# A session shorter than this is a flap, not a repair: re-punch after the backoff.
+_MIN_SESSION_LIFETIME_S = 1.0
 
 
 # Log label of the direct tier, shared with the lease loop's candidate line.
@@ -307,9 +310,10 @@ class DirectDialer:
     the master's probe created is used from the first attempt, and a path that
     opens late still completes inside the window.
 
-    One attempt per published local port: the udp candidate the peer holds names
-    *that* port, so a retry from a freshly bound socket would advertise a path
-    nobody punches.
+    One attempt per candidate, each on a fresh socket: a peer publishes one
+    mapping per local port, so the candidate decides which of *its* ports is
+    punched, while our own source port only has to be one the peer's filter
+    accepts — which the accept side's burst opens for any port we send from.
     """
 
     def __init__(
@@ -402,6 +406,10 @@ class DirectAcceptor:
         self._stop: asyncio.Event | None = None
         self._server: DirectServer | None = None
         self._ready = threading.Event()
+        # Thread-safe stop flag: ``stop()`` may run before the loop thread has
+        # created its ``asyncio.Event`` (or after the loop is gone), and the loop
+        # thread transfers this flag when it starts.
+        self._stopping = threading.Event()
 
     @property
     def active(self) -> bool:
@@ -413,6 +421,7 @@ class DirectAcceptor:
         """Bind the direct listener on the data socket (idempotent)."""
         if self.active:
             return True
+        self._stopping.clear()
         self._ready.clear()
         self._thread = threading.Thread(
             target=self._thread_main, name="hsync-direct-acceptor", daemon=True
@@ -436,6 +445,7 @@ class DirectAcceptor:
 
     def stop(self) -> None:
         """Close the direct listener and its socket (idempotent)."""
+        self._stopping.set()
         loop, stop = self._loop, self._stop
         if loop is not None and stop is not None and not loop.is_closed():
             try:
@@ -445,6 +455,11 @@ class DirectAcceptor:
         thread = self._thread
         if thread is not None and thread.is_alive():
             thread.join(timeout=5.0)
+        if thread is not None and thread.is_alive():
+            # The loop is still inside a blocking step: keep the references so a
+            # later stop() retries and ``active`` keeps reporting the truth.
+            log.debug("Direct data plane listener did not stop in time")
+            return
         self._thread = None
         self._server = None
 
@@ -452,6 +467,10 @@ class DirectAcceptor:
         loop = asyncio.new_event_loop()
         self._loop = loop
         self._stop = asyncio.Event()
+        if self._stopping.is_set():
+            # ``stop()`` ran before this loop existed; honour it instead of
+            # binding a listener nobody will ever close.
+            self._stop.set()
         try:
             loop.run_until_complete(self._run())
         except BaseException as exc:  # reported through the log
@@ -492,9 +511,14 @@ class DirectAcceptor:
             return
         self._server = server  # type: ignore[assignment]
         self._ready.set()
-        assert self._stop is not None
+        stop = self._stop
+        if stop is None:  # the loop owns it; unreachable, but never assert in production
+            server.close()
+            transport.close()
+            self._udp.released(adopted_port or 0)
+            return
         try:
-            await self._stop.wait()
+            await stop.wait()
         finally:
             server.close()
             transport.close()
@@ -538,8 +562,13 @@ class DirectTunnel:
         self._stop: asyncio.Event | None = None
         self._session_up = threading.Event()
         self._ready = threading.Event()
+        # ``close()`` may run before the loop thread created its asyncio stop
+        # event, and ``alive`` must be false the moment a close is requested.
+        self._stopping = threading.Event()
+        self._closing = False
         self._announced = False
         self._drops = 0
+        self._last_lifetime_s = 0.0
 
     @property
     def endpoint(self) -> tuple[str, int] | None:
@@ -555,15 +584,19 @@ class DirectTunnel:
     def alive(self) -> bool:
         """True while the tunnel exists: its endpoint is bound and serving."""
         thread = self._thread
-        return self._tunnel.endpoint is not None and thread is not None and thread.is_alive()
+        if self._closing or thread is None or not thread.is_alive():
+            return False
+        return self._tunnel.endpoint is not None
 
     @property
     def session_up(self) -> bool:
-        """True while a direct session is paired and the tunnel can serve."""
-        return self._session_up.is_set()
+        """True while a direct session is paired *and* its endpoint is bound."""
+        return self._session_up.is_set() and self._tunnel.endpoint is not None
 
     def open(self, timeout: float = P2P_QUIC_PUNCH_WINDOW_S) -> tuple[str, int] | None:
         """Punch, attach and return the loopback endpoint (``None`` on failure)."""
+        self._stopping.clear()
+        self._closing = False
         self._thread = threading.Thread(
             target=self._thread_main, name="hsync-direct-tunnel", daemon=True
         )
@@ -582,6 +615,9 @@ class DirectTunnel:
 
     def close(self) -> None:
         """Tear the tunnel down (idempotent)."""
+        self._closing = True
+        self._stopping.set()
+        self._session_up.clear()
         loop, stop = self._loop, self._stop
         if loop is not None and stop is not None and not loop.is_closed():
             try:
@@ -591,13 +627,19 @@ class DirectTunnel:
         thread = self._thread
         if thread is not None and thread.is_alive():
             thread.join(timeout=5.0)
+        if thread is not None and thread.is_alive():
+            # A punch window can outlast the join: keep the reference so a later
+            # close() retries and the thread is never orphaned silently.
+            log.debug("Direct data plane tunnel did not stop in time")
+            return
         self._thread = None
-        self._session_up.clear()
 
     def _thread_main(self) -> None:
         loop = asyncio.new_event_loop()
         self._loop = loop
         self._stop = asyncio.Event()
+        if self._stopping.is_set():
+            self._stop.set()
         try:
             loop.run_until_complete(self._run())
         except BaseException as exc:  # reported through the log
@@ -613,7 +655,11 @@ class DirectTunnel:
                 if self._stop.is_set():  # type: ignore[union-attr]
                     break
                 if held:
-                    continue  # the session ended: re-punch immediately
+                    if self._last_lifetime_s < _MIN_SESSION_LIFETIME_S:
+                        # A peer that accepts and drops at once is flapping: back off
+                        # instead of re-punching in a tight handshake loop.
+                        await self._sleep_or_stop(self._retry_backoff_s)
+                    continue  # the session ended: re-punch
                 if self._tunnel.endpoint is None:
                     # Nothing was ever paired: ``open()`` reports ``None`` and the
                     # caller keeps its own path (TCP candidates already failed, so
@@ -635,22 +681,31 @@ class DirectTunnel:
             log.debug(f"Direct data plane stream failed: {exc}")
             await session.close()
             return False
-        self._session_up.set()
         if not self._announced:
             log.info(f"{_DIRECT_LABEL} direct tunnel established with the master")
             self._announced = True
         else:
             log.debug(f"{_DIRECT_LABEL} direct tunnel re-established with the master")
+        started = time.monotonic()
+
+        def _paired(_endpoint: tuple[str, int]) -> None:
+            # Only now can a caller use the tunnel: ``session_up`` must never be
+            # set while the loopback endpoint is still unbound, or a caller would
+            # read a live session with nowhere to send its request.
+            self._session_up.set()
+            self._ready.set()
+
         try:
             lost = await self._tunnel.attach(
                 reader,
                 writer,
                 stop=self._stop,  # type: ignore[arg-type]
-                on_bound=lambda _endpoint: self._ready.set(),
+                on_bound=_paired,
             )
         finally:
             await session.close()
             self._session_up.clear()
+        self._last_lifetime_s = time.monotonic() - started
         if lost:
             self._drops += 1
             if self._drops == 1:

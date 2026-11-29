@@ -74,6 +74,13 @@ _active_relay_acceptor: RelayAcceptor | None = None
 _active_relay_dialer: RelayDialer | None = None
 _active_direct_tunnel: DirectTunnel | None = None
 _active_direct_acceptor: DirectAcceptor | None = None
+# Log label shared with the transport (``ActionLabel.P2P_QUIC``).
+_DIRECT_LABEL = ActionLabel.P2P_QUIC
+# How often the serving role re-opens its NAT filter toward every known peer: a
+# punched path needs the master to have sent to the peer *first*, so its burst
+# must stay ahead of any peer's own punch attempt.
+_PUNCH_PASS_INTERVAL_S = P2P_QUIC_PUNCH_WINDOW_S
+_last_punch_pass = 0.0
 _relay_liveness: tuple[Any, str] | None = None
 _direct_liveness: tuple[Any, str] | None = None
 _relay_retry_at = 0.0
@@ -437,13 +444,14 @@ def _direct_master_endpoint(
     endpoint = created.open(P2P_QUIC_PUNCH_WINDOW_S + 1.0)
     if endpoint is None:
         created.close()
-        log.debug("[P2P QUIC] no punched path; trying the data relay")
+        log.debug(f"{_DIRECT_LABEL} no punched path; trying the data relay")
         return None
     _active_direct_tunnel = created
     _direct_liveness = (peer_manager, master.cid)
     peer_manager.mark_direct_tunnel(master.cid, True)
     log.info(
-        f"[P2P QUIC] master {master.cid} reached over the direct path (no inbound TCP port needed)"
+        f"{_DIRECT_LABEL} master {master.cid} reached over the direct path "
+        "(no inbound TCP port needed)"
     )
     return endpoint
 
@@ -463,10 +471,38 @@ def _start_master_direct(p2p_sync: RendezvousPlan, log) -> None:
         return
     if acceptor.start(timeout=RELAY_ACCEPT_TIMEOUT_S):
         _active_direct_acceptor = acceptor
-        log.info("[P2P QUIC] direct data plane listening on the udp data socket")
+        log.info(f"{_DIRECT_LABEL} direct data plane listening on the udp data socket")
         return
     acceptor.stop()
-    log.debug("[P2P QUIC] direct data plane listener unavailable")
+    log.debug(f"{_DIRECT_LABEL} direct data plane listener unavailable")
+
+
+def _punch_known_peers(peer_manager: Any, log) -> None:
+    """Keep this NAT's filter open toward every peer we know a udp candidate for.
+
+    A punched path only works when *both* sides have sent to the other: the dialer's
+    burst opens its own mapping, and this burst opens the master's filter, which
+    otherwise drops the dialer's first ``Initial`` (an address-restricted NAT only
+    admits sources it has already talked to). Peers are punched at most once per
+    ``_PUNCH_PASS_INTERVAL_S``; a full-cone NAT simply pays a few datagrams per
+    peer per window, and the log line says what happened.
+    """
+    global _last_punch_pass
+    acceptor = _active_direct_acceptor
+    if acceptor is None or not acceptor.active:
+        return
+    now = time.monotonic()
+    if now - _last_punch_pass < _PUNCH_PASS_INTERVAL_S:
+        return
+    _last_punch_pass = now
+    punched = 0
+    for peer in peer_manager.get_alive_peers():
+        for candidate in peer.endpoints:
+            if candidate.proto == UDP_PROTO:
+                acceptor.punch(candidate)
+                punched += 1
+    if punched:
+        log.debug(f"{_DIRECT_LABEL} punched {punched} candidate(s) toward known peers")
 
 
 def _stop_master_direct() -> None:

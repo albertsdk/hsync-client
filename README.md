@@ -203,9 +203,10 @@ HSYNC Client focuses on reliable, fast transfers.
 * **Trust on first use (TOFU):** a self-signed identity pinned by certificate fingerprint.
 * **Network isolation:** a shared password (`HSYNC_P2P_PASSPHRASE`) or raw key (`HSYNC_P2P_KEY`), plus `--group`, keep distinct clusters apart on one network.
 * **NAT traversal:** optional UPnP port mapping and the rendezvous's STUN-style echo for cross-network reachability — no manual port forwarding in the common case.
+* **Direct UDP/QUIC data plane:** across networks, peers hole-punch a direct QUIC path and use it before falling back to the relay (`--p2p-quic`, on by default).
 * **Stable device identity:** a persistent device ID and keypair keep pins across restarts; a rotated key shows up as a changed fingerprint.
 
-> **Internet P2P.** An optional, self-hostable rendezvous node ([HSYNC Rendezvous](https://github.com/albertsdk/hsync-rendezvous)) extends the peer-to-peer topology beyond a single LAN segment over `rdv/1` (QUIC/UDP or TLS/TCP on port 443, no-log, RAM-only). Pass a rendezvous hostname to `hsync p2p` (positional argument or `HSYNC_RENDEZVOUS_SERVER_ENDPOINTS`) to sync devices that are **not** on the same local network — same mode, same election, same data plane; only rendezvous differs. Writes are authorized by a shared key, so a keyless LAN is read-only. The rendezvous is a **stable v1** (Python).
+> **Internet P2P.** An optional, self-hostable rendezvous node ([HSYNC Rendezvous](https://github.com/albertsdk/hsync-rendezvous)) extends the peer-to-peer topology beyond a single LAN segment over `rdv/1` (QUIC/UDP or TLS/TCP on port 443, no-log, RAM-only). Pass a rendezvous hostname to `hsync p2p` (`--rendezvous-server` or `HSYNC_RENDEZVOUS_SERVER_ENDPOINTS`) to sync devices that are **not** on the same local network — same mode, same election, same data plane; only rendezvous differs. Writes are authorized by a shared key, so a keyless LAN is read-only. The rendezvous is a **stable v1** (Python).
 
 ## Documentation
 

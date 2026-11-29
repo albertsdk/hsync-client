@@ -1,7 +1,7 @@
 .\" Man page for HSYNC - file synchronization client
 .\" =====================================================================
 
-.TH HSYNC 1 "2026-11-25" "hsync 1.2.0-beta.1" "User Commands"
+.TH HSYNC 1 "2026-11-29" "hsync 1.2.0-beta.1" "User Commands"
 .
 .\" ---------------------------------------------------------------------
 .SH NAME
@@ -1375,15 +1375,15 @@ contact shows the certificate fingerprint and asks for confirmation (like
 then remembers it:
 .PP
 .EX
-hsync p2p rdv.example.net \-b shared
+hsync p2p \-\-rendezvous\-server rdv.example.net \-b shared
 .EE
 .PP
 Non-interactive deployments accept the first sighting explicitly, or pin a
 fingerprint the operator published out of band:
 .PP
 .EX
-hsync p2p rdv.example.net \-b shared \-\-rendezvous\-server\-tofu
-hsync p2p rdv.example.net \-b shared \-\-rendezvous\-server\-fingerprint sha256:FINGERPRINT
+hsync p2p \-\-rendezvous\-server rdv.example.net \-b shared \-\-rendezvous\-server\-tofu
+hsync p2p \-\-rendezvous\-server rdv.example.net \-b shared \-\-rendezvous\-server\-fingerprint sha256:FINGERPRINT
 .EE
 .PP
 Read a node's fingerprint without trusting it, pin it, and manage the known
@@ -1404,8 +1404,8 @@ derived key; the client may supply it directly or supply the password it was
 derived from:
 .PP
 .EX
-HSYNC_P2P_PASSPHRASE=a-long-shared-password hsync p2p rdv.example.net \-b shared
-HSYNC_P2P_KEY=THE_DERIVED_64_HEX_KEY hsync p2p rdv.example.net \-b shared
+HSYNC_P2P_PASSPHRASE=a-long-shared-password hsync p2p \-\-rendezvous\-server rdv.example.net \-b shared
+HSYNC_P2P_KEY=THE_DERIVED_64_HEX_KEY hsync p2p \-\-rendezvous\-server rdv.example.net \-b shared
 .EE
 .PP
 Print the derived key for the node from the password with:

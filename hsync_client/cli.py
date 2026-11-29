@@ -368,10 +368,10 @@ def p2p(
         $ HSYNC_P2P_KEY=YOUR_SHARED_KEY_AT_LEAST_32_CHARACTERS hsync p2p -b shared --group home
 
         [dim]# Discover peers across networks through a discovery server[/dim]
-        $ hsync p2p rdv.example.net -b shared
+        $ hsync p2p --rendezvous-server rdv.example.net -b shared
 
         [dim]# Rendezvous extra ports when your egress firewall blocks UDP 443[/dim]
-        $ HSYNC_RENDEZVOUS_SERVER_EXTRA_PORTS=53 hsync p2p rdv.example.net -b shared
+        $ HSYNC_RENDEZVOUS_SERVER_EXTRA_PORTS=53 hsync p2p --rendezvous-server rdv.example.net -b shared
 
     [bold]Environment Variables:[/bold]
 

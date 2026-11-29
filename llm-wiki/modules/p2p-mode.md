@@ -106,7 +106,13 @@ The rendezvous plan also supplies the **data plane** when no candidate is dialab
 (`hsync_client/rdv_relay.py::RelayDialer` / `RelayAcceptor`, ADR-0047): the master registers a
 relay listener with the node as part of the serving role
 (`hsync_client/p2p_master_connect.py::_start_master_relay`, withdrawn by `_stop_p2p_serving`), and a
-slave that failed every direct candidate asks the node for a tunnel
+slave that failed every direct candidate asks the node for a tunnel. The serving
+role also owns the **direct** tier on that path: `_start_master_direct` binds the
+punched QUIC listener on the published data socket and `_punch_known_peers`
+bursts at every known peer's udp candidate once per window, so an
+address-restricted NAT on the master side admits the dialer's first `Initial`
+(the punch is bidirectional; a burst from one side alone only works through
+full-cone NATs).
 (`hsync_client/p2p_master_connect.py::_relay_master_endpoint`) and dials the loopback endpoint it gets
 back. The bytes are the peers' own TLS, so certificate pinning still authenticates
 the master and the displayed master address stays the real one. Each TCP

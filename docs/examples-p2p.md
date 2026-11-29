@@ -138,7 +138,7 @@ serves:
 ```bash
 # Same command on every device of the group.
 HSYNC_P2P_PASSPHRASE="a-long-shared-password" hsync p2p -b mybucket -p ~/Sync \
-  --map-data-port rdv.example.net
+  --rendezvous-server rdv.example.net --map-data-port
 ```
 
 On a terminal the first contact is SSH-like: the client prints the node's
@@ -151,7 +151,7 @@ state the trust decision explicitly. Accept the first sighting:
 
 ```bash
 HSYNC_P2P_PASSPHRASE="a-long-shared-password" hsync p2p -b mybucket -p ~/Sync \
-  rdv.example.net --rendezvous-server-tofu
+  --rendezvous-server rdv.example.net --rendezvous-server-tofu
 ```
 
 Once the operator has published the stable `sha256:<hex>` fingerprint
@@ -159,7 +159,7 @@ Once the operator has published the stable `sha256:<hex>` fingerprint
 
 ```bash
 HSYNC_P2P_PASSPHRASE="a-long-shared-password" hsync p2p -b mybucket -p ~/Sync \
-  rdv.example.net --rendezvous-server-fingerprint YOUR_RENDEZVOUS_FINGERPRINT
+  --rendezvous-server rdv.example.net --rendezvous-server-fingerprint YOUR_RENDEZVOUS_FINGERPRINT
 ```
 
 The `ask` trust prompt only appears on a terminal, so it is not enough for a
