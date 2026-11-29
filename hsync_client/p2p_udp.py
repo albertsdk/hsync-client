@@ -49,6 +49,10 @@ class P2pUdpSocket:
         self._family: int | None = None
         self._port: int | None = None
         self._external: ObservedAddress | None = None
+        # Set while a consumer (the direct QUIC endpoint) owns the socket: the
+        # published port stays valid — the owner serves it — so the manager must
+        # not bind another socket underneath it.
+        self._taken = False
         self._timeout_s = timeout_s
         self._retries = max(1, retries)
 
@@ -91,15 +95,30 @@ class P2pUdpSocket:
 
         The direct data plane must serve and dial from the very socket whose
         mapping it published, so the endpoint adopts this object instead of
-        opening its own. Ownership moves: the new owner closes it, the manager
-        forgets it (``port`` becomes ``None``), and the next ``ensure_open`` binds
-        the socket a new role needs — a role change republishes the udp candidate
-        anyway, because the port is necessarily new.
+        opening its own. ``port``/``external`` stay as they are: the owner serves
+        that port, so it is still the endpoint to publish. The owner reports back
+        with :meth:`released` when it closes the socket, and only then may the
+        manager bind a new one (a new port, hence a new publication).
         """
         with self._lock:
-            sock, self._sock, self._port, self._family = self._sock, None, None, None
-            self._external = None
+            sock = self._sock
+            self._sock = None
+            self._family = None
+            self._taken = sock is not None
         return sock
+
+    def released(self, port: int) -> None:
+        """Report that the consumer adopted at *port* has closed its socket.
+
+        The published mapping is gone with the socket, so the port and the
+        observation are dropped: the next ``observe``/``ensure_open`` binds a new
+        socket and the lease loop publishes its new candidate.
+        """
+        with self._lock:
+            if self._port == port:
+                self._port = None
+                self._external = None
+            self._taken = False
 
     def close(self) -> None:
         """Close the socket (the next ``ensure_open`` binds a fresh one)."""
@@ -115,6 +134,10 @@ class P2pUdpSocket:
     def _open_locked(self) -> bool:
         if self._sock is not None:
             return True
+        if self._taken:
+            # The consumer owns (and serves) the published socket: binding here
+            # would advertise a port nobody serves.
+            return False
         # Dual-stack first: one socket serves both families, so the same port is
         # advertised as the udp candidate for IPv4 and IPv6 interfaces alike.
         for family, address in ((socket.AF_INET6, "::"), (socket.AF_INET, "0.0.0.0")):

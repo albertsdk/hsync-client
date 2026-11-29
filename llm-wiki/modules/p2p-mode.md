@@ -56,7 +56,7 @@ configured `HybridRendezvous` runs **both** over one shared `PeerManager`:
 | `_MasterEndpointGuard` | `hsync_client/p2p_master_connect.py::_MasterEndpointGuard` | reports that the master's advertised endpoint changed mid-session (address, port, or candidate list; also when it disappears). `_run_as_slave` passes it to `p2p_websocket_client` (`endpoint_guard`), which closes the WSS (`hsync_client/p2p_websocket.py::_close_ws_on_endpoint_change`) so the loop re-selects the master endpoint — directly, or through the relay — instead of dialing the stale address for the whole session |
 | `HSYNC_SERVICE_TYPE` | `hsync_client/p2p_rendezvous_mdns.py::HSYNC_SERVICE_TYPE` | `_hsync._tcp.local.` mDNS type |
 | `TunnelSession` / `LoopbackTunnel` / `bridge_stream_to_local` | `hsync_client/p2p_tunnel.py` | the **transport-agnostic tunnel core** every data-plane transport implements: `TunnelSession` is the only contract (`open_stream` → one paired duplex stream, `close`), `LoopbackTunnel` binds `127.0.0.1` once and multiplexes every accepted TCP connection onto that single stream with `encode_substream`/`read_substream` (kind, stream id, payload length) plus the in-band keepalive, and `bridge_stream_to_local` is the serving-side mirror (lazy local dial on the first DATA byte, CLOSE back when the local listener refuses, a closed stream id never re-opened). The rendezvous relay implements the session in `hsync_client/rdv_relay_transport.py` and adds only its framing (`relay_connect`/`relay_attach`), refusal codes and trust checks (`hsync_client/rdv_relay.py`) |
-| `DirectServer` / `DirectDialer` / `DirectAcceptor` | `hsync_client/p2p_direct.py` | the **direct data plane**: QUIC on the peers' own punched UDP socket, ALPN `hsync_client/constants.py::DIRECT_ALPN`, presenting the device certificate (`hsync_client/ssl_utils.py::load_or_create_master_cert`) and verifying the peer's pin **after the handshake and before any application byte** (`_verify_pin` → `DirectPinMismatch`). `DirectServer` answers STUN on that socket (shared `hsync_common.stun` codec) and bursts state-free punch probes (`punch`); `DirectDialer.connect` is the `idle → probing → connected | failed` machine (one handshake attempt on the published local port, window `P2P_QUIC_PUNCH_WINDOW_S`, budget `P2P_QUIC_HANDSHAKE_TIMEOUT_S` — aioquic's own Initial retransmissions are the spray); `DirectAcceptor` runs the listener's thread/loop and **adopts the process data socket** (`P2pUdpSocket.take_socket`), bridging every accepted stream to the local HTTPS/WSS port with `bridge_stream_to_local` |
+| `DirectServer` / `DirectDialer` / `DirectAcceptor` | `hsync_client/p2p_direct.py` | the **direct data plane**: QUIC on the peers' own punched UDP socket, ALPN `hsync_client/constants.py::DIRECT_ALPN`, presenting the device certificate (`hsync_client/ssl_utils.py::load_or_create_master_cert`) and verifying the peer's pin **after the handshake and before any application byte** (`_verify_pin` → `DirectPinMismatch`). `DirectServer` answers STUN on that socket (shared `hsync_common.stun` codec) and bursts state-free punch probes (`punch`); `DirectDialer.connect` is the `idle → probing → connected | failed` machine (one handshake attempt on the published local port, window `P2P_QUIC_PUNCH_WINDOW_S`, budget `P2P_QUIC_HANDSHAKE_TIMEOUT_S` — aioquic's own Initial retransmissions are the spray); `DirectAcceptor` runs the listener's thread/loop and **adopts the process data socket** (`P2pUdpSocket.take_socket`), bridging every accepted stream to the local HTTPS/WSS port with `bridge_stream_to_local`. `DirectTunnel` is the slave-side façade the handler drives: it binds the loopback endpoint once, punches/attaches underneath it and re-punches on loss (same contract as the relay dialer), and reports the socket back with `P2pUdpSocket.released` when it closes it |
 
 Election is delegated to the common SSOT: `PeerManager._elect_master` builds
 `ElectionCandidate`s and calls `hsync_common.protocol.p2p.elect_master`
@@ -719,6 +719,28 @@ so both rows share one scale.
 The frame is defined once in `hsync-common`
 (`hsync-common/hsync_common/protocol/transfer_progress.py`, schema
 `protocol/p2p/wss-schema.json`, fixture `p2p-wss-file-progress`).
+
+**The tiers are tried in order: TCP candidates, the direct (punched QUIC) path, then the
+relay.** `hsync_client/p2p_handler.py::_connect_to_master` probes the advertised `tcp`
+candidates (host/LAN first), then `hsync_client/p2p_master_connect.py::_direct_master_endpoint`
+punches the peer's `udp` counterpart through the process data socket, and only then
+`_relay_master_endpoint` asks the node for a tunnel. A tunneled path (direct or relay) is
+addressed and displayed exactly like the relay's: the transport dials a loopback endpoint
+while the operator keeps seeing the master's own address, and the RTT/endpoint-guard
+semantics are the tunnel's (no meaningful RTT, no reconnect on an endpoint change). Both
+tunnel kinds are data-plane liveness evidence (`PeerManager.mark_direct_tunnel` /
+`mark_relay_tunnel`), so a peer whose discovery samples go quiet is still held by its open
+tunnel. `hsync_client/constants.py::P2P_QUIC`-driven kill-switch (`--p2p-quic/--no-p2p-quic`,
+`HSYNC_P2P_QUIC`): off means no udp candidate is published, no probe runs and no direct
+tier is attempted — the TCP and relay tiers are unchanged.
+
+**One data socket, one owner.** `P2pUdpSocket` publishes a port, and whoever serves or dials
+from it (`DirectAcceptor`, `DirectTunnel`/`DirectDialer`) *adopts* that exact socket
+(`take_socket`); the manager keeps the port and the observation published while it is
+owned (`_open_locked` refuses to bind another one) and only forgets them when the owner
+reports back with `released`, which is the point where the lease loop publishes the next
+role's socket. That is what makes a role change or a network change correct: the port
+a peer was told about is the port that actually answers.
 
 **The relayed data plane is addressed by a loopback endpoint** the dialer binds
 once (`hsync_client/p2p_tunnel.py::LoopbackTunnel.bind`): every accepted TCP connection

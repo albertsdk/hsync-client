@@ -325,6 +325,9 @@ P2P_QUIC_PUNCH_WINDOW_S = 10.0
 # One handshake attempt costs at most this long inside the window; it only has to
 # exceed one RTT of a workable path, not the whole punch budget.
 P2P_QUIC_HANDSHAKE_TIMEOUT_S = 3.0
+# A tunnel whose session dropped re-punches at once; only a failed attempt waits,
+# so a peer that is gone (or NAT that refuses) is not hammered.
+P2P_QUIC_RETRY_BACKOFF_S = 5.0
 
 # Bound applied to a STUN binding request the *client* answers on its own data
 # socket (the master role): same wire rule as the node's, same reason.

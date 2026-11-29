@@ -1448,6 +1448,19 @@ class TestUdpCandidatePublication:
         assert all(endpoint["proto"] == "tcp" for endpoint in frame["endpoints"])
         assert validate_rdv_frame(frame) is not None
 
+    def test_the_kill_switch_publishes_no_udp_candidate(self):
+        """``--no-p2p-quic``: no probe, no udp candidate, the other tiers intact."""
+        fake_udp = FakeUdpSocket(port=51820, external=ObservedAddress("203.0.113.9", 51820))
+        plan, _ = make_plan(fake_udp=fake_udp, udp_enabled=False)
+        plan.update_endpoint_ready(True)
+
+        plan._publish_endpoint()
+
+        assert fake_udp.observations == 0, "a disabled tier must not probe"
+        _kind, frame = plan._client.calls[-1]
+        assert all(endpoint["proto"] == "tcp" for endpoint in frame["endpoints"])
+        assert validate_rdv_frame(frame) is not None
+
     def test_a_network_change_forgets_the_udp_observation(self, monkeypatch):
         fake_udp = FakeUdpSocket(port=51820, external=ObservedAddress("203.0.113.9", 51820))
         plan, _ = make_plan(fake_udp=fake_udp)

@@ -71,6 +71,7 @@ from hsync_client.cli_options import (
     OnceOpt,
     P2PKeyFdOpt,
     P2PPassphraseFdOpt,
+    P2PQuicOpt,
     P2PTrustOpt,
     PathOpt,
     PeerRoleOpt,
@@ -298,6 +299,7 @@ def p2p(
     p2p_key_fd: P2PKeyFdOpt = None,
     p2p_passphrase_fd: P2PPassphraseFdOpt = None,
     map_data_port: UpnpOpt = False,
+    p2p_quic: P2PQuicOpt = None,
     no_mdns: NoMdnsOpt = False,
     insecure: InsecureOpt = False,
     ca_cert: CaCertOpt = None,
@@ -415,6 +417,12 @@ def p2p(
         from hsync_client.config import get_map_data_port
 
         effective_map_data_port = get_map_data_port()
+    if p2p_quic is None:
+        from hsync_client.config import get_p2p_quic
+
+        effective_p2p_quic = get_p2p_quic()
+    else:
+        effective_p2p_quic = p2p_quic
 
     # --no-mdns removes local-network discovery, so at least one discovery server
     # must remain to find peers: the flag is a per-command request, so a missing
@@ -485,6 +493,7 @@ def p2p(
             p2p_listen_port=p2p_listen_port,
             rendezvous_server_endpoints=rendezvous_endpoints,
             map_data_port=effective_map_data_port,
+            p2p_quic=effective_p2p_quic,
             rendezvous_server_pins=pins,
             rendezvous_server_tofu=bool(rendezvous_server_tofu),
             rendezvous_server_trust=rendezvous_server_trust,

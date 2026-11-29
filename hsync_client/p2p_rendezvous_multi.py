@@ -188,6 +188,14 @@ class MultiRdvRendezvous(RendezvousPlanState):
         ]
         return FailoverRelayDialer(dialers) if dialers else None
 
+    def direct_tunnel(self, target_cid: str, candidates: Any, cert_fingerprint: str | None) -> Any:
+        """The first source owns the process data socket, so it owns the tier."""
+        return self._sources[0].direct_tunnel(target_cid, candidates, cert_fingerprint)
+
+    def direct_acceptor(self, local_port: int) -> Any:
+        """One data socket per process: the first source serves the direct tier."""
+        return self._sources[0].direct_acceptor(local_port)
+
     def relay_acceptor(self, local_port: int) -> Any:
         """Register the relay listener on every server."""
         acceptors = [

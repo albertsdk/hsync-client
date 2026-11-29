@@ -299,6 +299,7 @@ def _build_run_options(values: Mapping[str, Any], **overrides: Any) -> RunOption
             rendezvous_server_endpoints=overrides.get("rendezvous_server_endpoints", ()),
             map_data_port=overrides.get("map_data_port"),
             rendezvous_transport=overrides.get("rendezvous_transport"),
+            p2p_quic=overrides.get("p2p_quic"),
         ),
         sync=SyncOptions(
             local_path=values["local_path"],
@@ -1104,6 +1105,18 @@ UpnpOpt = Annotated[
             "Map the p2p data-plane TCP port with UPnP (opt-in; off by default). "
             "Only meaningful with a discovery server: without one, mDNS already "
             "keeps rendezvous on the local network."
+        ),
+        rich_help_panel="P2P Mode",
+    ),
+]
+P2PQuicOpt = Annotated[
+    bool | None,
+    typer.Option(
+        "--p2p-quic/--no-p2p-quic",
+        help=(
+            "Use the direct (UDP/QUIC) data plane: publish the udp candidate and "
+            "try a hole-punched path before the relay (on by default; --no-p2p-quic "
+            "leaves the TCP and relay tiers only). Discovery server required."
         ),
         rich_help_panel="P2P Mode",
     ),

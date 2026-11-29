@@ -28,6 +28,7 @@ from hsync_client.p2p_inventory_publisher import (
 )
 from hsync_client.p2p_master_connect import (
     MASTER_CANDIDATE_PROBE_TIMEOUT_S,
+    _stop_master_direct,
     _stop_master_relay,
 )
 from hsync_client.p2p_rendezvous import (
@@ -156,6 +157,7 @@ def _stop_p2p_serving(ws_server: P2PWebSocketServer | None, http_server: P2PServ
     # The relay listener belongs to the serving role: withdraw it together with
     # the role so a yielded node stops accepting relayed sessions at once.
     _stop_master_relay()
+    _stop_master_direct()
     if close_future is not None:
         # Wait for the live clients to be closed before detaching the store they
         # still use to end their inventory sessions.

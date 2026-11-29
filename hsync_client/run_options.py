@@ -65,6 +65,10 @@ class EndpointOptions:
     # ``auto`` (default) races QUIC/UDP and TLS/TCP to each rendezvous endpoint,
     # ``quic``/``tcp`` use one transport only (``--rendezvous-transport``).
     rendezvous_transport: str | None = None
+    # The direct (UDP/QUIC) data plane: candidate + hole punching + direct tier.
+    # ``None`` keeps the configuration default (on); the kill-switch disables the
+    # udp candidate and the direct tier together.
+    p2p_quic: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)

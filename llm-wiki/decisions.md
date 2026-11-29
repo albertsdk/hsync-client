@@ -599,3 +599,18 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   the same repair loop instead of duplicating a second multiplexer, and the
   relay's behaviour is unchanged by construction: the moved code is the same
   code, covered by the same tests plus the new core tests.
+- **The data plane tries three tiers, and the data socket has exactly one owner.**
+  `_connect_to_master` probes the peer's `tcp` candidates, then punches the `udp`
+  one through the process data socket (`_direct_master_endpoint`), then asks the
+  node to relay. A tunneled path (direct or relay) is dialed as a loopback
+  endpoint, keeps the master's address on screen, and holds the peer as
+  data-plane liveness (`PeerManager.mark_direct_tunnel`). The socket rule is what
+  keeps the punched path truthful: `P2pUdpSocket` publishes a port, the endpoint
+  that serves or dials it adopts that very socket (`take_socket`), the manager
+  refuses to bind another while it is owned, and the owner reports back
+  (`released`) only when the socket closes — at which point the lease loop
+  publishes the next role's socket. Without that handshake a role change or a
+  network change would advertise a port nothing answers on. The tier is
+  switchable (`--p2p-quic/--no-p2p-quic`, `HSYNC_P2P_QUIC`): off publishes no udp
+  candidate, runs no probe and attempts no direct path, leaving TCP and relay
+  untouched.

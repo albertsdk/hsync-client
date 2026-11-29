@@ -93,6 +93,7 @@ P2P_ONLY_OPTIONS = frozenset(
         "prefer_master",
         "p2p_trust",
         "map_data_port",
+        "p2p_quic",
     }
 )
 

@@ -33,6 +33,7 @@ from hsync_common.protocol.tls_trust import (
 from hsync_client.config import HsyncConfig
 from hsync_client.constants import (
     MASTER_PROBE_FAST_TIMEOUT_S,
+    P2P_QUIC_PUNCH_WINDOW_S,
     RELAY_ACCEPT_TIMEOUT_S,
     RELAY_OPEN_TIMEOUT_S,
     RELAY_RETRY_BACKOFF_S,
@@ -45,8 +46,9 @@ from hsync_client.events import (
     emit_warning,
     emit_warning_cleared,
 )
-from hsync_client.nat_traversal import CandidateEndpoint
+from hsync_client.nat_traversal import UDP_PROTO, CandidateEndpoint
 from hsync_client.net_utils import get_local_addresses
+from hsync_client.p2p_direct import DirectAcceptor, DirectTunnel
 from hsync_client.p2p_peers import dial_candidates
 from hsync_client.p2p_rendezvous import (
     RendezvousPlan,
@@ -70,7 +72,10 @@ MASTER_CANDIDATE_PROBE_TIMEOUT_S = 3.0
 # Relay tunnel state for the slave flow: at most one dialer/acceptor pair is live.
 _active_relay_acceptor: RelayAcceptor | None = None
 _active_relay_dialer: RelayDialer | None = None
+_active_direct_tunnel: DirectTunnel | None = None
+_active_direct_acceptor: DirectAcceptor | None = None
 _relay_liveness: tuple[Any, str] | None = None
+_direct_liveness: tuple[Any, str] | None = None
 _relay_retry_at = 0.0
 _relay_hint_masters: set[str] = set()
 
@@ -375,6 +380,96 @@ def _stop_master_relay() -> None:
     """Withdraw the master's relay listener (role retirement / shutdown)."""
     global _active_relay_acceptor
     acceptor, _active_relay_acceptor = _active_relay_acceptor, None
+    if acceptor is not None:
+        acceptor.stop()
+
+
+def _close_direct_tunnel() -> None:
+    """Drop the direct tunnel (idempotent)."""
+    global _active_direct_tunnel, _direct_liveness
+    tunnel, _active_direct_tunnel = _active_direct_tunnel, None
+    if tunnel is not None:
+        tunnel.close()
+    liveness, _direct_liveness = _direct_liveness, None
+    if liveness is not None:
+        peer_manager, cid = liveness
+        peer_manager.mark_direct_tunnel(cid, False)
+
+
+def _direct_master_endpoint(
+    plan: RendezvousPlan | None, master: Any, log, peer_manager
+) -> tuple[str, int] | None:
+    """Punch a direct tunnel to the master; return its loopback endpoint.
+
+    The middle tier: every TCP candidate failed, so a punched QUIC path is the
+    last direct chance before the relay (two peers behind carrier-grade NAT have
+    no dialable TCP address at all). A tunnel that is still open keeps its
+    loopback endpoint while it re-punches — the caller waits for a session
+    instead of replacing it, exactly as for the relay — and only a tunnel that is
+    gone, or one that targets another master, is recreated.
+    """
+    global _active_direct_tunnel, _direct_liveness
+    if plan is None:
+        _close_direct_tunnel()
+        return None
+    tunnel = _active_direct_tunnel
+    if tunnel is not None and tunnel.alive and tunnel.target_cid == master.cid:
+        if tunnel.session_up:
+            return tunnel.endpoint
+        endpoint = tunnel.wait_session(RELAY_SESSION_WAIT_S)
+        if endpoint is not None:
+            return endpoint
+        return None
+    _close_direct_tunnel()
+    candidates = tuple(
+        candidate
+        for candidate in (getattr(master, "endpoints", ()) or ())
+        if candidate.proto == UDP_PROTO
+    )
+    if not candidates:
+        return None
+    created = plan.direct_tunnel(master.cid, candidates, master.cert_fingerprint)
+    if created is None:
+        return None
+    endpoint = created.open(P2P_QUIC_PUNCH_WINDOW_S + 1.0)
+    if endpoint is None:
+        created.close()
+        log.debug("[P2P QUIC] no punched path; trying the data relay")
+        return None
+    _active_direct_tunnel = created
+    _direct_liveness = (peer_manager, master.cid)
+    peer_manager.mark_direct_tunnel(master.cid, True)
+    log.info(
+        f"[P2P QUIC] master {master.cid} reached over the direct path (no inbound TCP port needed)"
+    )
+    return endpoint
+
+
+def _start_master_direct(p2p_sync: RendezvousPlan, log) -> None:
+    """Serve the direct tier while this node is master (idempotent).
+
+    The listener adopts the data socket the lease loop published, so peers punch
+    exactly the port they were told; a node that has not published yet simply
+    retries on the next rendezvous-loop entry.
+    """
+    global _active_direct_acceptor
+    if _active_direct_acceptor is not None and _active_direct_acceptor.active:
+        return
+    acceptor = p2p_sync.direct_acceptor(p2p_sync.port)
+    if acceptor is None:
+        return
+    if acceptor.start(timeout=RELAY_ACCEPT_TIMEOUT_S):
+        _active_direct_acceptor = acceptor
+        log.info("[P2P QUIC] direct data plane listening on the udp data socket")
+        return
+    acceptor.stop()
+    log.debug("[P2P QUIC] direct data plane listener unavailable")
+
+
+def _stop_master_direct() -> None:
+    """Withdraw the master's direct listener (role retirement / shutdown)."""
+    global _active_direct_acceptor
+    acceptor, _active_direct_acceptor = _active_direct_acceptor, None
     if acceptor is not None:
         acceptor.stop()
 

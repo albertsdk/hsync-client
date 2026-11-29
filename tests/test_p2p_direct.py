@@ -18,8 +18,8 @@ import socket
 import pytest
 from hsync_common.stun import is_binding_request
 
-from hsync_client.nat_traversal import UDP_PROTO, CandidateEndpoint
-from hsync_client.p2p_direct import DirectAcceptor, DirectDialer
+from hsync_client.nat_traversal import TCP_PROTO, UDP_PROTO, CandidateEndpoint
+from hsync_client.p2p_direct import DirectAcceptor, DirectDialer, DirectTunnel
 from hsync_client.p2p_tunnel import LoopbackTunnel
 from hsync_client.p2p_udp import P2pUdpSocket
 from hsync_client.ssl_utils import load_or_create_master_cert
@@ -209,3 +209,69 @@ async def test_the_acceptor_bursts_punch_probes_at_a_peer(tmp_path, monkeypatch)
         udp_master.close()
         local.close()
         await local.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_the_direct_tunnel_exposes_the_local_data_plane(tmp_path, monkeypatch):
+    """The slave-side façade: punch, attach, and serve the master's data plane."""
+    monkeypatch.setenv("HSYNC_DEVICE_DIR", str(tmp_path))
+    fingerprint = load_or_create_master_cert().fingerprint
+    local, seen = await _start_local_http(b"HTTP/1.1 200 OK\r\n\r\n")
+    local_port = local.sockets[0].getsockname()[1]
+    udp_master = P2pUdpSocket()
+    assert udp_master.ensure_open()
+    published = udp_master.port
+    acceptor = DirectAcceptor(udp_master, local_port=local_port)
+    udp_slave = P2pUdpSocket()
+    tunnel = DirectTunnel(
+        udp_slave,
+        target_cid="master-cid",
+        cert_fingerprint=fingerprint,
+        candidates=[_udp_candidate(published)],
+        retry_backoff_s=0.1,
+    )
+    try:
+        assert await asyncio.to_thread(acceptor.start) is True
+
+        endpoint = await asyncio.to_thread(tunnel.open, 15.0)
+
+        assert endpoint is not None, "the loopback path must pair a session"
+        assert tunnel.endpoint == endpoint
+        assert tunnel.session_up is True
+        reader, writer = await asyncio.open_connection(*endpoint)
+        writer.write(b"GET / HTTP/1.1\r\n\r\n")
+        await writer.drain()
+        assert await asyncio.wait_for(reader.readexactly(19), timeout=10.0) == (
+            b"HTTP/1.1 200 OK\r\n\r\n"
+        )
+        assert seen and seen[0] == b"GET / HTTP/1.1\r\n"
+        writer.close()
+        await writer.wait_closed()
+    finally:
+        await asyncio.to_thread(tunnel.close)
+        acceptor.stop()
+        udp_master.close()
+        udp_slave.close()
+        local.close()
+        await local.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_a_tunnel_without_a_udp_candidate_reports_no_endpoint(tmp_path, monkeypatch):
+    """No punched path: the tunnel reports failure and leaves the socket free."""
+    monkeypatch.setenv("HSYNC_DEVICE_DIR", str(tmp_path))
+    load_or_create_master_cert()
+    udp = P2pUdpSocket()
+    tunnel = DirectTunnel(
+        udp,
+        target_cid="master-cid",
+        cert_fingerprint="00" * 32,
+        candidates=[CandidateEndpoint(TCP_PROTO, "127.0.0.1", 9)],
+        retry_backoff_s=0.1,
+    )
+    try:
+        assert await asyncio.to_thread(tunnel.open, 5.0) is None
+        assert tunnel.session_up is False
+    finally:
+        await asyncio.to_thread(tunnel.close)
+        udp.close()

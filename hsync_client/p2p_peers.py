@@ -189,6 +189,7 @@ class PeerManager:
         # A paired tunnel is proof the peer is registered and reachable, so it
         # holds the peer exactly like the WebSocket does.
         self._relay_cids: set[str] = set()
+        self._direct_cids: set[str] = set()
         # The liveness sources, each in its own unit. The heartbeat source is
         # always present; a rendezvous plan registers one per discovery server
         # when it starts (``register_source``), so its sample cadence never has
@@ -644,6 +645,24 @@ class PeerManager:
         with self._connected_lock:
             return cid in self._relay_cids
 
+    def mark_direct_tunnel(self, cid: str, up: bool) -> None:
+        """Mark *cid* as reachable through a direct tunnel, or clear the mark.
+
+        A paired direct session is proof the peer is serving and reachable: it
+        completed a QUIC handshake on a punched path with its pinned certificate,
+        so an open tunnel holds the peer exactly like the WebSocket does.
+        """
+        with self._connected_lock:
+            if up:
+                self._direct_cids.add(cid)
+            else:
+                self._direct_cids.discard(cid)
+
+    def is_direct_tunnel(self, cid: str) -> bool:
+        """Return whether *cid* is currently reachable through a direct tunnel."""
+        with self._connected_lock:
+            return cid in self._direct_cids
+
     def register_source(
         self,
         name: str,
@@ -723,7 +742,7 @@ class PeerManager:
         peer.
         """
         with self._connected_lock:
-            return frozenset(self._connected_cids | self._relay_cids)
+            return frozenset(self._connected_cids | self._relay_cids | self._direct_cids)
 
     def _is_peer_alive_at(
         self,

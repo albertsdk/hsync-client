@@ -167,6 +167,21 @@ class RendezvousPlan(Protocol):
         """
         ...
 
+    def direct_tunnel(self, target_cid: str, candidates: Any, cert_fingerprint: str | None) -> Any:
+        """A direct (hole-punched QUIC) tunnel to *target_cid*, or ``None``.
+
+        Only a rendezvous plan has the udp candidates and the data socket the
+        punch needs; the caller owns the returned tunnel (``open``/``close``).
+        """
+        ...
+
+    def direct_acceptor(self, local_port: int) -> Any:
+        """A direct-tier listener feeding the local master, or ``None``.
+
+        Started and stopped with the serving role, like the relay listener.
+        """
+        ...
+
 
 @runtime_checkable
 class RendezvousSource(Protocol):
@@ -257,6 +272,14 @@ class RendezvousSource(Protocol):
 
     def relay_acceptor(self, local_port: int) -> Any:
         """A data-relay listener feeding the local master, or ``None``."""
+        ...
+
+    def direct_tunnel(self, target_cid: str, candidates: Any, cert_fingerprint: str | None) -> Any:
+        """A direct (hole-punched QUIC) tunnel to *target_cid*, or ``None``."""
+        ...
+
+    def direct_acceptor(self, local_port: int) -> Any:
+        """A direct-tier listener feeding the local master, or ``None``."""
         ...
 
 
@@ -356,6 +379,14 @@ class RendezvousPlanState:
 
     def relay_acceptor(self, local_port: int) -> Any:
         """No data relay: a LAN-only plan serves its listen port directly."""
+        return None
+
+    def direct_tunnel(self, target_cid: str, candidates: Any, cert_fingerprint: str | None) -> Any:
+        """No direct tier: a LAN-only plan has no punched public path."""
+        return None
+
+    def direct_acceptor(self, local_port: int) -> Any:
+        """No direct tier on a LAN-only plan."""
         return None
 
     def _advertised_local_addresses(self) -> list[str]:
@@ -523,6 +554,7 @@ def build_rendezvous_plan(
             upnp_enabled=map_data_port,
             shared_upnp=shared_upnp,
             udp_socket=shared_udp,
+            udp_enabled=bool(config.get("P2P_QUIC", True)),
             capacity=config.get("P2P_PEER_READ_CAP", 0),
             serve_blocks=serve_blocks(config),
             rendezvous_transport=str(config.get("RENDEZVOUS_TRANSPORT") or "auto"),

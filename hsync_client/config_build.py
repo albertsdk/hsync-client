@@ -38,6 +38,7 @@ from hsync_client.config import (
     get_p2p_peer_read_cap,
     get_p2p_peer_sources_max,
     get_p2p_publish_inventory,
+    get_p2p_quic,
     get_p2p_serve_blocks,
     get_p2p_trust,
     get_peer_rendezvous_timeout,
@@ -285,6 +286,7 @@ def _build_config(
     mdns_enabled = options.p2p.mdns_enabled
     rendezvous_server_endpoints = options.endpoints.rendezvous_server_endpoints
     map_data_port = options.endpoints.map_data_port
+    p2p_quic = options.endpoints.p2p_quic
     rendezvous_server_pins = options.p2p.rendezvous_server_pins
     rendezvous_server_tofu = options.p2p.rendezvous_server_tofu
     rendezvous_server_trust = options.p2p.rendezvous_server_trust
@@ -370,6 +372,7 @@ def _build_config(
             verify_ssl,
         ),
         "MAP_DATA_PORT": get_map_data_port() if map_data_port is None else bool(map_data_port),
+        "P2P_QUIC": get_p2p_quic() if p2p_quic is None else bool(p2p_quic),
         # Discover peers over mDNS on the local network (False = discovery servers
         # only). Both the CLI flag/env and the RunOptions field can disable it.
         "MDNS_ENABLED": mdns_enabled and get_mdns_enabled(),

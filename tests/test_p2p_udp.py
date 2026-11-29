@@ -161,3 +161,36 @@ def test_ensure_open_binds_one_free_port_and_close_releases_it():
     assert udp.port is None
     assert udp.ensure_open() is True
     udp.close()
+
+
+def test_a_handed_over_socket_keeps_the_published_port():
+    """The consumer serves the published port, so the manager must not rebind."""
+    udp = P2pUdpSocket()
+    try:
+        assert udp.ensure_open() is True
+        published = udp.port
+        sock = udp.take_socket()
+        assert sock is not None
+        try:
+            assert udp.port == published, "the owner still serves the published port"
+            assert udp.ensure_open() is False, "binding here would advertise a dead port"
+            assert udp.take_socket() is None
+        finally:
+            sock.close()
+        udp.released(published)
+        assert udp.port is None
+        assert udp.ensure_open() is True, "a new role binds a new port"
+    finally:
+        udp.close()
+
+
+def test_a_release_for_another_port_does_not_forget_the_current_one():
+    """Only the consumer that adopted the current socket may release it."""
+    udp = P2pUdpSocket()
+    try:
+        assert udp.ensure_open() is True
+        published = udp.port
+        udp.released((published or 0) + 1)
+        assert udp.port == published
+    finally:
+        udp.close()

@@ -51,11 +51,14 @@ from hsync_client.p2p_master_channel import (
     _p2p_status,
 )
 from hsync_client.p2p_master_connect import (
+    _close_direct_tunnel,
     _close_relay_dialer,
+    _direct_master_endpoint,
     _evaluate_master_pin,
     _MasterEndpointGuard,
     _relay_master_endpoint,
     _select_master_endpoint,
+    _start_master_direct,
     _start_master_relay,
 )
 from hsync_client.p2p_peer_models import server_url
@@ -268,6 +271,7 @@ def run_p2p_mode(config: "HsyncConfig", log) -> int:
         if state.master_channel is not None:
             state.master_channel.close()
         _stop_p2p_serving(state.p2p_ws_server, state.p2p_server)
+        _close_direct_tunnel()
         _close_relay_dialer()
         _stop_slave_inventory(
             p2p_sync,
@@ -734,6 +738,7 @@ def _run_as_master(
     # one-second re-entry cannot flood the node (mDNS-only plans no-op).
     if peer_manager.is_master():
         _start_master_relay(p2p_sync, log)
+        _start_master_direct(p2p_sync, log)
 
     if first_activation:
         log.info("Press Ctrl+C to stop...")
@@ -866,6 +871,7 @@ class _SlaveMasterConn:
     master_host: str
     master_port: int
     relayed: bool
+    tunneled: bool
     source_resolver: P2PSourceResolver
 
 
@@ -925,10 +931,17 @@ def _connect_to_master(
     # candidates, so the local one is preferred over the NATed public one. A
     # single-candidate peer keeps its endpoint unchanged.
     endpoint = _select_master_endpoint(master, log)
+    tunneled = False
     relayed = False
     if endpoint is None:
+        # Second tier: a punched QUIC path, which needs no inbound TCP port.
+        endpoint = _direct_master_endpoint(plan, master, log, peer_manager)
+        tunneled = endpoint is not None
+    if endpoint is None:
+        # Last resort: the data relay through the discovery server.
         endpoint = _relay_master_endpoint(plan, master, log, peer_manager)
-        relayed = endpoint is not None
+        tunneled = endpoint is not None
+        relayed = tunneled
     if endpoint is None:
         log.warning(f"No reachable endpoint for master {master.cid}; retrying rendezvous.")
         # A master that restarted moves to a new ephemeral port, so the peer record
@@ -940,7 +953,7 @@ def _connect_to_master(
         time.sleep(_endpoint_retry_delay(config))
         return (not one_shot) or wait_indefinitely_for_peer, int(ExitCode.OK)
     master_host, master_port = endpoint
-    if not relayed:
+    if not tunneled:
         # The master answered on a direct candidate again: the "no data relay"
         # problem (its premise was "unreachable directly") no longer holds.
         emit_warning_cleared("relay")
@@ -952,7 +965,7 @@ def _connect_to_master(
     master_url = server_url(master_host, master_port, use_https=master.use_https)
     display_url = (
         master_url
-        if not relayed
+        if not tunneled
         else server_url(master.address, master.port, use_https=master.use_https)
     )
     log.info(f"Connecting to master: {master.cid} at {display_url}")
@@ -998,12 +1011,12 @@ def _connect_to_master(
         timeout=float(config.get("HTTP_TIMEOUT", 30)),
     )
 
-    # Re-derive autotune-managed tuning from the real master RTT. A relayed master
-    # is reached over loopback, so its measured RTT says nothing about the real
-    # two-leg path: keep the current tuning instead of tightening timeouts around a
-    # localhost round trip.
-    if not relayed:
-        # A previously relayed peer reached directly again: lift the relay's
+    # Re-derive autotune-managed tuning from the real master RTT. A tunneled master
+    # (relay or direct) is reached over loopback, so its measured RTT says nothing
+    # about the real path: keep the current tuning instead of tightening timeouts
+    # around a localhost round trip.
+    if not tunneled:
+        # A previously tunneled peer reached directly again: lift the relay's
         # concurrency cap before the RTT refresh.
         _restore_relay_transfer_tuning(config, log)
         _refresh_p2p_network_tuning(master, config, log, host=master_host, port=master_port)
@@ -1015,6 +1028,7 @@ def _connect_to_master(
         master_host=master_host,
         master_port=master_port,
         relayed=relayed,
+        tunneled=tunneled,
         source_resolver=source_resolver,
     )
 
@@ -1118,6 +1132,7 @@ def _run_as_slave(
 
     # Every attempt starts with a clean transport choice: a tunnel opened for the
     # previous session (or a previous master) must not outlive it.
+    _close_direct_tunnel()
     _close_relay_dialer()
     master = peer_manager.get_master()
     if master:
@@ -1135,7 +1150,7 @@ def _run_as_slave(
             return conn
         master_host = conn.master_host
         master_port = conn.master_port
-        relayed = conn.relayed
+        tunneled = conn.tunneled
         source_resolver = conn.source_resolver
 
         exit_code = int(ExitCode.OK)
@@ -1190,7 +1205,7 @@ def _run_as_slave(
         # relayed session is reached through a stable loopback tunnel, so its
         # advertised endpoint changing is not a reason to reconnect.
         endpoint_guard: _MasterEndpointGuard | None = None
-        if not relayed:
+        if not tunneled:
             endpoint_guard = _MasterEndpointGuard(
                 peer_manager,
                 master.cid,

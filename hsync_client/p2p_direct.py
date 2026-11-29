@@ -33,7 +33,7 @@ import asyncio
 import socket
 import ssl
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from ipaddress import ip_address
 from typing import Any
 
@@ -51,10 +51,11 @@ from hsync_client.constants import (
     DIRECT_ALPN,
     P2P_QUIC_HANDSHAKE_TIMEOUT_S,
     P2P_QUIC_PUNCH_WINDOW_S,
+    P2P_QUIC_RETRY_BACKOFF_S,
     STUN_MAX_REQUEST_BYTES,
 )
 from hsync_client.nat_traversal import UDP_PROTO, CandidateEndpoint
-from hsync_client.p2p_tunnel import TunnelSession, bridge_stream_to_local
+from hsync_client.p2p_tunnel import LoopbackTunnel, TunnelSession, bridge_stream_to_local
 from hsync_client.p2p_udp import P2pUdpSocket
 from hsync_client.rdv_client import _peer_certificate
 from hsync_client.ssl_utils import load_or_create_master_cert
@@ -64,6 +65,7 @@ __all__ = [
     "DirectDialer",
     "DirectPinMismatch",
     "DirectServer",
+    "DirectTunnel",
 ]
 
 # A punch probe carries no state on either side: a datagram with a zero first
@@ -72,6 +74,11 @@ __all__ = [
 _PUNCH_PAYLOAD = b"\x00" * 8
 # Probes per burst: enough to survive a small loss without a retry timer.
 _PUNCH_BURST = 4
+
+
+# Log label of the direct tier, so its lines are greppable next to the other
+# action labels (``[P2P QUIC]``).
+_DIRECT_LABEL = "[P2P QUIC]"
 
 
 class DirectPinMismatch(Exception):
@@ -197,9 +204,18 @@ class _DirectQuicSession(TunnelSession):
 
     transport = "quic"
 
-    def __init__(self, protocol: QuicConnectionProtocol, transport: Any) -> None:
+    def __init__(
+        self,
+        protocol: QuicConnectionProtocol,
+        transport: Any,
+        *,
+        on_close: Callable[[], None] | None = None,
+    ) -> None:
         self._protocol = protocol
         self._transport = transport
+        # Reported once the socket this session adopted is closed, so the data
+        # socket manager can bind a new one (and the lease loop republish).
+        self._on_close = on_close
 
     async def open_stream(self) -> tuple[Any, Any]:
         return await self._protocol.create_stream()
@@ -213,6 +229,8 @@ class _DirectQuicSession(TunnelSession):
             log.debug(f"Direct session close failed: {exc}")
         finally:
             transport.close()
+            if self._on_close is not None:
+                self._on_close()
 
 
 async def _open_on_socket(
@@ -221,6 +239,7 @@ async def _open_on_socket(
     port: int,
     *,
     cert_fingerprint: str | None,
+    on_close: Callable[[], None] | None = None,
 ) -> _DirectQuicSession:
     """Handshake over an already-bound socket; verify the pin before returning.
 
@@ -253,7 +272,7 @@ async def _open_on_socket(
     except BaseException:
         transport.close()
         raise
-    return _DirectQuicSession(protocol, transport)
+    return _DirectQuicSession(protocol, transport, on_close=on_close)
 
 
 def _verify_pin(protocol: QuicConnectionProtocol, expected: str | None) -> None:
@@ -314,6 +333,7 @@ class DirectDialer:
         sock = self._udp.take_socket()
         if sock is None:
             return None
+        adopted_port = self._udp.port
         target = udp_candidates[0]
         self._state = "probing"
         budget = min(self._window_s, self._handshake_timeout_s)
@@ -325,13 +345,16 @@ class DirectDialer:
                     target.host,
                     target.port,
                     cert_fingerprint=self._cert_fingerprint,
+                    on_close=lambda: self._udp.released(adopted_port or 0),
                 ),
                 timeout=budget,
             )
         except (TimeoutError, OSError, DirectPinMismatch) as exc:
             # The transport owns (and closed) the socket once it was handed over;
-            # a failure before that leaves it to us.
+            # a failure before that leaves it to us. Either way nobody serves the
+            # published port now, so the manager may bind a new one.
             log.debug(f"Direct data plane: {target.host}:{target.port} did not connect ({exc})")
+            self._udp.released(adopted_port or 0)
             self._state = "failed"
             return None
         self._state = "connected"
@@ -426,6 +449,7 @@ class DirectAcceptor:
         if sock is None:
             self._ready.set()
             return
+        adopted_port = self._udp.port
         factory = lambda quic, stream_handler=None: _DirectServerProtocol(  # noqa: E731
             quic, stream_handler, local_port=self._local_port
         )
@@ -441,6 +465,7 @@ class DirectAcceptor:
         except OSError as exc:
             log.debug(f"Direct data plane listener failed: {exc}")
             sock.close()
+            self._udp.released(adopted_port or 0)
             self._ready.set()
             return
         self._server = server  # type: ignore[assignment]
@@ -452,3 +477,168 @@ class DirectAcceptor:
             server.close()
             transport.close()
             self._server = None
+            # The published mapping died with the socket: let the manager bind a
+            # new one so the lease loop republishes its candidate.
+            self._udp.released(adopted_port or 0)
+
+
+class DirectTunnel:
+    """A direct tier tunnel to one master, repaired underneath one port.
+
+    Same contract the relay dialer offers the slave: the loopback endpoint is
+    bound once and kept, so the HTTP client and the WebSocket never lose their
+    pooled connections on a session drop — the tunnel re-punches underneath it.
+    Ownership: the caller opens it, waits on it, and closes it.
+
+    A re-punch rebinds the data socket (the QUIC transport owns the previous one),
+    which is why the peer must republish its udp candidate for the master to punch
+    the new port: the caller re-creates the tunnel when the peer's candidate list
+    changes.
+    """
+
+    def __init__(
+        self,
+        udp: P2pUdpSocket,
+        *,
+        target_cid: str,
+        cert_fingerprint: str | None,
+        candidates: Sequence[CandidateEndpoint],
+        retry_backoff_s: float = P2P_QUIC_RETRY_BACKOFF_S,
+    ) -> None:
+        self._udp = udp
+        self._target_cid = target_cid
+        self._cert_fingerprint = cert_fingerprint
+        self._candidates = tuple(candidates)
+        self._retry_backoff_s = retry_backoff_s
+        self._tunnel = LoopbackTunnel()
+        self._thread: threading.Thread | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._stop: asyncio.Event | None = None
+        self._session_up = threading.Event()
+        self._ready = threading.Event()
+        self._announced = False
+        self._drops = 0
+
+    @property
+    def endpoint(self) -> tuple[str, int] | None:
+        """The loopback ``(host, port)`` this tunnel serves, or ``None``."""
+        return self._tunnel.endpoint
+
+    @property
+    def target_cid(self) -> str:
+        """The peer this tunnel reaches."""
+        return self._target_cid
+
+    @property
+    def alive(self) -> bool:
+        """True while the tunnel exists: its endpoint is bound and serving."""
+        thread = self._thread
+        return self._tunnel.endpoint is not None and thread is not None and thread.is_alive()
+
+    @property
+    def session_up(self) -> bool:
+        """True while a direct session is paired and the tunnel can serve."""
+        return self._session_up.is_set()
+
+    def open(self, timeout: float = P2P_QUIC_PUNCH_WINDOW_S) -> tuple[str, int] | None:
+        """Punch, attach and return the loopback endpoint (``None`` on failure)."""
+        self._thread = threading.Thread(
+            target=self._thread_main, name="hsync-direct-tunnel", daemon=True
+        )
+        self._thread.start()
+        if not self._ready.wait(timeout):
+            log.debug("Direct data plane tunnel open timed out")
+            self.close()
+            return None
+        return self._tunnel.endpoint
+
+    def wait_session(self, timeout: float) -> tuple[str, int] | None:
+        """Wait up to *timeout* for a live session; ``None`` when there is none."""
+        if not self._session_up.wait(timeout):
+            return None
+        return self._tunnel.endpoint
+
+    def close(self) -> None:
+        """Tear the tunnel down (idempotent)."""
+        loop, stop = self._loop, self._stop
+        if loop is not None and stop is not None and not loop.is_closed():
+            try:
+                loop.call_soon_threadsafe(stop.set)
+            except RuntimeError:
+                pass
+        thread = self._thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=5.0)
+        self._thread = None
+        self._session_up.clear()
+
+    def _thread_main(self) -> None:
+        loop = asyncio.new_event_loop()
+        self._loop = loop
+        self._stop = asyncio.Event()
+        try:
+            loop.run_until_complete(self._run())
+        except BaseException as exc:  # reported through the log
+            log.debug(f"Direct data plane tunnel stopped: {exc}")
+        finally:
+            self._ready.set()
+            loop.close()
+
+    async def _run(self) -> None:
+        try:
+            while not self._stop.is_set():  # type: ignore[union-attr]
+                held = await self._hold_session()
+                if self._stop.is_set():  # type: ignore[union-attr]
+                    break
+                if held:
+                    continue  # the session ended: re-punch immediately
+                if self._tunnel.endpoint is None:
+                    # Nothing was ever paired: ``open()`` reports ``None`` and the
+                    # caller keeps its own path (TCP candidates already failed, so
+                    # the relay is next).
+                    return
+                await self._sleep_or_stop(self._retry_backoff_s)
+        finally:
+            await self._tunnel.close()
+
+    async def _hold_session(self) -> bool:
+        """Punch and hold one direct session; ``False`` when no path opens."""
+        dialer = DirectDialer(self._udp, cert_fingerprint=self._cert_fingerprint)
+        session = await dialer.connect(self._candidates)
+        if session is None:
+            return False
+        try:
+            reader, writer = await session.open_stream()
+        except (ConnectionError, OSError) as exc:
+            log.debug(f"Direct data plane stream failed: {exc}")
+            await session.close()
+            return False
+        self._session_up.set()
+        if not self._announced:
+            log.info(f"{_DIRECT_LABEL} direct tunnel established with the master")
+            self._announced = True
+        else:
+            log.debug(f"{_DIRECT_LABEL} direct tunnel re-established with the master")
+        try:
+            lost = await self._tunnel.attach(
+                reader,
+                writer,
+                stop=self._stop,  # type: ignore[arg-type]
+                on_bound=lambda _endpoint: self._ready.set(),
+            )
+        finally:
+            await session.close()
+            self._session_up.clear()
+        if lost:
+            self._drops += 1
+            if self._drops == 1:
+                log.info(f"{_DIRECT_LABEL} direct session lost; re-punching the tunnel")
+            else:
+                log.debug(f"{_DIRECT_LABEL} direct session lost again ({self._drops})")
+        return True
+
+    async def _sleep_or_stop(self, seconds: float) -> None:
+        try:
+            await asyncio.wait_for(self._stop.wait(), timeout=seconds)  # type: ignore[union-attr]
+        except TimeoutError:
+            pass

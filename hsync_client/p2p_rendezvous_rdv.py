@@ -67,6 +67,7 @@ from hsync_client.net_watch import (
     NetworkSignature,
     get_network_monitor,
 )
+from hsync_client.p2p_direct import DirectAcceptor, DirectTunnel
 from hsync_client.p2p_peers import (
     HSYNC_P2P_LISTEN_PORT,
     Peer,
@@ -270,6 +271,7 @@ class RdvRendezvous(RendezvousPlanState):
         upnp_enabled: bool = False,
         shared_upnp: SharedUpnpMapping | None = None,
         udp_socket: P2pUdpSocket | None = None,
+        udp_enabled: bool = True,
         capacity: int = 0,
         serve_blocks: bool = False,
         client_factory: Callable[..., RendezvousClient] = RendezvousClient,
@@ -329,6 +331,9 @@ class RdvRendezvous(RendezvousPlanState):
         # plan passes the shared one, a single-source plan owns what it opens.
         self._udp = udp_socket if udp_socket is not None else P2pUdpSocket()
         self._owns_udp_socket = udp_socket is None
+        # The direct (UDP/QUIC) data plane's kill-switch: off publishes no udp
+        # candidate and never probes, leaving the TCP and relay tiers only.
+        self._udp_enabled = udp_enabled
         self._token = derive_bucket_token(p2p_key.encode("utf-8"), bucket) if p2p_key else None
 
         self._peer_manager: PeerManager | None = None
@@ -565,6 +570,36 @@ class RdvRendezvous(RendezvousPlanState):
             group=self._group,
             bucket_token=self._token,
         )
+
+    def direct_tunnel(
+        self, target_cid: str, candidates: Any, cert_fingerprint: str | None
+    ) -> DirectTunnel | None:
+        """A direct (hole-punched QUIC) tunnel to *target_cid*, or ``None``.
+
+        The tier is the middle one: the TCP candidates have already failed, so a
+        punched path is the last direct chance before the relay. The caller owns
+        the returned tunnel (``open()`` then ``close()``).
+        """
+        if not self._running or not self._udp_enabled or not candidates:
+            return None
+        if self._udp.port is None:
+            # No published data socket yet: the punch would come from a port the
+            # peer never learned. The next lease pass publishes it.
+            return None
+        return DirectTunnel(
+            self._udp,
+            target_cid=target_cid,
+            cert_fingerprint=cert_fingerprint,
+            candidates=tuple(candidates),
+        )
+
+    def direct_acceptor(self, local_port: int) -> DirectAcceptor | None:
+        """Direct-tier listener on the shared data socket (serving role)."""
+        if not self._running or not self._udp_enabled or self._udp.port is None:
+            # Adopt only a socket that is already published: the listener must
+            # serve the port peers were told about.
+            return None
+        return DirectAcceptor(self._udp, local_port=local_port)
 
     def relay_acceptor(self, local_port: int) -> RelayAcceptor | None:
         """Listener that accepts relayed sessions and feeds the local master."""
@@ -1123,7 +1158,8 @@ class RdvRendezvous(RendezvousPlanState):
         # so the observation runs before the frame is built. A node that does not
         # answer (STUN disabled, TLS/TCP only) leaves the tier unpublished: the
         # tcp and LAN candidates still carry the run.
-        self._udp.observe(self._rendezvous_host, self._rendezvous_port)
+        if self._udp_enabled:
+            self._udp.observe(self._rendezvous_host, self._rendezvous_port)
         self._set_inbound(self._external_port is not None)
         self._register(publish_endpoint=True)
 
@@ -1398,8 +1434,10 @@ class RdvRendezvous(RendezvousPlanState):
                 listen_port=self._port,
                 observed=self._observed if include_observed else None,
                 external_port=self._external_port,
-                udp_port=self._udp.port,
-                udp_observed=self._udp.external if include_observed else None,
+                udp_port=self._udp.port if self._udp_enabled else None,
+                udp_observed=(
+                    self._udp.external if include_observed and self._udp_enabled else None
+                ),
             )
         )
         # Only advertise hosts a remote peer can actually dial: a non-routable

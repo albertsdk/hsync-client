@@ -228,6 +228,14 @@ class EnvSettings(BaseSettings):
             "Only meaningful with a discovery server."
         ),
     )
+    p2p_quic: bool = Field(
+        default=True,
+        description=(
+            "Use the direct (UDP/QUIC) data plane: publish the udp candidate and "
+            "try a hole-punched path before the relay (default: on). Requires a "
+            "discovery server; disable to keep TCP and relay only."
+        ),
+    )
     mdns: bool = Field(
         default=True,
         description=(
@@ -688,6 +696,11 @@ def get_map_data_port() -> bool:
     return get_env_settings().map_data_port
 
 
+def get_p2p_quic() -> bool:
+    """Get whether the direct (UDP/QUIC) data plane is enabled."""
+    return get_env_settings().p2p_quic
+
+
 def get_mdns_enabled() -> bool:
     """Get whether mDNS local-network discovery is enabled (default: on)."""
     return get_env_settings().mdns
@@ -1065,6 +1078,8 @@ class HsyncConfig(TypedDict):
     # Map the p2p data-plane TCP port with UPnP (plan default: on only with a
     # discovery servers)
     MAP_DATA_PORT: bool
+    # Direct (UDP/QUIC) data plane: udp candidate + hole punching + direct tier
+    P2P_QUIC: bool
     # Discover peers over mDNS on the local network (False = discovery servers only)
     MDNS_ENABLED: bool
     # Master certificate fingerprint for HTTPS verification (set at runtime)

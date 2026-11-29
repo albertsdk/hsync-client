@@ -1642,6 +1642,22 @@ class TestLivenessSources:
         assert pm.reconcile_stale_peers() is True
         assert pm.get_master_cid() == "zzz999"
 
+    def test_a_live_direct_tunnel_holds_a_peer(self):
+        """A punched QUIC session is data-plane evidence, like the relay's."""
+        pm = PeerManager(local_cid="zzz999", bucket="photos")
+        pm.add_peer(self._peer())
+        _age_heartbeat(pm._peers["aaa111"], PEER_TIMEOUT + 1)
+
+        pm.mark_direct_tunnel("aaa111", True)
+        assert pm.is_direct_tunnel("aaa111") is True
+        assert pm.reconcile_stale_peers() is False
+        assert pm.get_master_cid() == "aaa111"
+
+        pm.mark_direct_tunnel("aaa111", False)
+        assert pm.is_direct_tunnel("aaa111") is False
+        assert pm.reconcile_stale_peers() is True
+        assert pm.get_master_cid() == "zzz999"
+
     def test_a_heartbeat_peer_is_not_judged_by_the_sample_window(self):
         """The mirror case: an mDNS peer is held by its own clock, not by samples."""
         pm = self._manager()

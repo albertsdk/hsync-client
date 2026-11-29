@@ -377,6 +377,14 @@ Map the p2p data-plane TCP port with UPnP (opt\-in; off by default). Without a
 discovery server the flag has no effect (mDNS rendezvous stays on the local
 network).
 .TP
+.B \-\-p2p\-quic / \-\-no\-p2p\-quic
+Use the direct (UDP/QUIC) data plane: publish the udp candidate and try a
+hole\-punched path before the data relay (on by default). The tier needs a
+discovery server; it never replaces the HTTPS/WSS data plane, whose
+certificates are still pinned.
+.B \-\-no\-p2p\-quic
+leaves the TCP and relay tiers only.
+.TP
 .B \-\-no\-mdns
 Exclude the local network: discover peers only through the configured discovery
 server(s), not mDNS. Requires at least one
@@ -963,6 +971,10 @@ is unset).
 .B HSYNC_MAP_DATA_PORT
 Map the master TCP port with UPnP (true/false; default false = opt\-in only
 with a rendezvous).
+.TP
+.B HSYNC_P2P_QUIC
+Use the direct (UDP/QUIC) data plane (true/false; default true). Set to
+false to publish no udp candidate and keep the TCP and relay tiers only.
 .TP
 .B HSYNC_MDNS
 Discover peers over mDNS on the local network (true/false; default true). Set to

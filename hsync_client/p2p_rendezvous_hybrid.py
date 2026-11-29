@@ -147,6 +147,14 @@ class HybridRendezvous(RendezvousPlanState):
         """Delegate the data relay to the rendezvous source (mDNS has none)."""
         return self._rendezvous.relay_dialer(target_cid)
 
+    def direct_tunnel(self, target_cid: str, candidates: Any, cert_fingerprint: str | None) -> Any:
+        """Delegate the direct tier to the rendezvous source (mDNS has none)."""
+        return self._rendezvous.direct_tunnel(target_cid, candidates, cert_fingerprint)
+
+    def direct_acceptor(self, local_port: int) -> Any:
+        """Delegate the direct listener to the rendezvous source."""
+        return self._rendezvous.direct_acceptor(local_port)
+
     def relay_acceptor(self, local_port: int) -> Any:
         """Delegate the data relay listener to the rendezvous source."""
         return self._rendezvous.relay_acceptor(local_port)
