@@ -76,6 +76,9 @@ _active_direct_tunnel: DirectTunnel | None = None
 _active_direct_acceptor: DirectAcceptor | None = None
 # Log label shared with the transport (``ActionLabel.P2P_QUIC``).
 _DIRECT_LABEL = ActionLabel.P2P_QUIC
+# The master whose direct tier we already reported as unavailable: one warning per
+# master, retracted by ``_clear_direct_warning`` once a session pairs.
+_direct_warning_cid: str | None = None
 # How often the serving role re-opens its NAT filter toward every known peer: a
 # punched path needs the master to have sent to the peer *first*, so its burst
 # must stay ahead of any peer's own punch attempt.
@@ -425,9 +428,11 @@ def _direct_master_endpoint(
     tunnel = _active_direct_tunnel
     if tunnel is not None and tunnel.alive and tunnel.target_cid == master.cid:
         if tunnel.session_up:
+            _clear_direct_warning()
             return tunnel.endpoint
         endpoint = tunnel.wait_session(RELAY_SESSION_WAIT_S)
         if endpoint is not None:
+            _clear_direct_warning()
             return endpoint
         return None
     _close_direct_tunnel()
@@ -445,15 +450,49 @@ def _direct_master_endpoint(
     if endpoint is None:
         created.close()
         log.debug(f"{_DIRECT_LABEL} no punched path; trying the data relay")
+        _warn_direct_unavailable(master, log)
         return None
     _active_direct_tunnel = created
     _direct_liveness = (peer_manager, master.cid)
     peer_manager.mark_direct_tunnel(master.cid, True)
+    _clear_direct_warning()
     log.info(
         f"{_DIRECT_LABEL} master {master.cid} reached over the direct path "
         "(no inbound TCP port needed)"
     )
     return endpoint
+
+
+def _warn_direct_unavailable(master: Any, log) -> None:
+    """Publish one actionable warning when the direct tier fell back to the relay.
+
+    The tier is silent by nature: a path that never opens looks exactly like a
+    network without udp candidates, so the user cannot tell that their two
+    networks refuse punching (symmetric NAT, a UDP-blocking firewall) and that
+    every session now pays the relay hop. One entry per master — the rendezvous
+    loop retries underneath — and the same source retracts it as soon as a direct
+    session pairs.
+    """
+    global _direct_warning_cid
+    if _direct_warning_cid == master.cid:
+        return
+    _direct_warning_cid = master.cid
+    message = (
+        f"{_DIRECT_LABEL} master {master.cid} is not reachable over the punched udp "
+        "path, so this session uses the data relay. Keep '--relay' enabled on the "
+        "rendezvous node, or pass '--no-p2p-quic' to stop trying the direct tier."
+    )
+    log.warning(message)
+    emit_warning(message, source="p2p_quic", reason="direct_unavailable")
+
+
+def _clear_direct_warning() -> None:
+    """Retract the direct-tier warning once a punched session pairs again."""
+    global _direct_warning_cid
+    if _direct_warning_cid is None:
+        return
+    _direct_warning_cid = None
+    emit_warning_cleared("p2p_quic")
 
 
 def _start_master_direct(p2p_sync: RendezvousPlan, log) -> None:

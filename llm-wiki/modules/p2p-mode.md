@@ -155,6 +155,17 @@ line; it fires only after every direct candidate failed and is deduped per maste
 so the rendezvous loop's retries do not repeat it. The structured counterpart goes
 through `hsync_client/events.py::emit_warning`, which the desktop surfaces as a banner.
 
+The middle tier has the same blind spot from the other side: a punched path that
+never opens looks exactly like a peer that published no udp candidate, so the user
+cannot tell that the two networks refuse punching (symmetric NAT, a UDP-blocking
+firewall) and that every session now pays the relay hop.
+`hsync_client/p2p_master_connect.py::_warn_direct_unavailable` publishes one
+warning per master (`source="p2p_quic"`, `reason="direct_unavailable"`, message
+names `--relay` and `--no-p2p-quic`) and
+`hsync_client/p2p_master_connect.py::_clear_direct_warning` retracts it as soon as
+a direct session pairs; `--no-p2p-quic` never raises it, because a tier the
+operator disabled is not a degraded path.
+
 A failed endpoint selection never re-enters the loop unthrottled: the branch pulls
 a fresh rendezvous sample (`RendezvousPlan.request_sample`, so a master that
 restarted on a new ephemeral port is learned at once) and pauses

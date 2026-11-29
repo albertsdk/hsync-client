@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import socket
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -429,3 +430,79 @@ def test_a_listener_stops_cleanly_and_restarts_on_the_next_role():
     finally:
         acceptor.stop()
         udp.close()
+
+
+class _DirectPlanStub:
+    """A plan whose direct tier either fails to open or pairs at once."""
+
+    def __init__(self, endpoint: tuple[str, int] | None) -> None:
+        self._endpoint = endpoint
+        self.closed = 0
+
+    def direct_tunnel(self, cid: str, candidates: Any, fingerprint: str | None) -> Any:
+        outer = self
+
+        class _Tunnel:
+            alive = False
+            target_cid = cid
+            session_up = outer._endpoint is not None
+
+            def open(self, timeout: float) -> tuple[str, int] | None:
+                return outer._endpoint
+
+            def close(self) -> None:
+                outer.closed += 1
+
+        return _Tunnel()
+
+
+class _PeerManagerLivenessStub:
+    def __init__(self) -> None:
+        self.marked: list[tuple[str, bool]] = []
+
+    def mark_direct_tunnel(self, cid: str, active: bool) -> None:
+        self.marked.append((cid, active))
+
+
+def test_a_failed_punch_warns_once_and_a_paired_session_clears_it(monkeypatch):
+    """The tier is silent otherwise: the fallback must be visible, then retracted."""
+    warned: list[tuple[str, str, str]] = []
+    cleared: list[str] = []
+    monkeypatch.setattr(
+        p2p_master_connect,
+        "emit_warning",
+        lambda message, *, source, reason="": warned.append((message, source, reason)),
+    )
+    monkeypatch.setattr(p2p_master_connect, "emit_warning_cleared", cleared.append)
+    monkeypatch.setattr(p2p_master_connect, "_active_direct_tunnel", None)
+    monkeypatch.setattr(p2p_master_connect, "_direct_warning_cid", None)
+    master = SimpleNamespace(
+        cid="master-cid",
+        endpoints=(_udp_candidate(52000),),
+        cert_fingerprint="00" * 32,
+    )
+
+    assert (
+        p2p_master_connect._direct_master_endpoint(
+            _DirectPlanStub(None), master, log, _PeerManagerLivenessStub()
+        )
+        is None
+    )
+    assert len(warned) == 1
+    message, source, reason = warned[0]
+    assert source == "p2p_quic"
+    assert reason == "direct_unavailable"
+    assert "--relay" in message
+
+    # The rendezvous loop retries underneath: no second warning for the same master.
+    p2p_master_connect._direct_master_endpoint(
+        _DirectPlanStub(None), master, log, _PeerManagerLivenessStub()
+    )
+    assert len(warned) == 1
+
+    # A path that finally opens retracts the standing warning.
+    endpoint = p2p_master_connect._direct_master_endpoint(
+        _DirectPlanStub(("127.0.0.1", 41234)), master, log, _PeerManagerLivenessStub()
+    )
+    assert endpoint == ("127.0.0.1", 41234)
+    assert cleared == ["p2p_quic"]
