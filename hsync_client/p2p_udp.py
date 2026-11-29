@@ -86,6 +86,21 @@ class P2pUdpSocket:
         with self._lock:
             self._external = None
 
+    def take_socket(self) -> socket.socket | None:
+        """Hand the bound socket to its one consumer (the direct QUIC endpoint).
+
+        The direct data plane must serve and dial from the very socket whose
+        mapping it published, so the endpoint adopts this object instead of
+        opening its own. Ownership moves: the new owner closes it, the manager
+        forgets it (``port`` becomes ``None``), and the next ``ensure_open`` binds
+        the socket a new role needs — a role change republishes the udp candidate
+        anyway, because the port is necessarily new.
+        """
+        with self._lock:
+            sock, self._sock, self._port, self._family = self._sock, None, None, None
+            self._external = None
+        return sock
+
     def close(self) -> None:
         """Close the socket (the next ``ensure_open`` binds a fresh one)."""
         with self._lock:

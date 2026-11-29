@@ -313,6 +313,23 @@ UPNP_VERIFY_INTERVAL_S = 300.0
 STUN_TIMEOUT_S = 2.0
 STUN_RETRIES = 2
 
+# The direct data plane's QUIC ALPN. It is deliberately *not* the rendezvous
+# ALPN: the peer connection is a data tunnel, never a discovery exchange.
+DIRECT_ALPN = "hsync-p2p/1"
+
+# Punch budget: a path that is not open yet still completes, because the QUIC
+# client retransmits its Initials on its own loss-recovery ladder while the
+# window lasts (the responder bursts its own probes to open the far NAT). The
+# window bounds how long a dialer may spend before falling back to TCP/relay.
+P2P_QUIC_PUNCH_WINDOW_S = 10.0
+# One handshake attempt costs at most this long inside the window; it only has to
+# exceed one RTT of a workable path, not the whole punch budget.
+P2P_QUIC_HANDSHAKE_TIMEOUT_S = 3.0
+
+# Bound applied to a STUN binding request the *client* answers on its own data
+# socket (the master role): same wire rule as the node's, same reason.
+STUN_MAX_REQUEST_BYTES = 64
+
 # Reply budget for one rendezvous exchange (the ack/response answering a
 # register/refresh/query). It must cover the transport's own loss recovery: a
 # QUIC reply lost on a saturated uplink is retransmitted by its PTO ladder

@@ -1,0 +1,211 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2025 Alberto Basso
+
+"""The direct QUIC data plane on a real loopback socket pair.
+
+Two peers, two data sockets, no NAT: the punch is replaced by plain loopback
+reachability, so everything else is pinned here — the QUIC handshake on the
+*published* local port, the ALPN, the certificate pin checked before any byte, the
+STUN answer on the same socket, the punch burst, and a real request/response
+bridged to the local listener through the tunnel.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import socket
+
+import pytest
+from hsync_common.stun import is_binding_request
+
+from hsync_client.nat_traversal import UDP_PROTO, CandidateEndpoint
+from hsync_client.p2p_direct import DirectAcceptor, DirectDialer
+from hsync_client.p2p_tunnel import LoopbackTunnel
+from hsync_client.p2p_udp import P2pUdpSocket
+from hsync_client.ssl_utils import load_or_create_master_cert
+from hsync_client.stun import binding_request, parse_xor_mapped_address
+
+
+def _udp_candidate(port: int) -> CandidateEndpoint:
+    return CandidateEndpoint(UDP_PROTO, "127.0.0.1", port)
+
+
+async def _start_local_http(script: bytes) -> tuple[asyncio.AbstractServer, list[bytes]]:
+    """A local listener standing in for the master's HTTPS/WSS server."""
+    seen: list[bytes] = []
+
+    async def _handle(reader, writer) -> None:
+        try:
+            request = await reader.readline()
+            seen.append(request)
+            writer.write(script)
+            await writer.drain()
+            await reader.read(-1)  # hold the connection until the tunnel closes
+        finally:
+            writer.close()
+
+    server = await asyncio.start_server(_handle, "127.0.0.1", 0)
+    return server, seen
+
+
+@pytest.mark.asyncio
+async def test_a_direct_session_carries_a_local_data_plane(tmp_path, monkeypatch):
+    """Handshake, pin, tunnel framing and a real request/response over the tunnel."""
+    monkeypatch.setenv("HSYNC_DEVICE_DIR", str(tmp_path))
+    fingerprint = load_or_create_master_cert().fingerprint
+    local, seen = await _start_local_http(b"HTTP/1.1 200 OK\r\n\r\n")
+    local_port = local.sockets[0].getsockname()[1]
+    udp_master = P2pUdpSocket()
+    assert udp_master.ensure_open()
+    published = udp_master.port
+    acceptor = DirectAcceptor(udp_master, local_port=local_port)
+    udp_slave = P2pUdpSocket()
+    session = None
+    try:
+        assert await asyncio.to_thread(acceptor.start) is True
+        dialer = DirectDialer(
+            udp_slave, cert_fingerprint=fingerprint, window_s=10.0, handshake_timeout_s=10.0
+        )
+
+        session = await dialer.connect([_udp_candidate(published)])
+
+        assert session is not None, "the loopback path must complete the handshake"
+        assert dialer.state == "connected"
+        # The tunnel contract, end to end: a TCP client dials the loopback
+        # endpoint, the tunnel frames each connection onto the single QUIC
+        # stream, and the acceptor bridges every stream to the local listener.
+        tunnel = LoopbackTunnel()
+        endpoint = await tunnel.bind()
+        stop = asyncio.Event()
+        stream_reader, stream_writer = await session.open_stream()
+        attach = asyncio.create_task(
+            tunnel.attach(stream_reader, stream_writer, stop=stop, bind_first=False)
+        )
+        try:
+            reader, writer = await asyncio.open_connection(*endpoint)
+            writer.write(b"GET / HTTP/1.1\r\n\r\n")
+            await writer.drain()
+            assert await asyncio.wait_for(reader.readexactly(19), timeout=10.0) == (
+                b"HTTP/1.1 200 OK\r\n\r\n"
+            )
+            assert seen and seen[0] == b"GET / HTTP/1.1\r\n"
+            writer.close()
+            await writer.wait_closed()
+        finally:
+            stop.set()
+            await asyncio.wait_for(attach, timeout=10.0)
+            await tunnel.close()
+    finally:
+        if session is not None:
+            await session.close()
+        acceptor.stop()
+        udp_master.close()
+        udp_slave.close()
+        local.close()
+        await local.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_a_peer_with_another_certificate_is_refused(tmp_path, monkeypatch):
+    """The pin is checked after the handshake: a wrong peer never gets a tunnel."""
+    monkeypatch.setenv("HSYNC_DEVICE_DIR", str(tmp_path))
+    load_or_create_master_cert()
+    local, _seen = await _start_local_http(b"HTTP/1.1 200 OK\r\n\r\n")
+    local_port = local.sockets[0].getsockname()[1]
+    udp_master = P2pUdpSocket()
+    assert udp_master.ensure_open()
+    published = udp_master.port
+    acceptor = DirectAcceptor(udp_master, local_port=local_port)
+    udp_slave = P2pUdpSocket()
+    try:
+        assert await asyncio.to_thread(acceptor.start) is True
+        dialer = DirectDialer(
+            udp_slave, cert_fingerprint="00" * 32, window_s=10.0, handshake_timeout_s=10.0
+        )
+
+        assert await dialer.connect([_udp_candidate(published)]) is None
+        assert dialer.state == "failed"
+    finally:
+        acceptor.stop()
+        udp_master.close()
+        udp_slave.close()
+        local.close()
+        await local.wait_closed()
+
+
+def _bound_udp() -> socket.socket:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setblocking(False)
+    sock.bind(("127.0.0.1", 0))
+    return sock
+
+
+@pytest.mark.asyncio
+async def test_the_data_socket_answers_stun_for_a_would_be_puncher(tmp_path, monkeypatch):
+    """A peer learns its own udp endpoint from the master's data socket."""
+    monkeypatch.setenv("HSYNC_DEVICE_DIR", str(tmp_path))
+    local, _seen = await _start_local_http(b"HTTP/1.1 200 OK\r\n\r\n")
+    local_port = local.sockets[0].getsockname()[1]
+    udp_master = P2pUdpSocket()
+    assert udp_master.ensure_open()
+    published = udp_master.port
+    acceptor = DirectAcceptor(udp_master, local_port=local_port)
+    loop = asyncio.get_running_loop()
+    received: asyncio.Queue[bytes] = asyncio.Queue()
+
+    class _Prober(asyncio.DatagramProtocol):
+        def datagram_received(self, data: bytes, addr: object) -> None:
+            received.put_nowait(data)
+
+    sock = _bound_udp()
+    probe_port = sock.getsockname()[1]
+    transport = (await loop.create_datagram_endpoint(lambda: _Prober(), sock=sock))[0]
+    try:
+        assert await asyncio.to_thread(acceptor.start) is True
+        request = binding_request()
+        transport.sendto(request.payload, ("127.0.0.1", published))
+        answer = await asyncio.wait_for(received.get(), timeout=10.0)
+
+        mapped = parse_xor_mapped_address(answer, request.transaction_id)
+        assert mapped is not None
+        assert (mapped.host, mapped.port) == ("127.0.0.1", probe_port)
+    finally:
+        transport.close()
+        acceptor.stop()
+        udp_master.close()
+        local.close()
+        await local.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_the_acceptor_bursts_punch_probes_at_a_peer(tmp_path, monkeypatch):
+    """The master opens its own NAT mapping toward a peer's udp candidate."""
+    monkeypatch.setenv("HSYNC_DEVICE_DIR", str(tmp_path))
+    local, _seen = await _start_local_http(b"HTTP/1.1 200 OK\r\n\r\n")
+    local_port = local.sockets[0].getsockname()[1]
+    udp_master = P2pUdpSocket()
+    assert udp_master.ensure_open()
+    acceptor = DirectAcceptor(udp_master, local_port=local_port)
+    loop = asyncio.get_running_loop()
+    got: asyncio.Queue[bytes] = asyncio.Queue()
+
+    class _Sink(asyncio.DatagramProtocol):
+        def datagram_received(self, data: bytes, addr: object) -> None:
+            got.put_nowait(data)
+
+    sock = _bound_udp()
+    peer_port = sock.getsockname()[1]
+    transport = (await loop.create_datagram_endpoint(lambda: _Sink(), sock=sock))[0]
+    try:
+        assert await asyncio.to_thread(acceptor.start) is True
+        acceptor.punch(_udp_candidate(peer_port))
+
+        probe = await asyncio.wait_for(got.get(), timeout=10.0)
+        assert probe == b"\x00" * 8, "a probe is a state-free UDP datagram"
+        assert not is_binding_request(probe, max_request_bytes=64)
+    finally:
+        transport.close()
+        acceptor.stop()
+        udp_master.close()
+        local.close()
+        await local.wait_closed()

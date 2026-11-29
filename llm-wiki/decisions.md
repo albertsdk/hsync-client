@@ -573,6 +573,25 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   never re-opened) — and `TunnelSession` is the whole contract a transport must
   satisfy: `open_stream()` returns one paired duplex stream, `close()` releases
   it. The rendezvous relay keeps only what is genuinely its own
+- **The direct tier is a QUIC tunnel on the peer's own punched socket, and the
+  STUN wire codec is shared.** The data socket (`P2pUdpSocket`, dual-stack, one
+  per process) is bound and STUNed once, published as the `udp` candidate, and
+  then *adopted* by whichever role needs it: the master serves `hsync-p2p/1` QUIC
+  on it, the slave handshakes from it — the published mapping names that port, so
+  no other socket can stand in. The master's listener answers STUN on the same
+  socket (a peer must learn its own mapping before it can punch) and bursts
+  state-free probes at a peer's candidate to open its NAT; the dialer spends one
+  handshake attempt inside `P2P_QUIC_PUNCH_WINDOW_S`, relying on aioquic's own
+  Initial retransmissions as the spray, so a path that opens late still
+  completes. Authentication is unchanged: the master presents the device
+  certificate and the slave refuses a fingerprint that does not match its pin
+  **after the handshake, before any application byte** (`DirectPinMismatch`), and
+  the HTTPS/WSS layer inside the tunnel remains the data plane's security
+  boundary. The RFC 5389 encoder moved to `hsync_common/stun.py` because both
+  repositories need it (node responder, client probe, master answer) — one wire
+  rule, two implementations of *policy* only (the node's request-size bound and
+  per-source budget, the client's probe budget).
+
   (`hsync_client/rdv_relay_transport.py`: QUIC/TLS-TCP session, `relay_connect`
   probe, refusal codes; `hsync_client/rdv_relay.py`: pairing policy, the
   `relay_ping` control stream, trust). A direct data plane over its own punched
