@@ -624,3 +624,23 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   (a udp-only peer is a valid direct-tier target), `_select_master_endpoint`
   probes only `tcp` ones and `_direct_master_endpoint` dials only `udp` ones, so
   no probe or dial is ever spent on a port that cannot answer it.
+
+- **A condition is demoted only on positive evidence, and acted on immediately.**
+  Expiry (previous section) answers "no source holds it any more". This rule adds
+  the other side: a peer that announces but answers no transport is gone, so
+  `MASTER_UNREACHABLE_ROUNDS` consecutive rounds in which every tier failed
+  remove its record and let the election pick a live device, instead of waiting
+  out a discovery TTL measured in minutes. Symmetrically a session that dies on
+  a healthy link wakes the rendezvous loop instead of waiting a heartbeat, while
+  a session that dies immediately keeps the cadence: that wait is the throttle
+  against a re-sync loop, not politeness. Both act on what is known, never on
+  the clock alone.
+
+- **The client reports the case class; the front-end decides how loud it is.** A
+  fact about the path a session took (the devices are reached through the data
+  relay) is not a problem: it is permanent for a group behind carrier-grade NAT
+  and needs no action, so the client emits the structured case
+  (`p2p_quic`/`direct_unavailable`) and the desktop renders it as an auto-hiding
+  *notice*. The same layering gives "this host has no network" its own source
+  (`network`/`offline`) instead of reusing "no primary device found": two causes
+  with two remedies must never share one sentence.

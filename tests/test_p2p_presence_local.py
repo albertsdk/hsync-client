@@ -8,6 +8,8 @@ for the master and the slave paths so a regression (e.g. the old relay-only
 ``1/2``) is caught without a live multi-device network.
 """
 
+import time
+
 import pytest
 
 import hsync_client.p2p_rendezvous_mdns as mdns
@@ -117,3 +119,49 @@ class TestSlavePresence:
         plan.emit_rendezvous_status()
 
         assert presence == [(3, 3)]
+
+
+class TestDiscoveryReannounceDebounce:
+    """The advertiser answers a discovery once, off the zeroconf thread.
+
+    A group starting together discovers several peers at the same moment: the
+    re-announcement must be one burst, not one per device.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _offline(self, monkeypatch):
+        monkeypatch.setattr(mdns, "get_local_ip", lambda: "127.0.0.1")
+        monkeypatch.setattr(mdns, "get_free_port", lambda: 8443)
+
+    def _plan(self, monkeypatch, announces: list[int]) -> MdnsRendezvous:
+        plan = MdnsRendezvous(cid=LOCAL, bucket="shared", group="home", port=0)
+        monkeypatch.setattr(plan, "_heartbeat", lambda: announces.append(1))
+        # Zero delay: the announce still runs on a timer thread, so wait for it.
+        monkeypatch.setattr(mdns, "REANNOUNCE_DELAY_S", 0.0)
+        return plan
+
+    @staticmethod
+    def _wait(announces: list[int], count: int, timeout: float = 2.0) -> None:
+        deadline = time.monotonic() + timeout
+        while len(announces) < count and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+    def test_a_burst_of_discoveries_produces_one_announcement(self, monkeypatch):
+        announces: list[int] = []
+        plan = self._plan(monkeypatch, announces)
+        plan._announce_for_new_peer()
+        plan._announce_for_new_peer()
+        plan._announce_for_new_peer()
+        self._wait(announces, 1)
+        time.sleep(0.05)  # anything debounced away would land here
+        assert announces == [1]
+
+    def test_a_later_discovery_announces_again(self, monkeypatch):
+        announces: list[int] = []
+        plan = self._plan(monkeypatch, announces)
+        monkeypatch.setattr(mdns, "REANNOUNCE_MIN_INTERVAL_S", 0.0)
+        plan._announce_for_new_peer()
+        self._wait(announces, 1)
+        plan._announce_for_new_peer()
+        self._wait(announces, 2)
+        assert announces == [1, 1]

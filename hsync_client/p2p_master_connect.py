@@ -88,6 +88,13 @@ _relay_liveness: tuple[Any, str] | None = None
 _direct_liveness: tuple[Any, str] | None = None
 _relay_retry_at = 0.0
 _relay_hint_masters: set[str] = set()
+# Consecutive selection rounds in which *every* transport tier failed for a
+# master. A record whose peer answers no transport is a lie, and keeping it
+# delays the election by the discovery record's whole lifetime (minutes when only
+# a rendezvous is configured), so positive unreachability — never a timeout —
+# demotes it after ``MASTER_UNREACHABLE_ROUNDS``.
+MASTER_UNREACHABLE_ROUNDS = 3
+_master_unreachable_rounds: dict[str, int] = {}
 
 
 def _mark_trust_notice(
@@ -359,6 +366,37 @@ def _select_master_endpoint(master, log) -> tuple[str, int] | None:
     return None
 
 
+def _reset_master_unreachable(cid: str) -> None:
+    """Forget the failed rounds for *cid*: a transport answered."""
+    _master_unreachable_rounds.pop(cid, None)
+
+
+def _note_master_unreachable(master: Any, peer_manager: Any, log) -> None:
+    """Count a round in which no transport reached *master*; demote at the limit.
+
+    Demotion is evidence, not impatience: the peer's record stays fresh (its
+    announce keeps arriving through the discovery channel) while no tier — tcp
+    probe, punched path, relay — answered. Removing it lets the deterministic
+    election hand the role to a live device immediately; the incumbent re-enters
+    by itself when it answers again (its epoch is authoritative, ADR-0055).
+
+    A single blip cannot reach the limit: a round already waits out every probe
+    budget before it fails. The caller resets the count on any successful round,
+    so a peer that answers intermittently keeps its record.
+    """
+    rounds = _master_unreachable_rounds.get(master.cid, 0) + 1
+    if rounds < MASTER_UNREACHABLE_ROUNDS:
+        _master_unreachable_rounds[master.cid] = rounds
+        return
+    _master_unreachable_rounds.pop(master.cid, None)
+    log.warning(
+        f"{ActionLabel.MASTER_UNREACHABLE} master {master.cid} answered no "
+        f"transport in {rounds} consecutive attempts; removing it so the "
+        "election can pick a live device"
+    )
+    peer_manager.remove_peer(master.cid)
+
+
 def _start_master_relay(p2p_sync: RendezvousPlan, log) -> None:
     """Ask the rendezvous to relay inbound sessions to this master (once per stint).
 
@@ -464,30 +502,34 @@ def _direct_master_endpoint(
 
 
 def _warn_direct_unavailable(master: Any, log) -> None:
-    """Publish one actionable warning when the direct tier fell back to the relay.
+    """Report that the direct tier fell back to the relay for this master.
 
     The tier is silent by nature: a path that never opens looks exactly like a
     network without udp candidates, so the user cannot tell that their two
-    networks refuse punching (symmetric NAT, a UDP-blocking firewall) and that
-    every session now pays the relay hop. One entry per master — the rendezvous
-    loop retries underneath — and the same source retracts it as soon as a direct
-    session pairs.
+    networks refuse punching (symmetric NAT, a UDP-blocking firewall). One entry
+    per master — the rendezvous loop retries underneath — and the same source
+    retracts it as soon as any direct path pairs.
+
+    Logged at info, not warning: the session still works through the relay, and
+    the front-end decides how loud a case class it can act on is (the desktop
+    shows this one as a quiet notice, never as a problem).
     """
     global _direct_warning_cid
     if _direct_warning_cid == master.cid:
         return
     _direct_warning_cid = master.cid
     message = (
-        f"{_DIRECT_LABEL} master {master.cid} is not reachable over the punched udp "
-        "path, so this session uses the data relay. Keep '--relay' enabled on the "
-        "rendezvous node, or pass '--no-p2p-quic' to stop trying the direct tier."
+        f"{_DIRECT_LABEL} master {master.cid} has no punched udp path, so this "
+        "session goes through the data relay. Enable '--relay' on the discovery "
+        "node to keep that path available, or pass '--no-p2p-quic' to stop "
+        "trying the direct tier."
     )
-    log.warning(message)
+    log.info(message)
     emit_warning(message, source="p2p_quic", reason="direct_unavailable")
 
 
 def _clear_direct_warning() -> None:
-    """Retract the direct-tier warning once a punched session pairs again."""
+    """Retract the direct-tier notice once a direct path pairs again."""
     global _direct_warning_cid
     if _direct_warning_cid is None:
         return

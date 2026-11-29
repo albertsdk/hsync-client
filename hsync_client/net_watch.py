@@ -17,6 +17,13 @@ samples the local source IP and publishes the change. The sample is a UDP
 ``connect`` (``net_utils.get_local_ip``): the kernel picks the outgoing
 interface without sending a packet.
 
+Two cadences share the thread: a cheap default-route probe every
+``NETWORK_PROBE_INTERVAL_S`` and a full interface walk every
+``NETWORK_POLL_INTERVAL_S``. The cheap one bounds the detection of an outage, a
+replaced link or a recovered interface; the full one catches a posture change
+the default route does not show (a VPN or a second NIC appearing), which changes
+the address set peers must be told to dial.
+
 ``get_network_monitor`` owns the single process-wide instance; the consumers
 subscribe instead of each running its own timer:
 
@@ -25,6 +32,11 @@ subscribe instead of each running its own timer:
 * ``p2p_rendezvous_rdv`` — wakes the lease loop so a changed address is
   republished immediately;
 * ``remote_websocket`` — ends the reconnect backoff as soon as the link is back.
+
+The monitor also publishes the host-connectivity state on the structured channel
+(``network``/``offline``, retracted on recovery): a front-end can then say "this
+device has no network" instead of "no primary device found", which is a
+different problem with a different remedy.
 
 Callbacks run on the monitor thread: they must be short and must not wait for
 another thread that itself waits for the monitor.
@@ -38,21 +50,40 @@ from dataclasses import dataclass
 
 from loguru import logger as log
 
-from hsync_client.net_utils import get_local_addresses
+from hsync_client.events import emit_warning, emit_warning_cleared
+from hsync_client.net_utils import get_local_addresses, get_local_ip
 
-# Poll cadence: a few seconds keep the recovery prompt while the probe stays
-# negligible (one UDP socket per poll, no traffic).
+# Full-sample cadence: enumerating every interface is the expensive half (one
+# socket per family, plus the adapter walk), so it only runs often enough to
+# catch a posture change the cheap probe cannot see (a VPN or a second NIC
+# appearing while the default route stays the same).
 NETWORK_POLL_INTERVAL_S = 5.0
+
+# Cheap-probe cadence: one UDP ``connect``. An outage or a replaced link moves
+# the default-route address, so this is what bounds recovery detection.
+NETWORK_PROBE_INTERVAL_S = 1.0
 
 # ``get_local_ip`` returns the loopback fallback when the host has no route.
 OFFLINE_SOURCE_IP = "127.0.0.1"
 
+# Warning source for "this host has no network at all". It is a distinct state
+# from a lost group link, so a front-end renders it as its own problem.
+NETWORK_WARNING_SOURCE = "network"
+
+_OFFLINE_MESSAGE = (
+    "No network connection: this device has no route to any network, so device "
+    "discovery and sync are paused until one returns."
+)
+
 __all__ = [
     "NETWORK_POLL_INTERVAL_S",
+    "NETWORK_PROBE_INTERVAL_S",
+    "NETWORK_WARNING_SOURCE",
     "OFFLINE_SOURCE_IP",
     "NetworkChangeMonitor",
     "NetworkSignature",
     "get_network_monitor",
+    "network_probe",
     "network_signature",
 ]
 
@@ -63,7 +94,15 @@ class NetworkSignature:
 
     source_ip: str
     online: bool
-    ipv6: tuple[str, ...] = ()
+    # Every address the host currently holds (IPv4 first, then IPv6). A second
+    # interface or a VPN changes the set even when the default route does not,
+    # and peers must be told to dial the new one.
+    addresses: tuple[str, ...] = ()
+
+
+def network_probe() -> str:
+    """Sample the default-route address (a UDP ``connect``, no packet sent)."""
+    return get_local_ip()
 
 
 def network_signature() -> NetworkSignature:
@@ -71,8 +110,25 @@ def network_signature() -> NetworkSignature:
     addresses = get_local_addresses()
     source_ip = addresses.ipv4[0] if addresses.ipv4 else OFFLINE_SOURCE_IP
     return NetworkSignature(
-        source_ip=source_ip, online=source_ip != OFFLINE_SOURCE_IP, ipv6=addresses.ipv6
+        source_ip=source_ip,
+        online=source_ip != OFFLINE_SOURCE_IP,
+        addresses=addresses.all,
     )
+
+
+def _report_connectivity(signature: NetworkSignature) -> None:
+    """Publish the host-connectivity state on the structured channel.
+
+    "No network" is a standing condition, so it is retracted on recovery: a
+    front-end otherwise keeps telling the user to look for a network that is
+    already back. Re-reporting while it holds is idempotent (the emitter
+    deduplicates per ``(source, message)``), which is what makes the call at
+    start-up safe.
+    """
+    if signature.online:
+        emit_warning_cleared(NETWORK_WARNING_SOURCE)
+        return
+    emit_warning(_OFFLINE_MESSAGE, source=NETWORK_WARNING_SOURCE, reason="offline")
 
 
 class NetworkChangeMonitor:
@@ -88,17 +144,30 @@ class NetworkChangeMonitor:
         self,
         interval: float = NETWORK_POLL_INTERVAL_S,
         probe: Callable[[], NetworkSignature] = network_signature,
+        *,
+        quick_probe: Callable[[], str] | None = None,
+        quick_interval: float = NETWORK_PROBE_INTERVAL_S,
     ) -> None:
         """
         Initialize the monitor without starting its thread.
 
         Args:
-            interval: Seconds between polls (clamped to a sane minimum).
+            interval: Seconds between full samples (clamped to a sane minimum).
             probe: Signature source; override in tests to drive transitions
                 deterministically.
+            quick_probe: Cheap default-route sample used between full samples.
+                ``None`` makes every tick a full sample (the deterministic test
+                drive); the process-wide monitor enables it.
+            quick_interval: Seconds between ticks (clamped to a sane minimum).
         """
         self._interval = max(0.1, float(interval))
         self._probe = probe
+        self._quick_probe = quick_probe
+        self._quick_interval = (
+            max(0.1, float(quick_interval)) if quick_probe is not None else self._interval
+        )
+        # One full sample every N ticks; N=1 when only the full probe exists.
+        self._full_every = max(1, round(self._interval / self._quick_interval))
         self._lock = threading.Lock()
         self._subscribers: list[Callable[[NetworkSignature], None]] = []
         self._signature = probe()
@@ -111,7 +180,13 @@ class NetworkChangeMonitor:
         return self._signature
 
     def start(self) -> None:
-        """Start the polling thread (idempotent)."""
+        """Start the polling thread (idempotent) and report a standing outage.
+
+        Reporting the sampled posture here is what makes a daemon started while
+        the host is offline say so: no transition follows, so ``poll_once``
+        alone would stay silent until the network came back.
+        """
+        _report_connectivity(self._signature)
         with self._lock:
             if self._thread is not None:
                 return
@@ -159,6 +234,7 @@ class NetworkChangeMonitor:
             )
         else:
             log.warning(f"Network connection lost: no local address (was {previous.source_ip})")
+        _report_connectivity(signature)
         for callback in subscribers:
             try:
                 callback(signature)
@@ -167,10 +243,30 @@ class NetworkChangeMonitor:
                 log.exception("Network-change subscriber failed")
         return True
 
+    def probe_once(self) -> bool:
+        """Cheap tick: take a full sample only when the default route moved.
+
+        The full sample walks every interface, the cheap one is a single UDP
+        ``connect``. Comparing the default-route address first means an outage,
+        a replaced link and a recovered interface are seen within
+        ``quick_interval``, while a posture change that keeps the default route
+        (a VPN or a second NIC appearing) is caught by the periodic full sample.
+        """
+        if self._quick_probe is None:
+            return self.poll_once()
+        if self._quick_probe() == self._signature.source_ip:
+            return False
+        return self.poll_once()
+
     def _poll_forever(self) -> None:
-        """Poll at the configured cadence until :meth:`stop` is called."""
-        while not self._stop.wait(self._interval):
-            self.poll_once()
+        """Tick until :meth:`stop` is called, mixing cheap and full samples."""
+        ticks = 0
+        while not self._stop.wait(self._quick_interval):
+            ticks += 1
+            if ticks % self._full_every == 0:
+                self.poll_once()
+            else:
+                self.probe_once()
 
 
 _monitor: NetworkChangeMonitor | None = None
@@ -182,6 +278,6 @@ def get_network_monitor() -> NetworkChangeMonitor:
     global _monitor
     with _monitor_lock:
         if _monitor is None:
-            _monitor = NetworkChangeMonitor()
+            _monitor = NetworkChangeMonitor(quick_probe=network_probe)
             _monitor.start()
         return _monitor

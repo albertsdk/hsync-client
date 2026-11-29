@@ -3,17 +3,23 @@
 
 """Unit tests for the shared network-change monitor (no real network).
 
-The probe is injected, so every transition is driven by the test: the real
-implementation samples the host's source IP with a UDP ``connect``.
+Both probes are injected, so every transition is driven by the test: the real
+implementation samples the host's default-route address with a UDP ``connect``
+and enumerates every interface for the full one.
 """
 
 from __future__ import annotations
 
+import os
 import threading
 
-from hsync_client import net_watch
+import pytest
+from hsync_common.protocol.events import parse_event_line
+
+from hsync_client import events, net_watch
 from hsync_client.net_utils import LocalAddresses
 from hsync_client.net_watch import (
+    NETWORK_WARNING_SOURCE,
     OFFLINE_SOURCE_IP,
     NetworkChangeMonitor,
     NetworkSignature,
@@ -29,15 +35,65 @@ class _Probe:
 
     def __init__(self, signature: NetworkSignature) -> None:
         self.signature = signature
+        self.calls = 0
         self._lock = threading.Lock()
 
     def __call__(self) -> NetworkSignature:
         with self._lock:
+            self.calls += 1
             return self.signature
 
     def set(self, signature: NetworkSignature) -> None:
         with self._lock:
             self.signature = signature
+
+
+class _Route:
+    """Cheap probe stub: the default-route address the host would report."""
+
+    def __init__(self, address: str) -> None:
+        self.address = address
+        self.calls = 0
+
+    def __call__(self) -> str:
+        self.calls += 1
+        return self.address
+
+
+@pytest.fixture(autouse=True)
+def _isolated_warning_channel():
+    """Each test starts and ends with no standing warning and no channel."""
+    events.reset_warning_dedup()
+    yield
+    events.init_emitter(None)
+    events.reset_warning_dedup()
+
+
+def _capture() -> int:
+    """Install a pipe-backed emitter; return the read end."""
+    read_fd, write_fd = os.pipe()
+    events.init_emitter(write_fd)
+    return read_fd
+
+
+def _drain(read_fd: int) -> list[dict]:
+    """Close the writer and return every parsed line the channel produced."""
+    em = events.get_emitter()
+    if em is not None:
+        em.close()
+    chunks: list[bytes] = []
+    while True:
+        try:
+            chunk = os.read(read_fd, 65536)
+        except OSError:
+            break
+        if not chunk:
+            break
+        chunks.append(chunk)
+    os.close(read_fd)
+    lines = b"".join(chunks).decode("utf-8").splitlines()
+    parsed = [parse_event_line(line) for line in lines]
+    return [event for event in parsed if event]
 
 
 class TestNetworkSignature:
@@ -49,7 +105,10 @@ class TestNetworkSignature:
             "get_local_addresses",
             lambda: LocalAddresses(ipv4=(OFFLINE_SOURCE_IP,), ipv6=()),
         )
-        assert network_signature() == OFFLINE
+        signature = network_signature()
+        assert signature.online is False
+        assert signature.source_ip == OFFLINE_SOURCE_IP
+        assert signature.addresses == (OFFLINE_SOURCE_IP,)
 
     def test_routable_address_is_online(self, monkeypatch):
         monkeypatch.setattr(
@@ -57,7 +116,9 @@ class TestNetworkSignature:
             "get_local_addresses",
             lambda: LocalAddresses(ipv4=("192.168.1.10",), ipv6=()),
         )
-        assert network_signature() == ONLINE
+        assert network_signature() == NetworkSignature(
+            source_ip="192.168.1.10", online=True, addresses=("192.168.1.10",)
+        )
 
     def test_ipv6_addresses_are_part_of_the_signature(self, monkeypatch):
         monkeypatch.setattr(
@@ -66,8 +127,99 @@ class TestNetworkSignature:
             lambda: LocalAddresses(ipv4=("192.168.1.10",), ipv6=("fd00::1",)),
         )
         assert network_signature() == NetworkSignature(
-            source_ip="192.168.1.10", online=True, ipv6=("fd00::1",)
+            source_ip="192.168.1.10",
+            online=True,
+            addresses=("192.168.1.10", "fd00::1"),
         )
+
+
+class TestQuickProbe:
+    """The cheap tick only escalates to a full sample when the route moved."""
+
+    def test_an_unchanged_route_takes_no_full_sample(self):
+        probe = _Probe(ONLINE)
+        route = _Route(ONLINE.source_ip)
+        monitor = NetworkChangeMonitor(
+            interval=5.0, probe=probe, quick_probe=route, quick_interval=1.0
+        )
+        calls_after_init = probe.calls
+        seen: list[NetworkSignature] = []
+        monitor.subscribe(seen.append)
+        assert monitor.probe_once() is False
+        assert probe.calls == calls_after_init
+        assert seen == []
+
+    def test_a_moved_route_publishes_the_full_signature(self):
+        probe = _Probe(ONLINE)
+        route = _Route("10.9.8.7")
+        monitor = NetworkChangeMonitor(
+            interval=5.0, probe=probe, quick_probe=route, quick_interval=1.0
+        )
+        moved = NetworkSignature(
+            source_ip="10.9.8.7", online=True, addresses=("10.9.8.7", "fd00::7")
+        )
+        probe.set(moved)
+        seen: list[NetworkSignature] = []
+        monitor.subscribe(seen.append)
+        assert monitor.probe_once() is True
+        assert seen == [moved]
+        assert monitor.signature == moved
+
+    def test_a_dropped_route_is_detected_by_the_cheap_tick(self):
+        probe = _Probe(ONLINE)
+        route = _Route(OFFLINE_SOURCE_IP)
+        monitor = NetworkChangeMonitor(
+            interval=5.0, probe=probe, quick_probe=route, quick_interval=1.0
+        )
+        probe.set(OFFLINE)
+        seen: list[NetworkSignature] = []
+        monitor.subscribe(seen.append)
+        assert monitor.probe_once() is True
+        assert seen == [OFFLINE]
+
+
+class TestConnectivityWarning:
+    """A host with no network says so, and retracts it when a route returns."""
+
+    def test_going_offline_publishes_the_offline_warning(self):
+        read_fd = _capture()
+        probe = _Probe(ONLINE)
+        monitor = NetworkChangeMonitor(interval=0.01, probe=probe)
+        probe.set(OFFLINE)
+        assert monitor.poll_once() is True
+        warnings = [e for e in _drain(read_fd) if e["event"] == "warning"]
+        assert len(warnings) == 1
+        assert warnings[0]["source"] == NETWORK_WARNING_SOURCE
+        assert warnings[0]["reason"] == "offline"
+        assert "No network connection" in warnings[0]["message"]
+
+    def test_recovery_retracts_the_warning(self):
+        read_fd = _capture()
+        probe = _Probe(ONLINE)
+        monitor = NetworkChangeMonitor(interval=0.01, probe=probe)
+        probe.set(OFFLINE)
+        assert monitor.poll_once() is True
+        probe.set(ONLINE)
+        assert monitor.poll_once() is True
+        out = _drain(read_fd)
+        assert any(e["event"] == "warning" for e in out)
+        cleared = [e for e in out if e["event"] == "warning_cleared"]
+        assert [e["source"] for e in cleared] == [NETWORK_WARNING_SOURCE]
+
+    def test_a_daemon_started_offline_reports_it_without_a_transition(self):
+        read_fd = _capture()
+        monitor = NetworkChangeMonitor(interval=0.01, probe=_Probe(OFFLINE))
+        monitor.start()  # no transition follows: start() reports the posture
+        monitor.stop()
+        warnings = [e for e in _drain(read_fd) if e["event"] == "warning"]
+        assert [e["source"] for e in warnings] == [NETWORK_WARNING_SOURCE]
+
+    def test_an_online_start_reports_nothing(self):
+        read_fd = _capture()
+        monitor = NetworkChangeMonitor(interval=0.01, probe=_Probe(ONLINE))
+        monitor.start()
+        monitor.stop()
+        assert _drain(read_fd) == []
 
 
 class TestPollOnce:

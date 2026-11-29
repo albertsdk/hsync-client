@@ -273,3 +273,72 @@ class TestMultiHomedDiscovery:
         assert (peer.address, peer.port) == ("192.168.1.50", 9753)
         # A single address keeps the empty list and the no-probe fast path.
         assert peer.endpoints == ()
+
+
+class TestDiscoveryReannounce:
+    """A newly discovered device gets an answer at once, not at the next heartbeat.
+
+    Discovery is one-sided: the record received proves that peer announced, not
+    that it saw this node, so the listener reports the discovery and the
+    advertiser re-announces.
+    """
+
+    def _listener(self, calls: list[int], **kwargs) -> tuple[HsyncServiceListener, PeerManager]:
+        pm = PeerManager(local_cid="local-cid", bucket="photos", group="team-a")
+        listener = HsyncServiceListener(
+            pm,
+            goodbye_grace_s=0.0,
+            local_ips=lambda: ["192.168.1.50"],
+            on_new_peer=lambda: calls.append(1),
+            **kwargs,
+        )
+        return listener, pm
+
+    @staticmethod
+    def _zc(info):
+        zc = MagicMock()
+        zc.get_service_info.return_value = info
+        return zc
+
+    def test_a_discovered_device_triggers_one_reannounce(self):
+        calls: list[int] = []
+        listener, _pm = self._listener(calls)
+        listener.add_service(
+            self._zc(_make_info(_full_props())), _TYPE, "peer.photos._hsync._tcp.local."
+        )
+        assert calls == [1]
+
+    def test_our_own_record_never_triggers_it(self):
+        """A browser also sees this node's own record: that is not a new peer."""
+        calls: list[int] = []
+        listener, _pm = self._listener(calls)
+        info = _make_info(_full_props({b"cid": b"local-cid"}))
+        assert listener._register_peer_from_info(info) is False
+        assert calls == []
+
+    def test_an_incompatible_record_never_triggers_it(self):
+        calls: list[int] = []
+        listener, _pm = self._listener(calls)
+        info = _make_info(_full_props({b"protocol": b"lan/1"}))
+        listener.add_service(self._zc(info), _TYPE, "old.ptotos._hsync._tcp.local.")
+        assert calls == []
+
+    def test_a_failing_callback_does_not_break_discovery(self):
+        pm = PeerManager(local_cid="local-cid", bucket="photos", group="team-a")
+
+        def boom() -> None:
+            raise RuntimeError("boom")
+
+        listener = HsyncServiceListener(pm, goodbye_grace_s=0.0, on_new_peer=boom)
+        listener.add_service(
+            self._zc(_make_info(_full_props())), _TYPE, "peer.photos._hsync._tcp.local."
+        )
+        assert pm._peers.get("peer-cid-1") is not None
+
+    def test_without_a_callback_discovery_still_registers(self):
+        pm = PeerManager(local_cid="local-cid", bucket="photos", group="team-a")
+        listener = HsyncServiceListener(pm, goodbye_grace_s=0.0)
+        listener.add_service(
+            self._zc(_make_info(_full_props())), _TYPE, "peer.photos._hsync._tcp.local."
+        )
+        assert pm._peers.get("peer-cid-1") is not None

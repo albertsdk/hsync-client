@@ -575,6 +575,24 @@ master that *loses* the election yields immediately and revokes its incumbency
 so it is not kept as a "zombie incumbent" (`server_ready=true` while no longer
 serving).
 
+### Recovery speed (failover, reconnect, discovery)
+
+Liveness above answers "who is alive"; these rules answer "how fast does the loop
+act on it". None of them shortens a window that exists to prevent a false
+demotion.
+
+| Symbol | Location | Role |
+| ------ | -------- | ---- |
+| `MASTER_UNREACHABLE_ROUNDS` / `_note_master_unreachable` / `_reset_master_unreachable` | `hsync_client/p2p_master_connect.py::_note_master_unreachable` | **positive unreachability** demotes the master: after N consecutive selection rounds in which *every* tier failed (tcp probe, punched udp path, relay) the record is removed so the election can pick a live device, instead of waiting for the discovery record to expire (minutes when only a discovery server is configured). Any round that reaches the peer resets the count, so an intermittent peer keeps its record. Logged as `[MASTER UNREACHABLE]`; the demotion itself is silent when a successor exists |
+| `_request_immediate_retry` / `_wait_for_rendezvous` | `hsync_client/p2p_handler.py::_request_immediate_retry` | one-shot flag consumed by the next rendezvous wait: a session that ended on a **lost transport** retries at once instead of waiting a whole heartbeat |
+| `_session_loss_warrants_immediate_retry` / `RETRY_IMMEDIATE_MIN_SESSION_S` | `hsync_client/p2p_handler.py::_session_loss_warrants_immediate_retry` | a session that died within the minimum lifetime is **flapping**: it keeps the heartbeat cadence, the throttle that stops a full initial sync from looping |
+| `HsyncServiceListener._notify_new_peer` + `MdnsRendezvous._announce_for_new_peer` | `hsync_client/p2p_mdns_listener.py::HsyncServiceListener._notify_new_peer` | **discovery is one-sided**: receiving a record proves that peer announced, not that it saw us. A newly discovered peer triggers one in-place re-announce of our own record (`REANNOUNCE_MIN_INTERVAL_S` debounce, `REANNOUNCE_DELAY_S` to leave the zeroconf callback thread), so a newcomer learns about an already-running peer in about a second instead of at the next heartbeat. The node's own record (a browser sees it too) never triggers it |
+| `_warn_no_master` | `hsync_client/p2p_handler.py::_warn_no_master` | `no_master` carries `reason`: `no_peers` (no other device is running) vs `no_eligible` (devices are present but none may serve, e.g. every one is `--never-master`). Different causes need different advice |
+| `_report_connectivity` | `hsync_client/net_watch.py::_report_connectivity` | "this host has no network" is published as `network`/`offline` and retracted on recovery, so a front-end does not have to present it as "no primary device found" (see `llm-wiki/modules/net-watch.md`) |
+
+Transport tier order stays **sequential** (tcp → punched udp → relay): a parallel
+race would spend the punch window on every reconnect.
+
 ### Liveness forensics
 
 The two-node churn is diagnosed from four log surfaces, none of which changes

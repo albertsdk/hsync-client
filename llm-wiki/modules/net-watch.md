@@ -9,9 +9,12 @@ not leave a peer advertising a dead address nor the desktop stuck in its
 
 | Symbol | Location | Role |
 | ------ | -------- | ---- |
-| `NetworkSignature` | `hsync_client/net_watch.py::NetworkSignature` | frozen posture (`source_ip`, `online`) the monitor compares across polls |
-| `network_signature` | `hsync_client/net_watch.py::network_signature` | samples `net_utils.get_local_addresses` (the IPv4 default-route via the UDP probe plus the IPv6 list) and marks the loopback fallback as offline; the IPv6 tuple is part of the signature, so a v6-only change is a transition |
-| `NetworkChangeMonitor` | `hsync_client/net_watch.py::NetworkChangeMonitor` | the polling thread (`NETWORK_POLL_INTERVAL_S`), `subscribe`/`unsubscribe`, `poll_once`, `signature` |
+| `NetworkSignature` | `hsync_client/net_watch.py::NetworkSignature` | frozen posture (`source_ip`, `online`, `addresses`) the monitor compares across polls |
+| `network_probe` | `hsync_client/net_watch.py::network_probe` | cheap sample: `net_utils.get_local_ip` (one UDP `connect`, no packet) |
+| `network_signature` | `hsync_client/net_watch.py::network_signature` | full sample: `net_utils.get_local_addresses` — the IPv4 default route plus every address it enumerates, so a VPN or a second NIC changes the signature even when the default route does not; the loopback fallback is offline |
+| `NetworkChangeMonitor` | `hsync_client/net_watch.py::NetworkChangeMonitor` | the polling thread, `subscribe`/`unsubscribe`, `poll_once` (full sample), `probe_once` (cheap tick), `signature` |
+| `NETWORK_PROBE_INTERVAL_S` / `NETWORK_POLL_INTERVAL_S` | `hsync_client/net_watch.py::NETWORK_PROBE_INTERVAL_S` | cheap-probe cadence vs full-sample cadence; `_poll_forever` takes one full sample every `interval / quick_interval` ticks |
+| `_report_connectivity` | `hsync_client/net_watch.py::_report_connectivity` | publishes `network`/`offline` (retracted on recovery) on the structured channel, including the standing state at `start()` |
 | `get_network_monitor` | `hsync_client/net_watch.py::get_network_monitor` | process-wide singleton, thread started on first use |
 | `MdnsRendezvous._on_network_change` / `_rebuild_mdns` / `_recover_mdns` | `hsync_client/p2p_rendezvous_mdns.py::MdnsRendezvous._on_network_change` | rebuild the Zeroconf stack on the fresh address / repair after a failed announcement |
 | `RdvRendezvous._on_network_change` / `_republish_stale_endpoint` | `hsync_client/p2p_rendezvous_rdv.py::RdvRendezvous._republish_stale_endpoint` | wake the lease loop / force a full endpoint re-register |
@@ -25,6 +28,17 @@ not leave a peer advertising a dead address nor the desktop stuck in its
   subscriber never sees the same state twice. `NetworkSignature.online` is
   `False` when `get_local_ip` falls back to `127.0.0.1` (`OFFLINE_SOURCE_IP`), the
   "no route" answer.
+- **Two cadences.** `probe_once` compares only the default-route address and
+  escalates to a full `poll_once` when it moved, so an outage, a replaced link or
+  a recovered interface is detected within `NETWORK_PROBE_INTERVAL_S` while the
+  interface walk runs every `NETWORK_POLL_INTERVAL_S`. The published signature is
+  always the full one; comparing a cheap probe would hand subscribers a partial
+  posture.
+- **The host-connectivity state is a warning, not only a log line.** Going
+  offline publishes `emit_warning(source="network", reason="offline")` and the
+  return publishes `emit_warning_cleared("network")`, so a front-end names the
+  cause instead of reporting "no primary device found". `start()` reports the
+  sampled posture too: a daemon started offline has no transition to report.
 - **Callbacks run on the monitor thread** and are executed in subscription order;
   one raising subscriber is logged (`NetworkChange subscriber failed`) and never
   stops the others or the thread. A callback must be short and must not wait for

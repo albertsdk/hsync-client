@@ -61,6 +61,7 @@ class HsyncServiceListener(ServiceListener):
         peer_manager: PeerManager,
         goodbye_grace_s: float = GOODBYE_GRACE_S,
         local_ips: Callable[[], list[str]] | None = None,
+        on_new_peer: Callable[[], None] | None = None,
     ) -> None:
         """
         Initialize the service listener.
@@ -73,10 +74,14 @@ class HsyncServiceListener(ServiceListener):
             local_ips: Supplies this node's own addresses, used to promote a
                 discovered peer's same-subnet address to its primary endpoint.
                 Defaults to every local address of both families.
+            on_new_peer: Called once per newly discovered service that registered
+                a peer, so the advertiser can re-announce itself (see
+                :meth:`_notify_new_peer`).
         """
         self._peer_manager = peer_manager
         self._goodbye_grace_s = goodbye_grace_s
         self._local_ips = local_ips or _all_local_ips
+        self._on_new_peer = on_new_peer
         self._pending_goodbyes: dict[str, threading.Timer] = {}
         self._pending_lock = threading.Lock()
 
@@ -113,8 +118,13 @@ class HsyncServiceListener(ServiceListener):
             self._pending_goodbyes[cid] = timer
             timer.start()
 
-    def _register_peer_from_info(self, info: ServiceInfo) -> None:
-        """Extract peer information from ServiceInfo and register it."""
+    def _register_peer_from_info(self, info: ServiceInfo) -> bool:
+        """Extract peer information from ServiceInfo and register it.
+
+        Returns ``True`` when the record described another device and was handed
+        to the manager: the caller re-announces on that, and our own record (a
+        browser sees it too) must never trigger it.
+        """
         try:
             # Get properties from TXT record
             properties = info.properties
@@ -170,7 +180,7 @@ class HsyncServiceListener(ServiceListener):
 
             if not cid or not bucket:
                 log.debug(f"Incomplete service info: cid={cid}, bucket={bucket}")
-                return
+                return False
 
             # Enforce the wire-protocol version: peers on a different protocol
             # are ignored outright (capabilities never bridge protocol versions).
@@ -190,18 +200,18 @@ class HsyncServiceListener(ServiceListener):
                     f"(local: {PROTOCOL_VERSION_P2P}); update and restart the hsync "
                     "client on that device"
                 )
-                return
+                return False
 
             # Get address and port
             addresses = info.parsed_addresses()
             if not addresses:
                 log.debug(f"No addresses for service: {info.name}")
-                return
+                return False
 
             port = info.port
             if port is None:
                 log.debug(f"No port for service: {info.name}")
-                return
+                return False
 
             # Every advertised address is a dial candidate; a same-subnet one is
             # promoted to the primary address (the ordering policy lives once, in
@@ -243,15 +253,35 @@ class HsyncServiceListener(ServiceListener):
             )
             self._cancel_pending_goodbye(cid)
             self._peer_manager.add_peer(peer, source=HEARTBEAT_SOURCE)
+            return cid != self._peer_manager.local_cid
 
         except Exception as e:
             log.error(f"Error registering peer from service info: {e}")
+            return False
+
+    def _notify_new_peer(self) -> None:
+        """Tell the advertiser that a peer just appeared on the local network.
+
+        A discovery is one-sided: the record we receive proves that peer
+        announced, not that it saw us, so a newcomer may wait a full heartbeat
+        before it finds this node. One in-place re-announce answers it within a
+        second (RFC 6762 re-announces on new information). The advertiser owns
+        the debounce and the deferred execution; a failure here must never
+        interrupt discovery.
+        """
+        callback = self._on_new_peer
+        if callback is None:
+            return
+        try:
+            callback()
+        except Exception:
+            log.debug("mDNS re-announce on discovery failed", exc_info=True)
 
     def add_service(self, zc: Zeroconf, type_: str, name: str) -> None:
         """Called when a new service is discovered."""
         info = zc.get_service_info(type_, name)
-        if info:
-            self._register_peer_from_info(info)
+        if info and self._register_peer_from_info(info):
+            self._notify_new_peer()
 
     def update_service(self, zc: Zeroconf, type_: str, name: str) -> None:
         """Called when a service is updated."""

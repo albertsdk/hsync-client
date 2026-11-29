@@ -72,6 +72,14 @@ RENDEZVOUS_TIMEOUT = RENDEZVOUS_TIMEOUT_DEFAULT
 # count without mDNS churn.
 PRESENCE_REFRESH_COALESCE_S = 2.0
 
+# Minimum spacing between two discovery-triggered re-announcements: a group
+# starting together must produce one extra announcement, not one per device.
+REANNOUNCE_MIN_INTERVAL_S = 2.0
+
+# Delay before the re-announcement runs: it moves the call off the zeroconf
+# callback thread, where calling back into zeroconf could block on the library.
+REANNOUNCE_DELAY_S = 0.1
+
 
 # A service record carries every advertised address; a handful per family is
 # enough and keeps the mDNS packet within the classic 9000-byte budget.
@@ -219,6 +227,13 @@ class MdnsRendezvous(RendezvousPlanState):
         # published record inconsistent with the local state.
         self._record_lock = threading.Lock()
 
+        # Discovery-triggered re-announce: a peer that just appeared cannot see
+        # this node until its own browser answers, so one in-place announcement
+        # closes the gap. Rate-limited (a group starting together is one burst)
+        # and executed on a timer, never on the zeroconf callback thread.
+        self._reannounce_lock = threading.Lock()
+        self._last_reannounce_at = 0.0
+
     @property
     def group(self) -> str | None:
         """Get the group name."""
@@ -275,7 +290,11 @@ class MdnsRendezvous(RendezvousPlanState):
             self._register_service()
 
         # Start listening for other services
-        listener = HsyncServiceListener(self._peer_manager, local_ips=lambda: self._local_ips)
+        listener = HsyncServiceListener(
+            self._peer_manager,
+            local_ips=lambda: self._local_ips,
+            on_new_peer=self._announce_for_new_peer,
+        )
         self._browser = ServiceBrowser(self._zeroconf, HSYNC_SERVICE_TYPE, listener)
 
         self._running = True
@@ -456,6 +475,27 @@ class MdnsRendezvous(RendezvousPlanState):
                 return
         self._refresh_service(server_ready=self._server_ready, endpoint_ready=self._endpoint_ready)
 
+    def _announce_for_new_peer(self) -> None:
+        """Re-announce this node shortly after another device was discovered.
+
+        Discovery is one-sided: the newcomer's record proves it announced, not
+        that it saw this node, so without this it can wait a whole heartbeat
+        before it learns about a peer that is already here. The announcement is
+        the regular in-place TXT refresh (an incremented liveness counter), just
+        delivered now instead of at the next heartbeat.
+
+        Rate-limited, and deferred to a timer: this runs on the zeroconf
+        callback thread, which must not call back into zeroconf.
+        """
+        now = time.monotonic()
+        with self._reannounce_lock:
+            if now - self._last_reannounce_at < REANNOUNCE_MIN_INTERVAL_S:
+                return
+            self._last_reannounce_at = now
+        timer = threading.Timer(REANNOUNCE_DELAY_S, self._heartbeat)
+        timer.daemon = True
+        timer.start()
+
     def _heartbeat(self) -> None:
         """Re-announce the mDNS record with an incremented liveness counter.
 
@@ -605,7 +645,11 @@ class MdnsRendezvous(RendezvousPlanState):
             self._browser = ServiceBrowser(
                 zc,
                 HSYNC_SERVICE_TYPE,
-                HsyncServiceListener(peer_manager, local_ips=lambda: self._local_ips),
+                HsyncServiceListener(
+                    peer_manager,
+                    local_ips=lambda: self._local_ips,
+                    on_new_peer=self._announce_for_new_peer,
+                ),
             )
             peer_manager.set_local_addresses(self._local_ips)
         log.info(f"mDNS discovery rebuilt after a network change: {previous_ip} -> {local_ip}")

@@ -90,6 +90,9 @@ reach the node again.
   `Network link restored: local address …`, then
   `mDNS discovery rebuilt after a network change: OLD -> NEW` and/or
   `Local address changed from OLD to NEW; republishing the rendezvous endpoint`.
+  The change is noticed within a second or two: the client samples the
+  default-route address every second and walks the interfaces every few seconds,
+  so even a short flap is caught.
 - A serving node with no connected device is legitimately **Waiting…** (the label
   is localized): check the role shown in the window. A **Primary node** waits for
   a device by design — the other side is the one that must find and connect to it.
@@ -313,6 +316,33 @@ and the other yields.
 **Remedy.** None needed. To pin which device should serve, set
 `--prefer-master` on it; the preference applies whenever neither side is
 currently serving.
+
+## The primary device is not replaced when it disappears
+
+**Symptom.** A device is switched off or loses its network, and the others keep
+waiting instead of electing a new primary — for a couple of minutes when only a
+discovery server is configured.
+
+**Cause.** A peer record is expired only on evidence: mDNS counts the heartbeat
+window, a discovery server its own answered-sample window and lease. Until that
+expires, the group still believes the old primary is there.
+
+**Remedy.** Nothing to change, but know what to look for in the log:
+
+- `[MASTER UNREACHABLE] master … answered no transport in 3 consecutive
+  attempts; removing it so the election can pick a live device` — the client acted
+  on *positive* unreachability: every transport (direct connection, punched path,
+  relay) failed in three consecutive rounds, so the record was dropped and the
+  election ran immediately. A device that answers only intermittently never
+  reaches that point: one round that reaches it resets the count.
+- `[NO MASTER] No master elected after 60s: no other device was found.` — there is
+  no second device running: start the client on it with the same shared password.
+- `[NO MASTER] No master elected after 60s. All discovered peers may be
+  configured with --never-master …` — the devices are there but none may serve:
+  drop `--never-master` (or enable the primary role) on one of them.
+- `Network connection lost: no local address` followed by
+  `Network link restored: local address …` — the host itself had no network, so no
+  device could be reached. The client recovers on its own.
 
 
 **Symptom.** The same files keep flipping between devices, deletions come back,

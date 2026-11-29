@@ -51,13 +51,16 @@ from hsync_client.p2p_master_channel import (
     _p2p_status,
 )
 from hsync_client.p2p_master_connect import (
+    _clear_direct_warning,
     _close_direct_tunnel,
     _close_relay_dialer,
     _direct_master_endpoint,
     _evaluate_master_pin,
     _MasterEndpointGuard,
+    _note_master_unreachable,
     _punch_known_peers,
     _relay_master_endpoint,
+    _reset_master_unreachable,
     _select_master_endpoint,
     _start_master_direct,
     _start_master_relay,
@@ -93,6 +96,14 @@ if TYPE_CHECKING:
 # peer in the group is configured with --never-master). Emitted as a parsable
 # ``[NO MASTER]`` warning so front-ends (desktop UI) can surface a notification.
 NO_MASTER_WARNING_TIMEOUT = 60.0
+
+# A session that ended because its transport died must not wait out a full
+# rendezvous heartbeat before retrying: the link is already known to be gone and
+# the peer facts are in hand. Only a session that had been healthy for a while
+# qualifies — one that dies immediately is flapping, and the heartbeat wait is the
+# throttle that keeps a full initial sync from running in a loop.
+RETRY_IMMEDIATE_MIN_SESSION_S = 10.0
+_retry_immediately = False
 
 # Message carried by the ``no_peers`` event when a p2p one-shot aborts because no
 # peer was discovered (exit code ``P2P_NO_PEER``).
@@ -402,7 +413,13 @@ def _serve_master_stint(
 
 
 def _warn_no_master(state: _P2PLoopState, peer_manager, log) -> None:
-    """Warn once when no master has been elected for a while (and retract it)."""
+    """Warn once when no master has been elected for a while (and retract it).
+
+    Two causes reach the same state with different remedies, so the event carries
+    which one it is: ``no_peers`` (no other device is running) or ``no_eligible``
+    (devices are there but none may serve). A single "all peers may be
+    never-master" sentence described the second cause only.
+    """
     if peer_manager.get_master_cid() is None:
         now = time.time()
         if state.no_master_since is None:
@@ -410,13 +427,23 @@ def _warn_no_master(state: _P2PLoopState, peer_manager, log) -> None:
         elif not state.no_master_warned and (
             now - state.no_master_since >= NO_MASTER_WARNING_TIMEOUT
         ):
-            log.warning(
-                f"{ActionLabel.NO_MASTER} No master elected after "
-                f"{int(now - state.no_master_since)}s. All discovered peers "
-                f"may be configured with --never-master; no node will "
-                f"serve files and synchronization cannot proceed."
-            )
-            emit_event(UiEventName.no_master, elapsed=int(now - state.no_master_since))
+            elapsed = int(now - state.no_master_since)
+            # An alive peer that is not this node means the group exists and only
+            # the role is refused: this node would be master otherwise.
+            reason = "no_eligible" if peer_manager.get_alive_peers() else "no_peers"
+            if reason == "no_eligible":
+                log.warning(
+                    f"{ActionLabel.NO_MASTER} No master elected after {elapsed}s. All "
+                    "discovered peers may be configured with --never-master; no node "
+                    "will serve files and synchronization cannot proceed."
+                )
+            else:
+                log.warning(
+                    f"{ActionLabel.NO_MASTER} No master elected after {elapsed}s: no "
+                    "other device was found. Start the hsync client on the other device "
+                    "with the same shared password."
+                )
+            emit_event(UiEventName.no_master, elapsed=elapsed, reason=reason)
             # The condition is standing: its retraction must be publishable.
             note_condition_standing("master")
             state.no_master_warned = True
@@ -498,12 +525,35 @@ def _log_discovery_plan(config: "HsyncConfig", endpoints, mdns_enabled: bool, lo
 def _wait_for_rendezvous(
     peer_manager, p2p_sync: RendezvousPlan, rendezvous_wait, rendezvous_deadline: float | None
 ) -> None:
-    """Block for the next rendezvous tick, then reconcile stale peers."""
-    current_wait = float(rendezvous_wait)
+    """Block for the next rendezvous tick, then reconcile stale peers.
+
+    A session that just lost its transport wakes the loop at once (see
+    :func:`_request_immediate_retry`): the peer facts are already in hand, so
+    waiting a whole heartbeat would only delay the reconnect by that window.
+    """
+    global _retry_immediately
+    immediate, _retry_immediately = _retry_immediately, False
+    current_wait = 0.0 if immediate else float(rendezvous_wait)
     if rendezvous_deadline is not None:
         current_wait = min(current_wait, max(0.0, rendezvous_deadline - time.monotonic()))
     p2p_sync.wait_for_rendezvous(timeout=current_wait)
     peer_manager.reconcile_stale_peers()
+
+
+def _request_immediate_retry() -> None:
+    """Skip the next rendezvous wait: the link just failed, the answer is due now."""
+    global _retry_immediately
+    _retry_immediately = True
+
+
+def _session_loss_warrants_immediate_retry(session_started: float) -> bool:
+    """Whether a session that just died should skip the rendezvous wait.
+
+    A session that lived long enough was a real link, so its death is news the
+    loop can act on immediately. One that dies right away is flapping, and the
+    heartbeat wait stays the throttle.
+    """
+    return time.monotonic() - session_started >= RETRY_IMMEDIATE_MIN_SESSION_S
 
 
 def _rendezvous_loop_gate(
@@ -954,13 +1004,20 @@ def _connect_to_master(
         # from spinning this loop at CPU speed.
         if plan is not None:
             plan.request_sample()
+        # Every tier failed: enough consecutive rounds of that is evidence the peer
+        # is gone, and keeping its record only delays the election.
+        _note_master_unreachable(master, peer_manager, log)
         time.sleep(_endpoint_retry_delay(config))
         return (not one_shot) or wait_indefinitely_for_peer, int(ExitCode.OK)
     master_host, master_port = endpoint
+    # Some transport answered: the peer is alive, whatever happened before.
+    _reset_master_unreachable(master.cid)
     if not tunneled:
         # The master answered on a direct candidate again: the "no data relay"
-        # problem (its premise was "unreachable directly") no longer holds.
+        # problem (its premise was "unreachable directly") no longer holds, and
+        # neither does the direct-tier notice that sent this session to the relay.
         emit_warning_cleared("relay")
+        _clear_direct_warning()
 
     # `master_url` is the transport address (loopback when relayed) and is what the
     # HTTP/WS client, the source resolver and the transfer core use. What the
@@ -1218,6 +1275,7 @@ def _run_as_slave(
                 endpoints=master.endpoints,
             )
             endpoint_guard.start()
+        session_started = time.monotonic()
         try:
             run(
                 _with_stdin_commands(
@@ -1257,6 +1315,12 @@ def _run_as_slave(
         # The WebSocket is down: clear the liveness mark so a master that died
         # mid-session is demoted by the sweep below, then re-enter rendezvous.
         peer_manager.mark_peer_disconnected(master.cid)
+        # A dead transport is a fact, not a timeout: retry at once instead of
+        # waiting a heartbeat. A session that barely lived is flapping, so the
+        # normal cadence — the throttle against a full re-sync loop — still
+        # applies to it.
+        if _session_loss_warrants_immediate_retry(session_started):
+            _request_immediate_retry()
         # If WebSocket disconnects, re-enter rendezvous loop. Expire any peer
         # whose heartbeat already stopped so a master that died mid-session is
         # demoted immediately instead of waiting for the next rendezvous wake:
