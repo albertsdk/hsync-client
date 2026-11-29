@@ -130,6 +130,14 @@ is exercised end-to-end by `tests/test_bb_p2p_rendezvous_relay.py` (gated
 publish only undialable candidates on a single host, so the slave's probes fail
 and the file exchange must ride the relay — no real NAT isolation needed.
 
+The seam accepts a ``[proto:]host:port`` form (``proto`` = ``tcp`` default or
+``udp``), which is how `tests/test_bb_p2p_direct.py` forces the direct tier: the
+node runs **without** ``--relay``, the master advertises only its udp data socket
+(``udp:`` entry, port taken from the ``[P2P QUIC] publishing udp candidate`` line),
+and the slave must punch, attach and sync through the tunnel with no ``[RELAY]``
+line at all. Its second case pins the kill-switch (``HSYNC_P2P_QUIC=0``: no udp
+candidate, no probe, TCP only).
+
 When the node **refuses** to pair — `relay_unavailable`, the usual case for a node
 started without `--relay` — the refusal code reaches the handler
 (`hsync_client/rdv_relay.py::RelayDialer.refusal`, aggregated by
@@ -1050,6 +1058,15 @@ expires while it keeps querying the node for peers.
 
 `leave` has **no response frame** (spec): the client writes it and closes the
 stream without waiting for a reply.
+
+Candidate protos are not interchangeable. `_peer_from_wire` keeps **every**
+relayed candidate on the peer, so a peer that advertises only a `udp` one is
+still fed into the shared state (the direct tier's punch target, its udp endpoint
+becoming the display primary because there is no tcp address), while the
+connect probe (`hsync_client/p2p_master_connect.py::_select_master_endpoint`)
+probes **only** `tcp` candidates — a TCP connect to a udp port could never
+succeed — and the direct tier dials only the `udp` ones
+(`hsync_client/p2p_master_connect.py::_direct_master_endpoint`).
 
 **Shutdown is never allowed to fail.** Two guards keep a stop clean
 (`hsync_client/asyncio_utils.py`):

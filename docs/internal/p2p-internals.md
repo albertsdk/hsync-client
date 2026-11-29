@@ -119,6 +119,35 @@ sequenceDiagram
 > tombstone dominates the local copy (deletion while offline). The master is
 > a transport hub, not a content authority.
 
+### Data-plane path selection (TCP → direct → relay)
+
+A slave reaches its master over the first path that works, in this order
+(`hsync_client/p2p_handler.py::_connect_to_master`):
+
+1. **TCP candidates** — the advertised `tcp` endpoints, probed LAN-first
+   (`dial_candidates`), then the relayed HTTPS/WSS data plane inside the tunnel.
+2. **Direct (punched UDP/QUIC)** — `_direct_master_endpoint` dials the peer's
+   `udp` candidate with `DirectDialer` (`hsync_client/p2p_direct.py`): a punch
+   burst opens both NAT mappings, QUIC runs with the ALPN `hsync-p2p/1`
+   (`hsync_client/constants.py::DIRECT_ALPN`), and the master's certificate
+   fingerprint is verified after the handshake, before any application byte.
+   HTTPS/WSS still run *inside* the tunnel, so pins and auth are unchanged.
+3. **Relay** — the node's data relay, when neither of the above is reachable.
+
+Every step logs under one label (`hsync_common/labels.py::ActionLabel.P2P_QUIC`,
+`[P2P QUIC]`): the published udp candidate, the listener, the selected path and
+the failure reason.
+`--no-p2p-quic` (`HSYNC_P2P_QUIC=0`) removes the tier entirely: no udp candidate
+is published and no probe is attempted.
+
+**One process data socket.** `P2pUdpSocket` (`hsync_client/p2p_udp.py`) is bound
+when the rendezvous starts — even for a node that publishes nothing (a slave) —
+so the punch always has a stable source port. A dialing or accepting session
+*adopts* the socket (`take_socket`) while the port stays published; the peer
+reports `released(port)` when it closes, and only then may the next session bind
+a fresh one. An open direct session is liveness evidence exactly like an open
+relay session, so a peer is never reaped while its punched session is up.
+
 ### Reconnection behavior
 
 When a client reconnects after being offline:

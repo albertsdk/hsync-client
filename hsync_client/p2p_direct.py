@@ -41,6 +41,7 @@ from aioquic.asyncio.protocol import QuicConnectionProtocol
 from aioquic.asyncio.server import QuicServer
 from aioquic.quic.configuration import QuicConfiguration
 from aioquic.quic.connection import QuicConnection
+from aioquic.quic.events import ConnectionTerminated, QuicEvent
 from cryptography.hazmat.primitives import serialization
 from hsync_common.protocol.pairing import normalize_fingerprint
 from hsync_common.ssl_utils import fingerprint_from_der
@@ -53,6 +54,7 @@ from hsync_client.constants import (
     P2P_QUIC_PUNCH_WINDOW_S,
     P2P_QUIC_RETRY_BACKOFF_S,
     STUN_MAX_REQUEST_BYTES,
+    ActionLabel,
 )
 from hsync_client.nat_traversal import UDP_PROTO, CandidateEndpoint
 from hsync_client.p2p_tunnel import LoopbackTunnel, TunnelSession, bridge_stream_to_local
@@ -76,9 +78,8 @@ _PUNCH_PAYLOAD = b"\x00" * 8
 _PUNCH_BURST = 4
 
 
-# Log label of the direct tier, so its lines are greppable next to the other
-# action labels (``[P2P QUIC]``).
-_DIRECT_LABEL = "[P2P QUIC]"
+# Log label of the direct tier, shared with the lease loop's candidate line.
+_DIRECT_LABEL = ActionLabel.P2P_QUIC
 
 
 class DirectPinMismatch(Exception):
@@ -173,6 +174,14 @@ class _DirectServerProtocol(QuicConnectionProtocol):
         )
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+
+    def quic_event_received(self, event: QuicEvent) -> None:
+        # A bridge task outliving its connection would sit on a dead stream until
+        # the transport reaps it; cancel them with the connection.
+        if isinstance(event, ConnectionTerminated):
+            for task in list(self._tasks):
+                task.cancel()
+        super().quic_event_received(event)
 
 
 def _client_configuration(server_name: str) -> QuicConfiguration:

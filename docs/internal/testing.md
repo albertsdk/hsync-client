@@ -372,6 +372,7 @@ files:
 
 | `test_bb_p2p_rendezvous_client.py` | the client's `RendezvousClient` against the **real** `hsync-rendezvous` (register → ack/STUN-echo, query relay, refresh, leave); skips when the sibling rendezvous is not built. |
 | `test_bb_p2p_rendezvous_rdv.py` | two clients discover **and sync through** a loopback rendezvous (`RENDEZVOUS 127.0.0.1 --port <p> --insecure`); also holds the opt-in real-NAT check. |
+| `test_bb_p2p_direct.py` | the **direct (punched UDP/QUIC) tier** end-to-end: the node runs **without** `--relay`, the master advertises only its udp data socket (seam `HSYNC_P2P_TEST_ADVERTISED_ENDPOINTS_FILE` with the `udp:` prefix), and the slave must punch/attach and sync through the tunnel — `[P2P QUIC]` lines and the file exchange, with no `[RELAY]` line. The second case pins the kill-switch (`HSYNC_P2P_QUIC=0`: no udp candidate, TCP/relay only). |
 | `test_bb_p2p_rendezvous_relay.py` | the **data relay** end-to-end: a master that advertises only undialable candidates (test seam `HSYNC_P2P_TEST_ADVERTISED_ENDPOINTS`) syncs with a slave **through** a `--relay` rendezvous — both `[RELAY]` lines plus the file exchange. |
 
 **These tests are disabled by default** because they are inherently
@@ -385,6 +386,17 @@ HSYNC_BB_P2P=1 .venv/bin/python -m pytest --maxfail=3 tests/test_bb_p2p_*
 
 Set `HSYNC_BB_P2P_NAT=1` to also run the opt-in real-NAT checks (they need a
 live UPnP/IGD and are skipped otherwise); CI stays loopback-only.
+
+**Not simulated: a stateful NAT.** A faithful in-process NAT would have to force
+each peer's *entire* traffic through its own mapping, which is only expressible
+below the socket API (a TUN device or network namespaces) — a userspace relay
+cannot, because the peers address each other's public endpoints directly. The
+punch is therefore covered on two honest sides instead: `tests/test_p2p_direct.py`
+drives the real state machine, punch burst and QUIC handshake on loopback
+(`DirectDialer`/`DirectAcceptor`, pin mismatch, budget exhaustion), and
+`tests/test_bb_p2p_direct.py` proves the tier *wiring* end-to-end with no other
+path available. The one thing neither can prove — that two real NATs open — is
+the `HSYNC_BB_P2P_NAT=1` manual scenario.
 
 Run the p2p group **isolated** from the remote/server black-box suite: do not
 combine the two in the same `pytest` invocation with `-x`, or a single LAN

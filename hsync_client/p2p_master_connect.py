@@ -46,7 +46,7 @@ from hsync_client.events import (
     emit_warning,
     emit_warning_cleared,
 )
-from hsync_client.nat_traversal import UDP_PROTO, CandidateEndpoint
+from hsync_client.nat_traversal import TCP_PROTO, UDP_PROTO, CandidateEndpoint
 from hsync_client.net_utils import get_local_addresses
 from hsync_client.p2p_direct import DirectAcceptor, DirectTunnel
 from hsync_client.p2p_peers import dial_candidates
@@ -323,8 +323,11 @@ def _select_master_endpoint(master, log) -> tuple[str, int] | None:
     public endpoint still gets its chance.
     """
     advertised = tuple(getattr(master, "endpoints", ()) or ())
+    # Only a tcp candidate is a probe target: a udp one is the direct tier's
+    # punch target and a TCP connect to it could never succeed.
+    tcp_candidates = tuple(candidate for candidate in advertised if candidate.proto == TCP_PROTO)
     candidates = dial_candidates(
-        advertised,
+        tcp_candidates,
         master.address,
         master.port,
         list(get_local_addresses().all),

@@ -614,3 +614,13 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   switchable (`--p2p-quic/--no-p2p-quic`, `HSYNC_P2P_QUIC`): off publishes no udp
   candidate, runs no probe and attempts no direct path, leaving TCP and relay
   untouched.
+
+- **The tiers are tried sequentially, and only a tcp candidate is probed.** A
+  parallel TCP-probe/direct-punch race would spend the punch window even when the
+  TCP path wins, on every reconnect, against a peer that is usually on a LAN in
+  this deployment; the sequential order (cheapest and most likely first) keeps
+  the steady state quiet and is revisited only with measurements. The proto split
+  is symmetric on the receiving side: `_peer_from_wire` feeds **every** candidate
+  (a udp-only peer is a valid direct-tier target), `_select_master_endpoint`
+  probes only `tcp` ones and `_direct_master_endpoint` dials only `udp` ones, so
+  no probe or dial is ever spent on a port that cannot answer it.

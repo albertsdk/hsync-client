@@ -49,6 +49,8 @@ from hsync_client.stun import ObservedAddress
 
 CID = "A1b2C3d4E5f6G7h8I9j0K"
 OTHER = "B2c3D4e5F6g7H8i9J0k1L"
+# The relayed peer that advertises only a udp candidate: the direct tier's target.
+UDP_ONLY = "C3d4E5f6G7h8I9j0K1l2M"
 FP = "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899"
 ACK = {
     "protocol_version": "rdv/1",
@@ -107,7 +109,7 @@ RESPONSE = {
             sync_direction="download-only",
         ),
         # Not dialable over the p2p data plane (UDP): skipped.
-        relayed_peer("C3d4E5f6G7h8I9j0K1l2M", ip="203.0.113.11", port=60000, proto="udp"),
+        relayed_peer(UDP_ONLY, ip="203.0.113.11", port=60000, proto="udp"),
         # No published endpoint yet (rendezvous-only register): skipped.
         relayed_peer("D4e5F6g7H8i9J0k1L2m3N", ip="203.0.113.12", port=8443, reachable=False),
     ],
@@ -410,13 +412,25 @@ class TestEndpointPublication:
 
 
 class TestPeerFeed:
-    def test_only_reachable_tcp_peers_are_fed(self):
+    def test_a_udp_only_peer_is_kept_for_the_direct_tier(self):
+        """A peer that advertises only a udp candidate is reachable over the punch.
+
+        The data plane no longer requires a tcp candidate: a udp one is the direct
+        tier's punch target, so the peer enters the shared state with its udp
+        endpoint as the primary (there is no tcp address to show) while a peer the
+        node reports as unreachable is still skipped.
+        """
         plan, _ = make_plan()
         manager = PeerManager(local_cid=CID, bucket="shared", group="home")
         plan._peer_manager = manager
         plan._query_peers()
         peers = manager.get_alive_peers()
-        assert [p.cid for p in peers] == [OTHER]
+        assert [p.cid for p in peers] == [OTHER, UDP_ONLY]
+        udp_only = plan._peer_from_wire(
+            relayed_peer(UDP_ONLY, ip="203.0.113.11", port=60000, proto="udp")
+        )
+        assert udp_only is not None
+        assert udp_only.endpoints == (CandidateEndpoint("udp", "203.0.113.11", 60000),)
         assert peers[0].address == "203.0.113.10"
         assert peers[0].port == 8443
         # The election advertisement is relayed verbatim: the peer enters the
@@ -435,7 +449,7 @@ class TestPeerFeed:
         manager = PeerManager(local_cid=OTHER, bucket="shared", group="home")
         plan._peer_manager = manager
         plan._query_peers()
-        assert manager.get_alive_peers() == []
+        assert [p.cid for p in manager.get_alive_peers()] == [UDP_ONLY]
 
     def test_same_subnet_candidate_is_promoted(self, monkeypatch):
         """A LAN candidate must become the primary dial address.
@@ -691,7 +705,7 @@ class TestAdvertisement:
         plan._peer_manager = manager
         plan._query_peers()
         known = [p.cid for p in manager.get_alive_peers()]
-        assert known == [OTHER]
+        assert known == [OTHER, UDP_ONLY]
 
         refused = {
             "protocol_version": "rdv/1",
@@ -724,7 +738,7 @@ class TestAdvertisement:
         plan._peer_manager = manager
         plan._query_peers()
         known = [p.cid for p in manager.get_alive_peers()]
-        assert known == [OTHER]
+        assert known == [OTHER, UDP_ONLY]
 
         refused = {
             "protocol_version": "rdv/1",
@@ -1640,6 +1654,33 @@ class TestAdvertisedEndpointsOverride:
             {"proto": "tcp", "host": "198.51.100.7", "port": 8443},
             {"proto": "tcp", "host": "198.51.100.8", "port": 8443},
         ]
+
+    def test_a_udp_prefix_publishes_a_udp_candidate(self, monkeypatch):
+        """``udp:HOST:PORT`` is how a black-box test forces the direct tier."""
+        monkeypatch.setenv(
+            _TEST_ADVERTISED_ENDPOINTS_ENV, "udp:198.51.100.7:51820,tcp:198.51.100.7:8443"
+        )
+        plan, _ = make_plan()
+        plan._register(publish_endpoint=True)
+        _kind, frame = plan._client.calls[-1]
+        assert frame["endpoints"] == [
+            {"proto": "udp", "host": "198.51.100.7", "port": 51820},
+            {"proto": "tcp", "host": "198.51.100.7", "port": 8443},
+        ]
+        assert validate_rdv_frame(frame) is not None
+
+    def test_an_entry_without_a_prefix_is_tcp(self, monkeypatch):
+        monkeypatch.setenv(_TEST_ADVERTISED_ENDPOINTS_ENV, "198.51.100.9:8443")
+        plan, _ = make_plan()
+        assert plan._endpoint_wire(["192.0.2.10"]) == [
+            {"proto": "tcp", "host": "198.51.100.9", "port": 8443}
+        ]
+
+    def test_a_malformed_override_is_rejected(self, monkeypatch):
+        monkeypatch.setenv(_TEST_ADVERTISED_ENDPOINTS_ENV, "udp:198.51.100.7")
+        plan, _ = make_plan()
+        with pytest.raises(ValueError):
+            plan._endpoint_wire(["192.0.2.10"])
 
     def test_override_is_published_in_the_register_frame(self, monkeypatch):
         """The published frame must carry the override verbatim (two dead candidates)."""

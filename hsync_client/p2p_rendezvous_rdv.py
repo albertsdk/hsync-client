@@ -57,9 +57,10 @@ from hsync_client.constants import (
     RENDEZVOUS_SOURCE_LEASE_S,
     RENDEZVOUS_UNPUBLISHED_SAMPLE_RETRIES,
     UPNP_VERIFY_INTERVAL_S,
+    ActionLabel,
 )
 from hsync_client.events import emit_warning, emit_warning_cleared
-from hsync_client.nat_traversal import TCP_PROTO, CandidateEndpoint, candidate_endpoints
+from hsync_client.nat_traversal import TCP_PROTO, UDP_PROTO, CandidateEndpoint, candidate_endpoints
 from hsync_client.net_utils import get_local_ip
 from hsync_client.net_watch import (
     OFFLINE_SOURCE_IP,
@@ -140,34 +141,48 @@ def _wire_signature(wire: Sequence[Mapping[str, object]]) -> tuple[tuple[str, in
 
 
 def _test_advertised_endpoints() -> list[CandidateEndpoint] | None:
-    """Return ``HSYNC_P2P_TEST_ADVERTISED_ENDPOINTS`` as wire candidates.
+    """Return the test's advertised candidates, or ``None`` for the derived list.
 
-    The value is comma-separated ``host:port`` pairs (TCP, IPv4). When set it
-    replaces the UPnP/STUN-derived candidates in the register frame, so a master
-    can be made to publish exactly what a CGNAT deployment can — guesses that are
-    useless to a remote peer — while its real listener keeps serving loopback for
-    the relay bridge. ``None`` (the production case) keeps the derived list.
+    The value is comma-separated ``[proto:]host:port`` entries, where ``proto`` is
+    ``tcp`` (the default) or ``udp``. When set it replaces the UPnP/STUN-derived
+    candidates in the register frame, so a master can be made to publish exactly
+    what a CGNAT deployment can — guesses that are useless to a remote peer —
+    while its real listener keeps serving loopback for the relay bridge. The
+    ``udp:`` form is what forces the direct tier in a black-box test. ``None``
+    (the production case) keeps the derived list.
     """
     raw = _test_advertised_endpoints_raw()
     if not raw:
         return None
     endpoints: list[CandidateEndpoint] = []
     for part in raw.split(","):
-        host, sep, port_text = part.strip().rpartition(":")
-        if not sep or not host:
-            raise ValueError(
-                f"{_TEST_ADVERTISED_ENDPOINTS_ENV} must be comma-separated host:port pairs"
-            )
-        try:
-            port = int(port_text)
-        except ValueError:
-            raise ValueError(
-                f"{_TEST_ADVERTISED_ENDPOINTS_ENV} must be comma-separated host:port pairs"
-            ) from None
-        if not 1 <= port <= 65535:
-            raise ValueError(f"{_TEST_ADVERTISED_ENDPOINTS_ENV} port out of range: {port}")
-        endpoints.append(CandidateEndpoint("tcp", host, port))
+        proto, host, port = _parse_test_endpoint(part.strip())
+        endpoints.append(CandidateEndpoint(proto, host, port))
     return endpoints or None
+
+
+def _parse_test_endpoint(part: str) -> tuple[str, str, int]:
+    """Parse one ``[proto:]host:port`` test entry, defaulting to ``tcp``."""
+    proto = TCP_PROTO
+    prefix, sep, rest = part.partition(":")
+    # Only the two real protocols are a prefix; anything else is part of the host
+    # (an IPv6 literal is full of colons).
+    if sep and prefix in (TCP_PROTO, UDP_PROTO) and rest:
+        proto, part = prefix, rest
+    host, sep, port_text = part.rpartition(":")
+    if not sep or not host:
+        raise ValueError(
+            f"{_TEST_ADVERTISED_ENDPOINTS_ENV} must be comma-separated [proto:]host:port pairs"
+        )
+    try:
+        port = int(port_text)
+    except ValueError:
+        raise ValueError(
+            f"{_TEST_ADVERTISED_ENDPOINTS_ENV} must be comma-separated [proto:]host:port pairs"
+        ) from None
+    if not 1 <= port <= 65535:
+        raise ValueError(f"{_TEST_ADVERTISED_ENDPOINTS_ENV} port out of range: {port}")
+    return proto, host, port
 
 
 class SharedUpnpMapping:
@@ -435,6 +450,11 @@ class RdvRendezvous(RendezvousPlanState):
         # connect (the election otherwise runs only on peer events).
         manager.elect()
         self._running = True
+        # The direct tier dials from the process data socket even when this node
+        # publishes nothing (a slave): bind it with the rendezvous, not with the
+        # first dial, so the port is stable for the socket's whole life.
+        if self._udp_enabled:
+            self._udp.ensure_open()
         self._started_at = time.monotonic()
         # The first samples run in a burst: a node that is joining (or restarting)
         # must find the group in seconds, not in a lease cycle.
@@ -582,9 +602,8 @@ class RdvRendezvous(RendezvousPlanState):
         """
         if not self._running or not self._udp_enabled or not candidates:
             return None
-        if self._udp.port is None:
-            # No published data socket yet: the punch would come from a port the
-            # peer never learned. The next lease pass publishes it.
+        if self._udp.port is None and not self._udp.ensure_open():
+            # No data socket could be bound: the punch has no source port.
             return None
         return DirectTunnel(
             self._udp,
@@ -1160,6 +1179,17 @@ class RdvRendezvous(RendezvousPlanState):
         # tcp and LAN candidates still carry the run.
         if self._udp_enabled:
             self._udp.observe(self._rendezvous_host, self._rendezvous_port)
+            external = self._udp.external
+            if external is not None:
+                log.info(
+                    f"{ActionLabel.P2P_QUIC} publishing udp candidate "
+                    f"{external.host}:{external.port}"
+                )
+            elif self._udp.port is not None:
+                log.debug(
+                    f"{ActionLabel.P2P_QUIC} no public udp endpoint; "
+                    f"socket {self._udp.port} published for the local network"
+                )
         self._set_inbound(self._external_port is not None)
         self._register(publish_endpoint=True)
 
@@ -1384,15 +1414,22 @@ class RdvRendezvous(RendezvousPlanState):
         candidates = tuple(
             CandidateEndpoint(endpoint["proto"], endpoint["host"], endpoint["port"])
             for endpoint in wire["endpoints"]
-            if endpoint["proto"] == TCP_PROTO and is_valid_endpoint_host(endpoint["host"])
+            if is_valid_endpoint_host(endpoint["host"])
         )
         if not candidates:
             return None
+        # The primary endpoint is a dialable TCP one: the HTTPS/WSS data plane and
+        # the connect probe speak TCP, while a udp candidate is the direct tier's
+        # punch target and only ever dialed by it.
+        tcp_candidates = tuple(c for c in candidates if c.proto == TCP_PROTO) or candidates
         # Promote a same-subnet/loopback candidate to the primary address (the
         # ordering policy lives once, in dial_candidates), so a same-NAT peer
         # dials the local path; the full list is kept for connect-time fallback.
         primary = dial_candidates(
-            candidates, candidates[0].host, candidates[0].port, self._advertised_local_addresses()
+            tcp_candidates,
+            tcp_candidates[0].host,
+            tcp_candidates[0].port,
+            self._advertised_local_addresses(),
         )[0]
         return Peer(
             cid=wire["cid"],

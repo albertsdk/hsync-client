@@ -211,6 +211,42 @@ async def test_the_acceptor_bursts_punch_probes_at_a_peer(tmp_path, monkeypatch)
         await local.wait_closed()
 
 
+def test_a_dialer_with_no_udp_candidate_stays_idle():
+    """Only a udp candidate is a punch target; a tcp-only peer is not this tier."""
+    udp = P2pUdpSocket()
+    dialer = DirectDialer(udp, cert_fingerprint="00" * 32)
+    try:
+        assert (
+            asyncio.run(dialer.connect([CandidateEndpoint(TCP_PROTO, "198.51.100.7", 8443)]))
+            is None
+        )
+        assert dialer.state == "idle"
+        assert udp.port is None, "no candidate means no socket is bound"
+    finally:
+        udp.close()
+
+
+@pytest.mark.asyncio
+async def test_the_state_machine_reports_prob_active_then_failed():
+    """``idle → probing → failed``: an unanswering path costs the budget once."""
+    udp = P2pUdpSocket()
+    dialer = DirectDialer(udp, cert_fingerprint="00" * 32, handshake_timeout_s=0.2, window_s=1.0)
+    try:
+        assert udp.ensure_open() is True
+
+        session = await dialer.connect([CandidateEndpoint(UDP_PROTO, "127.0.0.1", 9)])
+
+        assert session is None
+        assert dialer.state == "failed"
+        # The failed attempt closed the socket it handed over: the manager gets it
+        # back so the next role can bind and republish.
+        assert udp.port is None
+        assert udp.ensure_open() is True
+        assert udp.port is not None
+    finally:
+        udp.close()
+
+
 @pytest.mark.asyncio
 async def test_the_direct_tunnel_exposes_the_local_data_plane(tmp_path, monkeypatch):
     """The slave-side façade: punch, attach, and serve the master's data plane."""
