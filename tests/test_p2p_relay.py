@@ -391,18 +391,8 @@ class _FakeQuic:
     def __init__(self, reader: _FakeReader, writer: _FakeWriter) -> None:
         self._stream = (reader, writer)
 
-    async def create_stream(self):
+    async def open_stream(self):
         return self._stream
-
-
-class _QueuedReader:
-    """Async reader backed by a queue; ``b""`` signals EOF."""
-
-    def __init__(self, queue: asyncio.Queue) -> None:
-        self._queue = queue
-
-    async def read(self, size: int = -1) -> bytes:
-        return await self._queue.get()
 
 
 async def test_the_relay_acceptor_stops_when_its_control_stream_dies(monkeypatch) -> None:
@@ -792,70 +782,6 @@ class _FrameReader:
         return await self._queue.get()
 
 
-def test_the_substream_framing_round_trips() -> None:
-    from hsync_client.rdv_relay_transport import (
-        _RELAY_SUBSTREAM_DATA,
-        _encode_substream,
-        _read_substream,
-    )
-
-    queue: asyncio.Queue = asyncio.Queue()
-    queue.put_nowait(_encode_substream(_RELAY_SUBSTREAM_DATA, 7, b"payload"))
-
-    assert asyncio.run(_read_substream(_FrameReader(queue))) == (
-        _RELAY_SUBSTREAM_DATA,
-        7,
-        b"payload",
-    )
-
-
-def test_a_loopback_connection_is_multiplexed_on_the_tunnel_session() -> None:
-    """A loopback connection must share the tunnel's single relay session.
-
-    The tunnel pairs one ``relay_connect`` for its whole life; each accepted
-    loopback connection is framed with its own stream id, so the HTTP client's
-    several connections cost no extra ``relay_connect`` token.
-    """
-    from hsync_client.rdv_relay_transport import (
-        _RELAY_SUBSTREAM_CLOSE,
-        _RELAY_SUBSTREAM_DATA,
-        _RELAY_SUBSTREAM_HEADER,
-        _encode_substream,
-    )
-
-    dialer = RelayDialer(object(), cid=_Master.cid, bucket="b", target_cid="peer")
-    session_writer = _FakeWriter()
-    inbound: asyncio.Queue = asyncio.Queue()
-    tcp_writer = _FakeWriter()
-    client_bytes: asyncio.Queue = asyncio.Queue()
-    client_bytes.put_nowait(b"client-hello")
-
-    async def scenario() -> None:
-        dialer._data_writer = session_writer
-        dialer._data_reader = _FrameReader(inbound)
-        dialer._frame_lock = asyncio.Lock()
-        dispatch = asyncio.create_task(dialer._dispatch_frames(dialer._data_reader))
-        handler = asyncio.create_task(dialer._handle()(_QueuedReader(client_bytes), tcp_writer))
-        await asyncio.sleep(0.05)
-
-        kind, stream_id, length = _RELAY_SUBSTREAM_HEADER.unpack(session_writer.chunks[0][:9])
-        assert (kind, stream_id, length) == (_RELAY_SUBSTREAM_DATA, 0, len(b"client-hello"))
-        assert session_writer.chunks[0][9:] == b"client-hello"
-
-        inbound.put_nowait(_encode_substream(_RELAY_SUBSTREAM_DATA, stream_id, b"reply"))
-        await asyncio.sleep(0.05)
-        assert b"".join(tcp_writer.chunks) == b"reply"
-
-        client_bytes.put_nowait(b"")
-        await handler
-        last_kind = _RELAY_SUBSTREAM_HEADER.unpack(session_writer.chunks[-1][:9])[0]
-        assert last_kind == _RELAY_SUBSTREAM_CLOSE
-        dispatch.cancel()
-        await asyncio.gather(dispatch, return_exceptions=True)
-
-    asyncio.run(scenario())
-
-
 def test_a_closed_relay_stream_is_not_reopened_by_a_late_data_frame() -> None:
     """A late DATA for a finished stream must be dropped, not re-dial the master.
 
@@ -865,12 +791,12 @@ def test_a_closed_relay_stream_is_not_reopened_by_a_late_data_frame() -> None:
     master's TLS listener sees the handshake bytes as garbage
     (``WRONG_VERSION_NUMBER``); the acceptor must drop the frame instead.
     """
-    from hsync_client.rdv_relay import RelayAcceptor
-    from hsync_client.rdv_relay_transport import (
-        _RELAY_SUBSTREAM_CLOSE,
-        _RELAY_SUBSTREAM_DATA,
-        _encode_substream,
+    from hsync_client.p2p_tunnel import (
+        SUBSTREAM_CLOSE,
+        SUBSTREAM_DATA,
+        encode_substream,
     )
+    from hsync_client.rdv_relay import RelayAcceptor
 
     accepted = 0
 
@@ -893,9 +819,9 @@ def test_a_closed_relay_stream_is_not_reopened_by_a_late_data_frame() -> None:
         quic = _FakeQuic(_FrameReader(queue), _FakeWriter())
         acceptor = RelayAcceptor(object(), cid="A1b2C3d4E5f6G7h8I9j0K", bucket="b", local_port=port)
         for frame in (
-            _encode_substream(_RELAY_SUBSTREAM_DATA, 0, b"hello"),
-            _encode_substream(_RELAY_SUBSTREAM_CLOSE, 0),
-            _encode_substream(_RELAY_SUBSTREAM_DATA, 0, b"again"),
+            encode_substream(SUBSTREAM_DATA, 0, b"hello"),
+            encode_substream(SUBSTREAM_CLOSE, 0),
+            encode_substream(SUBSTREAM_DATA, 0, b"again"),
         ):
             queue.put_nowait(frame)
         queue.put_nowait(b"")  # EOF ends the bridge
@@ -921,13 +847,13 @@ def test_a_stream_whose_local_open_fails_is_closed_back() -> None:
     """
     import socket
 
-    from hsync_client.rdv_relay import RelayAcceptor
-    from hsync_client.rdv_relay_transport import (
-        _RELAY_SUBSTREAM_CLOSE,
-        _RELAY_SUBSTREAM_DATA,
-        _RELAY_SUBSTREAM_HEADER,
-        _encode_substream,
+    from hsync_client.p2p_tunnel import (
+        SUBSTREAM_CLOSE,
+        SUBSTREAM_DATA,
+        SUBSTREAM_HEADER,
+        encode_substream,
     )
+    from hsync_client.rdv_relay import RelayAcceptor
 
     probe = socket.socket()
     probe.bind(("127.0.0.1", 0))
@@ -940,10 +866,10 @@ def test_a_stream_whose_local_open_fails_is_closed_back() -> None:
     acceptor = RelayAcceptor(
         object(), cid="A1b2C3d4E5f6G7h8I9j0K", bucket="b", local_port=dead_port
     )
-    queue.put_nowait(_encode_substream(_RELAY_SUBSTREAM_DATA, 3, b"x"))
+    queue.put_nowait(encode_substream(SUBSTREAM_DATA, 3, b"x"))
     queue.put_nowait(b"")
 
     asyncio.run(asyncio.wait_for(acceptor._serve_session(quic, "0" * 32), timeout=5.0))
 
-    frames = [_RELAY_SUBSTREAM_HEADER.unpack(chunk[:9]) for chunk in session_writer.chunks]
-    assert (_RELAY_SUBSTREAM_CLOSE, 3, 0) in frames
+    frames = [SUBSTREAM_HEADER.unpack(chunk[:9]) for chunk in session_writer.chunks]
+    assert (SUBSTREAM_CLOSE, 3, 0) in frames

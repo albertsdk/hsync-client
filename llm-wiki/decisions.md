@@ -564,3 +564,19 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   learned through one socket and advertised from another would be a mapping
   nobody can reach — and a network change clears the observation so the next
   publication measures the new router.
+- **The tunnel is a transport-agnostic core, and a transport is only an
+  `open_stream`.** `hsync_client/p2p_tunnel.py` owns everything the data plane
+  needs from a tunnel — the loopback listener (`LoopbackTunnel`), the substream
+  framing (`encode_substream`/`read_substream`, kind + stream id + length the
+  transport never inspects), the in-band keepalive, the serving-side bridge
+  (`bridge_stream_to_local`, lazy local dial, CLOSE back on refusal, a closed id
+  never re-opened) — and `TunnelSession` is the whole contract a transport must
+  satisfy: `open_stream()` returns one paired duplex stream, `close()` releases
+  it. The rendezvous relay keeps only what is genuinely its own
+  (`hsync_client/rdv_relay_transport.py`: QUIC/TLS-TCP session, `relay_connect`
+  probe, refusal codes; `hsync_client/rdv_relay.py`: pairing policy, the
+  `relay_ping` control stream, trust). A direct data plane over its own punched
+  socket therefore plugs into the same loopback endpoint, the same framing and
+  the same repair loop instead of duplicating a second multiplexer, and the
+  relay's behaviour is unchanged by construction: the moved code is the same
+  code, covered by the same tests plus the new core tests.

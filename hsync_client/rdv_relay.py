@@ -33,7 +33,6 @@ Consumers: ``hsync-client`` (``p2p_handler`` through the rendezvous plan), tests
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import threading
 import time
@@ -46,11 +45,8 @@ from hsync_common.protocol.rendezvous import (
 )
 from loguru import logger as log
 
-from hsync_client.constants import (
-    RELAY_BUFFER_BYTES,
-    RELAY_KEEPALIVE_INTERVAL,
-    RELAY_RETRY_BACKOFF_S,
-)
+from hsync_client.constants import RELAY_KEEPALIVE_INTERVAL, RELAY_RETRY_BACKOFF_S
+from hsync_client.p2p_tunnel import LoopbackTunnel, bridge_stream_to_local, close_writer
 from hsync_client.rdv_client import (
     RendezvousClient,
     RendezvousProtocolError,
@@ -63,16 +59,9 @@ from hsync_client.rdv_frames import (
     build_relay_ping_frame,
 )
 from hsync_client.rdv_relay_transport import (
-    _RELAY_SUBSTREAM_CLOSE,
-    _RELAY_SUBSTREAM_DATA,
-    _RELAY_SUBSTREAM_PING,
-    _close_writer,
-    _encode_substream,
     _probe_relay_connect,
-    _read_substream,
     _relay_session,
     _RelaySession,
-    _session_open_stream,
     refusal_code,
 )
 
@@ -132,7 +121,7 @@ class RelayDialer(_RelayEndpoint):
 
     A tunnel is long-lived (until :meth:`close`) and pairs **one** relay session
     with the node. Every TCP connection accepted on loopback is multiplexed onto
-    that session with a private framing layer (:func:`_encode_substream`), so the
+    that session with a private framing layer (:func:`encode_substream`), so the
     data plane (REST + WSS, several connections per sync cycle) rides the tunnel
     without spending a ``relay_connect`` token per connection.
     """
@@ -149,20 +138,14 @@ class RelayDialer(_RelayEndpoint):
     ) -> None:
         super().__init__(client, cid=cid, bucket=bucket, group=group, bucket_token=bucket_token)
         self._target_cid = target_cid
-        self._endpoint: tuple[str, int] | None = None
-        self._server: Any | None = None
-        # The QUIC session the tunnel bridges over right now, and the flag a caller
+        # The loopback endpoint and its multiplexing are the transport-agnostic
+        # tunnel core; this class adds the rendezvous pairing and its keepalive.
+        self._tunnel = LoopbackTunnel()
+        # The session the tunnel bridges over right now, and the flag a caller
         # waits on: the endpoint outlives the session (it is bound once), so a
         # caller asks for a *live* session rather than for the tunnel's existence.
         self._session: Any | None = None
         self._session_up = threading.Event()
-        # The single paired session's data stream and the loopback connections
-        # multiplexed onto it, keyed by a per-session stream id.
-        self._data_reader: Any | None = None
-        self._data_writer: Any | None = None
-        self._streams: dict[int, Any] = {}
-        self._next_stream_id = 0
-        self._frame_lock: asyncio.Lock | None = None
         # The wait the node asked for when it refused the last pairing attempt
         # (``retry_after``), and how many sessions dropped since the last one was
         # held: the first drop is news, the repeats are not.
@@ -193,7 +176,7 @@ class RelayDialer(_RelayEndpoint):
             log.debug("Relay session open timed out")
             self.close()
             return None
-        return self._endpoint
+        return self._tunnel.endpoint
 
     @property
     def refusal(self) -> str | None:
@@ -208,7 +191,7 @@ class RelayDialer(_RelayEndpoint):
     @property
     def endpoint(self) -> tuple[str, int] | None:
         """The loopback ``(host, port)`` this tunnel serves, or ``None``."""
-        return self._endpoint
+        return self._tunnel.endpoint
 
     @property
     def target_cid(self) -> str:
@@ -219,7 +202,7 @@ class RelayDialer(_RelayEndpoint):
     def alive(self) -> bool:
         """True while the tunnel exists: its endpoint is bound and still serving."""
         thread = self._thread
-        return self._endpoint is not None and thread is not None and thread.is_alive()
+        return self._tunnel.endpoint is not None and thread is not None and thread.is_alive()
 
     @property
     def session_up(self) -> bool:
@@ -260,7 +243,7 @@ class RelayDialer(_RelayEndpoint):
         """
         if not self._session_up.wait(timeout):
             return None
-        return self._endpoint
+        return self._tunnel.endpoint
 
     def close(self) -> None:
         """Tear the tunnel down (idempotent)."""
@@ -283,7 +266,7 @@ class RelayDialer(_RelayEndpoint):
     async def _run(self) -> None:
         """Hold a relay session for the tunnel's whole life, repairing it on a drop.
 
-        The loopback endpoint is bound once (:meth:`_bind_endpoint`) and never
+        The loopback endpoint is bound once (the tunnel's ``attach``) and never
         moves: the HTTP client and the WebSocket keep pooled connections on its
         port, so re-binding after a dropped session would strand them on a dead
         port — the peer sees that as an SSL EOF. A session that dies is re-paired
@@ -297,7 +280,7 @@ class RelayDialer(_RelayEndpoint):
                     break
                 if held:
                     continue  # the session ended: repair immediately
-                if self._server is None:
+                if self._tunnel.endpoint is None:
                     # Refused before any endpoint existed: ``open()`` reports
                     # ``None`` and the caller keeps its own retry path.
                     return
@@ -308,11 +291,7 @@ class RelayDialer(_RelayEndpoint):
                 # ``retry_after`` — because retrying sooner only deepens it.
                 await self._sleep_or_stop(max(RELAY_RETRY_BACKOFF_S, self._retry_after))
         finally:
-            server, self._server = self._server, None
-            self._endpoint = None if server is not None else self._endpoint
-            if server is not None:
-                server.close()
-                await server.wait_closed()
+            await self._tunnel.close()
 
     async def _hold_session(self) -> bool:
         """Pair the tunnel's relay session and multiplex loopback connections on it.
@@ -337,24 +316,15 @@ class RelayDialer(_RelayEndpoint):
             self._retry_after = 0.0
             self._drops = 0
             self._session = session
-            self._data_reader = stream_reader
-            self._data_writer = stream_writer
-            self._streams = {}
-            self._next_stream_id = 0
-            self._frame_lock = asyncio.Lock()
             self._session_up.set()
             if not self._announced:
                 log.info("Relay tunnel established with the master (via the discovery servers)")
                 self._announced = True
             else:
                 log.debug("Relay tunnel re-established with the master")
-            dispatch = asyncio.create_task(self._dispatch_frames(stream_reader))
-            data_keepalive = asyncio.create_task(self._data_keepalive())
             control_writer: Any | None = None
             keepalive: asyncio.Task[Any] | None = None
             try:
-                if self._server is None:
-                    await self._bind_endpoint()
                 if getattr(session, "transport", "quic") == "quic":
                     # QUIC: the connection itself idles once no stream carries
                     # traffic, so the node's QUIC idle timeout would reap the
@@ -364,90 +334,22 @@ class RelayDialer(_RelayEndpoint):
                     # no control connection (``relay_ping`` is a no-op on the
                     # node, and the in-band substream keepalive keeps the data
                     # connection alive), so only QUIC opens one.
-                    control_writer = (await _session_open_stream(session))[1]
+                    control_writer = (await session.open_stream())[1]
                     keepalive = asyncio.create_task(self._keepalive(control_writer))
-                stop_task = asyncio.create_task(self._stop.wait())  # type: ignore[union-attr]
-                watchers = [stop_task, dispatch] + ([keepalive] if keepalive is not None else [])
-                try:
-                    await asyncio.wait(watchers, return_when=asyncio.FIRST_COMPLETED)
-                finally:
-                    for task in watchers:
-                        task.cancel()
-                    await asyncio.gather(*watchers, return_exceptions=True)
-                    if not self._stop.is_set():  # type: ignore[union-attr]
-                        self._note_session_lost()
+                lost = await self._tunnel.attach(
+                    stream_reader,
+                    stream_writer,
+                    stop=self._stop,  # type: ignore[arg-type]
+                    on_bound=lambda _endpoint: self._ready.set(),
+                    extra_tasks=(keepalive,) if keepalive is not None else (),
+                )
+                if lost:
+                    self._note_session_lost()
             finally:
-                for task in (dispatch, data_keepalive):
-                    task.cancel()
-                await asyncio.gather(dispatch, data_keepalive, return_exceptions=True)
-                # Close the QUIC streams while their connection is still open:
-                # aioquic's stream writer otherwise tries to end a stream on the
-                # finished connection in its deallocator (the "Cannot send data
-                # on a finished stream" noise).
-                _close_writer(self._data_writer)
-                _close_writer(control_writer)
-                for tcp_writer in list(self._streams.values()):
-                    _close_writer(tcp_writer)
-                self._streams.clear()
-                self._data_reader = None
-                self._data_writer = None
-                self._frame_lock = None
+                close_writer(control_writer)
                 self._session = None
                 self._session_up.clear()
         return True
-
-    async def _dispatch_frames(self, reader: Any) -> None:
-        """Deliver the peer's multiplexed frames to the matching loopback socket."""
-        while True:
-            frame = await _read_substream(reader)
-            if frame is None:
-                return
-            kind, stream_id, payload = frame
-            if kind == _RELAY_SUBSTREAM_PING:
-                continue
-            tcp_writer = self._streams.get(stream_id)
-            if tcp_writer is None:
-                continue
-            if kind == _RELAY_SUBSTREAM_CLOSE:
-                self._streams.pop(stream_id, None)
-                _close_writer(tcp_writer)
-                continue
-            try:
-                tcp_writer.write(payload)
-                await tcp_writer.drain()
-            except (ConnectionError, OSError):
-                self._streams.pop(stream_id, None)
-                _close_writer(tcp_writer)
-                # Tell the peer this stream is done so it tears its loopback
-                # connection down now, instead of one keepalive interval later.
-                await self._send_frame(_RELAY_SUBSTREAM_CLOSE, stream_id)
-
-    async def _send_frame(self, kind: int, stream_id: int, payload: bytes = b"") -> None:
-        """Write one multiplexed frame, serialized against the other streams."""
-        writer = self._data_writer
-        lock = self._frame_lock
-        if writer is None or lock is None:
-            return
-        async with lock:
-            try:
-                writer.write(_encode_substream(kind, stream_id, payload))
-                await writer.drain()
-            except (ConnectionError, OSError):
-                pass
-
-    async def _data_keepalive(self) -> None:
-        """Keep the multiplexed data session active through the node's idle reaping."""
-        while True:
-            await asyncio.sleep(RELAY_KEEPALIVE_INTERVAL)
-            await self._send_frame(_RELAY_SUBSTREAM_PING, 0)
-
-    async def _bind_endpoint(self) -> None:
-        """Bind the loopback endpoint the caller dials, once per tunnel."""
-        server = await asyncio.start_server(self._handle(), "127.0.0.1", 0)
-        socket = server.sockets[0]
-        self._endpoint = ("127.0.0.1", int(socket.getsockname()[1]))
-        self._server = server
-        self._ready.set()
 
     async def _sleep_or_stop(self, seconds: float) -> None:
         """Sleep *seconds* unless the tunnel is stopped first."""
@@ -469,85 +371,6 @@ class RelayDialer(_RelayEndpoint):
             group=self._group,
             bucket_token=self._token,
         )
-
-    def _handle(self) -> Any:
-        """Loopback accept callback: multiplex the connection onto the session.
-
-        A sync cycle opens several TCP connections to the loopback endpoint
-        (REST requests plus the WSS channel); they all share the tunnel's single
-        paired relay session, framed by stream id. A connection that arrives
-        while the tunnel repairs its session is closed at once: the caller's own
-        retry and the WebSocket reconnect recover, while holding the socket would
-        only park a request on a tunnel that is not there.
-        """
-
-        async def _handle(tcp_reader: Any, tcp_writer: Any) -> None:
-            if self._data_writer is None:
-                _close_writer(tcp_writer)
-                return
-            stream_id = self._next_stream_id
-            self._next_stream_id += 1
-            self._streams[stream_id] = tcp_writer
-            try:
-                while True:
-                    chunk = await tcp_reader.read(RELAY_BUFFER_BYTES)
-                    if not chunk:
-                        break
-                    await self._send_frame(_RELAY_SUBSTREAM_DATA, stream_id, chunk)
-            except (ConnectionError, OSError, asyncio.CancelledError):
-                pass
-            finally:
-                self._streams.pop(stream_id, None)
-                await self._send_frame(_RELAY_SUBSTREAM_CLOSE, stream_id)
-                _close_writer(tcp_writer)
-
-        return _handle
-
-
-async def _pump_relay_frames(
-    reader, local_writers: dict[int, Any], closed_streams: set[int], close_stream, start_pump
-) -> None:
-    """Demultiplex relayed substream frames onto loopback connections.
-
-    A DATA frame opens the loopback connection lazily, on the first byte, and only
-    for a stream that is still live (a closed id is never re-opened, which would
-    splice a new TLS connection into the middle of the old one).
-    """
-    while True:
-        frame = await _read_substream(reader)
-        if frame is None:
-            return
-        kind, stream_id, payload = frame
-        if kind == _RELAY_SUBSTREAM_PING:
-            continue
-        if stream_id in closed_streams:
-            continue
-        if kind == _RELAY_SUBSTREAM_CLOSE:
-            await close_stream(stream_id)
-            continue
-        local_writer = local_writers.get(stream_id)
-        if local_writer is None:
-            local_writer = await start_pump(stream_id)
-            if local_writer is None:
-                continue
-        try:
-            local_writer.write(payload)
-            await local_writer.drain()
-        except (ConnectionError, OSError):
-            await close_stream(stream_id)
-
-
-async def _teardown_relay_session(
-    writer, local_writers: dict[int, Any], pumps: set[asyncio.Task[Any]]
-) -> None:
-    """Close every loopback writer and cancel the pumps for one relayed session."""
-    for stream_id in list(local_writers):
-        _close_writer(local_writers.pop(stream_id))
-    for task in list(pumps):
-        task.cancel()
-    if pumps:
-        await asyncio.gather(*pumps, return_exceptions=True)
-    _close_writer(writer)
 
 
 class RelayAcceptor(_RelayEndpoint):
@@ -612,7 +435,7 @@ class RelayAcceptor(_RelayEndpoint):
         async with _relay_session(self._client) as session:
             control_writer: Any | None = None
             try:
-                reader, writer = await _session_open_stream(session)
+                reader, writer = await session.open_stream()
                 control_writer = writer
                 writer.write(
                     frame_line(
@@ -656,7 +479,7 @@ class RelayAcceptor(_RelayEndpoint):
                     task.cancel()
                 if waiters:
                     await asyncio.gather(*waiters, return_exceptions=True)
-                _close_writer(control_writer)
+                close_writer(control_writer)
 
     async def _read_incoming(
         self, session: _RelaySession, reader: Any, sessions: set[asyncio.Task[Any]]
@@ -688,7 +511,7 @@ class RelayAcceptor(_RelayEndpoint):
         connection) must not reach the master's TLS listener at all.
         """
         try:
-            reader, writer = await _session_open_stream(session)
+            reader, writer = await session.open_stream()
             writer.write(
                 frame_line(
                     build_relay_attach_frame(
@@ -703,68 +526,7 @@ class RelayAcceptor(_RelayEndpoint):
         except (ConnectionError, OSError):
             return
         log.info("Relay session bridged to the local master")
-        frame_lock = asyncio.Lock()
-        local_writers: dict[int, Any] = {}
-        # Stream ids never repeat within a session, so an id that is done is
-        # recorded here: a late DATA frame for it must be dropped, never used to
-        # open a fresh loopback connection. Re-opening mid-stream splices a new
-        # TLS connection into the middle of the old one, which looks to the
-        # master's TLS listener like garbage (``WRONG_VERSION_NUMBER``).
-        closed_streams: set[int] = set()
-        pumps: set[asyncio.Task[Any]] = set()
-
-        async def _close_stream(stream_id: int) -> None:
-            """Drop one loopback stream and tell the peer it is finished."""
-            _close_writer(local_writers.pop(stream_id, None))
-            if stream_id in closed_streams:
-                return
-            closed_streams.add(stream_id)
-            async with frame_lock:
-                with contextlib.suppress(ConnectionError, OSError):
-                    writer.write(_encode_substream(_RELAY_SUBSTREAM_CLOSE, stream_id))
-                    await writer.drain()
-
-        async def _local_to_session(stream_id: int, local_reader: Any) -> None:
-            try:
-                while True:
-                    chunk = await local_reader.read(RELAY_BUFFER_BYTES)
-                    if not chunk:
-                        break
-                    async with frame_lock:
-                        writer.write(_encode_substream(_RELAY_SUBSTREAM_DATA, stream_id, chunk))
-                        await writer.drain()
-            except (ConnectionError, OSError, asyncio.CancelledError):
-                pass
-            finally:
-                with contextlib.suppress(ConnectionError, OSError, asyncio.CancelledError):
-                    await _close_stream(stream_id)
-
-        async def _start_pump(stream_id: int) -> Any:
-            try:
-                local_reader, local_writer = await asyncio.open_connection(
-                    "127.0.0.1", self._local_port
-                )
-            except (ConnectionError, OSError):
-                # The master is not accepting: fail this stream now with a CLOSE
-                # instead of stranding the peer's connection.
-                await _close_stream(stream_id)
-                return None
-            local_writers[stream_id] = local_writer
-            task = asyncio.create_task(_local_to_session(stream_id, local_reader))
-            pumps.add(task)
-            task.add_done_callback(pumps.discard)
-            return local_writer
-
-        try:
-            await _pump_relay_frames(
-                reader,
-                local_writers,
-                closed_streams,
-                _close_stream,
-                _start_pump,
-            )
-        finally:
-            await _teardown_relay_session(writer, local_writers, pumps)
+        await bridge_stream_to_local(reader, writer, local_port=self._local_port)
 
     async def _keepalive(self, writer: Any) -> None:
         """Keep the control stream (and therefore the QUIC connection) alive."""

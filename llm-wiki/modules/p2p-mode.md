@@ -55,6 +55,7 @@ configured `HybridRendezvous` runs **both** over one shared `PeerManager`:
 | `_ws_liveness_timeouts` | `hsync_client/p2p_websocket.py::_ws_liveness_timeouts` | `open_timeout`/`ping_interval`/`ping_timeout` for the slave WSS, derived from the autotune network class (`CONFIG["P2P_NET_CLASS"]`, set by `p2p_handler._refresh_p2p_network_tuning`): a high-RTT mobile path gets a longer, more tolerant set |
 | `_MasterEndpointGuard` | `hsync_client/p2p_master_connect.py::_MasterEndpointGuard` | reports that the master's advertised endpoint changed mid-session (address, port, or candidate list; also when it disappears). `_run_as_slave` passes it to `p2p_websocket_client` (`endpoint_guard`), which closes the WSS (`hsync_client/p2p_websocket.py::_close_ws_on_endpoint_change`) so the loop re-selects the master endpoint — directly, or through the relay — instead of dialing the stale address for the whole session |
 | `HSYNC_SERVICE_TYPE` | `hsync_client/p2p_rendezvous_mdns.py::HSYNC_SERVICE_TYPE` | `_hsync._tcp.local.` mDNS type |
+| `TunnelSession` / `LoopbackTunnel` / `bridge_stream_to_local` | `hsync_client/p2p_tunnel.py` | the **transport-agnostic tunnel core** every data-plane transport implements: `TunnelSession` is the only contract (`open_stream` → one paired duplex stream, `close`), `LoopbackTunnel` binds `127.0.0.1` once and multiplexes every accepted TCP connection onto that single stream with `encode_substream`/`read_substream` (kind, stream id, payload length) plus the in-band keepalive, and `bridge_stream_to_local` is the serving-side mirror (lazy local dial on the first DATA byte, CLOSE back when the local listener refuses, a closed stream id never re-opened). The rendezvous relay implements the session in `hsync_client/rdv_relay_transport.py` and adds only its framing (`relay_connect`/`relay_attach`), refusal codes and trust checks (`hsync_client/rdv_relay.py`) |
 
 Election is delegated to the common SSOT: `PeerManager._elect_master` builds
 `ElectionCandidate`s and calls `hsync_common.protocol.p2p.elect_master`
@@ -110,7 +111,7 @@ back. The bytes are the peers' own TLS, so certificate pinning still authenticat
 the master and the displayed master address stays the real one. Each TCP
 connection a sync cycle opens against the loopback endpoint (REST requests plus
 the WSS channel) is **multiplexed onto the tunnel's single relay session** with a
-small framing layer (`hsync_client/rdv_relay_transport.py::_encode_substream`: kind, stream id, payload
+small framing layer (`hsync_client/p2p_tunnel.py::encode_substream`: kind, stream id, payload
 length, payload) that the node never inspects — it stays an opaque byte pump — so
 one tunnel costs one `relay_connect`, not one per connection. The relay dials
 over the client's selected rendezvous transport (`hsync_client/rdv_relay_transport.py::_relay_session`:
@@ -719,9 +720,9 @@ The frame is defined once in `hsync-common`
 `protocol/p2p/wss-schema.json`, fixture `p2p-wss-file-progress`).
 
 **The relayed data plane is addressed by a loopback endpoint** the dialer binds
-once (`hsync_client/rdv_relay.py::RelayDialer._bind_endpoint`): every accepted TCP connection
+once (`hsync_client/p2p_tunnel.py::LoopbackTunnel.bind`): every accepted TCP connection
 is framed onto the tunnel's single relay session
-(`hsync_client/rdv_relay.py::RelayDialer._handle`), so the REST client and the WebSocket keep
+(`hsync_client/p2p_tunnel.py::LoopbackTunnel`), so the REST client and the WebSocket keep
 their pooled connections on that port and one tunnel spends one
 `relay_connect`. The endpoint never moves — a tunnel that
 loses its QUIC session **re-pairs underneath the same port**
@@ -734,6 +735,17 @@ replaced (`hsync_client/rdv_relay.py::RelayDialer.wait_session` from
 `hsync_client/p2p_master_connect.py::_relay_master_endpoint`, which waits only while
 `RelayDialer.repairing` is true and never on a tunnel whose last attempt the node
 refused), and the cycle simply reports no endpoint when the wait expires.
+
+The tunnel mechanics are **transport-agnostic** (`hsync_client/p2p_tunnel.py`):
+`LoopbackTunnel` owns the loopback listener, the substream multiplexing and the
+keepalive; `bridge_stream_to_local` is the serving-side mirror (lazy local dial,
+CLOSE back on failure, a closed id never re-opened); `TunnelSession` is the only
+thing a transport must provide (`open_stream` → one paired duplex stream, plus
+`close`). The rendezvous relay implements it in
+`hsync_client/rdv_relay_transport.py` (QUIC connection or pinned TLS/TCP
+connection, `relay_connect`/`relay_attach` frames, refusal codes) and adds only
+the rendezvous pairing, the `relay_ping` control stream and the trust checks.
+
 `RelayDialer.alive` says the tunnel exists, `RelayDialer.session_up` that it can
 serve now; `FailoverRelayDialer` exposes the same members for its winning tunnel,
 so the caller speaks to one contract whatever the number of discovery servers.

@@ -1,10 +1,14 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2025 Alberto Basso
 
-"""Relay transport primitives (substream framing, QUIC/TCP sessions, probes).
+"""Rendezvous transport for the tunnel core: sessions, probes, refusal codes.
 
-The framing and session layer the relay dialer/acceptor build on; the dialer and
-acceptor policy live in ``hsync_client.rdv_relay``.
+The substream framing and the loopback bridging are transport-agnostic and live
+in ``hsync_client.p2p_tunnel``; this module is the *rendezvous* implementation of
+the tunnel's :class:`~hsync_client.p2p_tunnel.TunnelSession` contract — a QUIC
+connection or TLS/TCP connection to the node, plus the ``relay_connect`` probe
+and the node's refusal codes. The dialer and acceptor policy live in
+``hsync_client.rdv_relay``.
 """
 
 from __future__ import annotations
@@ -12,7 +16,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import struct
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -23,50 +26,12 @@ from hsync_common.protocol.rendezvous import (
 )
 from loguru import logger as log
 
-from hsync_client.constants import (
-    RELAY_BUFFER_BYTES,
-)
+from hsync_client.p2p_tunnel import TunnelSession, close_writer
 from hsync_client.rdv_client import (
     RendezvousClient,
     RendezvousUnreachable,
     frame_line,
 )
-
-# One relay tunnel carries many loopback connections over its single paired
-# session, framed by a small header the two peers' relay endpoints understand and
-# the node never inspects (it stays an opaque byte pump):
-#   kind (1) | stream_id (4, BE) | payload length (4, BE) | payload
-# A relay_connect per loopback connection exhausted the node's per-IP budget,
-# which is why the tunnel multiplexes instead.
-_RELAY_SUBSTREAM_HEADER = struct.Struct("!BII")
-_RELAY_SUBSTREAM_DATA = 1
-_RELAY_SUBSTREAM_CLOSE = 2
-# An idle data session would be reaped by the node's per-session pump idle
-# timeout; this keepalive keeps it active even when the sync is idle.
-_RELAY_SUBSTREAM_PING = 3
-
-
-def _encode_substream(kind: int, stream_id: int, payload: bytes = b"") -> bytes:
-    """Encode one multiplexed frame (see the header layout above)."""
-    return _RELAY_SUBSTREAM_HEADER.pack(kind, stream_id, len(payload)) + payload
-
-
-async def _read_substream(reader: Any) -> tuple[int, int, bytes] | None:
-    """Read one multiplexed frame, or ``None`` on EOF/error/oversize."""
-    try:
-        header = await reader.readexactly(_RELAY_SUBSTREAM_HEADER.size)
-    except (asyncio.IncompleteReadError, ConnectionError, OSError):
-        return None
-    kind, stream_id, length = _RELAY_SUBSTREAM_HEADER.unpack(header)
-    if length > RELAY_BUFFER_BYTES:
-        return None
-    payload = b""
-    if length:
-        try:
-            payload = await reader.readexactly(length)
-        except (asyncio.IncompleteReadError, ConnectionError, OSError):
-            return None
-    return kind, stream_id, payload
 
 
 def refusal_code(raw: bytes) -> str | None:
@@ -110,7 +75,7 @@ async def _probe_relay_connect(
     connection and can honour the wait a rate limit asked for.
     """
     try:
-        stream_reader, stream_writer = await _session_open_stream(session)
+        stream_reader, stream_writer = await session.open_stream()
     except (ConnectionError, OSError) as exc:
         return None, None, f"stream_failed: {exc}", None
     try:
@@ -118,47 +83,19 @@ async def _probe_relay_connect(
         await stream_writer.drain()
         reply = await asyncio.wait_for(stream_reader.readline(), timeout)
     except (TimeoutError, ConnectionError, OSError):
-        _close_writer(stream_writer)
+        close_writer(stream_writer)
         return None, None, "relay_unavailable", None
     raw = bytes(reply).rstrip(b"\n")
     refusal = refusal_code(raw)
     if refusal is not None or (raw and validate_rdv_relay_ok(json.loads(raw)) is None):
-        _close_writer(stream_writer)
+        close_writer(stream_writer)
         return None, None, refusal or "relay_protocol", refusal_retry_after(raw)
     return stream_reader, stream_writer, None, None
 
 
-async def _session_open_stream(session: Any) -> tuple[Any, Any]:
-    """Open one relay stream/connection on either transport seam.
-
-    A :class:`_RelaySession` exposes ``open_stream``; the historical seam (a bare
-    aioquic connection, or a test fake carrying ``create_stream``) is accepted
-    too, so tests that stub ``_quic_session`` keep working unchanged.
-    """
-    open_stream = getattr(session, "open_stream", None)
-    if open_stream is not None:
-        return await open_stream()
-    return await session.create_stream()
-
-
-class _RelaySession:
-    """One long-lived relay transport to the node.
-
-    Wraps either a QUIC connection (one connection, many streams) or a TLS/TCP
-    connection (one connection per relay stream: the control/data connection for
-    the first :meth:`open_stream`, a fresh connection per ``relay_attach``
-    after). ``transport`` tells a caller which flavour it holds.
-    """
-
-    transport: str
-
-    async def open_stream(self) -> tuple[Any, Any]:
-        """One relay stream (QUIC) or one TLS/TCP connection to the node."""
-        raise NotImplementedError
-
-    async def close(self) -> None:
-        """Release every connection this session holds (best-effort)."""
-        raise NotImplementedError
+# The relay flavours implement the tunnel's own session contract, so the tunnel
+# core never learns that a rendezvous node is what carries the bytes.
+_RelaySession = TunnelSession
 
 
 class _QuicRelaySession(_RelaySession):
@@ -220,7 +157,7 @@ class _TcpRelaySession(_RelaySession):
                     # A refused identity is fatal, but the connection must not
                     # leak: it is not tracked yet, so close it here before
                     # propagating.
-                    _close_writer(writer)
+                    close_writer(writer)
                     raise
                 self._ip = ip
                 self._writers.append(writer)
@@ -231,17 +168,8 @@ class _TcpRelaySession(_RelaySession):
 
     async def close(self) -> None:
         for writer in self._writers:
-            _close_writer(writer)
+            close_writer(writer)
         self._writers.clear()
-
-
-def _close_writer(writer: Any) -> None:
-    """Close a stream writer, tolerating an already-closed stream."""
-    try:
-        if not writer.is_closing():
-            writer.close()
-    except Exception:  # teardown must never raise
-        pass
 
 
 @contextlib.asynccontextmanager
