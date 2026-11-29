@@ -339,16 +339,33 @@ class DirectDialer:
         if not self._udp.ensure_open():
             log.debug("Direct data plane: no udp socket to punch from")
             return None
+        # A peer can publish more than one udp candidate (one per mapping); the
+        # window is split across them, so a dead mapping costs a fraction of the
+        # budget instead of the whole tier.
+        budget = min(self._window_s / len(udp_candidates), self._handshake_timeout_s)
+        self._state = "probing"
+        for target in udp_candidates:
+            session = await self._attempt(target, budget)
+            if session is not None:
+                self._state = "connected"
+                log.info(f"Direct data plane connected to {target.host}:{target.port}")
+                return session
+        self._state = "failed"
+        return None
+
+    async def _attempt(self, target: CandidateEndpoint, budget: float) -> _DirectQuicSession | None:
+        """One punch + handshake against a single candidate, bounded by *budget*."""
+        # Each attempt needs a socket: the previous one closed with its session, so
+        # the manager is free to bind a fresh port (a new NAT mapping).
+        if not self._udp.ensure_open():
+            return None
         sock = self._udp.take_socket()
         if sock is None:
             return None
         adopted_port = self._udp.port
-        target = udp_candidates[0]
-        self._state = "probing"
-        budget = min(self._window_s, self._handshake_timeout_s)
         log.debug(f"Direct data plane: punching {target.host}:{target.port}")
         try:
-            session = await asyncio.wait_for(
+            return await asyncio.wait_for(
                 _open_on_socket(
                     sock,
                     target.host,
@@ -364,11 +381,7 @@ class DirectDialer:
             # published port now, so the manager may bind a new one.
             log.debug(f"Direct data plane: {target.host}:{target.port} did not connect ({exc})")
             self._udp.released(adopted_port or 0)
-            self._state = "failed"
             return None
-        self._state = "connected"
-        log.info(f"Direct data plane connected to {target.host}:{target.port}")
-        return session
 
 
 class DirectAcceptor:

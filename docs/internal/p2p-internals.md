@@ -131,7 +131,10 @@ A slave reaches its master over the first path that works, in this order
    burst opens both NAT mappings, QUIC runs with the ALPN `hsync-p2p/1`
    (`hsync_client/constants.py::DIRECT_ALPN`), and the master's certificate
    fingerprint is verified after the handshake, before any application byte.
-   HTTPS/WSS still run *inside* the tunnel, so pins and auth are unchanged.
+   HTTPS/WSS still run *inside* the tunnel, so pins and auth are unchanged. A
+   peer that publishes several udp mappings is tried one candidate at a time,
+   each bounded by a share of the punch window, so one stale mapping costs a
+   fraction of the budget instead of the whole tier.
 3. **Relay** — the node's data relay, when neither of the above is reachable.
 
 Every step logs under one label (`hsync_common/labels.py::ActionLabel.P2P_QUIC`,

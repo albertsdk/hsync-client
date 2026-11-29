@@ -293,6 +293,37 @@ async def test_the_direct_tunnel_exposes_the_local_data_plane(tmp_path, monkeypa
 
 
 @pytest.mark.asyncio
+async def test_a_dead_udp_candidate_costs_one_attempt_then_the_next_is_tried(tmp_path, monkeypatch):
+    """A peer can publish several mappings: a dead one must not sink the tier."""
+    monkeypatch.setenv("HSYNC_DEVICE_DIR", str(tmp_path))
+    fingerprint = load_or_create_master_cert().fingerprint
+    local, _seen = await _start_local_http(b"HTTP/1.1 200 OK\r\n\r\n")
+    local_port = local.sockets[0].getsockname()[1]
+    udp_master = P2pUdpSocket()
+    assert udp_master.ensure_open()
+    published = udp_master.port
+    acceptor = DirectAcceptor(udp_master, local_port=local_port)
+    udp_slave = P2pUdpSocket()
+    dialer = DirectDialer(
+        udp_slave, cert_fingerprint=fingerprint, window_s=1.0, handshake_timeout_s=0.25
+    )
+    try:
+        assert await asyncio.to_thread(acceptor.start) is True
+
+        session = await dialer.connect([_udp_candidate(9), _udp_candidate(published)])
+
+        assert session is not None, "the second candidate must still be tried"
+        assert dialer.state == "connected"
+        await session.close()
+    finally:
+        acceptor.stop()
+        udp_master.close()
+        udp_slave.close()
+        local.close()
+        await local.wait_closed()
+
+
+@pytest.mark.asyncio
 async def test_a_tunnel_without_a_udp_candidate_reports_no_endpoint(tmp_path, monkeypatch):
     """No punched path: the tunnel reports failure and leaves the socket free."""
     monkeypatch.setenv("HSYNC_DEVICE_DIR", str(tmp_path))
