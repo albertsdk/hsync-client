@@ -98,7 +98,7 @@ from hsync_client.rdv_relay import (
 )
 from hsync_client.stun import ObservedAddress, observed_address
 from hsync_client.timesync import record_rendezvous_clock_offset
-from hsync_client.upnp import UpnpMapper
+from hsync_client.upnp import UpnpFailure, UpnpMapper
 
 __all__ = ["RdvRendezvous", "SharedUpnpMapping"]
 
@@ -199,6 +199,12 @@ class SharedUpnpMapping:
         self._lock = threading.Lock()
         self._mapper: UpnpMapper | None = None
         self._external_port: int | None = None
+        self._failure: UpnpFailure | None = None
+
+    @property
+    def failure(self) -> UpnpFailure | None:
+        """Why the shared mapping is absent, or ``None`` while one is installed."""
+        return self._failure
 
     def external_port(self, local_port: int) -> int | None:
         """Map *local_port* once; ``None`` when the router exposes no mapping."""
@@ -207,6 +213,7 @@ class SharedUpnpMapping:
                 if self._mapper is None:
                     self._mapper = self._factory()
                 self._external_port = self._mapper.map_port(local_port)
+                self._failure = self._mapper.failure if self._external_port is None else None
             return self._external_port
 
     def verify(self) -> int | None:
@@ -223,16 +230,19 @@ class SharedUpnpMapping:
                 return None
             if not self._mapper.verify():
                 self._external_port = None
+                self._failure = self._mapper.failure
                 return None
             # The mapper may have recovered through a rediscovery, so read its
             # port instead of the value cached before the previous failure.
             self._external_port = self._mapper.external_port
+            self._failure = None
             return self._external_port
 
     def unmap(self) -> None:
         """Drop the mapping so the next publish re-creates it (best-effort)."""
         with self._lock:
             mapper, self._mapper, self._external_port = self._mapper, None, None
+            self._failure = None
         if mapper is not None:
             try:
                 mapper.unmap()
@@ -1170,7 +1180,7 @@ class RdvRendezvous(RendezvousPlanState):
             # retried on every lease tick (each attempt is a blocking SSDP probe).
             self._next_upnp_verify_at = time.monotonic() + UPNP_VERIFY_INTERVAL_S
             if self._external_port is None:
-                self._warn_upnp_unavailable()
+                self._warn_upnp_unavailable(self._shared_upnp.failure)
             else:
                 emit_warning_cleared(_UPNP_WARNING_SOURCE)
         # The udp candidate must name the socket the direct tier will punch from,
@@ -1223,7 +1233,7 @@ class RdvRendezvous(RendezvousPlanState):
             emit_warning_cleared(_UPNP_WARNING_SOURCE)
             return
         log.warning("UPnP mapping lost; withdrawing the advertised external endpoint")
-        self._warn_upnp_unavailable()
+        self._warn_upnp_unavailable(self._shared_upnp.failure)
         # Only the external candidate died: the LAN candidates still serve the
         # local network, so re-register them instead of retracting the whole
         # record. That also keeps ``_published_endpoints`` true, so the next
@@ -1233,18 +1243,32 @@ class RdvRendezvous(RendezvousPlanState):
         self._set_inbound(False)
         self._register(publish_endpoint=True)
 
-    def _warn_upnp_unavailable(self) -> None:
+    def _warn_upnp_unavailable(self, failure: UpnpFailure | None) -> None:
         """Report a failed UPnP mapping to the structured channel.
 
         UPnP is opt-in, so this only fires when the user asked for automatic port
-        opening: the run continues over the LAN/relay candidates, but the operator
-        must know the port is not reachable from outside and open it manually.
+        opening: the run continues over the LAN/relay candidates. The cause
+        decides what the operator can do about it — a network with no IGD at all
+        (a phone hotspot, a guest network, UPnP switched off) has no router on
+        which a port could be forwarded, so it is reported as the path fact it
+        is, while a gateway that refuses the mapping gets the manual-forward
+        remedy and the port to open.
         """
+        if failure is UpnpFailure.no_gateway:
+            emit_warning(
+                "UPnP: no internet gateway device found on this network, so the p2p port "
+                "could not be opened automatically; the endpoint stays reachable on the "
+                "local network only",
+                source=_UPNP_WARNING_SOURCE,
+                reason=UpnpFailure.no_gateway,
+            )
+            return
         emit_warning(
-            "UPnP port mapping unavailable: the router did not accept the mapping; "
-            "the p2p endpoint is not reachable from outside (open the port manually)",
+            f"UPnP port mapping unavailable: the router did not accept the mapping of "
+            f"TCP {self._port}; the p2p endpoint is not reachable from outside "
+            f"(forward that port manually)",
             source=_UPNP_WARNING_SOURCE,
-            reason="unavailable",
+            reason=UpnpFailure.refused,
         )
 
     def _retract_endpoint(self) -> None:

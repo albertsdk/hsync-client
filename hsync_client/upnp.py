@@ -15,6 +15,8 @@ Consumers: ``hsync-client`` (p2p_rendezvous_rdv), tests.
 
 from __future__ import annotations
 
+from enum import StrEnum
+
 from hsync_common.upnp import (
     IgdService,
     UpnpError,
@@ -27,8 +29,26 @@ from loguru import logger as log
 __all__ = [
     "IgdService",
     "UpnpError",
+    "UpnpFailure",
     "UpnpMapper",
 ]
+
+
+class UpnpFailure(StrEnum):
+    """Why no external mapping exists (``UpnpMapper.failure``).
+
+    The two causes are not the same problem: a network with no IGD at all (a
+    phone hotspot, a guest network, a router with UPnP switched off) offers no
+    router on which the operator could forward the port, while an IGD that
+    refuses ``AddPortMapping`` is a setting the operator can change. The p2p
+    rendezvous reports them as different conditions because only the second one
+    is actionable.
+
+    Consumers: ``hsync-client`` (p2p rendezvous warning reason), tests.
+    """
+
+    no_gateway = "no_gateway"
+    refused = "refused"
 
 
 class UpnpMapper:
@@ -43,6 +63,7 @@ class UpnpMapper:
         # re-map from scratch once the router is back. ``unmap`` clears it, so a
         # deliberate teardown is never resurrected by the next check.
         self._internal_port: int | None = None
+        self._failure: UpnpFailure | None = None
 
     @property
     def active(self) -> bool:
@@ -54,21 +75,30 @@ class UpnpMapper:
         """The mapped external port, or ``None`` while no mapping is installed."""
         return self._external_port
 
+    @property
+    def failure(self) -> UpnpFailure | None:
+        """Why the last attempt left no mapping, or ``None`` while one is installed."""
+        return self._failure
+
     def map_port(self, internal_port: int) -> int | None:
         """Map ``internal_port`` on the IGD; return the external port or ``None``.
 
         A failure leaves the mapper inactive (the node must then stay
         slave-only rather than advertise an unreachable endpoint), but the
-        requested port is remembered so ``verify`` can retry it.
+        requested port is remembered so ``verify`` can retry it, and the cause
+        is kept in :attr:`failure` so the caller can tell a network without any
+        gateway from a router that refused.
         """
         self._internal_port = internal_port
         try:
             service = discover_igd()
         except UpnpError as exc:
             log.debug(f"UPnP rendezvous failed: {exc}")
+            self._failure = UpnpFailure.no_gateway
             return None
         if service is None:
             log.debug("UPnP: no IGD discovered")
+            self._failure = UpnpFailure.no_gateway
             return None
         try:
             add_port_mapping(
@@ -80,9 +110,11 @@ class UpnpMapper:
             )
         except UpnpError as exc:
             log.debug(f"UPnP mapping failed: {exc}")
+            self._failure = UpnpFailure.refused
             return None
         self._service = service
         self._external_port = internal_port
+        self._failure = None
         log.info(f"UPnP mapped {self._protocol} {internal_port} for the p2p master")
         return internal_port
 
@@ -124,6 +156,8 @@ class UpnpMapper:
         self._service = None
         self._external_port = None
         self._internal_port = None
+        # A deliberate teardown is not a failure: nothing was refused.
+        self._failure = None
         if service is None or external_port is None:
             return
         try:

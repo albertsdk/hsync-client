@@ -1038,12 +1038,17 @@ port (UPnP, if enabled) and sends a **second `register`** publishing
 falls back to a full `register`. Relayed peers are fed to `PeerManager` only
 when `reachable` is true and `proto == "tcp"`; the local CID is never re-added.
 
-UPnP is best-effort and must stay observable. A failed mapping (no IGD, a
-refused `AddPortMapping`) publishes a structured warning (`source="upnp"`,
-`reason="unavailable"`, `RdvRendezvous._warn_upnp_unavailable`) and clears it
-once a mapping exists (`emit_warning_cleared`); the node keeps the LAN
-candidate and stays slave-only. While a master advertises an external endpoint
-the lease loop re-checks the mapping every `UPNP_VERIFY_INTERVAL_S`
+UPnP is best-effort and must stay observable. A failed mapping publishes a
+structured warning (`source="upnp"`, `RdvRendezvous._warn_upnp_unavailable`)
+whose `reason` tells the two causes apart: `no_gateway` when discovery found no
+IGD at all (a phone hotspot, a guest network, UPnP switched off — no router to
+forward on, so the front-end renders it as a quiet notice, like
+`hsync_desktop/warnings.py::notice_text`), and `refused` when an IGD answered and
+declined `AddPortMapping` (actionable, and the message names the port to open).
+The warning is cleared once a mapping exists (`emit_warning_cleared`); the node
+keeps the LAN candidate and stays slave-only. While a master advertises an
+external endpoint the lease loop re-checks the mapping every
+`UPNP_VERIFY_INTERVAL_S`
 (`RdvRendezvous._verify_upnp_mapping`): a router reboot drops every mapping, so
 the re-check re-adds it (`SharedUpnpMapping.verify`), clears the warning on
 success, and on failure republishes the record without the dead external

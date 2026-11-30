@@ -14,7 +14,7 @@ from __future__ import annotations
 from hsync_common.upnp import IgdService, UpnpError
 
 import hsync_client.upnp as upnp_module
-from hsync_client.upnp import UpnpMapper
+from hsync_client.upnp import UpnpFailure, UpnpMapper
 
 OLD = IgdService(control_url="http://192.168.1.1:5000/ctl/IPConn", local_ip="192.168.1.50")
 NEW = IgdService(control_url="http://192.168.1.1:5001/ctl/IPConn", local_ip="192.168.1.50")
@@ -135,3 +135,57 @@ def test_unmap_drops_the_mapping_and_the_active_state(monkeypatch):
     # A deliberate teardown is never resurrected: no discovery, no re-map.
     assert router.discovered == 1
     assert router.added == [OLD]
+
+
+def test_a_network_without_an_igd_reports_no_gateway(monkeypatch):
+    """A hotspot or a guest network has no router to forward on: not a refusal."""
+    router = FakeRouter(igds=[])
+    mapper = _install(monkeypatch, router)
+
+    assert mapper.map_port(8080) is None
+
+    assert mapper.failure is UpnpFailure.no_gateway
+
+
+def test_an_ssdp_probe_that_cannot_run_reports_no_gateway(monkeypatch):
+    """A dead interface fails discovery, not the gateway's mapping."""
+    mapper = UpnpMapper()
+
+    def unreachable() -> IgdService | None:
+        raise UpnpError("SSDP rendezvous failed: network is unreachable")
+
+    monkeypatch.setattr(upnp_module, "discover_igd", unreachable)
+
+    assert mapper.map_port(8080) is None
+
+    assert mapper.failure is UpnpFailure.no_gateway
+
+
+def test_a_refused_mapping_is_reported_as_refused(monkeypatch):
+    """The IGD answered and said no: the operator can change that."""
+    router = FakeRouter(igds=[OLD], refuse={OLD})
+    mapper = _install(monkeypatch, router)
+
+    assert mapper.map_port(8080) is None
+
+    assert mapper.failure is UpnpFailure.refused
+
+
+def test_a_working_mapping_leaves_no_failure_behind(monkeypatch):
+    router = FakeRouter(igds=[OLD])
+    mapper = _install(monkeypatch, router)
+
+    assert mapper.map_port(8080) == 8080
+
+    assert mapper.failure is None
+
+
+def test_unmap_clears_a_previous_failure(monkeypatch):
+    router = FakeRouter(igds=[OLD], refuse={OLD})
+    mapper = _install(monkeypatch, router)
+    assert mapper.map_port(8080) is None
+    assert mapper.failure is UpnpFailure.refused
+
+    mapper.unmap()
+
+    assert mapper.failure is None

@@ -183,12 +183,16 @@ the master's sync port: the client can map it with UPnP when you opt in
 the node runs with `--relay`, the master does not need to be reachable at all:
 the rendezvous relays the data plane (see [Sync across networks](p2p-rendezvous.md)).
 
-**Q: What happens when the router does not support UPnP?**
-The client keeps syncing through the LAN candidate and prints a warning naming
-the port to forward; the port must be forwarded by hand for devices on other
-networks to reach the master. While the device serves as primary the mapping is
-re-checked periodically, so a router reboot is repaired automatically and a
-mapping that cannot be restored keeps the warning visible.
+**Q: What happens when the network has no UPnP gateway, or the router refuses the mapping?**
+When discovery finds no gateway at all — a phone hotspot, a guest network, a
+router with UPnP switched off — the client reports that and keeps syncing
+through the LAN candidate; nothing on this device would open the port, so sync
+with other networks goes through the node's data relay. When the router answers
+and refuses the mapping, the client prints a warning naming the port to forward:
+the port must be forwarded by hand for devices on other networks to reach the
+master. While the device serves as primary the mapping is re-checked
+periodically, so a router reboot is repaired automatically and a mapping that
+cannot be restored keeps the warning visible.
 
 **Q: Can two devices on mobile data (hotspot, data SIM) sync with each other?**
 Yes, through a discovery server started with `--relay`: a carrier-grade NAT accepts no

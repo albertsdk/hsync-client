@@ -46,6 +46,7 @@ from hsync_client.rdv_client import (
     RendezvousUnreachable,
 )
 from hsync_client.stun import ObservedAddress
+from hsync_client.upnp import UpnpFailure
 
 CID = "A1b2C3d4E5f6G7h8I9j0K"
 OTHER = "B2c3D4e5F6g7H8i9J0k1L"
@@ -142,16 +143,26 @@ class FakeClient:
 class FakeUpnp:
     """Router stand-in for the UPnP lifecycle.
 
-    ``reachable=False`` refuses the mapping (no IGD); ``verify`` reports whether
-    the router still holds a mapping created earlier.
+    ``reachable=False`` makes the mapping fail; ``failure`` says why (a network
+    without any gateway, or a gateway that refuses), mirroring
+    ``UpnpMapper.failure``. ``verify`` reports whether the router still holds a
+    mapping created earlier.
     """
 
-    def __init__(self, *, reachable: bool = True, verify: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        reachable: bool = True,
+        verify: bool = True,
+        failure: UpnpFailure = UpnpFailure.refused,
+    ) -> None:
         self.mapped: list[int] = []
         self.unmapped = False
         self.verifies = 0
         self.reachable = reachable
         self.verify_result = verify
+        self.failure: UpnpFailure | None = None
+        self._refusal = failure
         # Mirrors ``UpnpMapper.external_port``: the live port, ``None`` when the
         # router holds no mapping.
         self.external_port: int | None = None
@@ -159,15 +170,20 @@ class FakeUpnp:
     def map_port(self, port):
         self.mapped.append(port)
         self.external_port = port if self.reachable else None
+        self.failure = None if self.reachable else self._refusal
         return self.external_port
 
     def verify(self) -> bool:
         self.verifies += 1
+        if not self.verify_result:
+            self.external_port = None
+            self.failure = self._refusal
         return self.verify_result
 
     def unmap(self):
         self.unmapped = True
         self.external_port = None
+        self.failure = None
 
 
 @pytest.fixture(autouse=True)
@@ -1263,8 +1279,39 @@ class TestUntrustedNodeDisablesTheSource:
 class TestUpnpLifecycle:
     """A router that refuses or loses the mapping must be visible and recoverable."""
 
-    def test_a_router_without_igd_warns_and_stays_relay_only(self, monkeypatch):
-        """No IGD is not fatal: the LAN candidates still publish, the operator hears."""
+    def test_a_network_without_an_igd_is_reported_as_a_path_fact(self, monkeypatch):
+        """No IGD is not a refusal: the LAN candidates still publish and the
+        operator hears which network fact kept the port closed."""
+        warnings: list[dict] = []
+        monkeypatch.setattr(
+            "hsync_client.p2p_rendezvous_rdv.emit_warning",
+            lambda message, **kwargs: warnings.append({"message": message, **kwargs}),
+        )
+        plan, _ = make_plan(
+            upnp_enabled=True,
+            fake_upnp=FakeUpnp(reachable=False, failure=UpnpFailure.no_gateway),
+        )
+        plan.update_endpoint_ready(True)
+
+        plan._publish_endpoint()
+
+        assert warnings == [
+            {
+                "message": "UPnP: no internet gateway device found on this network, so the "
+                "p2p port could not be opened automatically; the endpoint stays "
+                "reachable on the local network only",
+                "source": "upnp",
+                "reason": "no_gateway",
+            }
+        ]
+        kind, frame = plan._client.calls[-1]
+        assert kind == "register"
+        assert frame["inbound"] is False
+        assert plan._inbound is False
+        assert frame["endpoints"], "the LAN candidates must still be advertised"
+
+    def test_a_refused_mapping_names_the_port_to_forward(self, monkeypatch):
+        """A gateway that refuses is actionable: the warning carries the port."""
         warnings: list[dict] = []
         monkeypatch.setattr(
             "hsync_client.p2p_rendezvous_rdv.emit_warning",
@@ -1275,20 +1322,9 @@ class TestUpnpLifecycle:
 
         plan._publish_endpoint()
 
-        assert warnings == [
-            {
-                "message": "UPnP port mapping unavailable: the router did not accept the "
-                "mapping; the p2p endpoint is not reachable from outside "
-                "(open the port manually)",
-                "source": "upnp",
-                "reason": "unavailable",
-            }
-        ]
-        kind, frame = plan._client.calls[-1]
-        assert kind == "register"
-        assert frame["inbound"] is False
-        assert plan._inbound is False
-        assert frame["endpoints"], "the LAN candidates must still be advertised"
+        assert warnings[0]["reason"] == "refused"
+        assert "TCP 8443" in warnings[0]["message"]
+        assert plan._shared_upnp.failure is UpnpFailure.refused
 
     def test_a_confirmed_mapping_clears_the_warning(self, monkeypatch):
         cleared: list[str] = []
@@ -1385,7 +1421,7 @@ class TestUpnpLifecycle:
 
         assert fake_upnp.verifies == 1
         assert warnings and warnings[-1]["source"] == "upnp"
-        assert warnings[-1]["reason"] == "unavailable"
+        assert warnings[-1]["reason"] == "refused"
         assert plan._external_port is None
         assert plan._inbound is False
         _kind, frame = plan._client.calls[-1]

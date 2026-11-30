@@ -190,12 +190,15 @@ router's public IP has no hairpin (NAT loopback) route — the public endpoint i
 simply the last candidate. If no advertised candidate is reachable, the client
 retries rendezvous instead of failing the run.
 
-UPnP is best-effort and never fatal. When the router offers no UPnP/IGD, or
-refuses the mapping, the client keeps running with the LAN candidate and prints
-a warning naming the port to forward. While the device serves as primary the
-mapping is re-checked periodically, so a router reboot (which drops every
-mapping) is repaired automatically; a lost mapping withdraws the dead public
-candidate and the warning returns until the router accepts a mapping again.
+UPnP is best-effort and never fatal. A network with no UPnP/IGD at all — a phone
+hotspot, a guest network, a router with UPnP switched off — reports that no
+gateway was found and keeps the LAN candidate: there is no router the port could
+be forwarded on. When the router answers and refuses the mapping, the client
+prints a warning naming the port to forward. While the device
+serves as primary the mapping is re-checked periodically, so a router reboot
+(which drops every mapping) is repaired automatically; a lost mapping withdraws
+the dead public candidate and the warning returns until the router accepts a
+mapping again.
 
 ## Behind carrier-grade NAT (mobile, hotspot, guest network)
 
@@ -283,7 +286,7 @@ limit is negotiated on the authenticated session.
 | `Rendezvous … unreachable` warning, devices still sync locally | The node cannot be reached: the client retries it every 30 s and syncs over mDNS meanwhile. The rendezvous only adds cross-network discovery; local sync is unaffected. |
 | The rendezvous identity cannot be confirmed and cross-network peers stop appearing | The node is not trusted yet (policy `ask` with no terminal, `strict` without a pin, or a changed fingerprint). The client logs the recovery block, publishes a `pairing_needed`/`fingerprint_changed` event (`scope: "rendezvous"`) and **keeps syncing on the local network**: it stops using the rendezvous, never contacts it again, and never writes to it. Confirm the fingerprint out of band and pin it — `--rendezvous-server-fingerprint`, `hsync trust rendezvous-server add …` (the desktop pins from its trust dialog), or `--rendezvous-server-tofu`/`--insecure` (loopback only) — then restart the run to regain cross-network rendezvous. |
 | `fingerprint_changed` (rendezvous) with `ERROR: Rendezvous '…' trust failed: the certificate fingerprint does not match the accepted pin` | The rendezvous certificate does not match the pin — possible man-in-the-middle, or the operator restarted/rotated the identity. The client prints the presented fingerprint, the known-hosts file and the exact commands that unblock the situation, then drops the rendezvous source (the local network keeps syncing). Re-pin the new fingerprint after verifying it out of band (`hsync trust rendezvous-server add …`) or forget the pin with `hsync trust rendezvous-server remove …` (like `ssh-keygen -R`) to be prompted again; during a planned rotation pass both fingerprints (old + new) once. See [FAQ — p2p Mode](faq-p2p.md) and the node's [FAQ](https://github.com/albertsdk/hsync-rendezvous/blob/main/docs/faq.md). |
-| Peer listed but connection fails | The advertised TCP endpoint is not reachable (UPnP disabled/failed and no public port): see "Let the node be reachable". The client retries the other candidates, then rendezvous. A failed UPnP mapping is reported as a warning naming the port to forward. |
+| Peer listed but connection fails | The advertised TCP endpoint is not reachable (UPnP disabled/failed and no public port): see "Let the node be reachable". The client retries the other candidates, then rendezvous. A refused UPnP mapping is reported as a warning naming the port to forward; a network without any gateway is reported as such instead. |
 | The master was restarted and the other device stays on "Waiting…" | A restarted master comes back on a new data-plane port. The client pulls a fresh rendezvous sample and re-dials it within `RECONNECT_DELAY` (5 s by default), logging one `No reachable endpoint for master …; retrying rendezvous` per attempt. Nothing to do unless it persists: then the port change is not reaching the client, so check that the node answers queries (`hsync trust rendezvous-server fingerprint HOST:PORT`). |
 | Two peers on the same network (or same host) never connect | mDNS already runs alongside the rendezvous, so same-network peers are normally found directly; this symptom is for peers behind the **same NAT on different networks**, where some routers block NAT loopback (hairpinning) and the public endpoint is unreachable from inside. The client prefers the host/LAN candidate and falls back to the public one. |
 | Two peers on different networks never connect, and no `[RELAY]` line appears | The node has not enabled the data relay, so only directly reachable peers can connect. The slave logs a `[RELAY] … start the node with 'hsync-rendezvous run --relay'` warning naming this: enable it (`--relay`, or `HSYNC_RENDEZVOUS_SERVER_ENDPOINTS_RELAY=1`), or give at least the elected master a routable public endpoint (UPnP/public port). |
