@@ -530,11 +530,11 @@ refuses with `ENAMETOOLONG`. The download gate measures those bounded names
 an artifact it no longer carries, and `_cleanup_partial_files` recognises both
 shapes through `is_partial_file`.
 
-One artifact stays legacy-shaped on purpose: the case-only rename marker
+One artifact keeps the readable shape on purpose: the case-only rename marker
 (`hsync_client/sync.py::_RENAME_TEMP_SUFFIX`) must be reversible by the startup
 sweep, so a name whose marker would exceed the component limit is skipped with a
-warning (the stored spelling stays the old one) instead of gaining a digest the
-sweep could not invert.
+warning (the stored spelling keeps its current form) instead of gaining a digest
+the sweep could not invert.
 
 After `_wait_for_stable_file` succeeds, `upload_file` snapshots
 `(size, st_mtime_ns)` before the wait and compares it after. If both match and
