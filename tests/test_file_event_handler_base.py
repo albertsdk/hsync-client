@@ -8,7 +8,8 @@ from asyncio import new_event_loop
 from unittest.mock import MagicMock, patch
 
 from hsync_common.constants import HSYNCKEEP_FILENAME
-from watchdog.events import FileDeletedEvent
+from hsync_common.models.file import _set_cached_sha256, _sha256_cache, clear_sha256_cache
+from watchdog.events import FileAttribEvent, FileClosedEvent, FileDeletedEvent, FileModifiedEvent
 
 from hsync_client.events import UiEventName
 from hsync_client.remote_websocket import RemoteFileEventHandler
@@ -18,6 +19,51 @@ class _PollingWatcherStub:
     """Minimal WatcherManager stand-in reporting the polling backend."""
 
     backend = "polling"
+
+
+class TestRacyCleanInvalidation:
+    """A content-write event must drop the cached digest for that path.
+
+    A same-size rewrite landing in the same timestamp tick leaves the identity
+    unchanged, so only the write event can force a re-hash; a chmod (attrib)
+    must not invalidate.
+    """
+
+    def setup_method(self):
+        self.loop = new_event_loop()
+        self.handler = RemoteFileEventHandler(MagicMock(), self.loop, MagicMock())
+        clear_sha256_cache()
+
+    def teardown_method(self):
+        self.loop.close()
+        clear_sha256_cache()
+
+    def _cache_entry(self, tmp_path):
+        _set_cached_sha256(str(tmp_path), "a" * 64, (1, 2, 3))
+
+    def test_on_closed_drops_cached_digest(self, tmp_path):
+        target = tmp_path / "f.txt"
+        target.write_bytes(b"x")
+        self._cache_entry(target)
+        with patch("hsync_client.file_event_handler.File.get", return_value=None):
+            self.handler.on_closed(FileClosedEvent(str(target)))
+        assert str(target) not in _sha256_cache
+
+    def test_on_modified_content_drops_cached_digest(self, tmp_path):
+        target = tmp_path / "f.txt"
+        target.write_bytes(b"x")
+        self._cache_entry(target)
+        with patch("hsync_client.file_event_handler.File.get", return_value=None):
+            self.handler.on_modified(FileModifiedEvent(str(target)))
+        assert str(target) not in _sha256_cache
+
+    def test_on_attrib_keeps_cached_digest(self, tmp_path):
+        target = tmp_path / "f.txt"
+        target.write_bytes(b"x")
+        self._cache_entry(target)
+        with patch("hsync_client.file_event_handler.File.get", return_value=None):
+            self.handler.on_attrib(FileAttribEvent(str(target)))
+        assert str(target) in _sha256_cache
 
 
 class TestFileEventHandler:

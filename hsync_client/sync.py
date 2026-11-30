@@ -1351,13 +1351,13 @@ def _cycle_preflight() -> None:
     # only place where "free some space" can reach the user before a batch of
     # downloads quietly skips.
     _warn_disk_reserve(CONFIG["LOCAL_BUCKET"])
-    # The SHA-256 cache is intentionally NOT cleared per cycle anymore:
-    # entries are keyed on the nanosecond stat identity (mtime_ns, ctime_ns,
-    # size) validated on every hit, and watchers invalidate single entries
-    # on observed mutations — so an unchanged file is never re-hashed by a
-    # later cycle (continuous-mode force resyncs become metadata-only),
-    # while any real write evicts the stale digest. One-shot runs get one
-    # cycle per process, so the old clear was a no-op there.
+    # The SHA-256 cache is intentionally NOT cleared per cycle: entries are keyed
+    # on the change identity from ``hsync_common.fs_identity.content_identity``
+    # (see ``hsync_common.fs_profile`` for the fields each filesystem uses),
+    # validated on every hit, and watchers invalidate single entries on observed
+    # mutations — so an unchanged file is never re-hashed by a later cycle
+    # (continuous-mode force resyncs become metadata-only), while any real write
+    # evicts the stale digest.
 
     # Clean up any leftover partial downloads from previous sessions
     _cleanup_partial_files()

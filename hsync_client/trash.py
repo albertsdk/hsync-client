@@ -28,7 +28,6 @@ Consumers: ``hsync_client/sync.py`` (write path), ``hsync_client/cli.py``
 from __future__ import annotations
 
 import errno
-import hashlib
 import json
 import os
 import shutil
@@ -50,6 +49,8 @@ from hsync_common.defaults import (
     TRASH_RETENTION_DAYS_DEFAULT,
 )
 from hsync_common.disk import BYTES_PER_MB, share_of_volume_bytes
+from hsync_common.fs import atomic_write_text
+from hsync_common.hashing import compute_sha256
 from hsync_common.models.folder import read_folder_marker
 from hsync_common.models.trash import (
     TRASH_ORIGIN_SYNC,
@@ -74,7 +75,7 @@ from loguru import logger as log
 
 from hsync_client.config import CONFIG
 from hsync_client.constants import HSYNCKEEP_FILENAME, ActionLabel
-from hsync_client.utils.fs_ops import clear_read_only, remove_with_retry
+from hsync_client.utils.fs_ops import clear_read_only, remove_with_retry, replace_with_retry
 
 __all__ = [
     "EXPECTED_TRASH_SKIPS",
@@ -410,28 +411,12 @@ class PruneReport:
 
 
 def _sha256_of(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+    return compute_sha256(str(path))
 
 
 def _replace(source: Path, destination: Path) -> None:
-    """``os.replace`` that survives the Windows read-only attribute.
-
-    Windows refuses to rename a read-only file (one copied from read-only media,
-    or marked by an application). Clearing the bit and retrying once is what
-    ``clear_read_only`` exists for; on POSIX it is a no-op, so the retry never
-    runs and the first attempt is the only one.
-    """
-    try:
-        os.replace(source, destination)
-    except OSError as exc:
-        if exc.errno not in (errno.EACCES, errno.EPERM):
-            raise
-        clear_read_only(str(source))
-        os.replace(source, destination)
+    """Replace *destination* with *source*, retrying transient Windows sharing."""
+    replace_with_retry(str(source), str(destination))
 
 
 def _move_payload(source: Path, destination: Path) -> None:
@@ -994,9 +979,7 @@ def _read_entry(directory: Path) -> TrashEntry | None:
 def _write_entry(directory: Path, entry: TrashEntry) -> None:
     """Write ``entry.json`` atomically (tmp + replace)."""
     target = directory / TRASH_ENTRY_FILENAME
-    partial = target.with_name(target.name + ".tmp")
-    partial.write_text(json.dumps(entry, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(partial, target)
+    atomic_write_text(target, json.dumps(entry, indent=2, sort_keys=True) + "\n")
 
 
 def _drop(directory: Path, dry_run: bool) -> None:

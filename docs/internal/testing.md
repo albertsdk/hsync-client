@@ -615,7 +615,7 @@ the p2p master serves 200–600 req/s, so the burst ceiling was client-side:
   Regressions: `tests/test_inbound_event_queue.py`,
   `tests/test_remote_inbound_concurrency.py`.
 - *Every sync cycle re-hashed the whole local tree.* The SHA-256 cache is now
-  keyed on the nanosecond stat identity (mtime/ctime/size) in `hsync-common`
+  keyed on the change identity (`hsync_common.fs_identity.content_identity`) in `hsync-common`
   and is no longer cleared per cycle: continuous-mode resyncs are
   metadata-only. Regressions:
   `hsync-common/tests/test_models_file.py::TestFileGetSha256Cache`,

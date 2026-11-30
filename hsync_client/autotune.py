@@ -30,6 +30,7 @@ from statistics import median as _median
 from time import monotonic
 from typing import TYPE_CHECKING
 
+from hsync_common.fs_profile import mountinfo_source_from_text as _mountinfo_source_from_text
 from loguru import logger as log
 
 from hsync_client.constants import (
@@ -421,35 +422,6 @@ def _mountinfo_source(path: str) -> str | None:
     except OSError:
         return None
     return _mountinfo_source_from_text(text, path)
-
-
-def _mountinfo_source_from_text(text: str, path: str) -> str | None:
-    """Parse ``/proc/self/mountinfo`` and return the source for *path*.
-
-    The block device is the field after the ``-`` separator, never the mount
-    point (mountinfo field 4); reading the mount point used to turn
-    ``/home/<user>`` into a device named after the user.
-    """
-    target = os.path.realpath(path)
-    best: tuple[int, str] | None = None
-    for line in text.splitlines():
-        fields = line.split()
-        if len(fields) < 7 or "-" not in fields:
-            continue
-        separator = fields.index("-")
-        if len(fields) < separator + 3:
-            continue
-        mount_point = _mountinfo_unescape(fields[4])
-        if target != mount_point and not target.startswith(mount_point.rstrip("/") + "/"):
-            continue
-        if best is None or len(mount_point) > best[0]:
-            best = (len(mount_point), _mountinfo_unescape(fields[separator + 2]))
-    return best[1] if best else None
-
-
-def _mountinfo_unescape(value: str) -> str:
-    """Decode the octal escapes mountinfo uses for spaces/tabs/newlines."""
-    return re.sub(r"\\([0-7]{3})", lambda match: chr(int(match.group(1), 8)), value)
 
 
 # ── Windows: volume → physical disk → bus type + seek penalty ────────────

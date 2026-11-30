@@ -528,11 +528,11 @@ class TestAdd:
     def test_a_read_only_source_is_retried_after_clearing_the_flag(
         self, store, folder, monkeypatch
     ):
-        """Windows refuses to move a read-only file; POSIX never takes the retry."""
-        import hsync_client.trash as trash_mod
+        """Windows retries a read-only/sharing failure after clearing the flag."""
+        import hsync_common.fs as fs_mod
 
         source = _write(folder, "docs/report.txt", b"bye")
-        real_replace = trash_mod.os.replace
+        real_replace = fs_mod.os.replace
         failed: set[str] = set()
 
         def flaky_replace(src, dst):
@@ -542,13 +542,14 @@ class TestAdd:
             return real_replace(src, dst)
 
         cleared: list[str] = []
-        monkeypatch.setattr(trash_mod.os, "replace", flaky_replace)
-        monkeypatch.setattr(trash_mod, "clear_read_only", lambda path: cleared.append(path))
+        monkeypatch.setattr(fs_mod, "_IS_WINDOWS", True)
+        monkeypatch.setattr(fs_mod, "clear_read_only", lambda path: cleared.append(path))
+        monkeypatch.setattr(fs_mod.os, "replace", flaky_replace)
 
         result = store.move(source)
 
         assert result.trashed is True
-        assert cleared == [str(source)]
+        assert str(source) in cleared
         assert [item.entry["relpath"] for item in store.entries()] == ["docs/report.txt"]
 
 

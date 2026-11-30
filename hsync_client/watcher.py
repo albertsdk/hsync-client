@@ -30,11 +30,15 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import os
 import sys
 import threading
+from collections.abc import Iterator
 from enum import StrEnum
 from typing import Any
 
+from hsync_common.fs_profile import FsProfile, profile_for
+from hsync_common.ignore import should_skip
 from loguru import logger as log
 from watchdog.events import (
     DirAttribEvent,
@@ -153,6 +157,76 @@ def watcher_oserror_class(exc: BaseException) -> WatcherLimit | None:
     return None
 
 
+def _watch_scope_allows(path: str) -> bool:
+    """Return whether *path* should be watched/scanned (ignore rules decide).
+
+    The ignore decision uses the **basename**, matching the sync scan's own
+    directory pruning (`hsync_common/listing.py::iter_bucket_entries` filters
+    with ``is_hidden_dir(name)``), so the watched set tracks the synced set: a
+    slash-qualified pattern the scan does not apply to a directory must not drop
+    that directory's watch either.
+    """
+    return not should_skip(os.path.basename(path), is_dir=True)
+
+
+def _filtered_scandir(directory: str | None = None) -> Iterator[os.DirEntry]:
+    """``os.scandir`` for the polling backend that omits excluded directories."""
+    for entry in os.scandir(directory):
+        if entry.is_dir(follow_symlinks=False) and not _watch_scope_allows(entry.path):
+            continue
+        yield entry
+
+
+def _pruning_emitter_class() -> type:
+    """Build the inotify emitter class that prunes excluded directories.
+
+    watchdog's inotify emitter installs one watch per sub-directory while it
+    walks the tree; swapping its emitter for one whose watch group skips
+    excluded subtrees keeps a big ignored directory from consuming inotify
+    watches at add time. An in-tree rename into an ignored path can retain the
+    moved watches until the next backend swap (extra watches only, never a
+    missed synced path). Private watchdog API (``InotifyWatchGroup._add_all_callbacks``):
+    pinned version + contract tests. Built lazily, Linux only.
+    """
+    from watchdog.observers.inotify import InotifyFullEmitter, InotifyWatchGroup
+
+    class _PruningWatchGroup(InotifyWatchGroup):
+        def _add_all_callbacks(self, path: bytes) -> None:
+            # Every add path routes through here: startup (_activate), the
+            # queue-overflow rebuild (on_queue_overflow) and new/moved-in
+            # directories (on_event). The watched root is always kept.
+            if path != self.path and not _watch_scope_allows(os.fsdecode(path)):
+                return
+            is_dir = os.path.isdir(path)
+            self._add_callback(path)
+            if is_dir and self.is_recursive:
+                for root, dirnames, _ in os.walk(path, followlinks=self.follow_symlink):
+                    dirnames[:] = [
+                        name
+                        for name in dirnames
+                        if _watch_scope_allows(os.fsdecode(os.path.join(root, name)))
+                    ]
+                    for dirname in dirnames:
+                        full_path = os.path.join(root, dirname)
+                        if not self.follow_symlink and os.path.islink(full_path):
+                            continue
+                        self._add_callback(full_path)
+
+    class _PruningInotifyEmitter(InotifyFullEmitter):
+        def on_thread_start(self) -> None:
+            path = os.fsencode(self.watch.path)
+            event_mask = self.get_event_mask_from_filter()
+            self._inotify = _PruningWatchGroup(
+                self._inotify_fd,
+                path,
+                is_recursive=self.watch.is_recursive,
+                event_mask=event_mask,
+                follow_symlink=self.watch.follow_symlink,
+            )
+
+    return _PruningInotifyEmitter
+
+
 class WatcherManager:
     """Owns the active watchdog observer and its backend (inotify vs polling)."""
 
@@ -169,6 +243,9 @@ class WatcherManager:
         self._probe_interval = WATCHER_UPGRADE_PROBE_INITIAL_S
         self._supervisor: threading.Timer | None = None
         self._stopped = False
+        # Adaptive poller, created only on a mount whose native watcher cannot
+        # observe every change (see ``_log_event_source``).
+        self._poller: Any | None = None
         # Limit class behind the pending downgrade, so the polling fallback can
         # report its real cause (the startup path knows its own) instead of a
         # generic one.
@@ -187,12 +264,28 @@ class WatcherManager:
         with self._lock:
             return self._backend
 
+    def note_change(self, path: str) -> None:
+        """Record activity for *path* (fed by the event handler to the poller)."""
+        poller = self._poller
+        if poller is not None:
+            poller.note_change(path)
+
     def start(self, handler: Any) -> None:
         """Register the root watch and start the best available backend."""
         with self._lock:
             self._registrations.append((handler, self._watch_path, self._recursive))
 
         warn_if_open_fds_high()
+        profile = self._log_event_source()
+        if profile is not None and not profile.realtime_complete:
+            from hsync_client.autotune import detect_storage_type
+            from hsync_client.poller import AdaptivePoller, poll_budget_for_storage
+
+            poll_budget = poll_budget_for_storage(detect_storage_type(self._watch_path))
+            self._poller = AdaptivePoller(
+                self._watch_path, handler, scope_allows=_watch_scope_allows, budget=poll_budget
+            )
+            self._poller.start()
         budget = warn_if_inotify_watch_limit_low(self._watch_path)
         if budget is not None and budget.exhausted:
             # The tree alone needs more watches than this user may hold, so the
@@ -301,8 +394,12 @@ class WatcherManager:
             self._supervisor = None
             observer = self._observer
             self._observer = None
+            poller = self._poller
+            self._poller = None
         if supervisor is not None:
             supervisor.cancel()
+        if poller is not None:
+            poller.stop()
         if observer is not None:
             self._safe_stop(observer)
 
@@ -355,10 +452,15 @@ class WatcherManager:
             # kernel mask: those read-side events are never sync-relevant but
             # would otherwise flood the watcher thread during bursts (every
             # download the master serves opens and closes a bucket file).
-            return Observer(generate_full_events=True)  # type: ignore[call-arg]
-        from watchdog.observers.polling import PollingObserver
+            observer = Observer(generate_full_events=True)  # type: ignore[call-arg]
+            # Excluded directories must not consume inotify watches: swap in the
+            # pruning emitter (the emitter is what walks the tree).
+            observer._emitter_class = _pruning_emitter_class()
+            return observer
+        from watchdog.observers.polling import PollingObserverVFS
 
-        return PollingObserver()
+        # A filtered scandir drops excluded directories from every poll scan.
+        return PollingObserverVFS(os.stat, _filtered_scandir)
 
     # -- supervisor ----------------------------------------------------------
 
@@ -480,6 +582,25 @@ class WatcherManager:
         emit_warning_cleared("watcher")
 
     # -- logging -------------------------------------------------------------
+
+    def _log_event_source(self) -> FsProfile | None:
+        """Log the watched filesystem; return its profile (``None`` on failure).
+
+        Network/FUSE mounts (``realtime_complete`` False) report only this host's
+        writes, so the caller starts the adaptive poller to cover remote changes.
+        """
+        try:
+            profile = profile_for(os.stat(self._watch_path), self._watch_path)
+        except OSError as exc:
+            log.debug(f"watcher: filesystem profile probe failed for '{self._watch_path}': {exc}")
+            return None
+        if not profile.realtime_complete:
+            log.info(
+                f"file watcher on '{self._watch_path}': {profile.kind.value} filesystem "
+                f"({profile.fstype or 'unknown'}) reports only this host's changes; "
+                "remote changes are reconciled by the adaptive poller."
+            )
+        return profile
 
     def _log_degraded(self, kind: WatcherLimit) -> None:
         label = (

@@ -4,10 +4,10 @@
 """Tests for the P2P master download checksum cache (``p2p_server``).
 
 The cache removes one full disk read per served download by keying each
-file's SHA-256 on its stat identity. These tests pin: cache behavior
-(hit/miss/LRU eviction), the ``_stat_identity``/_same_open_file contract,
-and the end-to-end behavior of ``_handle_download`` (checksum reused for
-an unchanged file, recomputed after a content change, header values match
+file's SHA-256 on its open-file identity. These tests pin: cache behavior
+(hit/miss/LRU eviction), the ``open_file_identity``/``_same_open_file``
+contract, and the end-to-end behavior of ``_handle_download`` (checksum reused
+for an unchanged file, recomputed after a content change, header values match
 the actual content).
 """
 
@@ -16,6 +16,7 @@ from http.client import HTTPConnection
 from unittest.mock import patch
 
 import pytest
+from hsync_common.fs_identity import open_file_identity
 
 from hsync_client.p2p_peers import get_free_port
 from hsync_client.p2p_server import (
@@ -23,7 +24,6 @@ from hsync_client.p2p_server import (
     _ChecksumCache,
     _hash_open_file,
     _same_open_file,
-    _stat_identity,
 )
 
 from .p2p_helpers import unauth_write_config
@@ -66,12 +66,12 @@ class TestChecksumCache:
         assert cache.get((3, 0, 0, 0, 0)) == "c" * 64
 
 
-class TestStatIdentity:
-    def test_same_open_file_matches_stat_identity(self):
+class TestOpenFileIdentity:
+    def test_same_open_file_matches_identity(self):
         stat_a = _fake_stat(1, 2, 3, 4, 5)
         stat_b = _fake_stat(1, 2, 3, 4, 5)
         assert _same_open_file(stat_a, stat_b)
-        assert _stat_identity(stat_a) == (1, 2, 3, 4, 5)
+        assert open_file_identity(stat_a) == (1, 2, 3, 4, 5)
 
     def test_content_metadata_change_breaks_identity(self):
         stat_a = _fake_stat(1, 2, 3, 4, 5)

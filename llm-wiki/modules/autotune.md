@@ -23,7 +23,7 @@ policy layer is pure (no I/O) and fully unit-testable.
 | --- | --- | --- |
 | `NetClass` | `hsync_client/autotune.py::NetClass` | `UNKNOWN`, `LAN`, `BROADBAND`, `MOBILE` |
 | `BwClass` | `hsync_client/autotune.py::BwClass` | `UNKNOWN`, `LOW`, `MID`, `GIGABIT`, `TEN_G` |
-| `StorageType` | `hsync_client/autotune.py::StorageType` | `UNKNOWN`, `HDD`, `SSD`, `NVME` |
+| `StorageType` | `hsync_client/autotune.py::StorageType` | `UNKNOWN`, `HDD`, `SSD`, `NVME`; consumed by the adaptive poller's per-tick directory budget (`hsync_client/poller.py::poll_budget_for_storage`) |
 | `QueueProfile` | `hsync_client/autotune.py::QueueProfile` | `MANY_SMALL`, `FEW_LARGE`, `MIXED` |
 | `ProbeResults` | `hsync_client/autotune.py::ProbeResults` | Aggregated probe results (dataclass) |
 | `TuningProfile` | `hsync_client/autotune.py::TuningProfile` | Derived config: `http_timeout`, `retry_min_wait`, `retry_max_wait`, `reconnect_delay`, `concurrency`, `storage_type`, `notes` |
@@ -39,7 +39,7 @@ policy layer is pure (no I/O) and fully unit-testable.
 | Bandwidth (seed) | `seed_bw_ema(mbps)` `hsync_client/autotune.py::seed_bw_ema` | sets `_bw_ema` (if unset) | ignored on `mbps<=0` or already set |
 | Bandwidth (active) | `measure_bandwidth_active(server_url, size_bytes)` `hsync_client/autotune.py::measure_bandwidth_active` | `float \| None` (Mbps) | `None` + warning. Never called from the startup pass: it runs in the post-connect refresh, after the server trust (pin/CA/`--insecure`) is resolved |
 | Bandwidth class | `classify_bandwidth(mbps, active)` `hsync_client/autotune.py::classify_bandwidth` | `BwClass` | `UNKNOWN` |
-| Storage type | `detect_storage_type(path)` `hsync_client/autotune.py::detect_storage_type` | `StorageType` | `UNKNOWN` (HDD tier), logged at **debug** (a pseudo-filesystem is a normal condition). Platform probes: Linux `_detect_storage_linux` (`hsync_client/autotune.py::_linux_base_device`) resolves `/sys/dev/block/<maj>:<min>` and walks up through pseudo-filesystem mounts (ecryptfs/overlay) to the disk behind them, falling back to the mountinfo **source** for btrfs (`hsync_client/autotune.py::_mountinfo_source_from_text`); Windows `_detect_storage_windows` asks the storage stack (volume→physical disk, bus type + seek penalty); macOS `_detect_storage_macos` parses `diskutil info -plist`. Unknown platforms return `UNKNOWN` without probing |
+| Storage type | `detect_storage_type(path)` `hsync_client/autotune.py::detect_storage_type` | `StorageType` | `UNKNOWN` (HDD tier), logged at **debug** (a pseudo-filesystem is a normal condition). Platform probes: Linux `_detect_storage_linux` (`hsync_client/autotune.py::_linux_base_device`) resolves `/sys/dev/block/<maj>:<min>` and walks up through pseudo-filesystem mounts (ecryptfs/overlay) to the disk behind them, falling back to the mountinfo **source** for btrfs (`hsync_client/autotune.py::_mountinfo_source`, whose parser is shared from `hsync_common/fs_profile.py::mountinfo_source_from_text`); Windows `_detect_storage_windows` asks the storage stack (volume→physical disk, bus type + seek penalty); macOS `_detect_storage_macos` parses `diskutil info -plist`. Unknown platforms return `UNKNOWN` without probing |
 | Queue profile | `profile_transfer_queue(files)` `hsync_client/autotune.py::profile_transfer_queue` | `QueueProfile` | `MIXED` |
 
 ### Module-level state

@@ -18,6 +18,7 @@ from typing import Protocol
 from urllib.parse import urlsplit
 
 from hsync_common.constants import CONTENT_TYPE_JSON
+from hsync_common.endpoint import build_url
 from hsync_common.hashing import is_sha256_hex
 from hsync_common.ids import is_valid_cid
 from hsync_common.models.file import File
@@ -141,9 +142,8 @@ def build_peer_download_url(bucket: str, address: str, port: int) -> str:
         raise ValueError("invalid peer port")
     if "%" in address:
         raise ValueError("IPv6 zone identifiers are unsupported")
-    parsed = ip_address(address)
-    host = f"[{parsed.compressed}]" if parsed.version == 6 else parsed.compressed
-    return f"https://{host}:{port}" + _FILES_DOWNLOAD_ROUTE.format(bucket=bucket)
+    host = ip_address(address).compressed
+    return build_url("https", host, port, _FILES_DOWNLOAD_ROUTE.format(bucket=bucket))
 
 
 def _read_bounded_response(response: Response) -> bytes:

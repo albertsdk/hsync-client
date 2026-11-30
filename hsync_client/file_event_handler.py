@@ -550,6 +550,8 @@ class BaseFileEventHandler(FileSystemEventHandler):
 
     def on_any_event(self, event) -> None:
         """Debug-log skipped hidden paths (both ``src_path`` and ``dest_path``)."""
+        if self._watcher is not None:
+            self._watcher.note_change(str(Path(ensure_str_path(event.src_path)).parent))
         hidden_prefix = "dir" if event.is_directory else "file"
         src_path = ensure_str_path(event.src_path)
         dest_path = ensure_str_path(getattr(event, "dest_path", None))
@@ -639,6 +641,7 @@ class BaseFileEventHandler(FileSystemEventHandler):
         # still being written is re-propagated by the next poll's
         # FileModifiedEvent; the two-stage dedup collapses no-op repeats.
         elif self._uses_polling_backend() and not is_hidden_file(src_path):
+            invalidate_sha256_cache(src_path)
             self._process_file_ready(src_path)
 
     def on_attrib(self, event) -> None:
@@ -740,6 +743,13 @@ class BaseFileEventHandler(FileSystemEventHandler):
                     )
             return
 
+        # A real content write (``modified``, not the ``attrib`` event on_attrib
+        # routes here) drops the cached digest: a same-size rewrite in the same
+        # timestamp tick leaves the identity unchanged, so only the event can
+        # force a re-hash.
+        if event.event_type == "modified" and not is_hidden_file(src_path):
+            invalidate_sha256_cache(src_path)
+
         if SUPPORTS_ON_CLOSED and not self._uses_polling_backend():
             # Content changes propagate via on_closed on the inotify backend;
             # a chmod (IN_ATTRIB) never fires a close, so inspect mode-only
@@ -763,6 +773,10 @@ class BaseFileEventHandler(FileSystemEventHandler):
             return
         if CONFIG.get("SYNC_DIRECTION") == "download-only":
             return
+        # A write finished: drop any cached digest so the re-hash below cannot
+        # serve a pre-write digest for a same-size rewrite that landed in the
+        # same timestamp tick (which the identity check alone would miss).
+        invalidate_sha256_cache(src_path)
         self._process_file_ready(src_path, from_closed=True)
 
     def _process_file_ready(
@@ -837,12 +851,12 @@ class BaseFileEventHandler(FileSystemEventHandler):
                 return
 
             # Stage 2: hash compare (precise, catches mtime-touch without
-            # content change and splits permission-only changes).
-            # invalidate_sha256_cache removed: File.get() validates its own
-            # cache by (mtime_ns, ctime_ns, size). Stage 1 already detected a
-            # stat change, so the cache will miss on mtime_ns or size anyway;
-            # for chmod-only (mtime/size unchanged) the cache hits and we skip
-            # the full-file re-hash entirely — same behavior, fewer syscalls.
+            # content change and splits permission-only changes). File.get()
+            # validates its own cache by the change identity
+            # (hsync_common.fs_identity.content_identity); stage 1 already
+            # detected a stat change, so the cache misses on a changed field,
+            # while a chmod-only change (identity unchanged) hits and skips the
+            # full-file re-hash.
             file_obj = File.get(src_path)
             if file_obj:
                 if content_unchanged(file_obj.sha256sum, self._last_broadcast_hash.get(src_path)):

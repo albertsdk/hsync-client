@@ -65,12 +65,13 @@ from hsync_common.constants import (
 )
 from hsync_common.deletions import begin_tree_delete, covered_by_tree_delete, end_tree_delete
 from hsync_common.disk import check_free_space
+from hsync_common.fs_identity import OpenFileIdentity, open_file_identity
 from hsync_common.hashing import compute_sha256, is_sha256_hex
 from hsync_common.ids import is_valid_cid
 from hsync_common.listing import file_entry, iter_dir_entries, symlink_entry
 from hsync_common.models.file import File
 from hsync_common.models.tombstone import TOMBSTONE_MAX_ENTRIES
-from hsync_common.path_validation import resolve_within, validate_remote_relpath
+from hsync_common.path_validation import open_within, resolve_within, validate_remote_relpath
 from hsync_common.protocol.p2p import P2P_FILES_SOURCES_SUFFIX, P2P_WS_EVENTS_PATH
 from hsync_common.protocol.peer_download import (
     P2P_SOURCES_MAX_BODY_BYTES,
@@ -281,48 +282,36 @@ class P2PServerMode(StrEnum):
     seeder = "seeder"
 
 
-def _stat_identity(stat_result: os.stat_result) -> tuple[int, int, int, int, int]:
-    """Return the identity tuple shared by :func:`_same_open_file` and the cache."""
-    return (
-        stat_result.st_dev,
-        stat_result.st_ino,
-        stat_result.st_size,
-        stat_result.st_mtime_ns,
-        stat_result.st_ctime_ns,
-    )
-
-
 def _same_open_file(before: os.stat_result, after: os.stat_result) -> bool:
     """Return whether an opened regular file retained identity and content metadata."""
-    return _stat_identity(before) == _stat_identity(after)
+    return open_file_identity(before) == open_file_identity(after)
 
 
 class _ChecksumCache:
-    """Bounded LRU of served-file checksums keyed by stat identity.
+    """Bounded LRU of served-file checksums keyed by :func:`open_file_identity`.
 
     A download would otherwise re-hash the whole file before serving it, costing
     a full extra disk pass per request on top of the (optional) compressed-staging
-    read. The cache keys a checksum on the same ``(dev, ino, size, mtime_ns,
-    ctime_ns)`` identity the engine already trusts for mid-serve consistency
-    checks, so a served-unchanged file repeats its checksum for free and any
-    observed content change necessarily evicts the stale entry. The trade-off
-    is identical to the existing model: content rewritten without any stat
-    field changing cannot be detected by the engine either.
+    read. The cache keys a checksum on the same identity the engine already
+    trusts for mid-serve consistency checks, so a served-unchanged file repeats
+    its checksum for free and any observed content change evicts the stale entry.
+    The trade-off is identical to the existing model: content rewritten without
+    any stat field changing cannot be detected by the engine either.
     """
 
     def __init__(self, maxsize: int = 512) -> None:
         self._maxsize = maxsize
         self._lock = threading.Lock()
-        self._entries: OrderedDict[tuple[int, int, int, int, int], str] = OrderedDict()
+        self._entries: OrderedDict[OpenFileIdentity, str] = OrderedDict()
 
-    def get(self, identity: tuple[int, int, int, int, int]) -> str | None:
+    def get(self, identity: OpenFileIdentity) -> str | None:
         with self._lock:
             checksum = self._entries.get(identity)
             if checksum is not None:
                 self._entries.move_to_end(identity)
             return checksum
 
-    def put(self, identity: tuple[int, int, int, int, int], checksum: str) -> None:
+    def put(self, identity: OpenFileIdentity, checksum: str) -> None:
         with self._lock:
             self._entries[identity] = checksum
             self._entries.move_to_end(identity)
@@ -335,51 +324,39 @@ _CHECKSUM_CACHE = _ChecksumCache()
 
 @contextmanager
 def _open_regular_beneath(bucket: str, relpath: str) -> Iterator[tuple[IO[bytes], os.stat_result]]:
-    """Open one regular file beneath *bucket* without following symlink components."""
+    """Open one regular file beneath *bucket* without following any symlink.
+
+    Uses :func:`hsync_common.path_validation.open_within`, which walks every
+    intermediate path component with ``O_NOFOLLOW`` and, with
+    ``resolve_final=False``, refuses a link at the endpoint itself: the seeder
+    serves the bytes of an in-bucket regular file, never those of whatever a
+    link points at (an escaping target would otherwise leak out-of-bucket
+    content).
+    """
     normalized = validate_remote_relpath(relpath)
     if not bucket or normalized is None:
         raise PermissionError("unsafe file path")
-    root = Path(bucket).resolve(strict=True)
-    parts = Path(normalized).parts
-    if not parts:
-        raise PermissionError("unsafe file path")
 
-    nofollow = getattr(os, "O_NOFOLLOW", 0)
-    directory = getattr(os, "O_DIRECTORY", 0)
-    if nofollow and directory and os.open in os.supports_dir_fd:
-        flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
-        dir_fd = os.open(root, flags | directory)
-        try:
-            try:
-                for component in parts[:-1]:
-                    next_fd = os.open(component, flags | directory | nofollow, dir_fd=dir_fd)
-                    os.close(dir_fd)
-                    dir_fd = next_fd
-                file_fd = os.open(parts[-1], flags | nofollow, dir_fd=dir_fd)
-            except OSError as exc:
-                if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-                    raise PermissionError("symlink components are not served") from exc
-                raise
-        finally:
-            os.close(dir_fd)
-    else:  # pragma: no cover - fallback for platforms without openat/O_NOFOLLOW
-        confined = resolve_within(str(root), normalized)
-        if confined is None:
-            raise PermissionError("unsafe file path")
-        before = os.lstat(confined)
-        if stat_module.S_ISLNK(before.st_mode) or not stat_module.S_ISREG(before.st_mode):
-            raise PermissionError("not a regular file")
-        file_fd = os.open(confined, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
-        opened = os.fstat(file_fd)
-        if (before.st_dev, before.st_ino) != (opened.st_dev, opened.st_ino):
-            os.close(file_fd)
-            raise PermissionError("file identity changed while opening")
-
-    stream = os.fdopen(file_fd, "rb")
     try:
-        opened = os.fstat(stream.fileno())
+        file_fd = open_within(bucket, normalized, os.O_RDONLY, resolve_final=False)
+    except PermissionError:
+        raise
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise PermissionError("symlink components are not served") from exc
+        raise
+
+    try:
+        opened = os.fstat(file_fd)
         if not stat_module.S_ISREG(opened.st_mode):
             raise PermissionError("not a regular file")
+        stream = os.fdopen(file_fd, "rb")
+    except Exception:
+        # Single-owner cleanup: only reached before ``os.fdopen`` succeeded, so
+        # ``file_fd`` is still open and ``stream`` does not own it yet.
+        os.close(file_fd)
+        raise
+    try:
         yield stream, opened
     finally:
         stream.close()
@@ -2281,7 +2258,7 @@ class P2PEndpointMixin(_HTTPTransportBase):
         try:
             with _open_regular_beneath(local_bucket, normalized) as (stream, opened):
                 file_size = opened.st_size
-                identity = _stat_identity(opened)
+                identity = open_file_identity(opened)
                 checksum = _CHECKSUM_CACHE.get(identity)
                 if checksum is None:
                     checksum = _hash_open_file(stream)

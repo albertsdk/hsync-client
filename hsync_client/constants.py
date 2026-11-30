@@ -504,5 +504,28 @@ WATCHER_UPGRADE_BACKOFF_FACTOR = 2.0
 # current event before the observer is swapped from a separate thread.
 WATCHER_DOWNGRADE_DELAY_S = 1.0
 
+# =============================================================================
+# Adaptive poller (mounts whose native watcher sees only this host's writes)
+# =============================================================================
+# On a filesystem whose native watcher cannot observe every change (network/FUSE
+# mounts, FsProfile.realtime_complete False) a bounded poller supplements the
+# watcher. Per-directory activity is an exponentially-decayed counter: a change
+# adds ACTIVITY_EVENT_WEIGHT, and the score halves every ACTIVITY_HALF_LIFE_S.
+# Hot directories are polled at POLL_MIN_INTERVAL_S, cold ones back off up to
+# RESYNC; the per-tick directory budget bounds total cost.
+POLL_TICK_INTERVAL_S = 1.0
+POLL_MIN_INTERVAL_S = 2.0
+ACTIVITY_HALF_LIFE_S = 60.0
+ACTIVITY_EVENT_WEIGHT = 64
+ACTIVITY_TTL_S = 600.0
+ACTIVITY_MAX_ENTRIES = 4096
+# Per-tick directory budget, scaled by the storage class probed from the sync
+# root (autotune.StorageType): a rotational disk takes fewer directories per
+# tick (seek penalty) than an SSD or NVMe; the value is the UNKNOWN default.
+POLL_MAX_DIRS_PER_TICK = 512
+POLL_BUDGET_HDD = 128
+POLL_BUDGET_SSD = 512
+POLL_BUDGET_NVME = 1024
+
 # Fraction of the soft RLIMIT_NOFILE at which warn_if_open_fds_high warns.
 OPEN_FDS_WARN_RATIO = 0.9

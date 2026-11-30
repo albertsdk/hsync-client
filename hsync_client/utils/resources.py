@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from os import walk
 from pathlib import Path
 
+from hsync_common.ignore import should_skip
 from loguru import logger as log
 
 from hsync_client.constants import (
@@ -60,10 +61,14 @@ def inotify_watch_budget(watch_path: str) -> WatchBudget | None:
 
         stop_at = max_watches + 1
         dir_count = 0
-        for _root, _dirs, _files in walk(watch_path):
+        for _root, dirs, _files in walk(watch_path):
             dir_count += 1
             if dir_count >= stop_at:
                 break
+            # Excluded directories carry no inotify watch, so they must not be
+            # counted: a tree that fits after pruning must not be forced to poll.
+            # The decision uses the basename, matching the watcher's pruning.
+            dirs[:] = [d for d in dirs if not should_skip(d, is_dir=True)]
         return WatchBudget(
             dirs=dir_count,
             max_watches=max_watches,
