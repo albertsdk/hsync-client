@@ -63,8 +63,24 @@ class TestReportSyncFailure:
         )
         return events
 
+    @staticmethod
+    def _record_log(monkeypatch) -> list[tuple[str, str]]:
+        """Capture the client's own log calls (loguru logger, not ``caplog``)."""
+        lines: list[tuple[str, str]] = []
+
+        class _Recorder:
+            def warning(self, message: str, *a, **k) -> None:
+                lines.append(("warning", message))
+
+            def error(self, message: str, *a, **k) -> None:
+                lines.append(("error", message))
+
+        monkeypatch.setattr(sync_mod, "log", _Recorder())
+        return lines
+
     def test_a_network_error_carries_reason_and_code(self, monkeypatch):
         events = self._capture(monkeypatch)
+        monkeypatch.setitem(sync_mod.CONFIG, "P2P_MODE", False)
 
         sync_mod._report_sync_failure(
             NetworkError(message="Error downloading files list: Connection refused")
@@ -75,6 +91,58 @@ class TestReportSyncFailure:
         assert event == "error"
         assert payload["reason"] == "connection"
         assert payload["code"] == "refused"
+
+    def test_a_gone_primary_in_p2p_mode_is_a_warning_not_an_error(self, monkeypatch):
+        """The other device closing is routine: it must not read as a failure.
+
+        The front-end already owns the user-facing signal (link loss, then the
+        ``no_master`` event), so the cycle reports a warning carrying the label
+        the log catalogue maps to "warning" — and emits no error event.
+        """
+        events = self._capture(monkeypatch)
+        lines = self._record_log(monkeypatch)
+        monkeypatch.setitem(sync_mod.CONFIG, "P2P_MODE", True)
+
+        sync_mod._report_sync_failure(
+            NetworkError(
+                message=(
+                    "Error downloading files list: HTTPSConnectionPool(host='192.168.1.102', "
+                    "port=36449): Max retries exceeded (Caused by NewConnectionError("
+                    "'Failed to establish a new connection: [Errno 111] Connection refused'))"
+                ),
+                details={"url": "https://192.168.1.102:36449/api/v1/buckets/hsync-code/files"},
+            )
+        )
+
+        assert events == []
+        assert [level for level, _message in lines] == ["warning"]
+        message = lines[0][1]
+        assert "[MASTER UNREACHABLE]" in message
+        assert "192.168.1.102:36449" in message
+        # The raw transport text (retry wording included) never comes back.
+        assert "Max retries exceeded" not in message
+
+    def test_a_timeout_in_p2p_mode_is_still_an_error(self, monkeypatch):
+        """A timeout may be a network or configuration problem: the user sees it."""
+        events = self._capture(monkeypatch)
+        monkeypatch.setitem(sync_mod.CONFIG, "P2P_MODE", True)
+
+        sync_mod._report_sync_failure(
+            NetworkError(message="Error downloading files list: Read timed out")
+        )
+
+        assert events and events[0][0] == "error"
+
+    def test_a_truncated_body_is_not_a_gone_primary(self, monkeypatch):
+        """A partial stream is a real defect, whatever the mode."""
+        events = self._capture(monkeypatch)
+        monkeypatch.setitem(sync_mod.CONFIG, "P2P_MODE", True)
+
+        sync_mod._report_sync_failure(
+            NetworkError(message="Invalid files list response: Expecting value")
+        )
+
+        assert events and events[0][0] == "error"
 
     def test_a_server_error_is_not_a_connection_reason(self, monkeypatch):
         events = self._capture(monkeypatch)

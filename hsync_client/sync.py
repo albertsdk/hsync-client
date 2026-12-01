@@ -27,6 +27,7 @@ from sys import exc_info
 from time import monotonic
 from traceback import print_tb
 from typing import Any, cast
+from urllib.parse import urlsplit
 
 from hsync_common.clock import (
     clamp_incoming_corrected_mtime,
@@ -67,6 +68,7 @@ from hsync_common.permissions import (
     local_permissions_are_lossy,
     sanitize_remote_permissions,
 )
+from hsync_common.protocol.events import ConnectionErrorCode
 from loguru import logger as log
 from requests import RequestException
 
@@ -1367,8 +1369,40 @@ def _cycle_preflight() -> None:
     ensure_hsynckeep_files()
 
 
+def _primary_gone(e: Exception) -> bool:
+    """True when a p2p cycle ended because the primary device is not there.
+
+    A peer is another person's machine: closing the app or stopping the sync is
+    a normal way for it to vanish, and the rendezvous loop re-elects. Only a
+    **refused** connection says "nothing is listening any more" (the process is
+    gone from that port); a timeout, a DNS failure, a TLS error or a truncated
+    body stay errors, because those are things the user or the network has to
+    fix. Server mode keeps its own error path: a server is a service, and its
+    absence is worth surfacing.
+    """
+    if not CONFIG.get("P2P_MODE") or not isinstance(e, NetworkError):
+        return False
+    return classify_connection_error(e) == ConnectionErrorCode.refused.value
+
+
 def _report_sync_failure(e: Exception) -> None:
     """Log and surface a failed sync cycle (auth vs connection vs generic)."""
+    if isinstance(e, NetworkError) and _primary_gone(e):
+        # The cycle ends here and the rendezvous loop looks for a live primary.
+        # The user-facing signal already exists and is owned by the front-end
+        # (its link-loss message, and the ``no_master`` event once the election
+        # gives up), so this must not become a second one — and a routine
+        # departure is not an error, nor a bug with a stack trace.
+        details = e.details if isinstance(e.details, dict) else {}
+        # The origin only: the endpoint path is noise in a log line, while which
+        # device went away is the actionable part.
+        origin = urlsplit(str(details.get("url", ""))).netloc if details.get("url") else ""
+        target = f" at {origin}" if origin else ""
+        log.warning(
+            f"{ActionLabel.MASTER_UNREACHABLE} the primary device{target} is no longer "
+            "reachable (connection refused)"
+        )
+        return
     if isinstance(e, BucketMissingError):
         # The bucket is missing (or unreachable for this account) and the cycle
         # cannot start: the GUI localizes this reason and offers to create it.

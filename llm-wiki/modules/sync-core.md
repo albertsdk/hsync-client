@@ -438,7 +438,18 @@ when a p2p one-shot aborts because no peer was discovered (`ExitCode.P2P_NO_PEER
 so a GUI can say "no devices to send to" instead of inferring from the exit code.
 The generic `error` event carries `reason="connection"` for a connection-level
 failure (`NetworkError`, not `ServerError`) in preview/sync, so a GUI can name the
-cause ("could not reach the server"); `auth_error` stays separate. A missing
+cause ("could not reach the server"); `auth_error` stays separate. **A p2p cycle
+whose primary device is simply gone is not an error**: another device closing the
+app or stopping its sync is routine, so `hsync_client/sync.py::_primary_gone`
+(p2p mode **and** a `refused` connection — "nothing is listening" — only) makes
+`hsync_client/sync.py::_report_sync_failure` log one `[MASTER UNREACHABLE]`
+warning naming the device and publish **no** event: the front-end already owns
+that fact through its link-loss message and the `no_master` event the election
+raises once it gives up, and a stack trace for it would report a crash that never
+happened. A timeout, a DNS/TLS failure or a truncated listing stay errors in both
+modes — those are things the user or the network must fix — and server mode keeps
+its connection error path, because a server is a service.
+A missing
 bucket is its own case: `hsync_client/sync.py::get_files_remote` raises
 `hsync_client/exceptions.py::BucketMissingError` (a `ServerError` subclass, error
 code `HSYNC-C2005`) on the 404 of the first listing — the server answers 404 both

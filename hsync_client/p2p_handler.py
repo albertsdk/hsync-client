@@ -890,10 +890,11 @@ def _run_slave_initial_sync(
                 )
             )
     except (AuthenticationError, NetworkError, ServerError):
-        # sync() already logged the failure and emitted the structured event. A
-        # one-shot run maps a transport failure to a fatal exit; a continuous run
-        # must survive a transient failure (e.g. the master going offline mid-sync)
-        # and re-enter the rendezvous loop.
+        # sync() already reported the failure: as an event, except for a gone
+        # primary, which the front-end reports from its own link-loss and
+        # no_master paths. A one-shot run maps a transport failure to a fatal
+        # exit; a continuous run must survive it (the master may be closed at any
+        # moment) and re-enter the rendezvous loop.
         peer_manager.mark_peer_disconnected(master.cid)
         set_link_status("connecting")
         if (not one_shot) or wait_indefinitely_for_peer:
