@@ -101,6 +101,7 @@ def classify(
     local_files: Iterable[dict],
     bucket_dir: str,
     holders: Mapping[tuple[str, str], int] | None = None,
+    direction: str = "bidirectional",
 ) -> tuple[list[FileState], list[dict]]:
     """Classify the local share against the identities devices published.
 
@@ -114,8 +115,25 @@ def classify(
     ``to_upload`` (the content still has to reach the devices). A path only the
     devices hold is ``to_download``. These verdicts describe the union: how many
     devices hold the identity is the row's ``holders``.
+
+    ``direction`` is this device's own ``SYNC_DIRECTION``: the verdict the device
+    will not act on becomes diagnostic — a peer-only item under ``upload-only`` is
+    ``to_download_blocked``, a local-only item under ``download-only`` is
+    ``to_upload_blocked`` — so a front-end never shows a direction the device will
+    not apply as pending work.
     """
-    return _classify_entries(held, local_identities(local_files, bucket_dir), bucket_dir, holders)
+    return _classify_entries(
+        held, local_identities(local_files, bucket_dir), bucket_dir, holders, direction
+    )
+
+
+def _blocked_state(state: str, direction: str) -> str:
+    """Map a union verdict to the diagnostic state the direction refuses, if any."""
+    if state == "to_download" and direction == "upload-only":
+        return "to_download_blocked"
+    if state == "to_upload" and direction == "download-only":
+        return "to_upload_blocked"
+    return state
 
 
 def _classify_entries(
@@ -123,6 +141,7 @@ def _classify_entries(
     local: Iterable[LocalIdentity],
     bucket_dir: str,
     holders: Mapping[tuple[str, str], int] | None,
+    direction: str = "bidirectional",
 ) -> tuple[list[FileState], list[dict]]:
     """Classify pre-derived local entries (see :func:`local_identities`)."""
     states: list[FileState] = []
@@ -130,7 +149,8 @@ def _classify_entries(
     for identity, path, size in local:
         local_paths.add(identity[0])
         coverage = -1 if holders is None else holders.get(identity, 0)
-        states.append(("synced" if identity in held else "to_upload", path, size, coverage))
+        state = "synced" if identity in held else "to_upload"
+        states.append((_blocked_state(state, direction), path, size, coverage))
 
     remote_like: list[dict] = []
     remote_only: dict[str, tuple[tuple[str, str], int]] = {}
@@ -142,7 +162,14 @@ def _classify_entries(
             remote_only.setdefault(identity[0], (identity, size))
     for path, (identity, size) in remote_only.items():
         coverage = -1 if holders is None else holders.get(identity, 0)
-        states.append(("to_download", os.path.join(bucket_dir, path), size, coverage))
+        states.append(
+            (
+                _blocked_state("to_download", direction),
+                os.path.join(bucket_dir, path),
+                size,
+                coverage,
+            )
+        )
     return states, remote_like
 
 
@@ -325,17 +352,28 @@ class MasterSyncStatus:
         bucket_dir = str(CONFIG.get("LOCAL_BUCKET") or "")
         local = local_identities(local_files, bucket_dir)
         comparison = store.compare_share(identity for identity, _path, _size in local)
+        direction = str(CONFIG.get("SYNC_DIRECTION", "bidirectional"))
         states, remote_like = _classify_entries(
-            comparison.held, local, bucket_dir, comparison.holders
+            comparison.held,
+            local,
+            bucket_dir,
+            comparison.holders,
+            direction,
         )
         emit_folder_size(local_files, remote_like)
         for view in comparison.devices:
+            # The per-device backlog follows this device's own direction: under
+            # upload-only it never pulls, under download-only it never pushes, so
+            # the side it will not apply is reported as settled rather than as
+            # work a front-end would show as pending.
+            pending_here = view.pending_here if direction != "upload-only" else 0
+            pending_there = view.pending_there if direction != "download-only" else 0
             emit_event(
                 UiEventName.device_status,
                 peer_cid=view.cid,
                 held=view.held,
-                pending_here=view.pending_here,
-                pending_there=view.pending_there,
+                pending_here=pending_here,
+                pending_there=pending_there,
             )
         for state, path, size, holders in states:
             emit_event(

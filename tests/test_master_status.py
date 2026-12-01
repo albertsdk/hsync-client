@@ -348,6 +348,37 @@ class TestMasterSyncStatus:
         ]
         assert coverage == [(1, 1), (0, 1)]
 
+    def test_upload_only_reports_no_pending_pull_per_device(self, tmp_path, recorder, monkeypatch):
+        """A side the master will not apply is reported settled, not pending."""
+        monkeypatch.setitem(CONFIG, "LOCAL_BUCKET", str(tmp_path))
+        monkeypatch.setitem(CONFIG, "SYNC_DIRECTION", "upload-only")
+        store = _store(tmp_path, [{"path": "peer.bin", "sha256": DIGEST_A, "size": 4}])
+        status = self._status(store, [])
+
+        status.run_now()
+
+        status.stop()
+        store.close()
+        device = next(payload for name, payload in recorder.events if name == "device_status")
+        # The device holds a file this share lacks, but upload-only never pulls.
+        assert device["pending_here"] == 0
+
+    def test_download_only_reports_no_pending_push_per_device(
+        self, tmp_path, recorder, monkeypatch
+    ):
+        monkeypatch.setitem(CONFIG, "LOCAL_BUCKET", str(tmp_path))
+        monkeypatch.setitem(CONFIG, "SYNC_DIRECTION", "download-only")
+        store = _store(tmp_path, [])
+        status = self._status(store, [_local(str(tmp_path / "local.bin"), DIGEST_A, 4)])
+
+        status.run_now()
+
+        status.stop()
+        store.close()
+        device = next(payload for name, payload in recorder.events if name == "device_status")
+        # The share holds a file the device lacks, but download-only never pushes.
+        assert device["pending_there"] == 0
+
     def test_each_device_is_reported_separately(self, tmp_path, recorder, monkeypatch):
         """Two devices: one holds the file, the other still has to receive it."""
         monkeypatch.setitem(CONFIG, "LOCAL_BUCKET", str(tmp_path))

@@ -305,11 +305,22 @@ every row carries its coverage (`holders` out of `devices`, see ADR 0042). The
 inventory store exists for every master (it is the classification input), even
 when the master serves no blocks.
 
+The verdict honours the master's own `SYNC_DIRECTION`
+(`hsync_client/master_status.py::_blocked_state`): a transfer the direction
+refuses becomes a diagnostic state instead of pending work — a peer-only item
+under `upload-only` is `to_download_blocked`, a local-only item under
+`download-only` is `to_upload_blocked`. These are never planned or transferred;
+a front-end lists them separately, never as "to sync".
+
 The verdict is **per device**, not a union: `hsync_client/master_status.py::MasterSyncStatus._classify`
 emits one `device_status` row per live device (`pending_here`, `pending_there`,
 `held`), because the union answers "does any device hold this?" while a front-end
 has to answer "is every device converged?". A file only one device holds is in
-sync for that device and still pending for the others.
+sync for that device and still pending for the others. The emitted backlog follows
+the master's own `SYNC_DIRECTION`: under `upload-only` `pending_here` is reported
+`0` (it never pulls) and under `download-only` `pending_there` is `0` (it never
+pushes), so a one-way device's per-device backlog never counts a transfer it will
+not apply.
 
 When it cannot classify yet it emits `sync_pending` with the counts: `devices`
 of `expected` inventories are published. A live session that has not committed

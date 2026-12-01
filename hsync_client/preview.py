@@ -14,7 +14,7 @@ from typing import Literal
 
 from hsync_common.format import format_bytes
 from hsync_common.models.file import clear_sha256_cache
-from hsync_common.models.sync_action import SyncActionName
+from hsync_common.models.sync_action import SyncAction, SyncActionName
 from hsync_common.protocol.pairing import p2p_write_requires_key
 
 from hsync_client.config import CONFIG, deletions_are_kept
@@ -161,6 +161,23 @@ def _note_preview_success() -> None:
     _preview_failure_seen = None
 
 
+def _emit_blocked_transfers(blocked: list[SyncAction], log) -> None:
+    """Report transfers the sync direction refuses as a distinct state.
+
+    Diagnostic only: the run never applies them, so a front-end lists them as
+    "not applied" rather than pending. Deletions are reported elsewhere
+    (``preview_skipped``); only downloads/uploads reach here.
+    """
+    for action in blocked:
+        size = action.file.size or 0
+        if action.name in (SyncActionName.download, SyncActionName.download_symlink):
+            state, label = "to_download_blocked", "not applied (upload-only)"
+        else:
+            state, label = "to_upload_blocked", "not applied (download-only)"
+        log.info(f'{ActionLabel.NOT_APPLIED} "{action.file.filepath}" {label}')
+        emit_event(UiEventName.file_status, state=state, file=action.file.filepath, size=size)
+
+
 def _run_preview(log) -> None:
     """
     Run a preview (dry-run) showing pending sync actions.
@@ -188,12 +205,14 @@ def _run_preview(log) -> None:
         emit_folder_size(local_files, remote_files)
         tombstones = get_tombstones_remote()
         p2p_mode = CONFIG.get("P2P_MODE", False)
+        not_applied: list[SyncAction] = []
         sync_actions = get_sync_actions(
             remote_files,
             local_files,
             p2p_mode=p2p_mode,
             tombstones=tombstones,
             persist_state=False,
+            blocked_out=not_applied,
         )
 
         downloads = [a for a in sync_actions if a.name == SyncActionName.download]
@@ -301,10 +320,15 @@ def _run_preview(log) -> None:
                 size=size,
             )
 
+        # Transfers the direction refuses are not pending work: report them as a
+        # distinct diagnostic state so a front-end never shows a direction this
+        # device will not apply as "to sync".
+        _emit_blocked_transfers(not_applied, log)
+
         log.info(
             f"Preview: {len(synced)} synced, {len(downloads)} downloads, "
             f"{len(uploads)} uploads, {len(deletes) + len(delete_remotes)} deletes, "
-            f"{len(renames)} renames"
+            f"{len(renames)} renames, {len(not_applied)} not applied"
         )
         _note_preview_success()
     except Exception as e:

@@ -53,6 +53,17 @@ switching also stop deleting anything: a file still present on the other side is
 downloaded here instead of being removed there.
 See [Configuration → Deletions](configuration.md#deletions).
 
+**Q: In `upload-only` / `download-only`, why are files the other side has not
+"synced"?**
+
+A one-way direction only ever applies one half of the change. With
+`upload-only`, a file that exists only on the other side is never pulled; with
+`download-only`, a file that exists only here is never sent. Those transfers are
+reported as **not applied** (a diagnostic state, and a separate count in the
+desktop preview) rather than as pending work, so the plan never claims it will
+move something the direction refuses. The files themselves are left untouched in
+both directions.
+
 **Q: A file disappeared from the folder — how can that happen?**
 
 With the default policy the peer's deletion is applied, which is the point of

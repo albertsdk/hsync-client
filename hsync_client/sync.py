@@ -2896,6 +2896,16 @@ _EXCLUDED_BY_DIRECTION: dict[str, frozenset[SyncActionName]] = {
     "upload-only": _UPLOAD_ONLY_EXCLUDE,
     "download-only": _DOWNLOAD_ONLY_EXCLUDE,
 }
+# Transfers a one-way direction refuses are reported (blocked_out) as "not
+# applied"; the deletion exclusions are not — the deletion policy owns that view.
+_BLOCKED_REPORTABLE: frozenset[SyncActionName] = frozenset(
+    {
+        SyncActionName.download,
+        SyncActionName.download_symlink,
+        SyncActionName.upload,
+        SyncActionName.upload_symlink,
+    }
+)
 
 
 def _apply_local_mtime(abs_path: str, corrected_mtime: int) -> None:
@@ -3424,6 +3434,8 @@ def get_sync_actions(
     p2p_mode: bool = False,
     tombstones: dict[str, dict] | None = None,
     persist_state: bool = True,
+    *,
+    blocked_out: list[SyncAction] | None = None,
 ) -> list[SyncAction]:
     """
     Determine sync actions by comparing local and remote file lists.
@@ -3486,7 +3498,15 @@ def get_sync_actions(
 
     # ── Filter actions based on sync direction (pre-computed frozenset) ────
     if _excluded:
-        sync_actions[:] = [a for a in sync_actions if a.name not in _excluded]
+        # Snapshot before the filter so blocked_out can report what the direction
+        # refuses, not just what survives.
+        before = list(sync_actions)
+        sync_actions[:] = [a for a in before if a.name not in _excluded]
+        if blocked_out is not None:
+            # Only transfers (download/upload, and their symlinks) are reported
+            # as "not applied"; direction-excluded deletions are not (deletion
+            # policy owns that surface).
+            blocked_out.extend(a for a in before if a.name in _BLOCKED_REPORTABLE)
 
     return sync_actions
 
