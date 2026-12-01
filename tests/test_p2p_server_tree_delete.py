@@ -240,3 +240,44 @@ class TestARemoteDeleteOfTheLastFile:
 
         assert response.status_code == 200
         assert (tree / ".hsynckeep").exists()
+
+
+class TestKeepPolicyRefusesPeerDelete:
+    """``keep`` means *no* deletion on this device, whatever asked for it."""
+
+    def test_a_peer_delete_is_refused_and_the_file_survives(self, server, tmp_path):
+        import requests
+
+        _, port = server
+        victim = tmp_path / "keep-me.txt"
+        victim.write_text("payload")
+
+        config = unauth_write_config(tmp_path, DELETION_POLICY="keep")
+        with patch("hsync_client.p2p_server.CONFIG", config):
+            response = requests.delete(
+                _files_url(port), params={"path": "keep-me.txt", "is_dir": "false"}, timeout=5
+            )
+
+        assert response.status_code == 409
+        assert victim.exists()
+        assert victim.read_text() == "payload"
+        # The bytes were never trashed either: the store did not receive them.
+        trash = tmp_path / ".hsync-trash"
+        assert not trash.exists() or not any(trash.rglob("keep-me.txt"))
+
+    def test_a_peer_tree_delete_is_refused_whole(self, server, tmp_path):
+        import requests
+
+        _, port = server
+        tree = tmp_path / "Music"
+        (tree / "i_o").mkdir(parents=True)
+        (tree / "i_o" / "1.mp3").write_text("x")
+
+        config = unauth_write_config(tmp_path, DELETION_POLICY="keep")
+        with patch("hsync_client.p2p_server.CONFIG", config):
+            response = requests.delete(
+                _files_url(port), params={"path": "Music", "is_dir": "true"}, timeout=5
+            )
+
+        assert response.status_code == 409
+        assert (tree / "i_o" / "1.mp3").exists()

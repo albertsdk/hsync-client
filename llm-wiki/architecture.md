@@ -24,7 +24,10 @@ p2p sub-roles: `_run_as_master` (`hsync_client/p2p_handler.py::_run_as_master`) 
 the WSS realtime control plane (`P2PWebSocketServer`, `hsync_client/p2p_websocket.py::P2PWebSocketServer`) on the
 same port — plus the master watcher; `_run_as_slave`
 (`hsync_client/p2p_handler.py::_run_as_slave`) connects to the elected master. Role is chosen by election
-(see [p2p-mode.md](modules/p2p-mode.md)).
+(see [p2p-mode.md](modules/p2p-mode.md)). A `keep` master
+(`hsync_client/config.py::deletions_are_kept`) answers a peer's `DELETE` with `409` and leaves the
+file untouched (`hsync_client/p2p_server.py::P2PEndpointMixin.do_DELETE`): the deletion policy governs this
+device's content, not who asked.
 
 ## Config flow
 

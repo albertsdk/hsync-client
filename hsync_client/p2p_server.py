@@ -103,7 +103,7 @@ from hsync_client.compression import (
     CONTENT_ENCODING_ZSTD,
     should_compress,
 )
-from hsync_client.config import CONFIG
+from hsync_client.config import CONFIG, deletions_are_kept
 from hsync_client.constants import HSYNCKEEP_FILENAME, ActionLabel
 from hsync_client.events import UiEventName, emit_event
 from hsync_client.multipart import (
@@ -1059,6 +1059,17 @@ class P2PEndpointMixin(_HTTPTransportBase):
 
         # Delete file: /api/v1/buckets/{bucket}/files?path=...
         if path.endswith(ENDPOINT_FILES_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
+            # A device that keeps deletions never removes its own files, so it
+            # refuses a peer's delete too: the policy is about this device's
+            # content, not about who asked. 409 is a definitive refusal — the
+            # peer logs it and does not retry — which is right here, since a
+            # `keep` device will never accept the delete.
+            if deletions_are_kept(CONFIG):
+                log.info(
+                    f"{ActionLabel.REMOTE_DEL_KEPT} Refused peer DELETE (deletion policy: keep)"
+                )
+                self._send_error_response(HTTP_CONFLICT, "Deletions are kept on this device")
+                return
             self._handle_delete(query)
             return
 
