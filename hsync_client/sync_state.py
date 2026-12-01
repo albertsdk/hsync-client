@@ -406,6 +406,31 @@ def move_base(abs_src: str, abs_dst: str) -> None:
         )
 
 
+def synced_at_for_relpath(relpath: str) -> int:
+    """When this peer last agreed on the shared version of *relpath* (epoch s).
+
+    ``0`` means no agreement is recorded yet: the path never reached a base on
+    this device. The merge base already answers this — its ``ts`` is stamped when
+    the version is recorded, i.e. when a transfer lands or a reconciliation
+    settles on the common version — so "last synced" needs no second store and
+    cannot disagree with the causal state.
+
+    Consumers: the ``file_status`` emitters (``hsync_client/preview.py``,
+    ``hsync_client/master_status.py``) publish it as the event's ``synced_at``;
+    front-ends render it instead of dating rows with their own clock.
+    """
+    if not relpath:
+        return 0
+    with _lock:
+        entry = get_sync_state_store().get(relpath)
+    return int(entry["ts"]) if entry else 0
+
+
+def synced_at_for_path(abs_path: str) -> int:
+    """Absolute-path form of :func:`synced_at_for_relpath`."""
+    return synced_at_for_relpath(relpath_in_bucket(abs_path, bucket_dir()))
+
+
 def version_info_for_path(abs_path: str) -> dict | None:
     """Return the wire ``version`` object recorded for *abs_path*, or ``None``.
 

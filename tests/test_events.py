@@ -90,7 +90,7 @@ class TestEventEmitter:
         read_fd, write_fd = os.pipe()
         emitter = EventEmitter(write_fd)
         emitter.emit(UiEventName.preview_start)
-        emitter.emit(UiEventName.file_status, state="synced", file="/f")
+        emitter.emit(UiEventName.file_status, state="synced", file="/f", synced_at=1_700_000_000)
         emitter.emit(UiEventName.preview_end)
         emitter.close()
 

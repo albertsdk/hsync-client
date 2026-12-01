@@ -47,6 +47,7 @@ from hsync_client.constants import RESYNC_DEFAULT
 from hsync_client.empty_dirs import empty_dir_states
 from hsync_client.events import UiEventName, emit_event
 from hsync_client.sync import _bucket_key, emit_folder_size, get_files_local
+from hsync_client.sync_state import synced_at_for_relpath
 
 __all__ = ["NO_DEVICE_MESSAGE", "MasterSyncStatus", "classify", "local_identities"]
 
@@ -345,6 +346,7 @@ class MasterSyncStatus:
                 size=size,
                 holders=holders,
                 devices=len(published),
+                synced_at=synced_at_for_relpath(path),
             )
         # The empty directories: their sentinel never becomes a file row, so
         # their own state is reported under the directory path. The rule skips

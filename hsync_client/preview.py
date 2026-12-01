@@ -43,6 +43,7 @@ from hsync_client.sync import (
     split_rename_pairs,
     sync,
 )
+from hsync_client.sync_state import synced_at_for_relpath
 from hsync_client.utils import reset_bandwidth_throttle
 
 _BANDWIDTH_KEY = Literal["MAX_BANDWIDTH_UPLOAD", "MAX_BANDWIDTH_DOWNLOAD"]
@@ -275,7 +276,11 @@ def _run_preview(log) -> None:
                 ),
             )
             emit_event(
-                UiEventName.file_status, state="synced", file=action.file.filepath, size=size
+                UiEventName.file_status,
+                state="synced",
+                file=action.file.filepath,
+                size=size,
+                synced_at=synced_at_for_relpath(action.file.filepath),
             )
         for actions, label, state in [
             (downloads, ActionLabel.TO_DOWNLOAD, "to_download"),
@@ -286,7 +291,11 @@ def _run_preview(log) -> None:
                 size = action.file.size or 0
                 log.info(f'{label} "{action.file.filepath}" ({format_bytes(size)})')
                 emit_event(
-                    UiEventName.file_status, state=state, file=action.file.filepath, size=size
+                    UiEventName.file_status,
+                    state=state,
+                    file=action.file.filepath,
+                    size=size,
+                    synced_at=synced_at_for_relpath(action.file.filepath),
                 )
         for old_file, new_file in renames:
             size = new_file.size or 0
