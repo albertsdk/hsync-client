@@ -173,7 +173,11 @@ class TestNativeObserverKwarg:
             def __init__(self, **kwargs: Any) -> None:
                 captured.append(kwargs)
 
+        # The pruning emitter imports watchdog's inotify backend, which only
+        # exists on Linux; stub it so the observer construction is exercised on
+        # every platform (the emitter has its own contract tests, Linux only).
         monkeypatch.setattr(watcher, "_HAS_INOTIFY", True)
+        monkeypatch.setattr(watcher, "_pruning_emitter_class", lambda: object)
         monkeypatch.setattr("watchdog.observers.Observer", _InotifyObserver)
         watcher.WatcherManager._new_observer("inotify")
 
