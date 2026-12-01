@@ -127,6 +127,43 @@ class TestUnreadableFilesWarning:
 
 
 class TestSafetyNetWarning:
+    def test_a_long_but_progressing_cycle_is_only_debug(self):
+        """A cycle longer than one interval is normal, not a stalled safety net.
+
+        The banner belongs to the case where a *whole extra period* passed with
+        no full check; warning on the first overlap turned every big share into a
+        permanent alarm.
+        """
+        import asyncio as aio
+        from contextlib import suppress
+        from time import monotonic
+
+        async def _run():
+            with (
+                patch.object(sync_mod, "CONFIG", {"RESYNC": 0.2}),
+                patch.object(sync_mod, "emit_warning") as warn,
+            ):
+                sync_mod._sync_cycle_active.set()
+                with sync_mod._cycle_bookkeeping_lock:
+                    # Half an interval already elapsed: at the tick the cycle is
+                    # ~1.5 intervals old — over one, under the stall factor.
+                    sync_mod._sync_cycle_started_at = monotonic() - 0.1
+                task = aio.create_task(sync_mod.periodic_resync())
+                await aio.sleep(0.3)
+                task.cancel()
+                with suppress(aio.CancelledError):
+                    await task
+                return warn
+
+        try:
+            warn = aio.run(_run())
+        finally:
+            sync_mod._sync_cycle_active.clear()
+            with sync_mod._cycle_bookkeeping_lock:
+                sync_mod._sync_cycle_started_at = None
+
+        warn.assert_not_called()
+
     def test_a_stalled_cycle_is_reported_to_the_ui(self):
         """The only recovery for missed watcher events must not fail silently."""
         import asyncio as aio

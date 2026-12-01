@@ -204,10 +204,11 @@ RECONNECT_DELAY_DEFAULT = _defaults.RECONNECT_DELAY_DEFAULT
 # Resync interval limits (seconds)
 RESYNC_MIN = _defaults.RESYNC_MIN
 RESYNC_MAX = _defaults.RESYNC_MAX
-# Periodic resync is enabled by default as a safety net against silently
-# missed file-system events (e.g. inotify queue overflow). Set HSYNC_RESYNC=0
-# to disable it.
-RESYNC_DEFAULT = 300
+# Periodic resync is enabled by default as a safety net against silently missed
+# file-system events (e.g. inotify queue overflow). ``-i 0`` (or
+# ``HSYNC_RESYNC=0``) disables it. The value is the shared default so the GUI,
+# the CLI and the NAS package cannot drift apart.
+RESYNC_DEFAULT = _defaults.RESYNC_DEFAULT
 
 # HTTP timeout limits (seconds)
 HTTP_TIMEOUT_MIN = _defaults.HTTP_TIMEOUT_MIN

@@ -286,8 +286,15 @@ class TestRunPreview:
         assert not any("SYNCED" in str(call) for call in mock_logger.info.call_args_list)
 
         # The event is level-independent: it is what renders the row per file.
+        # ``synced_at`` is 0 here: this path never reached a recorded base, so the
+        # engine reports "no agreement yet" rather than inventing a time.
         assert [payload for name, payload in events if name == "file_status"] == [
-            {"state": "synced", "file": str(tmp_path / "synced.txt"), "size": 256}
+            {
+                "state": "synced",
+                "file": str(tmp_path / "synced.txt"),
+                "size": 256,
+                "synced_at": 0,
+            }
         ]
 
     def test_preview_detects_renames(self, tmp_path):

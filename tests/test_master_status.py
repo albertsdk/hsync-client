@@ -285,6 +285,10 @@ class TestMasterSyncStatus:
         ]
         assert "preview_start" not in names and "preview_end" not in names
         assert recorder.states() == [("synced", str(tmp_path / "a.bin"))]
+        # Every verdict carries the moment the agreement was recorded, read from
+        # the causal state (0 here: this share has no recorded base yet).
+        row = next(payload for name, payload in recorder.events if name == "file_status")
+        assert row["synced_at"] == 0
 
     def test_a_connected_device_without_a_session_reports_awaiting_inventory(
         self, tmp_path, recorder, monkeypatch

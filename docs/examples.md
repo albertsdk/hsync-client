@@ -88,4 +88,6 @@ For a one-way backup (push only, destination never loses data), combine it with
 hsync server --server-url server.example.com -b mybucket -p ~/Sync -i 600
 ```
 
-Full resync every 10 minutes as a safety net for missed events.
+Full resync every 10 minutes as a safety net for missed events. It runs by
+default every 5 minutes; `-i 0` turns the check off entirely (for example when
+another mechanism triggers the syncs).

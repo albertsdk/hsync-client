@@ -60,6 +60,7 @@ undone because their markers were forgotten.
 | ------ | -------- | ---- |
 | `get_sync_state_store` | `hsync_client/sync_state.py::get_sync_state_store` | cached per-folder-id store (`_stores`, `_lock` RLock) |
 | `get_base_hash` | `hsync_client/sync_state.py::get_base_hash` | read agreed base hash for a path |
+| `synced_at_for_relpath` / `synced_at_for_path` | `hsync_client/sync_state.py::synced_at_for_relpath` / `hsync_client/sync_state.py::synced_at_for_path` | the moment this peer last agreed on the path's shared version: the merge base's own `ts`, no second store (ADR-0060). `0` = no agreement recorded. Consumers: the `file_status` emitters (`hsync_client/preview.py`, `hsync_client/master_status.py`) publish it as the event's required `synced_at`; front-ends date rows with it instead of their own clock |
 | `record_base` | `hsync_client/sync_state.py::record_base` | persist base after a successful sync |
 | `_corrected_mtime_of` | `hsync_client/sync_state.py::_corrected_mtime_of` | corrected mtime of the on-disk file through `hsync_common.clock.correct_mtime` (ADR-0023); 0 when unreadable |
 | `local_version_for_compare` | `hsync_client/sync_state.py::local_version_for_compare` | pure (no mutation) effective version for the causal matrix: ticks the stored clock by this node's cid when content differs from the recorded base; carries `corrected_mtime` on the fresh/ticked copy |

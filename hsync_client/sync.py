@@ -27,6 +27,7 @@ from sys import exc_info
 from time import monotonic
 from traceback import print_tb
 from typing import Any, cast
+from urllib.parse import urlsplit
 
 from hsync_common.clock import (
     clamp_incoming_corrected_mtime,
@@ -67,6 +68,7 @@ from hsync_common.permissions import (
     local_permissions_are_lossy,
     sanitize_remote_permissions,
 )
+from hsync_common.protocol.events import ConnectionErrorCode
 from loguru import logger as log
 from requests import RequestException
 
@@ -129,6 +131,12 @@ _sync_cycle_active = threading.Event()
 _cycle_bookkeeping_lock = threading.Lock()
 _sync_cycle_started_at: float | None = None
 _last_cycle_ended_at: float | None = None
+
+# How many resync intervals a running cycle must swallow before the safety net
+# counts as *not running*. One interval is the normal overlap of a long cycle
+# with a tick (nothing to recover yet); the second is the point where a full
+# period has passed with no full check at all.
+_SAFETY_NET_STALL_FACTOR = 2
 
 # Files the local scan could not read (permission/IO errors). A vanished file is
 # a benign race that ``File.get`` hides by returning ``None`` and never reaches
@@ -265,12 +273,16 @@ async def periodic_resync(
     """Run full sync cycles at ``CONFIG["RESYNC"]`` until cancelled.
 
     Shared by remote continuous mode and the P2P slave. ``CancelledError`` is
-    re-raised so task cancellation actually stops the loop.
+    re-raised so task cancellation actually stops the loop. A non-positive
+    interval means "disabled" and returns immediately: the p2p caller starts this
+    loop unconditionally, so the off switch has to live here.
 
-    A skipped cycle is DEBUG while the running one is still within its
-    interval and **WARNING** once it outlives it: at that point this loop is
-    no longer recovering anything and the operator had no signal at all — a
-    DEBUG line made a permanently disabled safety net invisible.
+    A skipped cycle is DEBUG while the running one is still within one interval
+    and **WARNING** once it has swallowed two, i.e. once a whole extra period
+    passed with no full check: at that point this loop is no longer recovering
+    anything and the operator had no signal at all — a DEBUG line made a
+    permanently disabled safety net invisible. One overlap is normal on a big
+    share or a slow link and must not raise a permanent banner.
     """
     label = "P2P force resync" if p2p_mode else "Force sync"
     skip_msg = (
@@ -279,13 +291,22 @@ async def periodic_resync(
         else "Force sync skipped: a sync cycle is already in progress"
     )
     stop_msg = "P2P resync task stopped" if p2p_mode else "Resync task stopped"
-    interval = CONFIG["RESYNC"] or 60
+    interval = CONFIG["RESYNC"] or 0
+    if interval <= 0:
+        log.debug(f"{label} disabled (periodic resync off)")
+        return
     try:
         while True:
             await asyncio.sleep(interval)
             if is_sync_cycle_active():
                 age = sync_cycle_age()
-                if age is not None and age > interval:
+                # A cycle that outlives ONE interval is normal on a big share or a
+                # slow link: it just means this tick has nothing to recover. The
+                # safety net is genuinely not running only once a cycle has
+                # swallowed a whole extra interval — the point where two periods
+                # passed with no full check — so that is where the warning (and
+                # the front-end banner) belongs.
+                if age is not None and age > interval * _SAFETY_NET_STALL_FACTOR:
                     log.warning(
                         f"{skip_msg} for {age:.0f}s (interval {interval}s): the periodic "
                         "safety net is NOT running, so file-system events missed in the "
@@ -1367,8 +1388,40 @@ def _cycle_preflight() -> None:
     ensure_hsynckeep_files()
 
 
+def _primary_gone(e: Exception) -> bool:
+    """True when a p2p cycle ended because the primary device is not there.
+
+    A peer is another person's machine: closing the app or stopping the sync is
+    a normal way for it to vanish, and the rendezvous loop re-elects. Only a
+    **refused** connection says "nothing is listening any more" (the process is
+    gone from that port); a timeout, a DNS failure, a TLS error or a truncated
+    body stay errors, because those are things the user or the network has to
+    fix. Server mode keeps its own error path: a server is a service, and its
+    absence is worth surfacing.
+    """
+    if not CONFIG.get("P2P_MODE") or not isinstance(e, NetworkError):
+        return False
+    return classify_connection_error(e) == ConnectionErrorCode.refused.value
+
+
 def _report_sync_failure(e: Exception) -> None:
     """Log and surface a failed sync cycle (auth vs connection vs generic)."""
+    if isinstance(e, NetworkError) and _primary_gone(e):
+        # The cycle ends here and the rendezvous loop looks for a live primary.
+        # The user-facing signal already exists and is owned by the front-end
+        # (its link-loss message, and the ``no_master`` event once the election
+        # gives up), so this must not become a second one — and a routine
+        # departure is not an error, nor a bug with a stack trace.
+        details = e.details if isinstance(e.details, dict) else {}
+        # The origin only: the endpoint path is noise in a log line, while which
+        # device went away is the actionable part.
+        origin = urlsplit(str(details.get("url", ""))).netloc if details.get("url") else ""
+        target = f" at {origin}" if origin else ""
+        log.warning(
+            f"{ActionLabel.MASTER_UNREACHABLE} the primary device{target} is no longer "
+            "reachable (connection refused)"
+        )
+        return
     if isinstance(e, BucketMissingError):
         # The bucket is missing (or unreachable for this account) and the cycle
         # cannot start: the GUI localizes this reason and offers to create it.

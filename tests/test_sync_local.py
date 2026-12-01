@@ -1009,6 +1009,34 @@ class TestSyncCycleFlag:
 
         assert captured == [], captured
 
+    async def test_disabled_interval_starts_no_cycle(self):
+        """``-i 0`` / ``HSYNC_RESYNC=0`` must stop the loop, p2p included.
+
+        The p2p caller starts this loop unconditionally, so the off switch has to
+        live in the loop: a fallback interval here silently re-enabled a check the
+        user had turned off.
+        """
+        import asyncio as aio
+        from contextlib import suppress
+        from unittest.mock import patch
+
+        from hsync_client import sync as sync_mod
+
+        async def _never(**_kwargs):
+            raise AssertionError("a disabled safety net must not run a cycle")
+
+        for disabled in (0, None):
+            with (
+                patch.object(sync_mod, "CONFIG", {"RESYNC": disabled}),
+                patch.object(sync_mod, "sync", _never),
+            ):
+                task = aio.create_task(sync_mod.periodic_resync(p2p_mode=True))
+                await aio.sleep(0.05)
+                assert task.done(), "the loop must return instead of sleeping"
+                task.cancel()  # no-op on a finished task, kept for symmetry
+                with suppress(aio.CancelledError):
+                    await task
+
 
 class TestTombstoneDecision:
     """Unit tests for the causal _tombstone_deletes_local rule (ADR-0003)."""

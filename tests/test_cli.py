@@ -752,10 +752,43 @@ class TestCLIValidation:
         assert result.exit_code != 0
         assert "timeout" in result.output.lower()
 
-    def test_rejects_resync_interval_below_min(self):
-        """CLI rejects --interval below minimum."""
+    def test_accepts_zero_as_disabled(self):
+        """``-i 0`` is the flag spelling of ``HSYNC_RESYNC=0``: disable the check.
+
+        Valid input reaches the run, so the assertion is that the range check did
+        not reject it (the run itself fails for unrelated reasons here).
+        """
         result = runner.invoke(
             app, ["server", "-b", "test", "--server-url", "test.example.com", "--interval", "0"]
+        )
+        assert "Resync interval must be" not in result.output
+
+    def test_the_resync_validator_accepts_zero_and_none_only(self):
+        from hsync_client.cli_options import _require_resync
+        from hsync_client.constants import RESYNC_MAX, RESYNC_MIN
+
+        _require_resync(None)  # unset: the engine default applies
+        _require_resync(0)  # explicit "disabled"
+        _require_resync(RESYNC_MIN)
+        for invalid in (RESYNC_MIN - 1, 1, RESYNC_MAX + 1):
+            with pytest.raises(typer.BadParameter):
+                _require_resync(invalid)
+
+    def test_rejects_an_interval_between_disable_and_min(self):
+        """``0`` is off, the range starts at ``RESYNC_MIN``: nothing in between."""
+        from hsync_client.constants import RESYNC_MIN
+
+        result = runner.invoke(
+            app,
+            [
+                "server",
+                "-b",
+                "test",
+                "--server-url",
+                "test.example.com",
+                "--interval",
+                str(RESYNC_MIN - 1),
+            ],
         )
         assert result.exit_code != 0
         assert "interval" in result.output.lower()
