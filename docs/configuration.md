@@ -13,7 +13,7 @@ Shared configuration options that apply to both Server Mode and p2p Mode.
 | `-b, --bucket` | Bucket name | (required) |
 | `-p, --path` | Local directory path | cwd |
 | `--once` | Run a single sync cycle and exit. Without it the client runs continuously and retries an unreachable server indefinitely (the default). In p2p mode it runs one slave sync cycle and exits (the master role stays continuous) | `false` |
-| `-i, --interval` | Force full sync every N seconds (continuous mode only) | — |
+| `-i, --interval` | Force full sync every N seconds (continuous mode only). `0` disables the periodic check, exactly like `HSYNC_RESYNC=0` | `300` |
 | `--sync-direction` | Sync direction: `bidirectional`, `upload-only`, `download-only` | `bidirectional` |
 | `--deletion-policy` | What a deletion does: `propagate` (default: local deletions are applied and propagated) or `keep` (this device never deletes: local deletions are ignored and remote deletions are not applied, an additive backup) | `propagate` |
 | `--trash` / `--no-trash` | Keep the files this device deletes in a local trash instead of unlinking them, so they can be restored | enabled |

@@ -132,6 +132,12 @@ _cycle_bookkeeping_lock = threading.Lock()
 _sync_cycle_started_at: float | None = None
 _last_cycle_ended_at: float | None = None
 
+# How many resync intervals a running cycle must swallow before the safety net
+# counts as *not running*. One interval is the normal overlap of a long cycle
+# with a tick (nothing to recover yet); the second is the point where a full
+# period has passed with no full check at all.
+_SAFETY_NET_STALL_FACTOR = 2
+
 # Files the local scan could not read (permission/IO errors). A vanished file is
 # a benign race that ``File.get`` hides by returning ``None`` and never reaches
 # this counter, so a nonzero value means the path exists but cannot be synced:
@@ -267,12 +273,16 @@ async def periodic_resync(
     """Run full sync cycles at ``CONFIG["RESYNC"]`` until cancelled.
 
     Shared by remote continuous mode and the P2P slave. ``CancelledError`` is
-    re-raised so task cancellation actually stops the loop.
+    re-raised so task cancellation actually stops the loop. A non-positive
+    interval means "disabled" and returns immediately: the p2p caller starts this
+    loop unconditionally, so the off switch has to live here.
 
-    A skipped cycle is DEBUG while the running one is still within its
-    interval and **WARNING** once it outlives it: at that point this loop is
-    no longer recovering anything and the operator had no signal at all — a
-    DEBUG line made a permanently disabled safety net invisible.
+    A skipped cycle is DEBUG while the running one is still within one interval
+    and **WARNING** once it has swallowed two, i.e. once a whole extra period
+    passed with no full check: at that point this loop is no longer recovering
+    anything and the operator had no signal at all — a DEBUG line made a
+    permanently disabled safety net invisible. One overlap is normal on a big
+    share or a slow link and must not raise a permanent banner.
     """
     label = "P2P force resync" if p2p_mode else "Force sync"
     skip_msg = (
@@ -281,13 +291,22 @@ async def periodic_resync(
         else "Force sync skipped: a sync cycle is already in progress"
     )
     stop_msg = "P2P resync task stopped" if p2p_mode else "Resync task stopped"
-    interval = CONFIG["RESYNC"] or 60
+    interval = CONFIG["RESYNC"] or 0
+    if interval <= 0:
+        log.debug(f"{label} disabled (periodic resync off)")
+        return
     try:
         while True:
             await asyncio.sleep(interval)
             if is_sync_cycle_active():
                 age = sync_cycle_age()
-                if age is not None and age > interval:
+                # A cycle that outlives ONE interval is normal on a big share or a
+                # slow link: it just means this tick has nothing to recover. The
+                # safety net is genuinely not running only once a cycle has
+                # swallowed a whole extra interval — the point where two periods
+                # passed with no full check — so that is where the warning (and
+                # the front-end banner) belongs.
+                if age is not None and age > interval * _SAFETY_NET_STALL_FACTOR:
                     log.warning(
                         f"{skip_msg} for {age:.0f}s (interval {interval}s): the periodic "
                         "safety net is NOT running, so file-system events missed in the "

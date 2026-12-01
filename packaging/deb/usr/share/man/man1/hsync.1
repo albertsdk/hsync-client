@@ -1,7 +1,7 @@
 .\" Man page for HSYNC - file synchronization client
 .\" =====================================================================
 
-.TH HSYNC 1 "2026-11-29" "hsync 1.2.0-rc.3" "User Commands"
+.TH HSYNC 1 "2026-12-01" "hsync 1.2.0-rc.3" "User Commands"
 .
 .\" ---------------------------------------------------------------------
 .SH NAME
@@ -180,7 +180,8 @@ stays continuous regardless.
 .BR \-i ", " \-\-interval =\fISEC\fP
 Force a full re-scan every
 .I SEC
-seconds in continuous mode (range: 20\(en3600).
+seconds in continuous mode (0 disables the check; otherwise 20\(en3600;
+default: 300).
 .TP
 .BR \-\-retry\-delay =\fISEC\fP
 Base interval (seconds) for the full-jitter exponential reconnect backoff:

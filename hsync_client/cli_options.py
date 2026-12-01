@@ -409,6 +409,23 @@ def _require_in_range(value, lo, hi, message: str) -> None:
         raise typer.BadParameter(message)
 
 
+def _require_resync(value: int | None) -> None:
+    """Validate ``-i/--interval``: ``0`` means "disable", never "invalid".
+
+    ``-i 0`` and ``HSYNC_RESYNC=0`` are the same statement (docs/configuration.md),
+    so the flag has to accept it: otherwise the only way to switch the periodic
+    check off is an environment variable, which no GUI can set per share.
+    """
+    if value is None or value == 0:
+        return
+    _require_in_range(
+        value,
+        RESYNC_MIN,
+        RESYNC_MAX,
+        f"Resync interval must be 0 (disabled) or between {RESYNC_MIN} and {RESYNC_MAX}.",
+    )
+
+
 def _require_non_negative(value, message: str) -> None:
     """Raise :class:`typer.BadParameter` when *value* is negative (``None`` = unset)."""
     if value is not None and value < 0:
@@ -459,12 +476,7 @@ def _validate_shared_options(values: Mapping[str, Any]) -> tuple[int | None, int
         HTTP_TIMEOUT_MAX,
         f"HTTP timeout must be between {HTTP_TIMEOUT_MIN} and {HTTP_TIMEOUT_MAX}.",
     )
-    _require_in_range(
-        resync,
-        RESYNC_MIN,
-        RESYNC_MAX,
-        f"Resync interval must be between {RESYNC_MIN} and {RESYNC_MAX}.",
-    )
+    _require_resync(resync)
     _require_in_range(
         reconnect_delay,
         RECONNECT_DELAY_MIN,
@@ -606,7 +618,10 @@ IntervalOpt = Annotated[
     typer.Option(
         "-i",
         "--interval",
-        help="Force full sync every SEC seconds (continuous mode only).",
+        help=(
+            "Force full sync every SEC seconds (continuous mode only); "
+            "0 disables the periodic check."
+        ),
         metavar="SEC",
         rich_help_panel="Sync",
     ),
