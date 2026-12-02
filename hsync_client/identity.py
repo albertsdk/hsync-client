@@ -35,12 +35,12 @@ echo each other's watcher events).
 from __future__ import annotations
 
 import atexit
-import hashlib
 import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
 
+from hsync_common.hashing import sha256_hex
 from hsync_common.ids import is_valid_cid
 from hsync_common.state_paths import state_path
 from loguru import logger as log
@@ -201,7 +201,7 @@ class InstanceLock:
 
     def __init__(self, path: str) -> None:
         self._key = os.path.realpath(path)
-        digest = hashlib.sha256(self._key.encode("utf-8")).hexdigest()[:32]
+        digest = sha256_hex(self._key)[:32]
         self._lock_path = default_locks_dir() / f"{digest}.lock"
         self._fd: int | None = None
 

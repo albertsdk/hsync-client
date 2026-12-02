@@ -25,6 +25,7 @@ from time import monotonic
 from types import MappingProxyType
 from typing import Any, Protocol
 
+from hsync_common.hashing import sha256_hex
 from hsync_common.ids import is_valid_cid
 from hsync_common.models.file import File
 from hsync_common.models.sentinel import is_sentinel_file
@@ -158,7 +159,7 @@ def default_p2p_inventory_path(bucket: str) -> Path:
     """Return the per-bucket master inventory database path."""
     from hsync_client.identity import default_device_dir
 
-    namespace = hashlib.sha256(bucket.encode("utf-8")).hexdigest()
+    namespace = sha256_hex(bucket)
     return default_device_dir() / "lan-index" / f"{namespace}.sqlite3"
 
 
