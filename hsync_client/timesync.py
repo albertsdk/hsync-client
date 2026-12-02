@@ -5,29 +5,37 @@
 Clock-offset rendezvous for the HSYNC client (ADR-0023 / ADR-0055).
 
 Resolves the process-wide offset used to compute ``corrected_mtime`` through one
-trust chain:
+ranked trust chain:
 
-* **Server mode / P2P slave** — the current authority's ``/api/v1/time`` endpoint
-  is measured with an NTP-like HTTP round-trip: the sync server in client-server
-  mode, the elected master in p2p mode (``CONFIG["MASTER_CERT_FINGERPRINT"]`` is
-  set there). The server is authoritative by definition; a master must vouch for
-  its own clock with ``trusted: true`` in the reply, so an unanchored master never
-  propagates a clock the mesh cannot order by.
-* **Explicit NTP (opt-in)** — ``HSYNC_NTP_HOSTS`` is probed only when set: it is a
-  deployment override (air-gapped/enterprise), never a silent public-pool default.
+* **The group authority** — ``CONFIG["API"]["buckets"]`` points at the sync server
+  (client-server mode) or at the elected master (p2p). Both answer the same
+  ``/api/v1/time`` body (``hsync_common.models.time.TimeSyncReply``), so the
+  probe measures it identically and reads trust from the single ``reference``
+  field: a p2p master anchors a slave only when it names its *own* anchor
+  (``ntp``/``rendezvous``), the sync server must name ``server``. Adopting the
+  master's clock is what keeps a group on one basis — a slave does not mix an
+  anchor of its own into the mesh.
+* **Explicit SNTP (opt-in)** — ``HSYNC_NTP_HOSTS`` is probed only when set: it is
+  a deployment override (air-gapped/enterprise, or a serving node with no
+  rendezvous), never a silent public-pool default.
 * **Rendezvous echo** — ``ack.server_time`` establishes a coarse (one-second)
-  trust for a host that reaches a rendezvous but not a measured reference.
-* **Offline / air-gapped** — nothing records a trusted offset: the deterministic
-  hash fallback covers unknown corrected mtimes.
+  anchor for a host that reaches a rendezvous but no measured reference.
+* **Offline / air-gapped** — nothing records a trusted offset: the host publishes
+  no corrected mtime and the deterministic hash fallback covers the difference.
 
-The offset is stored process-wide in ``hsync_common.clock.offset_store`` and
-consumed by ``sync_state`` and the transfer engine through ``correct_mtime``. It
-expires (``CLOCK_OFFSET_MAX_AGE_SECONDS``) and is re-probed from the sync cycle or
-the maintenance tick, so a long-lived process never silently degrades.
+The store ranks those anchors (``hsync_common.clock.ClockSource``): a measurement
+is adopted only when it outranks the one in force, and a failing source revokes
+only the trust it established. The offset lives process-wide in
+``hsync_common.clock.offset_store``, expires after
+``CLOCK_OFFSET_MAX_AGE_SECONDS`` and is re-probed from the sync cycle or the
+maintenance tick, so a long-lived process never silently degrades. Losing the
+anchor is reported once as a structured ``clock`` warning and retracted when a
+reference answers again.
 
 Consumers: ``hsync_client.main_logic`` (server mode),
-``hsync_client.p2p_handler`` (P2P mode), ``hsync_client.sync`` (per-cycle refresh),
-``hsync_client.master_maintenance`` (serving node).
+``hsync_client.p2p_handler`` (P2P mode), ``hsync_client.sync`` (per-cycle
+refresh), ``hsync_client.master_maintenance`` (serving node) and
+``hsync_client.p2p_server`` (serving ``/api/v1/time``).
 """
 
 from __future__ import annotations
@@ -39,12 +47,15 @@ import time
 from typing import Any
 
 from hsync_common.clock import (
+    CLOCK_OFFSET_MAX_AGE_SECONDS,
+    ClockSource,
     compute_clock_offset,
     measure_clock_offset_ntp_multi,
     offset_store,
     parse_ntp_targets,
 )
 from hsync_common.labels import ActionLabel
+from hsync_common.models.time import TimeSyncReply, WireReference, parse_time_sync_reply
 from hsync_common.time_utils import parse_iso_seconds
 from loguru import logger as log
 
@@ -122,48 +133,114 @@ def _authority_time_url(server_url: str | None = None) -> str | None:
     return f"{buckets}/time"
 
 
-def _authority_timestamp(response, logger, degrade) -> tuple[float | None, Any]:
-    """Parse a finite ``timestamp`` from a clock reply.
-
-    Returns ``(remote_time, payload)``; ``remote_time`` is ``None`` (after calling
-    *degrade*) when the reply carries no usable timestamp.
-    """
+def _parse_reply(response, logger) -> TimeSyncReply | None:
+    """Decode and validate the authority's ``/api/v1/time`` body."""
     try:
         payload = response.json()
-    except Exception:
-        payload = {}
-    if not isinstance(payload, dict):
-        payload = {}
-    try:
-        remote_time = float(payload.get("timestamp"))  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        logger.warning(f"{ActionLabel.CLOCK_DEGRADED} clock endpoint returned no usable timestamp")
-        degrade()
-        return None, payload
-    if not math.isfinite(remote_time):
-        logger.warning(
-            f"{ActionLabel.CLOCK_DEGRADED} clock endpoint returned a non-finite timestamp"
-        )
-        degrade()
-        return None, payload
-    return remote_time, payload
+    except ValueError:
+        payload = None
+    reply = parse_time_sync_reply(payload)
+    if reply is None:
+        logger.warning(f"{ActionLabel.CLOCK_DEGRADED} clock endpoint returned no usable reference")
+    return reply
 
 
-def _record_authority_offset(
-    *, offset, rtt, trusted: bool, authority_source: str, keep_better: bool, logger
-) -> None:
-    """Record a clock measurement, honouring "keep the better trusted source"."""
-    if trusted:
-        offset_store.record(offset, trusted=True, rtt=rtt, source=authority_source)
-        logger.info(f"{ActionLabel.CLOCK_SYNC} authority offset {offset:+.3f}s (±{rtt / 2:.3f}s)")
-    elif keep_better:
-        logger.debug("Master clock is not anchored; keeping the existing trusted offset")
-    else:
-        offset_store.record(offset, trusted=False, rtt=rtt)
-        logger.warning(
-            f"{ActionLabel.CLOCK_DEGRADED} master clock is not anchored; "
-            "corrected mtimes are unknown and conflicts resolve by content"
+def _vouches(reply: TimeSyncReply, *, authority_is_master: bool) -> bool:
+    """Whether the reply names an anchor this mode is allowed to adopt.
+
+    The two authorities are not interchangeable: a sync server *is* the
+    reference and must say so, while a p2p master is a peer and may only relay
+    an anchor it measured itself (``ntp``/``rendezvous``). Anything else —
+    including a chained ``master`` — is a protocol violation and leaves the host
+    unanchored instead of adopting a clock the group cannot order by.
+    """
+    if authority_is_master:
+        return reply.reference in (WireReference.NTP, WireReference.RENDEZVOUS)
+    return reply.reference is WireReference.SERVER
+
+
+def _wire_reference(source: ClockSource | None) -> WireReference | None:
+    """Map a store anchor to the wire vocabulary this node may report.
+
+    Only the anchors a node measured itself are reportable: ``MASTER`` describes
+    a consumer that adopted a peer's clock and ``SERVER`` the sync authority, so
+    neither can be relayed as *this* node's reference (a chained reference is
+    exactly what the contract forbids). The two enums share their values, so the
+    mapping is a value lookup.
+    """
+    if source is ClockSource.NTP or source is ClockSource.RENDEZVOUS:
+        return WireReference(source.value)
+    return None
+
+
+def _emit_warning(message: str, reason: str) -> None:
+    """Publish the structured counterpart of the clock log line (UI banner)."""
+    from hsync_client.events import emit_warning
+
+    emit_warning(message, source="clock", reason=reason)
+
+
+def _report_degraded(logger, detail: str) -> None:
+    """Report that the group has no anchor: log it and raise the UI warning."""
+    message = (
+        f"The group clock is not anchored ({detail}): corrected mtimes are unknown "
+        "and conflicts resolve by content."
+    )
+    logger.warning(f"{ActionLabel.CLOCK_DEGRADED} {message}")
+    _emit_warning(message, "untrusted")
+
+
+def _degrade(logger, *, source: ClockSource, detail: str) -> None:
+    """Report that the authority did not vouch, revoking only its own trust.
+
+    A failing source invalidates the trust *it* established and never a better
+    anchor this host measured elsewhere (``ClockOffsetStore.revoke``), so an
+    unanchored or flapping peer never leaves the host worse off than before.
+    """
+    if not offset_store.revoke(source) and offset_store.is_trusted():
+        logger.debug(
+            f"Authority did not vouch for its clock ({detail}); keeping the "
+            f"{offset_store.source()} anchor"
         )
+        return
+    _report_degraded(logger, detail)
+
+
+def _adopt_measurement(
+    *,
+    offset: float,
+    rtt: float,
+    source: ClockSource,
+    logger,
+    reference_uncertainty: float = 0.0,
+    relayed: WireReference | None = None,
+) -> bool:
+    """Record a trusted measurement, reporting the anchor it established.
+
+    ``relayed`` is the anchor a p2p master named for *its* clock (``ntp`` or
+    ``rendezvous``): it is what the slave now orders timestamps by, so the log
+    states it next to the local source. A weaker anchor than the one in force is
+    dropped with a ``debug`` line: the host keeps the stronger reference it
+    already had.
+    """
+    adopted = offset_store.record_measured(
+        offset, source=source, rtt=rtt, reference_uncertainty=reference_uncertainty
+    )
+    if not adopted:
+        logger.debug(
+            f"Keeping the stronger {offset_store.source()} anchor; "
+            f"the {source.value} measurement was not adopted"
+        )
+        return False
+    relay = f" (relayed {relayed.value})" if relayed is not None else ""
+    logger.info(
+        f"{ActionLabel.CLOCK_SYNC} anchor via {source.value}{relay}: offset {offset:+.3f}s "
+        f"(±{offset_store.uncertainty():.3f}s, age {offset_store.age():.0f}s)"
+    )
+    from hsync_client.events import emit_warning_cleared
+
+    emit_warning_cleared("clock")
+    return True
 
 
 def probe_authority_clock_offset(
@@ -174,15 +251,11 @@ def probe_authority_clock_offset(
 ) -> bool:
     """Measure the offset against the current time authority.
 
-    Returns whether a **trusted** measurement was recorded. A network error, a
-    non-200 reply, a missing/non-finite ``timestamp``, or an implausible offset
-    records an untrusted offset (degraded mode) and returns ``False`` so the
-    caller can fall back to an explicit NTP source.
-
-    A p2p master is a peer: when it is not anchored it must **not** replace a
-    better trusted source (explicit NTP or the rendezvous echo) already in force,
-    but it does revoke a trust that this very master established. The sync server
-    is authoritative, so a bad reply from it does degrade.
+    Returns whether the authority produced a **trusted** measurement. A network
+    error, a non-200 reply, a body the shared model rejects, a reference the
+    authority is not allowed to name, an expired anchor or an implausible offset
+    degrades instead (see :func:`_degrade`) and returns ``False`` so the caller
+    can fall back to an explicit NTP source.
 
     ``generation`` is set by :func:`start_authority_clock_offset_probe`: a result
     from a superseded probe (a newer request arrived) is discarded because a
@@ -200,7 +273,7 @@ def probe_authority_clock_offset(
         _last_authority_probe_monotonic = time.monotonic()
 
     authority_is_master = bool(CONFIG.get("MASTER_CERT_FINGERPRINT"))
-    authority_source = "master" if authority_is_master else "server"
+    authority_source = ClockSource.MASTER if authority_is_master else ClockSource.SERVER
 
     def _current() -> bool:
         if generation is None:
@@ -208,18 +281,9 @@ def probe_authority_clock_offset(
         with _probe_lock:
             return generation == _authority_probe_generation
 
-    def _keep_better_trusted_source() -> bool:
-        return (
-            authority_is_master and offset_store.is_trusted() and offset_store.source() != "master"
-        )
-
-    def _degrade() -> None:
-        if not _current():
-            return
-        if _keep_better_trusted_source():
-            logger.debug("Master clock is not anchored; keeping the existing trusted offset")
-            return
-        offset_store.record(0.0, trusted=False)
+    def _did_not_vouch(detail: str) -> None:
+        if _current():
+            _degrade(logger, source=authority_source, detail=detail)
 
     try:
         t1 = time.time()
@@ -236,50 +300,68 @@ def probe_authority_clock_offset(
         )
         t3 = time.time()
     except Exception as exc:
-        logger.warning(f"{ActionLabel.CLOCK_DEGRADED} clock probe failed: {exc}")
-        _degrade()
+        _did_not_vouch(f"clock probe failed: {exc}")
         return False
 
     if response.status_code != 200:
-        logger.warning(
-            f"{ActionLabel.CLOCK_DEGRADED} clock endpoint unavailable (HTTP {response.status_code})"
-        )
-        _degrade()
+        _did_not_vouch(f"clock endpoint unavailable (HTTP {response.status_code})")
         return False
 
-    remote_time, payload = _authority_timestamp(response, logger, _degrade)
-    if remote_time is None:
+    reply = _parse_reply(response, logger)
+    if reply is None:
+        _did_not_vouch("the reply carries no usable reference")
+        return False
+    if not _vouches(reply, authority_is_master=authority_is_master):
+        named = reply.reference.value if reply.reference is not None else "none"
+        _did_not_vouch(f"the authority named the reference '{named}'")
+        return False
+    if reply.age_s is not None and reply.age_s > CLOCK_OFFSET_MAX_AGE_SECONDS:
+        _did_not_vouch(f"the authority's own anchor is {reply.age_s:.0f}s old")
         return False
 
-    offset, rtt = compute_clock_offset(t1, remote_time, t3)
-    # A p2p master is a peer: it must vouch for its own clock. The sync server is
-    # the authority by definition, so its reply is trusted without a flag.
-    trusted = payload.get("trusted") is True if authority_is_master else True
-
+    offset, rtt = compute_clock_offset(t1, reply.timestamp, t3)
     if abs(offset) > _MAX_OFFSET_S:
-        logger.warning(
-            f"{ActionLabel.CLOCK_DEGRADED} authority clock implausible "
-            f"(offset {offset:+.0f}s); corrected mtimes stay unknown"
-        )
-        _degrade()
+        _did_not_vouch(f"authority clock implausible (offset {offset:+.0f}s)")
         return False
 
     if not _current():
-        return trusted
-    _record_authority_offset(
+        return True
+    _adopt_measurement(
         offset=offset,
         rtt=rtt,
-        trusted=trusted,
-        authority_source=authority_source,
-        keep_better=_keep_better_trusted_source(),
+        source=authority_source,
         logger=logger,
+        reference_uncertainty=reply.uncertainty_s or 0.0,
+        relayed=reply.reference if authority_is_master else None,
     )
-    return trusted
+    return True
 
 
 def probe_server_clock_offset(server_url: str, logger: Any = log) -> None:
     """Measure the offset against the sync server (authoritative by definition)."""
     probe_authority_clock_offset(logger, server_url=server_url)
+
+
+def serving_time_reply() -> dict[str, object]:
+    """The ``/api/v1/time`` body this node serves as master.
+
+    Reports the anchor behind *this* node's clock, never the one it may have
+    adopted from another master: a group that chained references would order its
+    timestamps against a clock nobody vouched for. A node whose only anchor is a
+    previous master therefore serves ``reference: null`` and its slaves fall back
+    to their own sources.
+
+    Consumers: ``hsync_client.p2p_server`` (``GET /api/v1/time``).
+    """
+    reference = _wire_reference(offset_store.source() if offset_store.is_trusted() else None)
+    if reference is None:
+        return TimeSyncReply(timestamp=time.time()).to_wire()
+    return TimeSyncReply(
+        timestamp=time.time(),
+        reference=reference,
+        uncertainty_s=offset_store.uncertainty(),
+        age_s=offset_store.age(),
+    ).to_wire()
 
 
 def start_authority_clock_offset_probe(logger: Any = log) -> threading.Thread | None:
@@ -375,7 +457,8 @@ def record_rendezvous_clock_offset(
         return False
     rtt = max(received_at - sent_at, 0.0)
     # The reference truncates to the second, so its true instant is the value
-    # plus half a quantum on average.
+    # plus half a quantum on average; that quantum is the echo's own error and
+    # is composed with this hop, not hidden in the round-trip.
     offset = parsed.timestamp() + _ACK_TIME_QUANTUM_S / 2 - (sent_at + rtt / 2)
     if abs(offset) > _MAX_OFFSET_S:
         logger.warning(
@@ -383,33 +466,42 @@ def record_rendezvous_clock_offset(
             f"(offset {offset:+.0f}s); corrected mtimes stay unknown"
         )
         return False
-    offset_store.record(offset, rtt=rtt + _ACK_TIME_QUANTUM_S, source="rendezvous")
-    logger.info(
-        f"{ActionLabel.CLOCK_SYNC} rendezvous offset {offset:+.3f}s "
-        f"(±{offset_store.uncertainty():.3f}s)"
+    return _adopt_measurement(
+        offset=offset,
+        rtt=rtt,
+        source=ClockSource.RENDEZVOUS,
+        logger=logger,
+        reference_uncertainty=_ACK_TIME_QUANTUM_S / 2,
     )
-    return True
 
 
 def refresh_authority_clock_offset(logger: Any = log, *, force: bool = False) -> None:
-    """Re-anchor against the current authority when the offset is not trusted.
+    """Re-anchor against the highest anchor this host can reach.
 
     Called at the start of each ``sync()`` cycle (server mode and P2P slave). The
     authority is the sync server or the elected master, both reached through
-    ``CONFIG["API"]``. ``_PROBE_RETRY_SECONDS`` bounds the retries so an
-    unreachable authority is not probed synchronously on every cycle; an
-    explicit NTP source is tried only as a fallback. ``force`` bypasses the floor
-    (a detected clock step revokes trust and must re-anchor immediately).
+    ``CONFIG["API"]``; an explicit NTP source is the fallback and the rendezvous
+    echo the last resort. The authority is re-probed whenever it outranks the
+    anchor in force, so a host holding a coarser reference converges on the
+    better one instead of keeping it until it expires. ``_PROBE_RETRY_SECONDS``
+    bounds both probes so an unreachable peer is not contacted synchronously on
+    every cycle. ``force`` bypasses the floor (a detected clock step revokes
+    trust and must re-anchor immediately).
     """
-    if offset_store.is_trusted():
-        return
+    from hsync_client.config import CONFIG
+
+    authority_source = (
+        ClockSource.MASTER if CONFIG.get("MASTER_CERT_FINGERPRINT") else ClockSource.SERVER
+    )
+    current = offset_store.source() if offset_store.is_trusted() else None
     now = time.monotonic()
     with _probe_lock:
         authority_due = force or (now - _last_authority_probe_monotonic) >= _PROBE_RETRY_SECONDS
         ntp_due = ntp_configured() and (now - _last_probe_monotonic) >= _PROBE_RETRY_SECONDS
-    if authority_due and probe_authority_clock_offset(logger):
+    wants_authority = current is None or current.rank < authority_source.rank
+    if wants_authority and authority_due and probe_authority_clock_offset(logger):
         return
-    if ntp_due:
+    if not offset_store.is_trusted() and ntp_due:
         start_ntp_clock_offset_probe(logger)
 
 
@@ -419,8 +511,10 @@ def maybe_refresh_clock_offset(logger: Any = log) -> None:
     Called from the master maintenance tick. The serving node has no authority
     above it: it re-probes the explicit NTP source when one is configured, and
     otherwise relies on the rendezvous echo (``record_rendezvous_clock_offset``),
-    which re-establishes a coarse trust at the next registration. Without either
-    the host stays degraded (hash fallback) until a reference becomes available.
+    which re-establishes a coarse anchor at the next registration. Without
+    either, the mesh it serves is unanchored until a reference becomes
+    available — reported once, at warning level, because every slave reads its
+    answer.
     """
     if offset_store.is_trusted():
         return
@@ -429,10 +523,10 @@ def maybe_refresh_clock_offset(logger: Any = log) -> None:
     if since_last < _PROBE_RETRY_SECONDS:
         return
     if not ntp_configured():
-        logger.debug(
-            f"{ActionLabel.CLOCK_DEGRADED} offset expired or revoked "
-            f"(age {offset_store.age():.0f}s); no NTP configured, "
-            "relying on the rendezvous echo"
+        _report_degraded(
+            logger,
+            f"the serving node's anchor expired or was revoked (age {offset_store.age():.0f}s)"
+            " and no NTP source is configured",
         )
         return
     logger.info(
@@ -460,21 +554,21 @@ def start_ntp_clock_offset_probe(logger: Any = log) -> threading.Thread:
 
     def _run() -> None:
         offset, rtt, host = _measure_ntp_offset(logger)
+        adopted = False
         with _probe_lock:
             if generation != _probe_generation:
                 return
-            # ``host is None`` means every probe failed: the local clock stays
-            # uncorrected and is recorded as untrusted, so the election and
-            # the chronological tie-break never treat it as a reference.
-            offset_store.record(
-                offset,
-                trusted=host is not None,
-                rtt=rtt,
-                source="ntp" if host is not None else None,
-            )
-        if host is not None:
+            if host is not None:
+                adopted = offset_store.record_measured(offset, source=ClockSource.NTP, rtt=rtt)
+            elif not offset_store.revoke(ClockSource.NTP) and not offset_store.is_trusted():
+                # Every probe failed and NTP owned no trust: record the degraded
+                # state. A stronger anchor (the master) is untouched, because it
+                # was not granted by NTP.
+                offset_store.record_untrusted()
+        if adopted:
             logger.info(
-                f"{ActionLabel.CLOCK_SYNC} {host} offset {offset:+.3f}s (±{(rtt or 0.0) / 2:.3f}s)"
+                f"{ActionLabel.CLOCK_SYNC} anchor via ntp: offset {offset:+.3f}s "
+                f"(±{offset_store.uncertainty():.3f}s)"
             )
 
     thread = threading.Thread(target=_run, daemon=True, name="hsync-ntp-probe")

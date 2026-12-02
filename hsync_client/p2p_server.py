@@ -50,7 +50,6 @@ from aiohttp import web
 from hsync_common.clock import (
     clamp_incoming_corrected_mtime,
     clamp_incoming_raw_mtime,
-    offset_store,
     uncorrect_mtime,
 )
 from hsync_common.compression import compression_level
@@ -122,6 +121,7 @@ from hsync_client.progress import (
     progress_reporter,
     stop_serving,
 )
+from hsync_client.timesync import serving_time_reply
 from hsync_client.utils import (
     cid_suffix,
     get_throttle_delay,
@@ -1877,18 +1877,16 @@ class P2PEndpointMixin(_HTTPTransportBase):
         self._send_json_response(HTTP_OK, {"status": "ok", "mode": "p2p_master"})
 
     def _handle_time(self) -> None:
-        """Handle time endpoint for clock synchronization.
+        """Serve this master's clock anchor to its slaves.
 
-        Returns the master's current timestamp so slaves can calculate clock
-        offset using round-trip measurement (NTP-like). ``trusted`` tells a slave
-        whether this master's own clock is anchored: an unanchored master must
-        not propagate a reference the mesh cannot order by (ADR-0055), so the
-        slave records the offset as untrusted and falls back.
+        The body is the shared ``hsync_common.models.time.TimeSyncReply`` form
+        every authority answers: a slave measures the round trip itself and
+        adopts the offset only when ``reference`` names an anchor this node
+        measured (``ntp``/``rendezvous``). An unanchored master reports
+        ``reference: null``, so it never propagates a clock the group cannot
+        order by (ADR-0055).
         """
-        self._send_json_response(
-            HTTP_OK,
-            {"timestamp": time.time(), "trusted": offset_store.is_trusted()},
-        )
+        self._send_json_response(HTTP_OK, serving_time_reply())
 
     def _handle_list_dirs(self) -> None:
         """List directory metadata (path + permissions) inside the bucket.

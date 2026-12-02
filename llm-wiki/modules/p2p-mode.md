@@ -79,6 +79,19 @@ are separated by `cid`, so restating `server_ready` there would misdirect
 diagnosis. A host with no SNTP answer takes a second-resolution reference from the
 rendezvous `ack` echo (`hsync_client/timesync.py::record_rendezvous_clock_offset`,
 ADR-0055), which is TLS-pinned and traverses the same path as the lease.
+
+**The master is the group's clock anchor.** `hsync_client/p2p_server.py::P2PServer._handle_time`
+serves `timesync.serving_time_reply()` (`GET /api/v1/time`), which names what
+anchors *this node's* clock (`ntp`/`rendezvous`) with the measurement's root
+distance and age, or `null` when it holds none — never a reference it adopted
+from another master. A slave adopts the reply with source `MASTER` only when the
+named anchor is `ntp`/`rendezvous`, adding the reported `uncertainty_s` to its own
+half round trip; the store's rank rule
+(`hsync_common/clock.py::ClockOffsetStore.record_measured`) then keeps the group
+on one basis and never lets a late SNTP result demote it. Losing the anchor is a
+standing structured warning (`events.emit_warning`, `source="clock"`) retracted by
+`emit_warning_cleared("clock")` when a reference answers again. Full contract:
+`hsync-common/docs/p2p-protocol.md`, *Time authority*.
 TXT records advertise `protocol`, `cert_fp`, `sync_direction`,
 `peer_download` and the election flags.
 

@@ -8,7 +8,7 @@ import time
 from unittest.mock import patch
 
 import pytest
-from hsync_common.clock import offset_store
+from hsync_common.clock import CLOCK_OFFSET_MAX_AGE_SECONDS, ClockSource, offset_store
 
 from hsync_client import timesync
 
@@ -42,7 +42,7 @@ class TestRendezvousClockOffset:
 
     def test_never_refines_a_better_source(self):
         offset_store.clear()
-        offset_store.record(0.25, rtt=0.02)
+        offset_store.record_measured(0.25, rtt=0.02, source=ClockSource.NTP)
         assert (
             timesync.record_rendezvous_clock_offset(
                 self._now_z(), sent_at=time.time(), received_at=time.time()
@@ -201,20 +201,48 @@ def _past_the_floor() -> float:
 
 
 class TestAuthorityClockOffset:
-    """The authority (server/master) probe and its ``trusted`` contract."""
+    """The authority (server/master) probe and its ``reference`` contract."""
 
-    def test_the_server_is_trusted_without_a_flag(self, monkeypatch):
+    def test_the_server_must_name_its_own_reference(self, monkeypatch):
         offset_store.clear()
-        _patch_authority(monkeypatch, response=_FakeResponse(200, {"timestamp": time.time()}))
+        _patch_authority(
+            monkeypatch,
+            response=_FakeResponse(200, {"timestamp": time.time(), "reference": "server"}),
+        )
         assert timesync.probe_authority_clock_offset(server_url="https://srv") is True
         assert offset_store.is_trusted() is True
+        assert offset_store.source() is ClockSource.SERVER
+
+    def test_a_server_that_names_no_reference_degrades(self, monkeypatch):
+        offset_store.clear()
+        _patch_authority(monkeypatch, response=_FakeResponse(200, {"timestamp": time.time()}))
+        assert timesync.probe_authority_clock_offset(server_url="https://srv") is False
+        assert offset_store.is_trusted() is False
+
+    def test_a_server_may_not_name_a_measured_anchor(self, monkeypatch):
+        """Only a peer measures its own clock; the server *is* the reference."""
+        offset_store.clear()
+        _patch_authority(
+            monkeypatch,
+            response=_FakeResponse(
+                200,
+                {
+                    "timestamp": time.time(),
+                    "reference": "ntp",
+                    "uncertainty_s": 0.01,
+                    "age_s": 1.0,
+                },
+            ),
+        )
+        assert timesync.probe_authority_clock_offset(server_url="https://srv") is False
+        assert offset_store.is_trusted() is False
 
     def test_a_master_must_vouch_for_its_own_clock(self, monkeypatch):
         offset_store.clear()
         _patch_authority(
             monkeypatch,
             master=True,
-            response=_FakeResponse(200, {"timestamp": time.time(), "trusted": False}),
+            response=_FakeResponse(200, {"timestamp": time.time(), "reference": None}),
         )
         assert timesync.probe_authority_clock_offset(server_url="https://master") is False
         assert offset_store.is_trusted() is False
@@ -223,12 +251,33 @@ class TestAuthorityClockOffset:
         _patch_authority(
             monkeypatch,
             master=True,
-            response=_FakeResponse(200, {"timestamp": time.time(), "trusted": True}),
+            response=_FakeResponse(
+                200,
+                {
+                    "timestamp": time.time(),
+                    "reference": "ntp",
+                    "uncertainty_s": 0.01,
+                    "age_s": 1.0,
+                },
+            ),
         )
         assert timesync.probe_authority_clock_offset(server_url="https://master") is True
         assert offset_store.is_trusted() is True
+        assert offset_store.source() is ClockSource.MASTER
 
-    def test_a_master_without_the_flag_is_untrusted(self, monkeypatch):
+    def test_a_master_may_not_chain_or_claim_the_server_reference(self, monkeypatch):
+        """A master relays what anchors *its* clock: `master`/`server` are lies."""
+        for named in ("master", "server"):
+            offset_store.clear()
+            _patch_authority(
+                monkeypatch,
+                master=True,
+                response=_FakeResponse(200, {"timestamp": time.time(), "reference": named}),
+            )
+            assert timesync.probe_authority_clock_offset(server_url="https://master") is False
+            assert offset_store.is_trusted() is False
+
+    def test_a_master_without_a_reference_is_untrusted(self, monkeypatch):
         offset_store.clear()
         _patch_authority(
             monkeypatch,
@@ -238,9 +287,48 @@ class TestAuthorityClockOffset:
         assert timesync.probe_authority_clock_offset(server_url="https://master") is False
         assert offset_store.is_trusted() is False
 
+    def test_the_reported_uncertainty_extends_the_hop(self, monkeypatch):
+        offset_store.clear()
+        _patch_authority(
+            monkeypatch,
+            master=True,
+            response=_FakeResponse(
+                200,
+                {
+                    "timestamp": time.time(),
+                    "reference": "ntp",
+                    "uncertainty_s": 0.5,
+                    "age_s": 2.0,
+                },
+            ),
+        )
+        assert timesync.probe_authority_clock_offset(server_url="https://master") is True
+        assert offset_store.uncertainty() >= 0.5
+
+    def test_a_stale_master_anchor_is_refused(self, monkeypatch):
+        offset_store.clear()
+        _patch_authority(
+            monkeypatch,
+            master=True,
+            response=_FakeResponse(
+                200,
+                {
+                    "timestamp": time.time(),
+                    "reference": "ntp",
+                    "uncertainty_s": 0.01,
+                    "age_s": CLOCK_OFFSET_MAX_AGE_SECONDS + 1,
+                },
+            ),
+        )
+        assert timesync.probe_authority_clock_offset(server_url="https://master") is False
+        assert offset_store.is_trusted() is False
+
     def test_a_malformed_timestamp_degrades(self, monkeypatch):
         offset_store.clear()
-        _patch_authority(monkeypatch, response=_FakeResponse(200, {"timestamp": "nope"}))
+        _patch_authority(
+            monkeypatch,
+            response=_FakeResponse(200, {"timestamp": "nope", "reference": "server"}),
+        )
         assert timesync.probe_authority_clock_offset(server_url="https://srv") is False
         assert offset_store.is_trusted() is False
 
@@ -248,15 +336,16 @@ class TestAuthorityClockOffset:
         offset_store.clear()
         _patch_authority(
             monkeypatch,
-            response=_FakeResponse(200, {"timestamp": time.time() + 99_999}),
+            response=_FakeResponse(200, {"timestamp": time.time() + 99_999, "reference": "server"}),
         )
         assert timesync.probe_authority_clock_offset(server_url="https://srv") is False
         assert offset_store.is_trusted() is False
 
     def test_the_probe_sends_the_configured_credential(self, monkeypatch):
-        """Regression: a p2p master's ``/api/v1/time`` is an authenticated GET, so
-        the probe must carry the bearer it already holds (an empty header set was
-        answered 401, so the coarse rendezvous offset was never refined)."""
+        """A p2p master's ``/api/v1/time`` is an authenticated GET, so the probe
+        must carry the bearer the client already holds: without it the master
+        answers 401 and its exact measurement never refines the coarse
+        rendezvous anchor."""
         from hsync_client.config import CONFIG
 
         offset_store.clear()
@@ -267,7 +356,15 @@ class TestAuthorityClockOffset:
 
         def _capture(url, **kwargs):
             seen.update(kwargs)
-            return _FakeResponse(200, {"timestamp": time.time(), "trusted": True})
+            return _FakeResponse(
+                200,
+                {
+                    "timestamp": time.time(),
+                    "reference": "rendezvous",
+                    "uncertainty_s": 0.6,
+                    "age_s": 3.0,
+                },
+            )
 
         monkeypatch.setattr("hsync_client.utils.http_get", _capture)
 
@@ -296,9 +393,9 @@ class TestNtpOptIn:
 
 
 class TestRefreshAuthorityClockOffset:
-    def test_noop_while_trusted(self, monkeypatch):
+    def test_noop_while_the_authority_anchors_the_host(self, monkeypatch):
         offset_store.clear()
-        offset_store.record(0.1, rtt=0.02)
+        offset_store.record_measured(0.1, rtt=0.02, source=ClockSource.SERVER)
         calls = []
         monkeypatch.setattr(
             timesync,
@@ -307,6 +404,20 @@ class TestRefreshAuthorityClockOffset:
         )
         timesync.refresh_authority_clock_offset()
         assert calls == []
+
+    def test_a_coarser_anchor_is_replaced_by_the_authority(self, monkeypatch):
+        """A host holding NTP keeps converging on the group authority."""
+        offset_store.clear()
+        offset_store.record_measured(0.1, rtt=0.02, source=ClockSource.NTP)
+        calls = []
+        monkeypatch.setattr(
+            timesync,
+            "probe_authority_clock_offset",
+            lambda *a, **k: calls.append(1) or True,
+        )
+        monkeypatch.setattr(timesync, "_last_authority_probe_monotonic", _past_the_floor())
+        timesync.refresh_authority_clock_offset()
+        assert calls == [1]
 
     def test_probes_when_untrusted(self, monkeypatch):
         offset_store.clear()
@@ -356,10 +467,10 @@ class TestMasterClobberGuard:
         _patch_authority(
             monkeypatch,
             master=True,
-            response=_FakeResponse(200, {"timestamp": time.time(), "trusted": False}),
+            response=_FakeResponse(200, {"timestamp": time.time(), "reference": None}),
         )
         offset_store.clear()
-        offset_store.record(0.42, rtt=0.01)
+        offset_store.record_measured(0.42, rtt=0.01, source=ClockSource.NTP)
         assert timesync.probe_authority_clock_offset(server_url="https://master") is False
         assert offset_store.is_trusted() is True
         assert offset_store.get() == pytest.approx(0.42)
@@ -367,7 +478,7 @@ class TestMasterClobberGuard:
     def test_a_failed_master_probe_keeps_the_trusted_offset(self, monkeypatch):
         _patch_authority(monkeypatch, master=True, raises=OSError("down"))
         offset_store.clear()
-        offset_store.record(0.42, rtt=0.01)
+        offset_store.record_measured(0.42, rtt=0.01, source=ClockSource.NTP)
         assert timesync.probe_authority_clock_offset(server_url="https://master") is False
         assert offset_store.is_trusted() is True
         assert offset_store.get() == pytest.approx(0.42)
@@ -376,7 +487,7 @@ class TestMasterClobberGuard:
         _patch_authority(
             monkeypatch,
             master=True,
-            response=_FakeResponse(200, {"timestamp": time.time(), "trusted": False}),
+            response=_FakeResponse(200, {"timestamp": time.time(), "reference": None}),
         )
         offset_store.clear()
         assert timesync.probe_authority_clock_offset(server_url="https://master") is False
@@ -408,20 +519,25 @@ class TestMasterSourceHandling:
         _patch_authority(
             monkeypatch,
             master=True,
-            payload={"timestamp": time.time(), "trusted": True},
+            payload={
+                "timestamp": time.time(),
+                "reference": "ntp",
+                "uncertainty_s": 0.01,
+                "age_s": 1.0,
+            },
         )
         offset_store.clear()
         assert timesync.probe_authority_clock_offset(server_url="https://master") is True
-        assert offset_store.source() == "master"
+        assert offset_store.source() is ClockSource.MASTER
 
     def test_an_untrusted_master_revokes_a_master_derived_offset(self, monkeypatch):
         _patch_authority(
             monkeypatch,
             master=True,
-            payload={"timestamp": time.time(), "trusted": False},
+            payload={"timestamp": time.time(), "reference": None},
         )
         offset_store.clear()
-        offset_store.record(0.5, rtt=0.01, source="master")
+        offset_store.record_measured(0.5, rtt=0.01, source=ClockSource.MASTER)
         assert timesync.probe_authority_clock_offset(server_url="https://master") is False
         assert offset_store.is_trusted() is False
 
@@ -429,13 +545,13 @@ class TestMasterSourceHandling:
         _patch_authority(
             monkeypatch,
             master=True,
-            payload={"timestamp": time.time(), "trusted": False},
+            payload={"timestamp": time.time(), "reference": None},
         )
         offset_store.clear()
-        offset_store.record(0.5, rtt=0.01, source="ntp")
+        offset_store.record_measured(0.5, rtt=0.01, source=ClockSource.NTP)
         assert timesync.probe_authority_clock_offset(server_url="https://master") is False
         assert offset_store.is_trusted() is True
-        assert offset_store.source() == "ntp"
+        assert offset_store.source() is ClockSource.NTP
 
 
 class TestAuthorityProbeConcurrency:
@@ -467,7 +583,10 @@ class TestAuthorityProbeConcurrency:
         assert calls[1] > calls[0]
 
     def test_a_stale_generation_is_discarded(self, monkeypatch):
-        _patch_authority(monkeypatch, response=_FakeResponse(200, {"timestamp": time.time()}))
+        _patch_authority(
+            monkeypatch,
+            response=_FakeResponse(200, {"timestamp": time.time(), "reference": "server"}),
+        )
         monkeypatch.setattr(timesync, "_authority_probe_generation", 5)
         offset_store.clear()
         assert timesync.probe_authority_clock_offset(server_url="https://srv", generation=4) is True
@@ -499,3 +618,118 @@ class TestNtpTargetsOptIn:
         assert rtt is None
         assert host is None
         assert offset_store.is_trusted() is False
+
+
+class TestServedTimeReply:
+    """The body a master serves: its own anchor, never a chained one."""
+
+    def test_an_unanchored_node_reports_null(self):
+        offset_store.clear()
+        body = timesync.serving_time_reply()
+        assert body["reference"] is None
+        assert body["uncertainty_s"] is None
+        assert body["age_s"] is None
+
+    def test_a_measured_anchor_is_reported_with_its_error(self):
+        offset_store.clear()
+        offset_store.record_measured(0.4, source=ClockSource.NTP, rtt=0.02)
+        body = timesync.serving_time_reply()
+        assert body["reference"] == "ntp"
+        assert body["uncertainty_s"] == pytest.approx(0.01)
+        assert body["age_s"] is not None
+
+    def test_a_slave_never_relays_the_master_anchor(self):
+        """Chaining references would order the group by an unmeasured clock."""
+        offset_store.clear()
+        offset_store.record_measured(0.4, source=ClockSource.MASTER, rtt=0.02)
+        assert timesync.serving_time_reply()["reference"] is None
+
+    def test_a_server_anchored_node_reports_no_reference(self):
+        """`server` names the authority, not a clock this node measured itself."""
+        offset_store.clear()
+        offset_store.record_measured(0.4, source=ClockSource.SERVER, rtt=0.02)
+        assert timesync.serving_time_reply()["reference"] is None
+
+    def test_the_body_is_the_shared_wire_form(self):
+        from hsync_common.models.time import WireReference, parse_time_sync_reply
+
+        offset_store.clear()
+        offset_store.record_measured(
+            0.4, source=ClockSource.RENDEZVOUS, rtt=0.2, reference_uncertainty=0.5
+        )
+        reply = parse_time_sync_reply(timesync.serving_time_reply())
+        assert reply is not None
+        assert reply.reference is WireReference.RENDEZVOUS
+
+
+class TestClockAnchorRanking:
+    """A late measurement can never demote a stronger anchor."""
+
+    def test_a_late_ntp_result_does_not_replace_a_master_anchor(self, monkeypatch):
+        offset_store.clear()
+        offset_store.record_measured(1.0, source=ClockSource.MASTER, rtt=0.02)
+        monkeypatch.setattr(
+            timesync, "_measure_ntp_offset", lambda logger=None: (99.0, 0.02, "ntp.local")
+        )
+        thread = timesync.start_ntp_clock_offset_probe()
+        thread.join(2.0)
+        assert not thread.is_alive()
+        assert offset_store.get() == 1.0
+        assert offset_store.source() is ClockSource.MASTER
+
+    def test_the_rendezvous_echo_never_refines_the_master(self, monkeypatch):
+        from datetime import UTC, datetime
+
+        offset_store.clear()
+        offset_store.record_measured(1.0, source=ClockSource.MASTER, rtt=0.02)
+        now = datetime.now(UTC)
+        assert (
+            timesync.record_rendezvous_clock_offset(
+                now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                sent_at=now.timestamp(),
+                received_at=now.timestamp() + 0.1,
+            )
+            is False
+        )
+        assert offset_store.get() == 1.0
+
+
+class TestStructuredClockWarning:
+    """The unanchored state is a standing warning, not a log-only curiosity."""
+
+    def test_losing_the_anchor_is_reported_as_a_clock_warning(self, monkeypatch):
+        calls: list[tuple[str, dict]] = []
+        monkeypatch.setattr(
+            "hsync_client.events.emit_warning",
+            lambda message, **kwargs: calls.append((message, kwargs)),
+        )
+        offset_store.clear()
+        _patch_authority(
+            monkeypatch,
+            master=True,
+            response=_FakeResponse(200, {"timestamp": time.time(), "reference": None}),
+        )
+        assert timesync.probe_authority_clock_offset(server_url="https://master") is False
+        assert calls
+        assert calls[0][1]["source"] == "clock"
+        assert calls[0][1]["reason"] == "untrusted"
+
+    def test_recovering_retracts_the_warning(self, monkeypatch):
+        cleared: list[str] = []
+        monkeypatch.setattr("hsync_client.events.emit_warning_cleared", cleared.append)
+        offset_store.clear()
+        _patch_authority(
+            monkeypatch,
+            master=True,
+            response=_FakeResponse(
+                200,
+                {
+                    "timestamp": time.time(),
+                    "reference": "ntp",
+                    "uncertainty_s": 0.01,
+                    "age_s": 1.0,
+                },
+            ),
+        )
+        assert timesync.probe_authority_clock_offset(server_url="https://master") is True
+        assert cleared == ["clock"]

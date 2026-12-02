@@ -1,7 +1,7 @@
 .\" Man page for HSYNC - file synchronization client
 .\" =====================================================================
 
-.TH HSYNC 1 "2026-12-01" "hsync 1.2.0-rc.4" "User Commands"
+.TH HSYNC 1 "2026-12-03" "hsync 1.2.0-rc.4" "User Commands"
 .
 .\" ---------------------------------------------------------------------
 .SH NAME
@@ -875,9 +875,14 @@ Mutually exclusive with
 Comma-separated list of SNTP servers, tried in order, used in p2p mode
 (no server at startup) to measure the clock offset for chronological
 conflict resolution with
-.IR corrected_mtime
-(default: pool.ntp.org,time.cloudflare.com,time.google.com). Entries may
-carry a port override (
+.IR corrected_mtime .
+Unset by default: public SNTP is never probed automatically, and the group
+reference is the sync server (server mode) or the elected master (p2p mode),
+which names the anchor behind its own clock. Configure this source on the
+device that serves the group, or on every device that may be elected, or pin
+the serving one with
+.BR \\-\\-prefer\\-master .
+Entries may carry a port override (
 .IR host:port ).
 .TP
 .B HSYNC_MAX_CONCURRENT_TRANSFERS

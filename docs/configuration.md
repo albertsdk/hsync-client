@@ -208,25 +208,37 @@ built-in static defaults.
 
 The offset powers the chronological conflict tie-break (`corrected_mtime`, see
 [Conflict Resolution](conflict-resolution.md)): the most recent
-offset-corrected edit keeps the original path. The client measures against the
-current authority:
+offset-corrected edit keeps the original path. The client anchors its clock on
+one ranked source and adopts it only while it outranks the one in force:
 
-- **Server mode** — the sync server's `/api/v1/time`.
+- **Server mode** — the sync server's `/api/v1/time`; its reply names itself
+  (`reference: "server"`).
 - **p2p mode** — the elected **master's** `/api/v1/time`. A slave adopts it only
-  when the master reports `trusted: true` (its own clock is anchored); a host
-  that reaches a rendezvous also gets a coarse one-second reference from the
-  `ack.server_time` echo.
+  when the master names the anchor behind *its own* clock (`"ntp"` or
+  `"rendezvous"`); the reply also carries that measurement's error and age, which
+  the slave adds to its own round trip. A master cannot chain another master's
+  clock, so a node that is itself unanchored answers `reference: null`.
+- **Explicit SNTP** — `HSYNC_NTP_HOSTS` is an opt-in override, used when no
+  authority is reachable and by a serving node with no rendezvous. Public SNTP is
+  never probed by default and a malformed value yields no probe.
+- **Rendezvous echo** — a host that reaches a rendezvous node also gets a coarse
+  one-second reference from its `ack.server_time`, which only establishes an
+  anchor where none exists.
 
-Public SNTP is **not** probed by default: `HSYNC_NTP_HOSTS` is an opt-in
-deployment override (air-gapped/enterprise, or a serving node with no
-rendezvous), tried only as a fallback when no authority reference is available.
-A malformed value yields no probe — it never falls back to the public defaults.
-The probe runs in the background at startup and is re-run (throttled) when the
-offset expires (`CLOCK_OFFSET_MAX_AGE_SECONDS`): the server and a p2p slave at
-the start of each sync cycle, the serving master from its maintenance tick. Each
-cycle freezes whatever offset is already known. When no reference is available
-the client records offset 0 (raw local time), and conflicts resolve by the
-deterministic SHA-256 fallback.
+**Configure the source on the serving device.** A group has one clock basis: the
+client on the elected master. Point `HSYNC_NTP_HOSTS` at the device that serves
+the group — or at every device that may be elected, or pin the serving one with
+`--prefer-master`; a slave's own SNTP source is a local fallback used only while
+the master cannot vouch for its clock, and it is replaced as soon as the master
+answers with an anchor.
+
+Each sync cycle freezes the offset it already knows; the probe is re-run when the
+measurement expires (`CLOCK_OFFSET_MAX_AGE_SECONDS`), when the clock steps, and
+— throttled — when a better-ranked anchor becomes reachable (a p2p slave at the
+start of each cycle, the serving master from its maintenance tick). A host that
+loses its anchor records offset 0, publishes no corrected mtime, logs
+`[CLOCK DEGRADED]` and raises a `clock` warning the UI retracts as soon as a
+reference answers again; conflicts then resolve by content.
 
 Android p2p has no rendezvous echo and is LAN-only: without an explicit SNTP
 source (`hsync.ntp.hosts` system property or `HSYNC_NTP_HOSTS`) its mesh has no

@@ -1084,9 +1084,9 @@ class TestRendezvousClockEcho:
     def test_a_better_measurement_survives_a_plausible_echo(self, monkeypatch):
         from datetime import UTC, datetime
 
-        from hsync_common.clock import offset_store
+        from hsync_common.clock import ClockSource, offset_store
 
-        offset_store.record(0.5, rtt=0.02)
+        offset_store.record_measured(0.5, rtt=0.02, source=ClockSource.NTP)
         plan, _ = make_plan()
         now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         monkeypatch.setattr(plan._client, "register", lambda frame: dict(ACK, server_time=now))

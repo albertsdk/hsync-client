@@ -290,7 +290,7 @@ class TestLANRequestHandlerTime:
         server.stop()
 
     def test_time_endpoint(self, server, tmp_path):
-        """Test time endpoint returns timestamp."""
+        """The served body is the shared time-authority contract."""
         import requests
 
         srv, port = server
@@ -301,8 +301,12 @@ class TestLANRequestHandlerTime:
 
             assert response.status_code == 200
             data = response.json()
-            assert "timestamp" in data
             assert isinstance(data["timestamp"], float)
+            # No anchor is configured in this test: the master says so instead
+            # of claiming a clock the group cannot order by.
+            assert data["reference"] is None
+            assert data["uncertainty_s"] is None
+            assert data["age_s"] is None
 
 
 class TestLANRequestHandlerListFilesFilter:

@@ -2448,9 +2448,9 @@ class TestThreeWayMerge:
         # The chronological tie-break requires a measured clock reference
         # (ADR-0054): without one the deterministic content tie-break
         # would decide instead.
-        from hsync_common.clock import offset_store
+        from hsync_common.clock import ClockSource, offset_store
 
-        offset_store.record(0.0)
+        offset_store.record_measured(0.0, source=ClockSource.NTP)
         low_text, high_text = _ordered_texts("alpha", "omega")
         _, result, _ = self._run(
             tmp_path,
@@ -2475,9 +2475,9 @@ class TestThreeWayMerge:
         # The chronological tie-break requires a measured clock reference
         # (ADR-0054): without one the deterministic content tie-break
         # would decide instead.
-        from hsync_common.clock import offset_store
+        from hsync_common.clock import ClockSource, offset_store
 
-        offset_store.record(0.0)
+        offset_store.record_measured(0.0, source=ClockSource.NTP)
         low_text, high_text = _ordered_texts("alpha", "omega")
         _, result, _ = self._run(
             tmp_path,

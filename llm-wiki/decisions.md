@@ -501,27 +501,37 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   motivating case is `ifaddr`, which picks `_posix`/`_win32` from `os.name` at
   import. The list is guarded by `tests/test_compile_script.py`, which also
   asserts every declared module still resolves in the build environment.
-- **Time authority is the hub, and NTP is opt-in.** The offset used by the
-  chronological tie-break (ADR-0023/0055) is measured against the current
+- **Time authority is the group's anchor, and NTP is opt-in.** The offset used by
+  the chronological tie-break (ADR-0023/0055) is measured against the current
   authority's `/api/v1/time`: the sync server in server mode, the elected
-  **master** in p2p (a slave adopts it only when the reply says `trusted: true`,
-  i.e. the master is itself anchored; `p2p_server.py::_handle_time` emits it). The
-  probe carries the client's `REQUEST_HEADERS` (the p2p key in Direct mode, the
-  API key in server mode): the central server's endpoint is public, but a p2p
-  master authenticates **every** GET (`p2p_server.py::do_GET` → `_check_auth`), so
-  an unauthenticated probe was answered 401 and the coarse rendezvous echo was
-  never refined. A slave never overrides a trusted master with its own NTP: an
+  **master** in p2p. Both answer one shared body
+  (`hsync_common/models/time.py::TimeSyncReply`) naming what anchors *their own*
+  clock: the server says `server`, a master says `ntp`/`rendezvous` (with that
+  measurement's root distance and age) or `null`
+  (`p2p_server.py::_handle_time` → `timesync.py::serving_time_reply`). A slave
+  adopts it with source `MASTER` only for the two measured anchors, and the
+  store's rank rule (`clock.py::ClockOffsetStore.record_measured`: `rendezvous` <
+  `ntp` < `master` < `server`) keeps the whole group on one clock basis — a late
+  SNTP result can never demote the master, and a master that stops vouching
+  revokes only its own grant (`ClockOffsetStore.revoke`). The probe carries the
+  client's `REQUEST_HEADERS` (the p2p key in Direct mode, the API key in server
+  mode): the central server's endpoint is public, but a p2p master authenticates
+  **every** GET (`p2p_server.py::do_GET` → `_check_auth`), so an unauthenticated
+  probe is answered 401 and the coarse rendezvous anchor is never refined. An
   operator who needs a specific source configures it on the serving
   node/anchor. `HSYNC_NTP_HOSTS` is an **opt-in** deployment override
-  (`timesync.py::ntp_configured`), not a
-  silent public-pool default; the rendezvous `ack.server_time` is the coarse
-  fallback. An expired offset is re-probed for every role (`sync()` for the
-  server and a slave, the maintenance tick for the serving master), so a
-  long-lived process never silently degrades to the SHA-256 fallback. The retry
-  floor (`timesync.py::_PROBE_RETRY_SECONDS`) only spaces retries after a real
-  attempt — it is measured on `time.monotonic()`, i.e. the host uptime, so the
-  "never probed" sentinel (`timesync.py::_NEVER_PROBED`) keeps the first cycle
-  of a freshly booted host due immediately.
+  (`timesync.py::ntp_configured`), not a silent public-pool default; the
+  rendezvous `ack.server_time` is the coarse fallback. An expired offset is
+  re-probed for every role (`sync()` for the server and a slave, the maintenance
+  tick for the serving master), and a host holding a coarser anchor re-probes the
+  authority whenever it outranks it, so a long-lived process never silently
+  degrades to the SHA-256 fallback. Losing the anchor raises a standing
+  structured warning (`events.emit_warning`, `source="clock"`,
+  `reason="untrusted"`) that `emit_warning_cleared("clock")` retracts on
+  recovery. The retry floor (`timesync.py::_PROBE_RETRY_SECONDS`) only spaces
+  retries after a real attempt — it is measured on `time.monotonic()`, i.e. the
+  host uptime, so the "never probed" sentinel (`timesync.py::_NEVER_PROBED`)
+  keeps the first cycle of a freshly booted host due immediately.
 - **UPnP port mapping is best-effort, observable, and periodically re-checked.**
   The mapping is opt-in (`--map-data-port` / `HSYNC_MAP_DATA_PORT`) and a router
   without UPnP/IGD, a CGNAT, or a refusal must never end the run: the node keeps
