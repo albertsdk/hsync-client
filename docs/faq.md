@@ -57,8 +57,10 @@ See [Configuration → Deletions](configuration.md#deletions).
 "synced"?**
 
 A one-way direction only ever applies one half of the change. With
-`upload-only`, a file that exists only on the other side is never pulled; with
-`download-only`, a file that exists only here is never sent. Those transfers are
+`upload-only`, a file that exists only on the other side is never pulled (though
+a removal you make here still deletes its copy there, unless deletions are
+kept); with `download-only`, a file that exists only here is never sent (and a
+removal you make here is never sent either). Those transfers are
 reported as **not applied** (a diagnostic state, and a separate count in the
 desktop preview) rather than as pending work, so the plan never claims it will
 move something the direction refuses. The files themselves are left untouched in

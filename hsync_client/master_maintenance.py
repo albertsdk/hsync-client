@@ -54,17 +54,28 @@ def local_reconcile() -> None:
     """Re-establish the local invariants a sync cycle maintains.
 
     Runs on the serving share only: the reference copy is its own authority, so
-    there is nothing to compare and nothing to transfer.
+    there is nothing to compare and nothing to transfer. A folder that is not
+    available (root or ``.hsyncfolder`` missing) is skipped whole: its state must
+    not be re-anchored and no sentinel may be written into an empty mount point
+    (ADR-0025). An outgoing deletion guard trip keeps the merge bases, exactly as
+    the cycle does (ADR-0015).
     """
     from hsync_client.sync import (
+        FolderAvailability,
         _cleanup_partial_files,
         _retain_merge_bases,
+        bucket_availability,
         ensure_hsynckeep_files,
         mint_missing_base_deletions,
     )
 
+    if bucket_availability() is not FolderAvailability.available:
+        return
+
     _cleanup_partial_files()
-    existing_paths, _minted = mint_missing_base_deletions()
+    existing_paths, _minted, guard_tripped = mint_missing_base_deletions()
+    if guard_tripped:
+        return
     # The ignore-agnostic snapshot is the retention input: every path still on
     # disk keeps its merge base and a path that is gone drops it. Passing it as
     # the path set (no listing) keeps the pass to the walks it already pays for.

@@ -48,13 +48,17 @@ disappears on the other:
   instead, so the backup only grows. A `keep` device never needs
   `--allow-deletions`: the deletion-risk confirmation only protects a
   `download-only` mirror, which cannot remove anything here.
-- **`--sync-direction`** — which way content flows. `upload-only` never applies
-  remote deletions here and `download-only` never sends local ones, so a
-  one-way push already protects the destination from local removals.
+- **`--sync-direction`** — which way content flows. `upload-only` sends this
+  device's changes, **deletions included** (a proven removal also removes the
+  remote copy, unless `--deletion-policy keep`), and never applies a remote
+  change or a remote deletion here. `download-only` is the mirror: it sends no
+  local change, deletions included, and applies the other side's.
 - **Mass-deletion guard** — the *size* of a deletion batch a single cycle may
   apply (see below). It is a safety net against a mass wipe, not a deletion
-  switch: it pauses a batch and the next cycle retries it, and it is never
-  consulted when the policy keeps deletions.
+  switch: it pauses an incoming batch and the next cycle retries it, and it is
+  never consulted when the policy keeps deletions. A cycle whose folder lost
+  **every** tracked file (a mount point left behind by an unmounted drive) is
+  always stopped before anything changes, whatever its limits say.
 
 When deletions do apply, they are decided causally, not by timestamp: a
 matching deletion marker proves the local copy is a stale ancestor. A directory

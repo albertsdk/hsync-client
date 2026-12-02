@@ -35,7 +35,11 @@ from hsync_common.clock import (
     offset_store,
     uncorrect_mtime,
 )
-from hsync_common.constants import CORRECTED_MTIME_TIE_BREAK_BOUND_SECONDS, PARTIAL_DOWNLOAD_SUFFIX
+from hsync_common.constants import (
+    CORRECTED_MTIME_TIE_BREAK_BOUND_SECONDS,
+    HSYNCFOLDER_FILENAME,
+    PARTIAL_DOWNLOAD_SUFFIX,
+)
 from hsync_common.disk import check_free_space
 from hsync_common.format import format_bytes
 from hsync_common.listing import iter_bucket_entries as _iter_bucket_entries
@@ -105,7 +109,7 @@ from hsync_client.exceptions import (
 from hsync_client.p2p_inventory import NOOP_INVENTORY_OBSERVER, InventoryObserver
 from hsync_client.p2p_sources import P2PCandidateMap, P2PSourceResolver
 from hsync_client.retry import retry_on_network_error
-from hsync_client.state_backend import local_cid
+from hsync_client.state_backend import FolderAvailability, folder_availability, local_cid
 from hsync_client.trash import TrashStore, delete_local_file, store_for_folder
 from hsync_client.utils import (
     classify_connection_error,
@@ -199,6 +203,41 @@ def _warn_missing_bucket(bucket: str) -> None:
         source="path",
         reason="missing",
     )
+
+
+def _warn_folder_marker_missing(bucket: str) -> None:
+    """Report a tracked folder that lost its ``.hsyncfolder`` marker (ADR-0025).
+
+    A mount point left behind by an unmounted drive looks exactly like an empty
+    share whose marker was deleted, so nothing runs until the marker returns; the
+    remedy names both ways out (reconnect it, or reset the sync state on purpose).
+    """
+    emit_warning(
+        f"The shared folder '{bucket}' has no {HSYNCFOLDER_FILENAME} marker: "
+        "synchronisation is stopped until it is back (reconnect the drive or "
+        "network mount, or reset the sync state if the folder was emptied on "
+        "purpose).",
+        source="path",
+        reason="marker_missing",
+    )
+
+
+def bucket_availability() -> FolderAvailability:
+    """Return the availability of the configured bucket root (ADR-0025).
+
+    Every pass (cycle, preview, serving reconcile) consults this before touching
+    the state store, and warns through the same channels, so they agree on when a
+    folder is unavailable.
+
+    Consumers: :func:`sync`, ``hsync_client.preview._run_preview`` and
+    ``hsync_client.master_maintenance.local_reconcile``.
+    """
+    state = folder_availability(CONFIG["LOCAL_BUCKET"])
+    if state is FolderAvailability.root_missing:
+        _warn_missing_bucket(CONFIG["LOCAL_BUCKET"])
+    elif state is FolderAvailability.marker_missing:
+        _warn_folder_marker_missing(CONFIG["LOCAL_BUCKET"])
+    return state
 
 
 def _warn_disk_reserve(local_bucket: str) -> None:
@@ -474,21 +513,36 @@ def _cleanup_partial_files() -> int:
 
 
 def _mass_deletion_blocked(
-    delete_count: int, local_count: int, remote_count: int
+    delete_count: int,
+    population: int,
+    observed: int,
+    *,
+    side: str,
+    emptied_only: bool = False,
 ) -> tuple[bool, str]:
     """
-    Decide whether a cycle's deletions look like an accidental mass wipe.
+    Decide whether a batch of deletions looks like an accidental mass wipe.
 
     A master that transiently exposes an empty or wrong bucket must not be able
-    to delete valid local data in a single reconciliation cycle. The guard trips
-    when the master exposes 0 files while local data exists (always suspect), or
-    when the deletions exceed the configured absolute count or percentage of the
-    local files. When disabled via config the guard never trips.
+    to delete valid local data in a single reconciliation cycle; symmetrically, a
+    folder whose own content vanished (an unmounted drive, a revoked permission)
+    must not push that loss to the other devices. The guard trips when the side
+    driving the deletions exposes 0 files while the population still has some
+    (always suspect), or when the deletions exceed the configured absolute count
+    or percentage. When disabled via config the guard never trips.
 
     Args:
-        delete_count: Number of files this cycle would delete.
-        local_count: Total number of local files before deletion.
-        remote_count: Number of files exposed by the remote/master.
+        delete_count: Number of deletions this batch would apply.
+        population: The files being reconciled (local files before deletion, or
+            the files the folder tracks for the outgoing side).
+        observed: The files the deleting side exposes (the master's listing, or
+            the folder's on-disk snapshot).
+        side: ``"local"`` (deletions on this device) or ``"remote"`` (deletions
+            this device sends to the others); changes the empty-side reason only.
+        emptied_only: Judge only the always-suspect emptied side, ignoring the
+            count and percentage limits. The outgoing side uses it because an
+            offline removal cannot be told from an offline edit (see
+            :func:`mint_missing_base_deletions`).
 
     Returns:
         A ``(blocked, reason)`` tuple; ``reason`` is empty when not blocked.
@@ -496,17 +550,22 @@ def _mass_deletion_blocked(
     if not CONFIG.get("MASS_DELETE_GUARD", True) or delete_count == 0:
         return False, ""
 
-    # An empty master is treated as a suspect state, never a wipe command.
-    if remote_count == 0 and local_count > 0:
+    if observed == 0 and population > 0:
+        if side == "remote":
+            return True, "the local folder is empty while it still tracks files"
         return True, "master exposes an empty bucket"
+
+    if emptied_only:
+        return False, ""
 
     threshold = CONFIG.get("MASS_DELETE_THRESHOLD", 0)
     if threshold and delete_count >= threshold:
         return True, f"{delete_count} deletions reach the absolute threshold ({threshold})"
 
     percent = CONFIG.get("MASS_DELETE_PERCENT", 0)
-    if percent and local_count > 0 and (delete_count / local_count) * 100 >= percent:
-        return True, f"{delete_count}/{local_count} deletions reach {percent}% of local files"
+    if percent and population > 0 and (delete_count / population) * 100 >= percent:
+        where = "tracked files" if side == "remote" else "local files"
+        return True, f"{delete_count}/{population} deletions reach {percent}% of {where}"
 
     return False, ""
 
@@ -531,6 +590,9 @@ class SyncCycleResult:
     failed: int
     conflicts: int
     guard_tripped: bool
+    #: The bucket root or its ``.hsyncfolder`` marker was unavailable, so no
+    #: verdict could be produced (a distinct, script-visible condition).
+    folder_unavailable: bool = False
 
     @property
     def applied(self) -> int:
@@ -634,10 +696,30 @@ def _collect_listings(
     return local_files, remote_files
 
 
-def mint_missing_base_deletions(
-    remote_files: list[dict] | None = None,
-) -> tuple[list[str], bool]:
-    """Record a marker for every merge-base path the disk no longer has.
+@dataclass(frozen=True)
+class OfflineDeletionPlan:
+    """The deletion markers a pass would mint for tracked paths the disk lacks.
+
+    ``existing_paths`` is the ignore-agnostic on-disk snapshot (the caller's
+    merge-base retention input). ``tracked`` counts the merge bases examined and
+    ``present`` the ones still on disk; the outgoing guard uses both. ``entries``
+    is ``(key, base_hash, inherited_vclock)`` for every path to delete, so the
+    preview can simulate the very markers the run would record (ADR-0043).
+    """
+
+    existing_paths: list[str]
+    tracked: int
+    present: int
+    entries: list[tuple[str, str, dict[str, int]]]
+
+    @property
+    def has_deletions(self) -> bool:
+        """Whether the pass would record at least one marker."""
+        return bool(self.entries)
+
+
+def plan_offline_deletions(remote_files: list[dict] | None = None) -> OfflineDeletionPlan:
+    """Collect the markers a pass would mint for tracked paths the disk lacks.
 
     A tracked path whose disk entry is gone was deleted by a writer that recorded
     no marker of its own: the watcher was inactive (a one-shot run), the event was
@@ -655,12 +737,8 @@ def mint_missing_base_deletions(
     stale marker. The serving role passes ``None``: it holds the reference copy, so
     its own clock is the authority.
 
-    Returns:
-        ``(existing_paths, minted)``: the ignore-agnostic on-disk snapshot (the
-        caller's merge-base retention input) and whether anything was recorded.
-
-    Consumers: ``hsync_client.sync._reconcile_tombstones`` (sync cycle) and
-    ``hsync_client.master_maintenance.local_reconcile`` (serving-role pass).
+    Pure and read-only: the run records the plan through
+    :func:`mint_missing_base_deletions`, and the preview simulates it (ADR-0043).
     """
     # get_files_local() yields *absolute* filepaths while the store keys hash
     # *bucket-relative* paths: normalize through relpath_in_bucket (a raw path
@@ -694,9 +772,15 @@ def mint_missing_base_deletions(
     # merge base as an extra list would cost O(N) memory on top of the store's own
     # snapshot.
     local_cid = str(CONFIG.get("CID") or "")
-    offline_deletions: list[tuple[str, str, dict[str, int]]] = []
+    entries: list[tuple[str, str, dict[str, int]]] = []
+    tracked = 0
+    present = 0
     for key, base_hash, vclock in sync_state.iter_merge_bases():
-        if not key or key in existing_keys:
+        if not key:
+            continue
+        tracked += 1
+        if key in existing_keys:
+            present += 1
             continue
         inherited = vclock
         if (
@@ -705,12 +789,68 @@ def mint_missing_base_deletions(
             and (not local_cid or set(vclock) <= {local_cid})
         ):
             inherited = merge_vclocks(inherited, remote_clock_by_key.get(key))
-        offline_deletions.append((key, base_hash, inherited))
-    # ``keep`` never records a deletion: a file the user removed on this device
-    # must not become a marker that makes the peers delete their copy (the live
-    # watcher already returns before recording one).
-    if not offline_deletions or deletions_are_kept(CONFIG):
-        return existing_paths, False
+        entries.append((key, base_hash or "", inherited))
+    return OfflineDeletionPlan(
+        existing_paths=existing_paths,
+        tracked=tracked,
+        present=present,
+        entries=entries,
+    )
+
+
+def mint_missing_base_deletions(
+    remote_files: list[dict] | None = None,
+) -> tuple[list[str], bool, bool]:
+    """Record the plan's markers, unless the deletion policy or a guard forbids it.
+
+    ``keep`` never records a deletion: a file the user removed on this device
+    must not become a marker that makes the peers delete their copy (the live
+    watcher already returns before recording one).
+
+    The outgoing side of the mass-deletion guard (ADR-0015) stops a folder that
+    emptied itself. A trip aborts the caller's cycle and keeps the merge bases, so
+    the next one re-evaluates instead of downloading the copies back.
+
+    Returns:
+        ``(existing_paths, minted, guard_tripped)``: the ignore-agnostic on-disk
+        snapshot (the caller's merge-base retention input), whether anything was
+        recorded, and whether the outgoing guard stopped the recording.
+
+    Consumers: ``hsync_client.sync._reconcile_tombstones`` (sync cycle) and
+    ``hsync_client.master_maintenance.local_reconcile`` (serving-role pass).
+    """
+    plan = plan_offline_deletions(remote_files)
+    if not plan.has_deletions or deletions_are_kept(CONFIG):
+        return plan.existing_paths, False, False
+
+    # The offline-detected removals pass only the guard's always-suspect rule
+    # (ADR-0015): a folder that still tracks files while its disk holds none is an
+    # unmounted drive, never a user intent. The count and percentage limits are
+    # left to the incoming side, where a deletion cannot be told from a
+    # modification: offline, an edited file looks exactly like a removed one, and
+    # in a small folder one edit would otherwise read as "50% deleted" and stall
+    # every cycle.
+    # Population and observed are both about *tracked* files (merge bases): they
+    # exist even when an unmounted drive's mount point also holds something else
+    # (a lost+found, a marker), so "this folder's tracked files are all gone" is
+    # judged against what the folder knows, not against whatever the mount point
+    # happens to contain.
+    blocked, reason = _mass_deletion_blocked(
+        len(plan.entries), plan.tracked, plan.present, side="remote", emptied_only=True
+    )
+    if blocked:
+        log.warning(
+            f"{ActionLabel.GUARD} Mass-deletion guard tripped ({reason}); "
+            f"not sending {len(plan.entries)} offline deletion(s) to the other devices"
+        )
+        emit_event(
+            UiEventName.sync_paused,
+            reason=reason,
+            deletes=len(plan.entries),
+            local=plan.tracked,
+            side="remote",
+        )
+        return plan.existing_paths, False, True
 
     from hsync_client.tombstones import flush as flush_tombstones
     from hsync_client.tombstones import record_deletions_by_key
@@ -719,23 +859,58 @@ def mint_missing_base_deletions(
     record_deletions_by_key(
         (
             (key, base_hash or None, origin_cid, vclock, None)
-            for key, base_hash, vclock in offline_deletions
+            for key, base_hash, vclock in plan.entries
         ),
         persist=False,
     )
     # One store resolution, one counter write and one SQLite transaction for the
     # whole bulk mint instead of one per marker.
     flush_tombstones()
-    return existing_paths, True
+    return plan.existing_paths, True, False
+
+
+def simulate_cycle_tombstones(
+    remote_tombstones: dict[str, dict],
+    plan: OfflineDeletionPlan,
+    *,
+    guard_tripped: bool,
+) -> dict[str, dict]:
+    """Return the marker view a cycle would reach before planning its actions.
+
+    The preview plans with the remote markers alone, which shows a file that was
+    deleted while the engine was stopped as a *download* while the run would
+    delete its remote copy. This builds the same union the run converges to — the
+    local markers, the remote ones, and the markers the run would mint — in a
+    memory-only store (no backend, so no clock-floor write and nothing persisted),
+    so a confirmation describes the plan the run executes (ADR-0043).
+
+    Consumer: ``hsync_client.preview._run_preview``.
+    """
+    from hsync_common.models.tombstone_store import TombstoneStore
+
+    from hsync_client.config import get_tombstone_ttl_days
+    from hsync_client.tombstones import get_payload
+
+    store = TombstoneStore(ttl_days=get_tombstone_ttl_days())
+    store.merge(get_payload())
+    store.merge(cast("dict[str, TombstoneEntry]", remote_tombstones))
+    if plan.entries and not guard_tripped and not deletions_are_kept(CONFIG):
+        origin_cid = _local_cid_or_none()
+        store.record_many_by_key(
+            (key, base_hash or None, origin_cid, vclock, None)
+            for key, base_hash, vclock in plan.entries
+        )
+    return cast("dict[str, dict]", store.to_payload())
 
 
 def _reconcile_tombstones(
     remote_files: list[dict] | None = None,
-) -> tuple[list[str], dict[str, dict]]:
+) -> tuple[list[str], dict[str, dict], bool]:
     """Merge remote deletion markers, mint offline-deletion markers, push the union.
 
     Returns the ignore-agnostic on-disk path snapshot (used by merge-base
-    retention) and the merged marker payload the reconciliation consumes.
+    retention), the merged marker payload the reconciliation consumes, and
+    whether the outgoing mass-deletion guard stopped the mint.
 
     The mint itself lives in :func:`mint_missing_base_deletions`, which the
     serving role's local pass calls without a remote listing. ``remote_files``
@@ -758,14 +933,14 @@ def _reconcile_tombstones(
     push_tombstones_remote(union)
     tombstones = cast("dict[str, dict]", union)
 
-    existing_paths, minted = mint_missing_base_deletions(remote_files)
+    existing_paths, minted, guard_tripped = mint_missing_base_deletions(remote_files)
     if minted:
         # Push the union once after the bulk mint: the master only ever consumes
         # the final union, and each push is a full HTTP round-trip.
         union = get_payload()
         push_tombstones_remote(union)
         tombstones = cast("dict[str, dict]", union)
-    return existing_paths, tombstones
+    return existing_paths, tombstones, guard_tripped
 
 
 def _raw_entry_relpath(info: dict, bucket: str) -> str | None:
@@ -1193,7 +1368,7 @@ def _apply_deletions(
     # bucket is the expected outcome, not a suspect transient state.
     # Only unconfirmed deletions are subject to the guard.
     blocked, reason = _mass_deletion_blocked(
-        len(guarded_deletes), len(local_files), len(remote_files)
+        len(guarded_deletes), len(local_files), len(remote_files), side="local"
     )
     guard_tripped = blocked
     if blocked:
@@ -1207,6 +1382,7 @@ def _apply_deletions(
             reason=reason,
             deletes=len(guarded_deletes),
             local=len(local_files),
+            side="local",
         )
         guarded_deletes = []
 
@@ -1501,10 +1677,11 @@ async def sync(
 
     inventory_observer = inventory_observer or NOOP_INVENTORY_OBSERVER
 
-    # Check if local directory exists before starting sync
-    if not Path(CONFIG["LOCAL_BUCKET"]).exists():
-        log.error(f"Local directory '{CONFIG['LOCAL_BUCKET']}' does not exist. Sync aborted.")
-        _warn_missing_bucket(CONFIG["LOCAL_BUCKET"])
+    # Check the bucket root and its marker before anything touches the state
+    # store: a missing root and a tracked folder that lost its marker are both
+    # "nothing can run", and the latter must never be re-anchored (ADR-0025).
+    if bucket_availability() is not FolderAvailability.available:
+        log.error(f"Local directory '{CONFIG['LOCAL_BUCKET']}' is not available. Sync aborted.")
         return SyncCycleResult(
             completed=False,
             downloaded=0,
@@ -1515,6 +1692,7 @@ async def sync(
             failed=0,
             conflicts=0,
             guard_tripped=False,
+            folder_unavailable=True,
         )
 
     # The folder is reachable: whatever the missing-folder warning reported is over.
@@ -1548,7 +1726,27 @@ async def sync(
         local_files, remote_files = _collect_listings(inventory_observer)
         local_files, remote_files = _drop_case_collisions(local_files, remote_files)
 
-        existing_paths, tombstones = _reconcile_tombstones(remote_files)
+        existing_paths, tombstones, outgoing_guard_tripped = _reconcile_tombstones(remote_files)
+
+        if outgoing_guard_tripped:
+            # The offline-detected deletions on this folder tripped the guard: the
+            # content vanished for a reason that is not a user intent, so nothing
+            # is planned, transferred or retained. Keeping the merge bases is what
+            # lets the next cycle re-evaluate the same condition; dropping them
+            # would turn every remote copy into a fresh download (ADR-0015).
+            # The cycle still closes like any other: the remote/lan loops and the
+            # harness wait for its end signal (readiness, completion event), and a
+            # run that never ends would look like a stall.
+            log.warning("Sync stopped: the outgoing deletion guard tripped; nothing was changed")
+            return _finalize_cycle(
+                {"downloaded": 0, "uploaded": 0, "failed": 0},
+                deleted=0,
+                renamed=0,
+                nothing=[],
+                conflicts=0,
+                guard_tripped=True,
+                peer_direction_provider=peer_direction_provider,
+            )
 
         # Determine what actions need to be taken
         sync_actions = get_sync_actions(
@@ -2125,12 +2323,14 @@ def get_files_local() -> list[dict]:
     Returns:
         List of file metadata dictionaries.
     """
-    # Check if local directory exists before walking
-    if not Path(CONFIG["LOCAL_BUCKET"]).exists():
+    # An unavailable folder lists nothing: the cycle, preview and serving pass
+    # gate on bucket_availability() and report the condition once. Re-anchoring a
+    # marker-less tracked folder here would reopen its state against an empty
+    # mount point (ADR-0025).
+    if not Path(CONFIG["LOCAL_BUCKET"]).is_dir():
         log.warning(
             f"Local directory '{CONFIG['LOCAL_BUCKET']}' does not exist during synchronization"
         )
-        _warn_missing_bucket(CONFIG["LOCAL_BUCKET"])
         return []
 
     # The walk already classifies every entry as a safe symlink (it yields the
@@ -2928,12 +3128,14 @@ def reconcile_directories(remote_dirs: list[dict], *, p2p_mode: bool) -> None:
 
 
 # ── Direction-filter exclusion sets (module-level, pre-computed once) ─────
+# A one-way direction refuses only the traffic that travels against it: a local
+# removal backed by a tombstone still removes the remote copy (the same outcome
+# the live watcher already produces), unless the deletion policy keeps it.
 _UPLOAD_ONLY_EXCLUDE: frozenset[SyncActionName] = frozenset(
     {
         SyncActionName.download,
         SyncActionName.download_symlink,
         SyncActionName.delete,
-        SyncActionName.delete_remote,
     }
 )
 _DOWNLOAD_ONLY_EXCLUDE: frozenset[SyncActionName] = frozenset(
@@ -3556,10 +3758,13 @@ def get_sync_actions(
         before = list(sync_actions)
         sync_actions[:] = [a for a in before if a.name not in _excluded]
         if blocked_out is not None:
-            # Only transfers (download/upload, and their symlinks) are reported
-            # as "not applied"; direction-excluded deletions are not (deletion
-            # policy owns that surface).
-            blocked_out.extend(a for a in before if a.name in _BLOCKED_REPORTABLE)
+            # Only transfers the direction actually refused are "not applied";
+            # reporting every reportable action would also flag the ones that
+            # survive (download-only reporting its own downloads). Direction-
+            # excluded deletions are not reported: the deletion policy owns them.
+            blocked_out.extend(
+                a for a in before if a.name in _excluded and a.name in _BLOCKED_REPORTABLE
+            )
 
     return sync_actions
 

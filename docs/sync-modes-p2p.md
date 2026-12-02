@@ -44,7 +44,7 @@ In p2p mode, the **slave**'s sync direction controls what it sends to the master
 | Direction | CLI Flag | Description |
 |---|---|---|
 | **Bidirectional** (default) | `--sync-direction bidirectional` | Send changes to master AND receive from master. |
-| **Upload-only** | `--sync-direction upload-only` | Send changes, ignore what other peers do. |
+| **Upload-only** | `--sync-direction upload-only` | Send changes (deletions included, unless they are kept), ignore what other peers do. |
 | **Download-only** | `--sync-direction download-only` | Only receive from master, never upload. |
 
 ### Continuous Mode

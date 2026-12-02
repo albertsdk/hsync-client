@@ -1089,42 +1089,51 @@ class TestMassDeletionGuard:
     def test_below_thresholds_allows(self):
         """A handful of deletions on a large bucket proceeds normally."""
         with patch("hsync_client.sync.CONFIG", self._CONFIG):
-            blocked, reason = _mass_deletion_blocked(5, local_count=1000, remote_count=995)
+            blocked, reason = _mass_deletion_blocked(5, population=1000, observed=995, side="local")
         assert blocked is False
         assert reason == ""
 
     def test_absolute_threshold_trips(self):
         """Reaching the absolute deletion count trips the guard."""
         with patch("hsync_client.sync.CONFIG", self._CONFIG):
-            blocked, reason = _mass_deletion_blocked(50, local_count=1000, remote_count=950)
+            blocked, reason = _mass_deletion_blocked(
+                50, population=1000, observed=950, side="local"
+            )
         assert blocked is True
         assert "absolute threshold" in reason
 
     def test_percentage_threshold_trips(self):
         """Deleting at least the configured percentage of local files trips."""
         with patch("hsync_client.sync.CONFIG", self._CONFIG):
-            blocked, reason = _mass_deletion_blocked(10, local_count=20, remote_count=10)
+            blocked, reason = _mass_deletion_blocked(10, population=20, observed=10, side="local")
         assert blocked is True
         assert "%" in reason
 
     def test_empty_master_always_suspect(self):
         """An empty master trips the guard regardless of thresholds."""
         with patch("hsync_client.sync.CONFIG", self._CONFIG):
-            blocked, reason = _mass_deletion_blocked(1, local_count=1, remote_count=0)
+            blocked, reason = _mass_deletion_blocked(1, population=1, observed=0, side="local")
         assert blocked is True
         assert "empty bucket" in reason
+
+    def test_empty_folder_always_suspect(self):
+        """The outgoing side names the emptied folder, not the master."""
+        with patch("hsync_client.sync.CONFIG", self._CONFIG):
+            blocked, reason = _mass_deletion_blocked(1, population=1, observed=0, side="remote")
+        assert blocked is True
+        assert "local folder is empty" in reason
 
     def test_no_deletions_allows(self):
         """A cycle with no deletions never trips, even with an empty master."""
         with patch("hsync_client.sync.CONFIG", self._CONFIG):
-            blocked, _ = _mass_deletion_blocked(0, local_count=0, remote_count=0)
+            blocked, _ = _mass_deletion_blocked(0, population=0, observed=0, side="local")
         assert blocked is False
 
     def test_disabled_guard_allows(self):
         """When the guard is disabled, even an empty master proceeds."""
         config = {**self._CONFIG, "MASS_DELETE_GUARD": False}
         with patch("hsync_client.sync.CONFIG", config):
-            blocked, _ = _mass_deletion_blocked(100, local_count=100, remote_count=0)
+            blocked, _ = _mass_deletion_blocked(100, population=100, observed=0, side="local")
         assert blocked is False
 
 
@@ -1595,6 +1604,11 @@ class TestDeletionWithNoLiveWatcher:
             ss_mod._stores.clear()
             ts_mod._stores.clear()
 
+        # Two tracked files stay on disk: this test proves one offline removal is
+        # propagated, not that an emptied folder is safe (the outgoing guard owns
+        # that case and would otherwise stop the cycle for an unrelated reason).
+        keep_entries = _seed_present_bases(tmp_path, cfg, count=2)
+
         # The master still advertises the version this device synced: the marker
         # inherits its clock, so it dominates instead of colliding (ADR-0003).
         remote_files = [
@@ -1611,7 +1625,8 @@ class TestDeletionWithNoLiveWatcher:
                     "origin_cid": cid_remote,
                     "ts": 1,
                 },
-            }
+            },
+            *keep_entries,
         ]
         path.unlink()  # the user removed it while no watcher was running
         deleted: list[str] = []
@@ -1629,6 +1644,8 @@ class TestDeletionWithNoLiveWatcher:
                 patch("hsync_client.sync.emit_event"),
                 patch("hsync_client.sync._cleanup_partial_files"),
                 patch("hsync_client.sync.ensure_hsynckeep_files"),
+                patch("hsync_client.sync.update_file"),
+                patch("hsync_client.transfer.upload_file"),
                 patch(
                     "hsync_client.transfer.delete_file_remote",
                     side_effect=lambda f: deleted.append(f.filepath),
@@ -1736,6 +1753,11 @@ class TestRemovalDuringTheCycle:
         with patch.dict(global_config, cfg):
             ss_mod._stores.clear()
             ts_mod._stores.clear()
+        # Two tracked files stay on disk: this test proves one removal is
+        # propagated, not that an emptied folder is safe (the outgoing guard owns
+        # that case and would otherwise stop the cycle for an unrelated reason).
+        keep_entries = _seed_present_bases(tmp_path, cfg, count=2)
+        with patch.dict(global_config, cfg):
             listing = get_files_local()
 
         path.unlink()  # the user removes it while the pass is running
@@ -1744,7 +1766,7 @@ class TestRemovalDuringTheCycle:
         self._run_cycle(
             cfg,
             listing=listing,
-            remote=[self._remote_entry(digest, cid_remote)],
+            remote=[self._remote_entry(digest, cid_remote), *keep_entries],
             deleted=deleted,
             downloads=downloads,
         )
@@ -1775,7 +1797,10 @@ class TestRemovalDuringTheCycle:
         with patch("hsync_client.state_backend.CONFIG", cfg):
             ss_mod._stores.clear()
             ts_mod._stores.clear()
-        remote = [self._remote_entry(digest, cid_remote, permissions="644")]
+        # Two tracked files stay on disk, so the later removal does not empty the
+        # folder and trip the outgoing guard (which has its own tests).
+        keep_entries = _seed_present_bases(tmp_path, cfg, count=2)
+        remote = [self._remote_entry(digest, cid_remote, permissions="644"), *keep_entries]
         deleted: list[str] = []
         downloads: list[str] = []
         self._run_cycle(cfg, listing=[], remote=remote, deleted=deleted, downloads=downloads)
@@ -2715,6 +2740,44 @@ _E2E_MTIME = 1_000_000
 def _peer_cid(letter: str) -> str:
     """Return a valid 21-char cid derived from a peer letter (is_valid_cid)."""
     return f"Peer{letter}1234567890ABCDEF"
+
+
+def _seed_present_bases(tmp_path, cfg, *, count: int) -> list[dict]:
+    """Create *count* tracked files that stay on disk; return their peer listing.
+
+    A test that proves one offline removal propagates must not also empty the
+    folder: the outgoing mass-deletion guard stops a cycle whose tracked folder
+    lost every file (an unmounted drive, a folder emptied on purpose), and that
+    case has its own tests. The files are advertised by both sides with the same
+    version, so the cycle sees them as already in sync.
+    """
+    entries: list[dict] = []
+    for index in range(count):
+        path = tmp_path / f"keep{index}.txt"
+        path.write_bytes(b"keep")
+        info = File.get(str(path))
+        assert info is not None
+        with patch("hsync_client.state_backend.CONFIG", cfg):
+            ss_mod.record_base(str(path), info.sha256sum)
+            vclock = ss_mod.get_vclock(str(path)) or {}
+        stat = path.stat()
+        entries.append(
+            {
+                "filepath": path.name,
+                "sha256sum": info.sha256sum,
+                "mtime": int(stat.st_mtime),
+                "ctime": int(stat.st_ctime),
+                "size": stat.st_size,
+                "permissions": "644",
+                "version": {
+                    "vclock": vclock,
+                    "version_id": "keep",
+                    "origin_cid": cfg["CID"],
+                    "ts": 1,
+                },
+            }
+        )
+    return entries
 
 
 class TestThreeWayMergeEndToEnd:

@@ -47,6 +47,18 @@ class TestExitCodes:
             == ExitCode.CONFLICTS
         )
 
+    def test_a_missing_folder_outranks_every_other_verdict(self):
+        """No verdict was produced at all, so nothing can describe the cycle."""
+        assert (
+            exit_code_for_result(
+                failed_transfers=2,
+                guard_tripped=True,
+                conflicts=3,
+                folder_unavailable=True,
+            )
+            == ExitCode.FOLDER_UNAVAILABLE
+        )
+
     def test_table_is_stable(self):
         """The numeric values are a public contract for scripts."""
         assert int(ExitCode.OK) == 0
@@ -55,6 +67,7 @@ class TestExitCodes:
         assert int(ExitCode.DELETION_GUARD) == 3
         assert int(ExitCode.CONFLICTS) == 4
         assert int(ExitCode.P2P_NO_PEER) == 5
+        assert int(ExitCode.FOLDER_UNAVAILABLE) == 6
 
 
 class TestParallelTransferFailureCounting:
@@ -193,6 +206,11 @@ class TestOneShotExitCodeMapping:
 
     def test_conflicts_exit_four(self, tmp_path):
         assert self._run_oneshot(tmp_path, self._result(downloaded=2, conflicts=1)) == 4
+
+    def test_a_missing_folder_exits_six(self, tmp_path):
+        assert (
+            self._run_oneshot(tmp_path, self._result(completed=False, folder_unavailable=True)) == 6
+        )
 
 
 class TestSyncFatalMapsToExitOne:

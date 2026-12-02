@@ -127,11 +127,14 @@ The `--sync-direction` option controls which operations are executed. Filtering 
 │  Direction      │  Allowed      │  Blocked              │
 ├─────────────────┼───────────────┼───────────────────────┤
 │  bidirectional  │  all actions  │  (none)               │
-│  upload-only    │  upload       │  download, delete(*)  │
-│  download-only  │  download,    │  upload               │
-│                 │  delete       │                       │
+│  upload-only    │  upload,      │  download, delete(*)  │
+│                 │  delete_remote│                       │
+│  download-only  │  download,    │  upload,              │
+│                 │  delete       │  delete_remote        │
 └─────────────────┴───────────────┴───────────────────────┘
-(*) Remote-triggered deletes are blocked in upload-only mode
+(*) Remote-triggered deletes are blocked in upload-only mode; a local
+    removal this device proves still sends delete_remote, exactly like the
+    live watcher.
 ```
 
 The Observer (watchdog) continues running in all modes — events are filtered inline rather than stopping the Observer. This allows the sync direction to be changed dynamically at runtime via stdin command without restarting the process.

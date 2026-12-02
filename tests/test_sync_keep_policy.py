@@ -93,6 +93,8 @@ def _run_with_a_tracked_missing_file(tmp_path, policy: str):
     """One merge base whose file is gone: does the scan mint a marker?"""
     from unittest.mock import MagicMock
 
+    from hsync_common.models.tombstone import tombstone_key
+
     recorded: list[str] = []
 
     def _capture(items, **kw):
@@ -100,8 +102,15 @@ def _run_with_a_tracked_missing_file(tmp_path, policy: str):
         recorded.extend(keys)
         return len(keys)
 
+    # A tracked file that is still on disk: the pass must not look like an
+    # emptied folder (the outgoing guard stops that case, which has its own tests).
+    present = tmp_path / "keep.txt"
+    present.write_bytes(b"keep")
     state = MagicMock()
-    state.iter_merge_bases.return_value = [("deadbeef", "abc123", {"cid-a": 1})]
+    state.iter_merge_bases.return_value = [
+        ("deadbeef", "abc123", {"cid-a": 1}),
+        (tombstone_key("keep.txt"), "keepsha", {"cid-a": 1}),
+    ]
     config = {
         "LOCAL_BUCKET": str(tmp_path),
         "SYNC_DIRECTION": "bidirectional",
@@ -136,6 +145,7 @@ def test_keep_never_mints_a_deletion_marker(tmp_path):
 
 
 def test_propagate_still_mints_the_marker(tmp_path):
+    # The kept file stays on disk, so only the missing base is recorded.
     assert _run_with_a_tracked_missing_file(tmp_path, "propagate") == ["deadbeef"]
 
 

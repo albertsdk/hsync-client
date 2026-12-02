@@ -375,6 +375,14 @@ identity and the trusted fingerprints are never touched, and nothing is
 transferred by the command itself. It refuses while another `hsync` process is
 syncing the same folder — stop that process first.
 
+It is also how a folder that lost its `.hsyncfolder` marker is recovered. A
+folder that still tracks files but has no marker is treated as an unavailable
+mount point, so the client stops it whole instead of writing a marker into an
+empty directory (which would read as "every file was deleted"). Reconnect the
+drive if it is simply not mounted; if the marker was deleted and the files are
+there, run `hsync state reset` for that folder: with no state left, the next
+cycle records the marker again.
+
 What to expect on the next sync:
 
 - every file is scanned and hashed again, so the first cycle is slower;

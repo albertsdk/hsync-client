@@ -26,9 +26,23 @@ _BB_SERVER_REASON = "Black-box server-mode tests require HSYNC_BB_SERVER=1"
 
 pytestmark = pytest.mark.skipif(not _BB_SERVER_ENABLED, reason=_BB_SERVER_REASON)
 
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+_SURVIVORS = ("stay-1.txt", "stay-2.txt", "stay-3.txt", "stay-4.txt")
+
+
+def _seed_survivors(local_dir) -> None:
+    """Keep a folder recognisable after a one-shot deletion or rename.
+
+    A sync whose folder no longer holds any tracked file is the state an unmounted
+    drive leaves behind, which the outgoing guard refuses to propagate.
+    """
+    for name in _SURVIVORS:
+        (Path(local_dir) / name).write_bytes(f"stay-{name}".encode())
 
 
 def _server_delete(live_server, bucket: str, filename: str) -> None:
@@ -148,8 +162,11 @@ class TestRemoteFileOperations:
     def test_file_deletion_propagates_to_server(
         self, live_server, bb_bucket, local_dir, run_sync_once, bb_server_files
     ):
-        # Given a file synced to the server
+        # Given a file synced to the server, beside enough files that stay for
+        # the folder to be recognisable after the removal (a folder whose tracked
+        # files are all gone is a suspect state, guarded as an unmounted drive)
         (Path(local_dir) / "todel.txt").write_bytes(b"delete me\n")
+        _seed_survivors(local_dir)
         run_sync_once(bb_bucket, local_dir)
         assert "todel.txt" in bb_server_files(bb_bucket)
 
@@ -160,12 +177,15 @@ class TestRemoteFileOperations:
         # Then the deletion propagates to the server
         assert result.exit_code == 0
         assert "todel.txt" not in bb_server_files(bb_bucket)
+        assert set(_SURVIVORS) <= bb_server_files(bb_bucket)
 
     def test_file_rename_propagates_to_server(
         self, live_server, bb_bucket, local_dir, run_sync_once, bb_server_files
     ):
-        # Given a file synced under its old name
+        # Given a file synced under its old name, beside files that stay (a
+        # rename leaves the folder with no tracked file for an instant)
         (Path(local_dir) / "old.txt").write_bytes(b"rename me\n")
+        _seed_survivors(local_dir)
         run_sync_once(bb_bucket, local_dir)
         assert "old.txt" in bb_server_files(bb_bucket)
 
@@ -203,10 +223,12 @@ class TestRemoteDirectorySync:
     def test_directory_deletion_propagates(
         self, live_server, bb_bucket, local_dir, run_sync_once, bb_server_files
     ):
-        # Given a synced subdirectory
+        # Given a synced subdirectory, beside files that stay (the folder must
+        # still track something after the removal)
         sub = Path(local_dir) / "todel"
         sub.mkdir()
         (sub / "x.txt").write_bytes(b"x\n")
+        _seed_survivors(local_dir)
         run_sync_once(bb_bucket, local_dir)
         assert "todel/x.txt" in bb_server_files(bb_bucket)
 
@@ -417,6 +439,93 @@ class TestRemoteSyncDirection:
         assert result.exit_code == 0
         assert "uploadme.txt" in bb_server_files(bb_bucket)
         assert not (Path(local_dir) / "stayremote.txt").exists()
+
+
+class TestUploadOnlyDeletions:
+    """Send only propagates local deletions; the safety layers still guard a wipe."""
+
+    SEEDED = ("a.txt", "b.txt", "keep.txt")
+
+    def _seed_and_sync(self, bb_bucket, local_dir, run_sync_once, bb_server_files, *, payload=None):
+        files = payload or {name: f"content-{name}".encode() for name in self.SEEDED}
+        for name, data in files.items():
+            (Path(local_dir) / name).write_bytes(data)
+        result = run_sync_once(bb_bucket, local_dir, "--sync-direction", "upload-only")
+        assert result.exit_code == 0
+        assert set(files) <= bb_server_files(bb_bucket)
+        return files
+
+    def test_a_deletion_made_while_the_client_was_stopped_reaches_the_server(
+        self, live_server, bb_bucket, local_dir, run_sync_once, bb_server_files
+    ):
+        self._seed_and_sync(bb_bucket, local_dir, run_sync_once, bb_server_files)
+        (Path(local_dir) / "a.txt").unlink()
+
+        result = run_sync_once(bb_bucket, local_dir, "--sync-direction", "upload-only")
+
+        assert result.exit_code == 0
+        files = bb_server_files(bb_bucket)
+        assert "a.txt" not in files
+        assert {"b.txt", "keep.txt"} <= files
+
+    def test_keep_never_deletes_the_server_copy(
+        self, live_server, bb_bucket, local_dir, run_sync_once, bb_server_files
+    ):
+        self._seed_and_sync(bb_bucket, local_dir, run_sync_once, bb_server_files)
+        (Path(local_dir) / "a.txt").unlink()
+
+        result = run_sync_once(
+            bb_bucket,
+            local_dir,
+            "--sync-direction",
+            "upload-only",
+            "--deletion-policy",
+            "keep",
+        )
+
+        assert result.exit_code == 0
+        assert set(self.SEEDED) <= bb_server_files(bb_bucket)
+
+    def test_a_missing_folder_marker_halts_without_deleting(
+        self, live_server, bb_bucket, local_dir, run_sync_once, bb_server_files
+    ):
+        """An unmounted drive must not turn into "every file was deleted"."""
+        # Unique content: a shared bucket also carries earlier seeds of this class,
+        # and a merge base may only exist on this device.
+        seeded = self._seed_and_sync(
+            bb_bucket,
+            local_dir,
+            run_sync_once,
+            bb_server_files,
+            payload={f"marker-{name}": f"marker-{name}".encode() for name in self.SEEDED},
+        )
+        for entry in Path(local_dir).iterdir():
+            entry.unlink()
+
+        result = run_sync_once(bb_bucket, local_dir, "--sync-direction", "upload-only")
+
+        assert result.exit_code == 6
+        assert set(seeded) <= bb_server_files(bb_bucket)
+
+    def test_an_emptied_folder_trips_the_guard_without_deleting(
+        self, live_server, bb_bucket, local_dir, run_sync_once, bb_server_files
+    ):
+        """The marker survives a select-all delete, so the guard is the backstop."""
+        seeded = self._seed_and_sync(
+            bb_bucket,
+            local_dir,
+            run_sync_once,
+            bb_server_files,
+            payload={f"emptied-{name}": f"emptied-{name}".encode() for name in self.SEEDED},
+        )
+        for entry in Path(local_dir).iterdir():
+            if entry.name != ".hsyncfolder":
+                entry.unlink()
+
+        result = run_sync_once(bb_bucket, local_dir, "--sync-direction", "upload-only")
+
+        assert result.exit_code == 3
+        assert set(seeded) <= bb_server_files(bb_bucket)
 
 
 # =============================================================================

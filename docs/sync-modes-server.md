@@ -29,7 +29,7 @@ hsync server --server-url server.example.com -b mybucket -p ~/Sync
 | Direction | CLI Flag | Description |
 |---|---|---|
 | **Bidirectional** (default) | `--sync-direction bidirectional` | Send local changes to server AND receive remote changes. |
-| **Upload-only** | `--sync-direction upload-only` | Send local changes, ignore remote. |
+| **Upload-only** | `--sync-direction upload-only` | Send local changes (deletions included, unless they are kept), ignore remote. |
 | **Download-only** | `--sync-direction download-only` | Receive remote changes, ignore local. |
 
 ### Continuous / daemon mode

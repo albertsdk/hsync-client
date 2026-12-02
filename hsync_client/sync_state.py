@@ -59,6 +59,16 @@ def get_sync_state_store() -> SyncStateStore:
         return store
 
 
+def loaded_store(folder_id: str) -> SyncStateStore | None:
+    """Return the already-loaded store for *folder_id*, without loading one.
+
+    Used by ``state_backend._resolved_with_state`` to answer "does this folder
+    still track paths" from memory, before touching the backend.
+    """
+    with _lock:
+        return _stores.get(folder_id)
+
+
 def get_base_hash(abs_path: str) -> str | None:
     """Return the recorded common-ancestor hash for an absolute path, if any."""
     relpath = relpath_in_bucket(abs_path, bucket_dir())

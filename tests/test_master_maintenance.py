@@ -68,8 +68,15 @@ class TestLocalReconcileRepairsTheShare:
         file_obj = File.get(str(path))
         assert file_obj is not None
         cfg = _config(tmp_path, local)
+        # A tracked file that stays on disk: the pass must not look like an
+        # emptied folder (the outgoing guard stops that case, covered elsewhere).
+        keep = tmp_path / "keep.txt"
+        keep.write_bytes(b"keep")
+        keep_obj = File.get(str(keep))
+        assert keep_obj is not None
         with patch("hsync_client.state_backend.CONFIG", cfg):
             sync_state.record_base(str(path), file_obj.sha256sum or "", vclock={local: 1})
+            sync_state.record_base(str(keep), keep_obj.sha256sum or "", vclock={local: 1})
             sync_state.flush()
             sync_state._stores.clear()
             tombstones._stores.clear()
@@ -87,8 +94,11 @@ class TestLocalReconcileRepairsTheShare:
         # dominates the version the peers hold.
         assert marker["vclock"] == {local: 2}
         # The base tracked a file that no longer exists: it is dropped, so the
-        # next pass has nothing to re-mint and the store stays bounded.
-        assert list(sync_state.iter_merge_bases()) == []
+        # next pass has nothing to re-mint and the store stays bounded. The base
+        # of the file still on disk survives.
+        assert tombstone_key("a.txt") not in {
+            key for key, _hash, _clock in sync_state.iter_merge_bases()
+        }
 
     def test_the_empty_directory_markers_follow_the_content(self, tmp_path):
         """A missing sentinel is created and a stale one is pruned."""

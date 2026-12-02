@@ -6,7 +6,33 @@ Contains TestRunPreview class.
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from hsync_client.main_logic import _run_preview
+
+
+@pytest.fixture(autouse=True)
+def _static_folder():
+    """Keep the preview off the real state store unless a test targets it.
+
+    The preview now reads the folder's availability and plans the markers the run
+    would mint; the cases below model a healthy, already-tracked folder with
+    nothing offline-deleted, so only the parts each test patches vary.
+    """
+    from hsync_client.state_backend import FolderAvailability
+
+    with (
+        patch(
+            "hsync_client.preview.bucket_availability",
+            return_value=FolderAvailability.available,
+        ),
+        patch("hsync_client.preview.plan_offline_deletions") as plan,
+        patch("hsync_client.preview.simulate_cycle_tombstones", return_value={}),
+    ):
+        plan.return_value.entries = []
+        plan.return_value.tracked = 0
+        plan.return_value.present = 0
+        yield
 
 
 class TestRunPreview:
@@ -133,7 +159,9 @@ class TestRunPreview:
             _run_preview(mock_logger)
 
         warnings = [payload for name, payload in events if name == "preview_warning"]
-        assert warnings == [{"reason": "mass_delete_guard", "deletes": 1, "local": 2}]
+        assert warnings == [
+            {"reason": "mass_delete_guard", "deletes": 1, "local": 2, "side": "local"}
+        ]
 
     def test_preview_stays_quiet_when_the_guard_does_not_trip(self, tmp_path):
         from hsync_common.models.file import File
@@ -576,3 +604,139 @@ class TestEmptyDirectoryStatus:
         )
 
         assert not any(name == "dir_status" for name, _payload in events)
+
+
+class TestDeletionVerdicts:
+    """A local removal and a remote one are different outcomes for the user."""
+
+    def test_a_remote_removal_is_reported_separately(self, tmp_path):
+        from hsync_common.models.file import File
+        from hsync_common.models.sync_action import SyncAction, SyncActionName
+
+        events: list[tuple[str, dict]] = []
+        local = File(str(tmp_path / "here.txt"))
+        local.size = 1
+        remote = File(str(tmp_path / "there.txt"))
+        remote.size = 2
+        actions = [
+            SyncAction(local, SyncActionName.delete),
+            SyncAction(remote, SyncActionName.delete_remote),
+        ]
+
+        with (
+            patch(
+                "hsync_client.preview.CONFIG",
+                {"P2P_MODE": False, "DELETION_POLICY": "propagate"},
+            ),
+            patch("hsync_client.preview.ensure_hsynckeep_files"),
+            patch("hsync_client.preview.get_files_local", return_value=[]),
+            patch("hsync_client.preview.get_files_remote", return_value=[]),
+            patch("hsync_client.preview.get_tombstones_remote", return_value={}),
+            patch("hsync_client.preview.get_sync_actions", return_value=actions),
+            patch(
+                "hsync_client.preview.emit_event",
+                side_effect=lambda name, **kw: events.append((name, kw)),
+            ),
+        ):
+            _run_preview(MagicMock())
+
+        states = {
+            payload["file"]: payload["state"] for name, payload in events if name == "file_status"
+        }
+        assert states[str(tmp_path / "here.txt")] == "to_delete"
+        assert states[str(tmp_path / "there.txt")] == "to_delete_remote"
+
+
+class TestPreviewPlansTheRunTombstones:
+    """The preview must plan with the markers the run would converge to."""
+
+    def test_the_simulated_markers_reach_the_planner(self):
+        from hsync_client.sync import OfflineDeletionPlan, simulate_cycle_tombstones
+
+        plan = OfflineDeletionPlan(
+            existing_paths=[],
+            tracked=2,
+            present=1,
+            entries=[("deadbeef", "abc", {"cid-a": 1})],
+        )
+        captured: dict = {}
+
+        def _plan_actions(remote_files, local_files, **kw):
+            captured.update(kw)
+            return []
+
+        with (
+            patch("hsync_client.preview.CONFIG", {"P2P_MODE": False}),
+            patch("hsync_client.preview.ensure_hsynckeep_files"),
+            patch("hsync_client.preview.get_files_local", return_value=[]),
+            patch("hsync_client.preview.get_files_remote", return_value=[]),
+            patch("hsync_client.preview.get_tombstones_remote", return_value={}),
+            patch("hsync_client.preview.plan_offline_deletions", return_value=plan),
+            patch("hsync_client.tombstones.get_payload", return_value={}),
+            # The autouse fixture replaces the simulator; this case needs the real
+            # one to prove the run's markers reach the planner.
+            patch(
+                "hsync_client.preview.simulate_cycle_tombstones",
+                simulate_cycle_tombstones,
+            ),
+            patch("hsync_client.preview.get_sync_actions", side_effect=_plan_actions),
+        ):
+            _run_preview(MagicMock())
+
+        assert "deadbeef" in captured["tombstones"]
+
+    def test_the_remote_guard_is_reported_before_the_rows(self):
+        from hsync_client.sync import OfflineDeletionPlan
+
+        plan = OfflineDeletionPlan(
+            existing_paths=[],
+            tracked=2,
+            present=0,
+            entries=[("a", "x", {}), ("b", "y", {})],
+        )
+        events: list[tuple[str, dict]] = []
+        captured: dict = {}
+
+        def _plan_actions(remote_files, local_files, **kw):
+            captured.update(kw)
+            return []
+
+        with (
+            patch("hsync_client.preview.CONFIG", {"P2P_MODE": False}),
+            patch("hsync_client.preview.ensure_hsynckeep_files"),
+            patch("hsync_client.preview.get_files_local", return_value=[]),
+            patch("hsync_client.preview.get_files_remote", return_value=[]),
+            patch("hsync_client.preview.get_tombstones_remote", return_value={}),
+            patch("hsync_client.preview.plan_offline_deletions", return_value=plan),
+            patch("hsync_client.preview.get_sync_actions", side_effect=_plan_actions),
+            patch(
+                "hsync_client.preview.emit_event",
+                side_effect=lambda name, **kw: events.append((name, kw)),
+            ),
+        ):
+            _run_preview(MagicMock())
+
+        warnings = [payload for name, payload in events if name == "preview_warning"]
+        assert warnings == [
+            {"reason": "mass_delete_guard", "deletes": 2, "local": 2, "side": "remote"}
+        ]
+        # The run aborts in this condition, so no marker is simulated for it.
+        assert captured["tombstones"] == {}
+
+
+class TestUnavailableFolderPreview:
+    def test_an_unavailable_folder_fails_before_writing_sentinels(self):
+        from hsync_client.state_backend import FolderAvailability
+
+        sentinel = MagicMock()
+        with (
+            patch(
+                "hsync_client.preview.bucket_availability",
+                return_value=FolderAvailability.marker_missing,
+            ),
+            patch("hsync_client.preview.ensure_hsynckeep_files", sentinel),
+        ):
+            available = _run_preview(MagicMock())
+
+        assert available is False
+        sentinel.assert_not_called()

@@ -424,8 +424,10 @@ def _run_remote_mode(
         run(_run_with_stdin_commands(log))
     elif config["DRYRUN"]:
         # One-shot dry-run: show the preview only — running sync() here would
-        # perform real transfers despite --dry-run.
-        _run_preview(log)
+        # perform real transfers despite --dry-run. An unavailable folder
+        # produces no verdict, so it exits with the documented code instead.
+        if not _run_preview(log):
+            sys.exit(int(ExitCode.FOLDER_UNAVAILABLE))
     else:
         # One-shot sync. The exit code feeds the shell from here on: a
         # completed cycle maps its verdict (transfer errors, deletion
@@ -447,6 +449,7 @@ def _run_remote_mode(
                 failed_transfers=result.failed,
                 guard_tripped=result.guard_tripped,
                 conflicts=result.conflicts,
+                folder_unavailable=result.folder_unavailable,
             )
         )
 

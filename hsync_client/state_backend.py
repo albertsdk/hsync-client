@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from enum import StrEnum
 from pathlib import Path
 
 from hsync_common.models.folder import (
@@ -26,13 +27,15 @@ from hsync_common.models.folder import (
     state_db_override,
     write_folder_marker,
 )
-from hsync_common.models.sqlstore import get_state_db
+from hsync_common.models.sqlstore import StateDb, get_state_db
 
 from hsync_client.config import CONFIG
 from hsync_client.identity import default_device_dir
 
 __all__ = [
+    "FolderAvailability",
     "bucket_dir",
+    "folder_availability",
     "local_cid",
     "reset_bucket_folder_cache",
     "resolve_bucket_folder",
@@ -63,13 +66,105 @@ def _realpath(path: str | Path) -> str:
         return str(path)
 
 
+def _index_db() -> StateDb | None:
+    """Return the folder-index DB (or the ``HSYNC_STATE_DB`` override), read-only.
+
+    Opened only when the file already exists: opening a missing DB would create
+    it, and this helper runs on a diagnostic path (ADR-0025).
+    """
+    override = state_db_override()
+    path = (
+        Path(override)
+        if override is not None
+        else client_state_index_db_path(Path(default_device_dir()))
+    )
+    return get_state_db(path) if path.exists() else None
+
+
+def _resolved_with_state(bucket_dir: str, folder_id: str) -> bool:
+    """Return whether *folder_id* still tracks synchronised paths.
+
+    A marker-less folder that tracks state must not be re-anchored: an unmounted
+    drive leaves its mount point behind as an empty directory, and re-anchoring
+    there reopens the old DB against nothing, turning every tracked path into an
+    offline deletion (ADR-0025). A folder with no merge base has nothing a
+    re-anchor could lose, so it is re-anchored normally.
+
+    Consumers: :func:`folder_availability` and :func:`resolve_bucket_folder`.
+    """
+    from hsync_client import sync_state
+
+    loaded = sync_state.loaded_store(folder_id)
+    if loaded is not None:
+        return len(loaded) > 0
+
+    override = state_db_override()
+    db_path = (
+        Path(override)
+        if override is not None
+        else client_state_db_path(folder_id, Path(default_device_dir()))
+    )
+    if not db_path.exists():
+        return False
+    return get_state_db(str(db_path)).count_versions(folder_id) > 0
+
+
+class FolderAvailability(StrEnum):
+    """Whether the bucket root and its ``.hsyncfolder`` marker let a pass run.
+
+    Consumers: ``hsync_client.sync.sync`` and ``hsync_client.preview._run_preview``
+    (they gate the cycle and the preview) and
+    ``hsync_client.master_maintenance.local_reconcile``.
+    """
+
+    available = "available"
+    root_missing = "root_missing"
+    marker_missing = "marker_missing"
+
+
+def folder_availability(bucket_dir_path: str) -> FolderAvailability:
+    """Classify the bucket root before any pass touches its state (ADR-0025).
+
+    Read-only and uncached: the per-process resolution is memoized, so it cannot
+    see an unmount that happens after the first cycle, and a pass must re-read
+    the marker on disk every time. A marker that names a different folder than
+    the cached resolution (a swapped drive) drops that cache entry so the next
+    resolution re-runs instead of reusing a foreign folder's state.
+    """
+    if not bucket_dir_path or not os.path.isdir(bucket_dir_path):
+        return FolderAvailability.root_missing
+    current = _realpath(bucket_dir_path)
+    marker = read_folder_marker(bucket_dir_path)
+    if marker is not None:
+        cached = _folder_cache.get(bucket_dir_path)
+        if cached is not None and cached[0] != marker:
+            _folder_cache.pop(bucket_dir_path, None)
+        return FolderAvailability.available
+
+    known: str | None = None
+    cached = _folder_cache.get(bucket_dir_path)
+    if cached is not None:
+        known = cached[0]
+    else:
+        index = _index_db()
+        found = index.find_folder_by_path(current) if index is not None else None
+        known = str(found) if found is not None else None
+    if known is not None and _resolved_with_state(bucket_dir_path, known):
+        return FolderAvailability.marker_missing
+    return FolderAvailability.available
+
+
 def resolve_bucket_folder(bucket_dir: str) -> tuple[str, str] | None:
     """Return ``(folder_id, db_path)`` for *bucket_dir*, or ``None`` if unset.
 
     Resolves the folder UUID (creating ``.hsyncfolder`` on first use), then the
     per-folder DB path. A duplicated marker (copy of a still-reachable folder)
     gets a new UUID. A missing marker whose ``canonical_path`` is still indexed
-    is re-anchored through the per-device ``index.db``. With ``HSYNC_STATE_DB``
+    is re-anchored through the per-device ``index.db`` **only when the folder
+    tracks no state**: a folder that still has merge bases but lost its marker is
+    an unavailable mount point, not a folder to re-anchor (ADR-0025), so this
+    returns ``None`` there and writes nothing. A pass never reaches that case
+    because :func:`folder_availability` gates it first. With ``HSYNC_STATE_DB``
     set, that single DB is used for every folder (the marker still anchors the
     UUID).
 
@@ -92,6 +187,8 @@ def resolve_bucket_folder(bucket_dir: str) -> tuple[str, str] | None:
         marker = read_folder_marker(bucket_dir)
         if marker is None:
             existing = db.find_folder_by_path(current)
+            if existing is not None and _resolved_with_state(bucket_dir, existing):
+                return None
             folder_id = existing if existing is not None else ensure_folder_marker(bucket_dir)
             if existing is not None:
                 write_folder_marker(bucket_dir, existing)
@@ -109,6 +206,8 @@ def resolve_bucket_folder(bucket_dir: str) -> tuple[str, str] | None:
     if marker is None:
         existing = index.find_folder_by_path(current)
         if existing is not None:
+            if _resolved_with_state(bucket_dir, existing):
+                return None
             folder_id = existing
             write_folder_marker(bucket_dir, existing)
         else:

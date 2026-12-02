@@ -58,9 +58,10 @@ schedulers must rely on it rather than parsing log output.
 | `3` | The **mass-deletion guard** tripped: some unconfirmed deletions were skipped this cycle. | Review before they can proceed. |
 | `4` | **Causal conflicts** were resolved by preserving `*_conflicted_copy_*` files. | Review the preserved copies. |
 | `5` | **p2p one-shot only**: no peer/master was found within the rendezvous timeout (a lone client exits instead of serving as master); nothing was synchronized. | Verify the master is reachable. |
+| `6` | The sync folder is unavailable: its root is missing, or a folder that still tracks files lost its `.hsyncfolder` marker (an unmounted drive). Nothing was synchronized. | Reconnect the drive or share; if the folder was replaced on purpose, reset the sync state. |
 
 When several conditions co-exist, priority is:
-failed transfers (`2`) > deletion guard (`3`) > conflicts (`4`).
+missing folder (`6`) > failed transfers (`2`) > deletion guard (`3`) > conflicts (`4`).
 
 Check the code in a shell as usual:
 

@@ -30,8 +30,10 @@ class ExitCode(IntEnum):
     #: The cycle completed but some transfers failed. Re-runnable: the next
     #: run retries only the missing files.
     TRANSFER_ERRORS = 2
-    #: The mass-deletion guard tripped: some unconfirmed deletions were
-    #: skipped this cycle. Operator review required before they can proceed.
+    #: The mass-deletion guard tripped: either some unconfirmed deletions were
+    #: skipped (incoming) or the cycle was stopped before anything changed because
+    #: too many of this folder's files had vanished (outgoing, including an
+    #: emptied folder). Operator review required before they can proceed.
     DELETION_GUARD = 3
     #: Causal conflicts were resolved by preserving ``*_conflicted_copy_*``
     #: files. Requires operator attention.
@@ -39,6 +41,11 @@ class ExitCode(IntEnum):
     #: P2P one-shot: no peer/master was found within the rendezvous timeout;
     #: nothing was synchronized.
     P2P_NO_PEER = 5
+    #: The sync folder is unavailable: its root is missing, or a folder that
+    #: still tracks state lost its ``.hsyncfolder`` marker (an unmounted drive,
+    #: or a folder replaced on purpose). Nothing was synchronized until it is
+    #: back (reconnect the drive, or reset the sync state).
+    FOLDER_UNAVAILABLE = 6
 
 
 def exit_code_for_result(
@@ -46,13 +53,17 @@ def exit_code_for_result(
     failed_transfers: int,
     guard_tripped: bool,
     conflicts: int,
+    folder_unavailable: bool = False,
 ) -> int:
     """Derive the process exit code for a completed sync cycle.
 
-    Priority deliberately follows severity for a script operator: transfer
-    errors (2) outrank the deletion guard (3), which outranks conflicts (4).
-    A clean cycle with none of the above yields OK (0).
+    Priority deliberately follows severity for a script operator: an unavailable
+    folder (6) outranks everything — no verdict was produced at all. Then
+    transfer errors (2) outrank the deletion guard (3), which outranks conflicts
+    (4). A clean cycle with none of the above yields OK (0).
     """
+    if folder_unavailable:
+        return int(ExitCode.FOLDER_UNAVAILABLE)
     if failed_transfers > 0:
         return int(ExitCode.TRANSFER_ERRORS)
     if guard_tripped:

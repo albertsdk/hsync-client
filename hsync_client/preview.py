@@ -30,9 +30,11 @@ from hsync_client.exceptions import (
 from hsync_client.p2p_inventory import InventoryObserver
 from hsync_client.p2p_sources import P2PSourceResolver
 from hsync_client.presence import reemit_presence
+from hsync_client.state_backend import FolderAvailability
 from hsync_client.stdin_commands import StdinCommandHandler
 from hsync_client.sync import (
     _mass_deletion_blocked,
+    bucket_availability,
     emit_folder_size,
     ensure_hsynckeep_files,
     get_files_local,
@@ -40,6 +42,8 @@ from hsync_client.sync import (
     get_sync_actions,
     get_tombstones_remote,
     log_initial_sync_start,
+    plan_offline_deletions,
+    simulate_cycle_tombstones,
     split_rename_pairs,
     sync,
 )
@@ -51,6 +55,19 @@ _BANDWIDTH_KEY = Literal["MAX_BANDWIDTH_UPLOAD", "MAX_BANDWIDTH_DOWNLOAD"]
 # The summary of the last comparison failure reported at ERROR level, so the
 # retry loop does not repeat it (see ``_log_preview_failure``).
 _preview_failure_seen: str | None = None
+
+
+class PreviewFolderUnavailableError(RuntimeError):
+    """The bucket root or its ``.hsyncfolder`` marker is unavailable (ADR-0025).
+
+    The cycle aborts in the same condition; the preview raises so it ends through
+    the failed-preview path (no plan, existing rows untouched) and a one-shot
+    dry-run can map it to the folder-unavailable exit code.
+    """
+
+    def __init__(self, bucket: str, state: FolderAvailability) -> None:
+        super().__init__(f"Local directory '{bucket}' is not available ({state.value})")
+        self.state = state
 
 
 def _p2p_write_blocked(direction: str, allow_unauthenticated_writes: bool, log, hint: str) -> bool:
@@ -179,7 +196,87 @@ def _emit_blocked_transfers(blocked: list[SyncAction], log) -> None:
         emit_event(UiEventName.file_status, state=state, file=action.file.filepath, size=size)
 
 
-def _run_preview(log) -> None:
+def _plan_preview_tombstones(
+    remote_files: list[dict],
+) -> dict[str, dict]:
+    """Return the marker view the run would plan against, reporting both guards.
+
+    Combines the local markers, the remote ones and the markers the run would
+    mint for offline-detected deletions (in memory, never persisted), so the
+    preview plans exactly what the run would execute (ADR-0043). Reports each
+    guard side the run would hit, before the per-file rows.
+
+    Consumer: ``hsync_client.preview._run_preview``.
+    """
+    offline_plan = plan_offline_deletions(remote_files)
+    outgoing_blocked, _outgoing_reason = _mass_deletion_blocked(
+        len(offline_plan.entries),
+        offline_plan.tracked,
+        offline_plan.present,
+        side="remote",
+        emptied_only=True,
+    )
+    if outgoing_blocked:
+        emit_event(
+            UiEventName.preview_warning,
+            reason="mass_delete_guard",
+            deletes=len(offline_plan.entries),
+            local=offline_plan.tracked,
+            side="remote",
+        )
+    return simulate_cycle_tombstones(
+        get_tombstones_remote(), offline_plan, guard_tripped=outgoing_blocked
+    )
+
+
+def _report_preview_deletions(
+    deletes: list[SyncAction],
+    delete_remotes: list[SyncAction],
+    local_files: list[dict],
+    remote_files: list[dict],
+) -> list[SyncAction]:
+    """Report the policy and guard facts for the plan's local deletions.
+
+    Returns the local deletions that survive the policy (a rename still arrives
+    under ``keep``: it is a move, the content survives). A plain deletion never
+    does: the preview must not promise a removal the run is configured to skip.
+    The count is reported rather than dropped, because "nothing to delete" and
+    "deletions kept" are two different answers for the confirmation a front-end
+    shows. ``delete_remotes`` needs no reporting here: the outgoing guard already
+    decided them upstream (the run aborts instead of skipping them).
+
+    Consumer: ``hsync_client.preview._run_preview``.
+    """
+    if not deletes:
+        return deletes
+    if deletions_are_kept(CONFIG):
+        emit_event(
+            UiEventName.preview_skipped,
+            reason="deletion_policy",
+            count=len(deletes),
+            size=sum(action.file.size or 0 for action in deletes),
+        )
+        return []
+    # The guard pauses only *unconfirmed* deletions (a tombstone proves the
+    # removal is intentional), exactly like sync(): the preview reports the
+    # pause the run would apply instead of letting the confirmation promise a
+    # wipe that will be blocked.
+    unconfirmed = [action for action in deletes if not action.tombstone_confirmed]
+    blocked, _reason = _mass_deletion_blocked(
+        len(unconfirmed), len(local_files), len(remote_files), side="local"
+    )
+    if blocked:
+        emit_event(
+            UiEventName.preview_warning,
+            reason="mass_delete_guard",
+            deletes=len(unconfirmed),
+            local=len(local_files),
+            side="local",
+        )
+    return deletes
+
+
+def _run_preview(log) -> bool:
     """
     Run a preview (dry-run) showing pending sync actions.
 
@@ -190,11 +287,26 @@ def _run_preview(log) -> None:
     - [SYNCED] - file is in sync (no action needed)
     - [TO DOWNLOAD] - file needs to be downloaded
     - [TO UPLOAD] - file needs to be uploaded
-    - [TO DELETE] - file will be deleted
+    - [TO DELETE] - the file is deleted on this device, or (suffixed "on other
+      device") the run removes the copy on the other side
+
+    Returns:
+        Whether the bucket was available when the preview ran. A caller that maps
+        a process exit code turns ``False`` into the folder-unavailable code.
     """
     log.info("--- Preview (dry-run) ---")
     emit_event(UiEventName.preview_start)
+    available = True
     try:
+        # The availability probe reports the condition once; the preview must not
+        # write the empty-directory sentinels below into an unavailable folder
+        # (ADR-0025). It ends through the failed-preview path so the GUI keeps the
+        # rows it already has.
+        availability = bucket_availability()
+        if availability is not FolderAvailability.available:
+            available = False
+            raise PreviewFolderUnavailableError(str(CONFIG.get("LOCAL_BUCKET") or ""), availability)
+
         # Clear SHA-256 cache so every file is re-hashed with fresh content
         clear_sha256_cache()
 
@@ -204,7 +316,10 @@ def _run_preview(log) -> None:
         local_files = get_files_local()
         remote_files = get_files_remote()
         emit_folder_size(local_files, remote_files)
-        tombstones = get_tombstones_remote()
+        # Plan with the markers the run would converge to, not only the remote
+        # ones: a file deleted while the engine was stopped becomes a remote
+        # deletion in the run, and the confirmation must not promise a download.
+        tombstones = _plan_preview_tombstones(remote_files)
         p2p_mode = CONFIG.get("P2P_MODE", False)
         not_applied: list[SyncAction] = []
         sync_actions = get_sync_actions(
@@ -230,8 +345,8 @@ def _run_preview(log) -> None:
         # peer left behind in a populated directory is not read as emptiness.
         bucket_dir = str(CONFIG.get("LOCAL_BUCKET") or "")
         held = file_identities(remote_files, bucket_dir)
-        for state, directory in empty_dir_states(held, local_files, bucket_dir):
-            emit_event(UiEventName.dir_status, path=directory, state=state)
+        for dir_state, directory in empty_dir_states(held, local_files, bucket_dir):
+            emit_event(UiEventName.dir_status, path=directory, state=dir_state)
 
         # Detect renames in both directions through the helper the run itself
         # uses, so the plan a confirmation shows and the plan that executes
@@ -250,35 +365,7 @@ def _run_preview(log) -> None:
             new_actions[:] = [a for a in new_actions if id(a.file) in keep_new]
             old_actions[:] = [a for a in old_actions if id(a.file) in keep_old]
 
-        # A rename still arrives under `keep` (it is a move, the content
-        # survives), but a plain deletion never does: the preview must not
-        # promise a removal the run is configured to skip. The count is reported
-        # rather than dropped: "nothing to delete" and "deletions kept" are two
-        # different answers for the confirmation a front-end shows.
-        if deletes and deletions_are_kept(CONFIG):
-            emit_event(
-                UiEventName.preview_skipped,
-                reason="deletion_policy",
-                count=len(deletes),
-                size=sum(action.file.size or 0 for action in deletes),
-            )
-            deletes = []
-        elif deletes:
-            # The guard pauses only *unconfirmed* deletions (a tombstone proves
-            # the removal is intentional), exactly like sync(): the preview
-            # reports the pause the run would apply instead of letting the
-            # confirmation promise a wipe that will be blocked.
-            unconfirmed = [action for action in deletes if not action.tombstone_confirmed]
-            blocked, _reason = _mass_deletion_blocked(
-                len(unconfirmed), len(local_files), len(remote_files)
-            )
-            if blocked:
-                emit_event(
-                    UiEventName.preview_warning,
-                    reason="mass_delete_guard",
-                    deletes=len(unconfirmed),
-                    local=len(local_files),
-                )
+        deletes = _report_preview_deletions(deletes, delete_remotes, local_files, remote_files)
 
         # Emit structured messages for each file status (text log + event channel).
         # A file already in sync is the steady-state majority: its per-file line is
@@ -301,21 +388,38 @@ def _run_preview(log) -> None:
                 size=size,
                 synced_at=synced_at_for_relpath(action.file.filepath),
             )
-        for actions, label, state in [
+        action_rows: list[tuple[list[SyncAction], str, str]] = [
             (downloads, ActionLabel.TO_DOWNLOAD, "to_download"),
             (uploads, ActionLabel.TO_UPLOAD, "to_upload"),
-            (deletes + delete_remotes, ActionLabel.TO_DELETE, "to_delete"),
-        ]:
+            (deletes, ActionLabel.TO_DELETE, "to_delete"),
+        ]
+        for actions, label, verdict in action_rows:
             for action in actions:
                 size = action.file.size or 0
                 log.info(f'{label} "{action.file.filepath}" ({format_bytes(size)})')
                 emit_event(
                     UiEventName.file_status,
-                    state=state,
+                    state=verdict,
                     file=action.file.filepath,
                     size=size,
                     synced_at=synced_at_for_relpath(action.file.filepath),
                 )
+        # A remote removal is a different outcome from a local one: the copy that
+        # disappears is on the other side, and this device's trash cannot restore
+        # it. The state tells a front-end where to say the removal happens.
+        for action in delete_remotes:
+            size = action.file.size or 0
+            log.info(
+                f'{ActionLabel.TO_DELETE} "{action.file.filepath}" '
+                f"on other device ({format_bytes(size)})"
+            )
+            emit_event(
+                UiEventName.file_status,
+                state="to_delete_remote",
+                file=action.file.filepath,
+                size=size,
+                synced_at=synced_at_for_relpath(action.file.filepath),
+            )
         for old_file, new_file in renames:
             size = new_file.size or 0
             log.info(
@@ -350,8 +454,12 @@ def _run_preview(log) -> None:
             # A connection-level failure (not a server 5xx, not auth) is tagged
             # so the GUI can say "could not reach the server" instead of a
             # generic error. A missing bucket keeps its own reason: the GUI
-            # localizes it and offers to create the share.
-            if isinstance(e, BucketMissingError):
+            # localizes it and offers to create the share. An unavailable folder
+            # (root or marker missing) has its own reason too, so the GUI shows
+            # the reconnect / reset remedy instead of a generic failure.
+            if isinstance(e, PreviewFolderUnavailableError):
+                reason = "folder_unavailable"
+            elif isinstance(e, BucketMissingError):
                 reason = "share_missing"
             elif isinstance(e, NetworkError) and not isinstance(e, ServerError):
                 reason = "connection"
@@ -360,6 +468,7 @@ def _run_preview(log) -> None:
             emit_event(UiEventName.error, message=f"Preview failed: {e}", reason=reason)
     log.info("--- End Preview ---")
     emit_event(UiEventName.preview_end)
+    return available
 
 
 def _install_stdin_commands(handler: StdinCommandHandler, log) -> None:

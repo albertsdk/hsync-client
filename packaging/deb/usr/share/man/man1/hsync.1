@@ -754,12 +754,15 @@ are pulled. This is the default and the only mode compatible with
 in p2p Mode.
 .TP
 .B upload\-only
-Only local changes are pushed to the server/master.
-Remote changes are ignored.
+Local changes are pushed to the server/master, deletions included (a removal
+this device proves also removes the remote copy, unless
+.B \-\-deletion\-policy\ keep
+is set).
+Remote changes and remote deletions are never applied on this device.
 .TP
 .B download\-only
-Only remote changes are pulled from the server/master.
-Local changes are ignored.
+Remote changes are pulled from the server/master, deletions included.
+Local changes are never sent, deletions included.
 .
 .\" ---------------------------------------------------------------------
 .SH P2P MODE DETAILS
@@ -1510,6 +1513,13 @@ files.
 .B 5
 P2P one-shot: no peer/master found within the rendezvous timeout (a lone
 client exits instead of serving as master).
+.TP
+.B 6
+The sync folder is unavailable: its root is missing, or a folder that still
+tracks files lost its
+.B .hsyncfolder
+marker (for example an unmounted drive). Nothing was synchronized. This code
+outranks every other verdict.
 .
 .\" ---------------------------------------------------------------------
 .SH SEE ALSO

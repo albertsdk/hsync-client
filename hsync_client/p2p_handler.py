@@ -911,6 +911,7 @@ def _run_slave_initial_sync(
             failed_transfers=result.failed,
             guard_tripped=result.guard_tripped,
             conflicts=result.conflicts,
+            folder_unavailable=result.folder_unavailable,
         )
     # A caller that stubbed ``run()`` without a cycle result reports a clean exit.
     return int(ExitCode.OK)

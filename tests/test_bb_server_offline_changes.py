@@ -325,6 +325,18 @@ class TestOfflineChangesClientKill:
             _wait_for_watcher_pipeline(
                 bb_bucket, local_dir, bb_server_files, log_tail=_full_log(local_dir)
             )
+            # Given files that stay, so removing the tracked file under test
+            # does not leave the folder looking like an unmounted drive (which
+            # the outgoing mass-deletion guard must refuse to propagate).
+            for name in ("stay-1.txt", "stay-2.txt", "stay-3.txt", "stay-4.txt"):
+                (Path(local_dir) / name).write_bytes(f"stay-{name}\n".encode())
+            assert _wait_for(
+                lambda: (
+                    {"stay-1.txt", "stay-2.txt", "stay-3.txt", "stay-4.txt"}
+                    <= bb_server_files(bb_bucket)
+                ),
+                timeout=40,
+            ), "survivor files did not reach the server"
             # Given a local file the live watcher uploads to the server
             # File created locally and uploaded by the watcher (merge base only
             # in memory until a sync cycle flushes it).
