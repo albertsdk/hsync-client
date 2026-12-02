@@ -196,16 +196,31 @@ class TestMaintenanceThreadLifecycle:
             master_maintenance.start_master_maintenance(interval=0.02)
             assert _wait_for(lambda: len(calls) >= 3)
 
-    def test_periodic_resync_off_disables_the_pass(self):
+    def test_periodic_resync_off_still_repairs_once(self):
+        """Interval 0 turns off the loop, not the one pass the stint needs."""
+        calls: list[int] = []
+
+        def _count() -> None:
+            calls.append(1)
+
+        master_maintenance.stop_master_maintenance()
         with (
             patch("hsync_client.master_maintenance.CONFIG", {"RESYNC": 0}),
-            patch("hsync_client.master_maintenance.local_reconcile") as reconcile,
+            patch("hsync_client.master_maintenance.local_reconcile", side_effect=_count),
         ):
             master_maintenance.start_master_maintenance()
-            time.sleep(0.05)
+            assert _wait_for(lambda: calls == [1])
+            # The loop is off: the next master-loop tick does not run it again.
+            master_maintenance.start_master_maintenance()
+            time.sleep(0.1)
+            assert calls == [1]
 
-            assert not reconcile.called
-            assert master_maintenance._thread is None
+            # A fresh stint repairs once more (the sentinels may have changed).
+            master_maintenance.stop_master_maintenance()
+            master_maintenance.start_master_maintenance()
+            assert _wait_for(lambda: len(calls) == 2)
+
+        master_maintenance.stop_master_maintenance()
 
 
 class TestRoleWiring:

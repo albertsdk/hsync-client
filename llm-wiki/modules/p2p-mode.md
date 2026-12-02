@@ -402,7 +402,12 @@ pass, `hsync_client/master_maintenance.py::local_reconcile`, started by
 `hsync_client/p2p_serving.py::_stop_p2p_serving` (idempotent on both sides, so the
 one-second rendezvous re-entry neither duplicates nor loses it): once at start and
 then every `CONFIG["RESYNC"]` seconds — the `hsync_client/constants.py::RESYNC_DEFAULT`
-safety net the peers honour, so `0` disables local repair everywhere. It transfers
+safety net the peers honour. `0` turns only the periodic **loop** off: the serving
+stint still repairs once at start, because the empty-directory sentinels and the
+deletion markers must exist even when the interval is off and a serving master has
+no sync cycle to create them
+(`hsync_client/master_maintenance.py::start_master_maintenance` runs a single
+one-shot pass per stint, not one per master-loop tick). It transfers
 nothing (no listing comparison, no remote marker fetch) and replays only what a
 cycle keeps true locally: `sync._cleanup_partial_files` for abandoned transfer
 artifacts, `sync.mint_missing_base_deletions` for a tracked path the disk no longer

@@ -11,9 +11,10 @@ and a **missed** watcher event leaves that state stale with nothing to repair it
 a peer then computes an empty-folder verdict from a stale sentinel, or hands a
 deleted file back to the device it was deleted on.
 
-This pass replays those invariants on the share itself, every
-``CONFIG["RESYNC"]`` seconds, and never talks to a peer: no listing comparison, no
-transfer, no remote marker fetch.
+This pass replays those invariants on the share itself: immediately when the
+serving stint starts, then every ``CONFIG["RESYNC"]`` seconds (``0`` keeps the
+immediate pass and turns only the loop off). It never talks to a peer: no listing
+comparison, no transfer, no remote marker fetch.
 
 Consumers: ``hsync_client.p2p_handler._run_as_master`` starts the pass with the
 serving stint; ``hsync_client.p2p_serving._stop_p2p_serving`` stops it when the
@@ -41,6 +42,9 @@ _thread: threading.Thread | None = None
 # Owned by the running stint: a fresh event per start, so a stop that timed out
 # (a wedged pass) can never be un-set by the next stint and resurrect its thread.
 _stop_event: threading.Event | None = None
+# A stint that runs with the periodic interval off still repairs once (see
+# ``_loop``), so the one-shot pass is not restarted on every master-loop tick.
+_one_shot_done = False
 # Failure-episode flag: the first failure of an episode carries the traceback,
 # the repeats stay at DEBUG (one pass per interval would otherwise flood the log).
 _failure_reported = False
@@ -94,6 +98,10 @@ def _loop(interval: float, stop_event: threading.Event) -> None:
         else:
             with _lock:
                 _failure_reported = False
+        if interval <= 0:
+            # The immediate pass is the point: with the periodic interval off, a
+            # serving stint still repairs the share once, then this thread ends.
+            return
         if stop_event.wait(timeout=interval):
             return
 
@@ -102,16 +110,20 @@ def start_master_maintenance(interval: float | None = None) -> None:
     """Start the local pass for the serving stint (idempotent).
 
     ``interval`` defaults to ``CONFIG["RESYNC"]``: the same safety-net knob the
-    peers honour, so one setting switches local repair off everywhere.
+    peers honour. ``0`` disables the **periodic** loop, not the repair: the stint
+    still runs one pass (the empty-directory sentinels and deletion markers must
+    exist even when the safety-net interval is off, and a serving master has no
+    sync cycle to create them), then the thread ends.
     """
-    global _failure_reported, _stop_event, _thread
+    global _failure_reported, _one_shot_done, _stop_event, _thread
 
     if interval is None:
         interval = float(CONFIG.get("RESYNC") or 0)
-    if interval <= 0:
-        log.debug("Master maintenance disabled (periodic resync off)")
-        return
     with _lock:
+        if interval <= 0:
+            if _one_shot_done:
+                return
+            _one_shot_done = True
         if _thread is not None and _thread.is_alive():
             return
         _failure_reported = False
@@ -126,12 +138,13 @@ def start_master_maintenance(interval: float | None = None) -> None:
 
 
 def stop_master_maintenance() -> None:
-    """Stop the local pass (idempotent)."""
-    global _stop_event, _thread
+    """Stop the local pass (idempotent); the next stint repairs once again."""
+    global _one_shot_done, _stop_event, _thread
 
     with _lock:
         thread, _thread = _thread, None
         stop_event, _stop_event = _stop_event, None
+        _one_shot_done = False
     if stop_event is not None:
         stop_event.set()
     if thread is not None and thread.is_alive():
