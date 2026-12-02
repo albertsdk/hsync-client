@@ -50,6 +50,11 @@ if TYPE_CHECKING:
 # Intercept Handler for stdlib logging
 # =============================================================================
 
+# aioquic's third-party loggers. ``setup_logging`` pins them (WARNING at INFO,
+# DEBUG with ``--debug``); the bridge also demotes their INFO to DEBUG so the
+# transport chatter never reads as a client event.
+_AIOQUIC_LOGGERS = ("quic", "http3", "aioquic")
+
 
 class InterceptHandler(BaseInterceptHandler):
     """
@@ -62,6 +67,23 @@ class InterceptHandler(BaseInterceptHandler):
 
     def __init__(self) -> None:
         super().__init__(escape_markup=True)
+
+    def emit(self, record: logging.LogRecord) -> None:
+        """Redirect a stdlib record, presenting aioquic's INFO as DEBUG.
+
+        aioquic logs each QUIC/TLS stage ("Retrying with token", "Negotiated
+        protocol version", ...) at INFO. That is transport chatter, not a client
+        event: it must never read as ``INFO``. With ``--debug`` the level is
+        DEBUG, so these records reach the bridge; demote them here to keep them
+        visible only as DEBUG. ``WARNING``/``ERROR`` (real transport problems)
+        keep their level.
+        """
+        if record.levelno == logging.INFO and any(
+            record.name == name or record.name.startswith(f"{name}.") for name in _AIOQUIC_LOGGERS
+        ):
+            record.levelno = logging.DEBUG
+            record.levelname = "DEBUG"
+        super().emit(record)
 
 
 # Context variable for client ID - thread-safe storage for per-session data

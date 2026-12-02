@@ -326,12 +326,14 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
 - **One log line per rdv/1 lease cycle**: aioquic's per-frame QUIC/TLS INFO
   records (`Retrying with token`, `Negotiated protocol version`, `ALPN
   negotiated protocol`, `Connection close sent`) are pinned to WARNING in
-  `logger.setup_logging` (DEBUG with `--debug`), and `_lease_loop` emits a single
-  INFO summary per successful cycle
-  (`Rendezvous <host>:<port>: <action> ok (N peer(s))`). Rationale: four library
-  lines per exchange, repeated every cycle, drowned the client's own output
-  without adding actionable information; the library detail stays available with
-  `--debug`.
+  `logger.setup_logging` (DEBUG with `--debug`), and
+  `hsync_client/logger.py::InterceptHandler.emit` demotes them to **DEBUG** at the
+  bridge so that, under `--debug`, they never read as client `INFO` (only
+  `WARNING`/`ERROR` keep their level); `_lease_loop` emits a single INFO summary
+  per successful cycle (`Rendezvous <host>:<port>: <action> ok (N peer(s))`).
+  Rationale: four library lines per exchange, repeated every cycle, drowned the
+  client's own output without adding actionable information; the library detail
+  stays available with `--debug`, presented as DEBUG.
 
 - **SSH-like rendezvous trust (ADR-0035)**: the default policy is `ask` — on a
   terminal the client prints the unknown rendezvous fingerprint and confirms it

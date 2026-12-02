@@ -418,6 +418,50 @@ class TestInterceptHandler:
         # Should not raise
         handler.emit(record)
 
+    @staticmethod
+    def _emit_captured(name: str, level: int) -> tuple[str, str]:
+        from loguru import logger as loguru_logger
+
+        seen: list[tuple[str, str]] = []
+        sink = loguru_logger.add(
+            lambda message: seen.append((message.record["level"].name, message.record["message"])),
+            level=0,
+        )
+        try:
+            InterceptHandler().emit(
+                logging.LogRecord(
+                    name=name,
+                    level=level,
+                    pathname="aioquic.py",
+                    lineno=1,
+                    msg="Negotiated protocol version",
+                    args=(),
+                    exc_info=None,
+                )
+            )
+        finally:
+            loguru_logger.remove(sink)
+        assert seen, "the record did not reach loguru"
+        return seen[0]
+
+    def test_aioquic_info_is_presented_as_debug(self):
+        """aioquic's per-stage INFO is transport chatter, never a client INFO."""
+        level, message = self._emit_captured("quic", logging.INFO)
+        assert level == "DEBUG"
+        assert "Negotiated protocol version" in message
+
+    def test_aioquic_child_logger_is_demoted_too(self):
+        level, _ = self._emit_captured("quic.events", logging.INFO)
+        assert level == "DEBUG"
+
+    def test_aioquic_warning_keeps_its_level(self):
+        level, _ = self._emit_captured("quic.connection", logging.WARNING)
+        assert level == "WARNING"
+
+    def test_a_non_aioquic_info_is_unchanged(self):
+        level, _ = self._emit_captured("hsync_client", logging.INFO)
+        assert level == "INFO"
+
 
 class TestGetJsonData:
     """Tests for _get_json_data function."""
