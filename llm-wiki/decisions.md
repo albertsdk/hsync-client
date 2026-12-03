@@ -510,12 +510,13 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   measurement's root distance and age) or `null`
   (`p2p_server.py::_handle_time` → `timesync.py::serving_time_reply`). A slave
   adopts it with source `MASTER` only for the two measured anchors, and the
-  store's rank rule (`clock.py::ClockOffsetStore.record_measured`: `rendezvous` <
-  `ntp` < `master` < `server`) keeps the whole group on one clock basis — a late
-  SNTP result can never demote the master, and a master that stops vouching
-  revokes only its own grant (`ClockOffsetStore.revoke`). The probe carries the
-  client's `REQUEST_HEADERS` (the p2p key in Direct mode, the API key in server
-  mode): the central server's endpoint is public, but a p2p master authenticates
+  store's rank rule (`hsync_common/clock.py::ClockOffsetStore.record_measured`:
+  `rendezvous` < `ntp` < `master` < `server`) keeps the whole group on one clock
+  basis — a late SNTP result can never demote the master, and a master that
+  stops vouching revokes only its own grant (`ClockOffsetStore.revoke`). The
+  probe carries the client's `REQUEST_HEADERS` (the p2p key in Direct mode, the
+  API key in server mode): the central server's endpoint is public, but a p2p
+  master authenticates
   **every** GET (`p2p_server.py::do_GET` → `_check_auth`), so an unauthenticated
   probe is answered 401 and the coarse rendezvous anchor is never refined. An
   operator who needs a specific source configures it on the serving
