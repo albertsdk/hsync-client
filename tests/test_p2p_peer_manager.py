@@ -7,8 +7,14 @@ import time
 from unittest.mock import patch
 
 from hsync_client.constants import PEER_TIMEOUT, RENDEZVOUS_SOURCE_LEASE_S
+from hsync_client.nat_traversal import TCP_PROTO, CandidateEndpoint
 from hsync_client.p2p_mdns_listener import HsyncServiceListener
-from hsync_client.p2p_peers import HEARTBEAT_SOURCE, Peer, PeerManager
+from hsync_client.p2p_peers import (
+    HEARTBEAT_SOURCE,
+    Peer,
+    PeerManager,
+    dial_candidates,
+)
 
 
 def _age_heartbeat(peer: Peer, seconds: float) -> None:
@@ -813,6 +819,39 @@ class TestAddPeerUpdate:
         )
         pm.add_peer(Peer(cid="peer1", bucket="photos", address="192.168.1.100", port=9753))
         assert pm._peers["peer1"].endpoints == (("203.0.113.10", 9753),)
+
+    def test_the_mdns_snapshot_retracts_candidates_after_a_hotspot_move(self):
+        """A one-address mDNS record means the primary is the only candidate.
+
+        The LAN record carries IPv4+IPv6 candidates; the phone hotspot hands out
+        one IPv4 address. Keeping the old union would make ``dial_candidates``
+        ignore the new primary, so the slave would keep probing the dead LAN
+        addresses until the unreachable-master demotion removed the peer.
+        """
+        pm = PeerManager(local_cid="local123", bucket="photos")
+        pm.add_peer(
+            Peer(
+                cid="peer1",
+                bucket="photos",
+                address="192.168.1.50",
+                port=9753,
+                endpoints=(
+                    CandidateEndpoint(TCP_PROTO, "192.168.1.50", 9753),
+                    CandidateEndpoint(TCP_PROTO, "fd00::50", 9753),
+                ),
+            ),
+            source=HEARTBEAT_SOURCE,
+        )
+        pm.add_peer(
+            Peer(cid="peer1", bucket="photos", address="192.168.43.22", port=9753),
+            source=HEARTBEAT_SOURCE,
+        )
+
+        peer = pm._peers["peer1"]
+        assert peer.endpoints == ()
+        assert dial_candidates(peer.endpoints, peer.address, peer.port, ["192.168.43.10"]) == (
+            CandidateEndpoint(TCP_PROTO, "192.168.43.22", 9753),
+        )
 
     def test_an_endpoint_update_is_not_reported_as_a_change_when_unchanged(self):
         """A repeated heartbeat with the same candidates must not churn."""

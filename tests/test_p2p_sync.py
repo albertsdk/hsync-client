@@ -758,6 +758,49 @@ class TestNetworkChangeRecovery:
             finally:
                 lan.stop()
 
+    def test_an_address_set_change_with_the_same_route_rebuilds_the_stack(self):
+        """A new interface (hotspot/AP, VPN, second NIC) must be advertised too.
+
+        The default-route address can stay the same while the host gains an
+        interface; an mDNS record built only from the old set would leave peers
+        on the new network unable to reach the node, and the old Zeroconf
+        sockets would never cover the new interface.
+        """
+        from hsync_client.net_utils import LocalAddresses
+        from hsync_client.net_watch import NetworkSignature
+
+        monitor = _FakeNetworkMonitor()
+        with ExitStack() as stack:
+            lan, instances, browser_cls = self._started(monitor, stack)
+            try:
+                primary = lan._local_ip
+                addresses = LocalAddresses(ipv4=(primary, "192.168.137.1"), ipv6=())
+                stack.enter_context(
+                    patch(
+                        "hsync_client.p2p_rendezvous_mdns.get_local_addresses",
+                        return_value=addresses,
+                    )
+                )
+                signature = NetworkSignature(
+                    source_ip=primary,
+                    online=True,
+                    addresses=(primary, "192.168.137.1"),
+                )
+                monitor.fire(signature)
+
+                assert len(instances) == 2
+                assert browser_cls.call_count == 2
+                info = instances[1].register_service.call_args.args[0]
+                assert socket.inet_aton(primary) in info.addresses
+                assert socket.inet_aton("192.168.137.1") in info.addresses
+                assert lan._local_ip == primary
+
+                # The same address set is not a transition: no rebuild churn.
+                monitor.fire(signature)
+                assert len(instances) == 2
+            finally:
+                lan.stop()
+
     def test_going_offline_keeps_the_last_record(self):
         """Nothing can be announced while the link is down: no rebuild happens."""
         from hsync_client.net_watch import NetworkSignature

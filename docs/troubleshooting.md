@@ -15,9 +15,10 @@ a rendezvous banner), but the peer list stays empty and no sync happens.
 
 - Devices on **different networks** cannot see each other over mDNS → configure
   a rendezvous node on every device: [Sync across networks](p2p-rendezvous.md).
-- Same network but still nothing: mDNS is blocked (guest Wi-Fi, some container
-  or VPN interfaces) or devices sit on different VLANs. Run the mDNS plan
-  checklist in [Sync on the local network](p2p-lan.md).
+- Same network but still nothing: mDNS is blocked (guest Wi-Fi, a phone
+  hotspot with client isolation, some container or VPN interfaces) or devices
+  sit on different VLANs. Run the mDNS plan checklist in
+  [Sync on the local network](p2p-lan.md).
 - Peers listed but no sync → different `HSYNC_P2P_PASSPHRASE`/`HSYNC_P2P_KEY`, bucket or `--group`.
 - The log shows `Discovery: mDNS on the local network  + discovery server …` although only
   mDNS was intended → a rendezvous is configured; unset `HSYNC_RENDEZVOUS_SERVER_ENDPOINTS` (or drop

@@ -50,11 +50,13 @@ not leave a peer advertising a dead address nor the desktop stuck in its
 
 **mDNS** (`MdnsRendezvous.start` subscribes, `stop` unsubscribes). On
 `online == False` nothing can be announced, so the record keeps the last address
-and `_network_offline` latches. On the way back — an address different from the
-advertised one, or a previous offline state — `_rebuild_mdns` retires the old
-`Zeroconf` (unregister + close), creates a fresh instance, re-registers the
-record on the new address, recreates the `ServiceBrowser` and updates
-`PeerManager.set_local_addresses`. A rebuild, not an in-place
+and `_network_offline` latches. On the way back — a different address set from
+the advertised one (not only a moved default route: a tethering/AP interface,
+VPN or second NIC changes the full signature) or a previous offline state —
+`_rebuild_mdns` retires the old `Zeroconf` (unregister + close), creates a fresh
+instance, re-registers the record on the new address, recreates the
+`ServiceBrowser` and updates `PeerManager.set_local_addresses`. A rebuild, not an
+in-place
 `update_service`, is what restores the per-interface sockets and multicast
 memberships an interface bounce destroys, and it replaces the advertised A
 record. If a heartbeat re-announce raises, `_recover_mdns` first reconciles the
@@ -84,6 +86,7 @@ shorten the next backoff for no reason.
 
 `tests/test_net_watch.py` drives the probe by hand (no network).
 `tests/test_p2p_sync.py::TestNetworkChangeRecovery` covers the mDNS rebuild,
+including an address-set change with an unchanged default route,
 `tests/test_p2p_rendezvous_rdv.py::TestNetworkChange` the endpoint
 republish, `tests/test_p2p_peer_manager.py::TestDuplicateIdentityDetection` the
 self-address update and

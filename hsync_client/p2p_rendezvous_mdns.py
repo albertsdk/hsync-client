@@ -559,7 +559,13 @@ class MdnsRendezvous(RendezvousPlanState):
                 "Network connection lost: mDNS announcements stay suspended until it returns"
             )
             return
-        if not self._network_offline and signature.source_ip == self._local_ip:
+        # A tethering/AP interface or a second NIC can appear while the
+        # default-route address stays the same; the record must follow the full
+        # address set, not only ``source_ip``.
+        same_addresses = not signature.addresses or frozenset(signature.addresses) == frozenset(
+            self._local_ips
+        )
+        if not self._network_offline and signature.source_ip == self._local_ip and same_addresses:
             return
         self._network_offline = False
         # The rebuilt record is new to every peer: announce it in a burst again.

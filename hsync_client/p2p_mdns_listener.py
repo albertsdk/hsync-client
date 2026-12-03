@@ -220,7 +220,10 @@ class HsyncServiceListener(ServiceListener):
             # is kept so ``_select_master_endpoint`` can probe the reachable one
             # (``same_subnet`` is only a /24 heuristic, so on a wider LAN the
             # promoted address may not be the right one); a single-address peer
-            # keeps the empty list and the no-probe fast path, unchanged.
+            # keeps the empty list and the no-probe fast path. The record is a
+            # complete snapshot, so ``PeerManager.add_peer`` reads that empty list
+            # as "only the primary remains" and retracts the source's old
+            # candidates.
             candidates = tuple(
                 CandidateEndpoint(TCP_PROTO, address_ip, port) for address_ip in addresses
             )

@@ -407,10 +407,11 @@ class PeerManager:
                 # first one) may set them.
                 take_capabilities = peer.capabilities_known or not existing.capabilities_known
                 # Each source replaces its own candidate list; the peer's
-                # ``endpoints`` is their union. A source that changes its
-                # addresses therefore drops the old ones (no unbounded growth),
-                # and a repeated heartbeat keeps the union identical.
-                if peer.endpoints:
+                # ``endpoints`` is their union. The mDNS record is a complete
+                # snapshot, so an empty list there means "the primary address is
+                # the only candidate" and must retract the source's old list; a
+                # source that may omit the list entirely keeps its known list.
+                if peer.endpoints or source == HEARTBEAT_SOURCE:
                     existing.endpoints_by_source[source] = peer.endpoints
                 endpoints = _endpoints_union(existing.endpoints_by_source)
                 endpoints_changed = endpoints != existing.endpoints

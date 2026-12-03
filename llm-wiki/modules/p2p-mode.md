@@ -252,7 +252,10 @@ Rendezvous recovers on its own when the host loses and regains connectivity
 [net-watch.md](net-watch.md)). Both plans subscribe in `start` and unsubscribe in
 `stop`; the callback runs on the monitor thread.
 
-- **mDNS.** The advertised addresses are re-sampled on a return transition:
+- **mDNS.** The advertised addresses are re-sampled on any change of the full
+  sampled address set — not only a moved default route, so a tethering/AP
+  interface, VPN or second NIC is picked up when the source address stays the
+  same:
   `MdnsRendezvous._on_network_change` calls
   `hsync_client/p2p_rendezvous_mdns.py::MdnsRendezvous._rebuild_mdns`, which retires the
   previous `Zeroconf`, creates a fresh instance, re-registers the record on the
@@ -465,11 +468,15 @@ both sources run against one `PeerManager` (built once via
   that changes its addresses drops the old ones instead of accumulating) and
   `Peer.endpoints` is their stable deduplicated union (a repeated heartbeat is
   not a change; mDNS supplies the interface addresses, the rendezvous the
-  advertised ones). `Peer.capabilities_known` stops the
-  rendezvous relay, which carries
-  no capability flags, from clearing the TXT capabilities (`compression`,
-  `delta`, `peer_download`) that mDNS advertised. Both sources relay the same
-  election advertisement, so the election sees one candidate set.
+  advertised ones). The mDNS record is a **complete snapshot**: a record that
+  shrinks to one address clears that source's old candidates, because an empty
+  mDNS list means "the primary address is the only candidate" and keeping the
+  old union would make `dial_candidates` ignore the new primary. A source that
+  may omit the list entirely keeps its known list. `Peer.capabilities_known`
+  stops the rendezvous relay, which carries no capability flags, from clearing
+  the TXT capabilities (`compression`, `delta`, `peer_download`) that mDNS
+  advertised. Both sources relay the same election advertisement, so the
+  election sees one candidate set.
 
 `MdnsRendezvous.wait_for_rendezvous` is the single owner of the display-ready presence
 pair (`hsync_client/presence.py`): `total = 1 + alive mDNS peers`, `connected =
