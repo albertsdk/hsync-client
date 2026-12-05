@@ -7,20 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-
-- Peer download serving and its served-checksum cache derive the file identity
-  from the shared `hsync_common.fs_identity.open_file_identity`, and `autotune`
-  reuses the shared mountinfo parser instead of a private copy.
-- The file watcher skips directories the ignore rules exclude: an excluded
-  subtree costs no inotify watch and no polling scan, and the watch-limit budget
-  counts only watched directories. A mount whose native watcher cannot observe
-  every change (e.g. NFS/SMB) is logged as relying on periodic resync.
-
-### Fixed
-
-- A finished write drops the cached digest for that file, so a same-size rewrite
-  in the same timestamp tick is re-hashed instead of serving a pre-write digest.
+## [1.2.0] - 2026-12-05
 
 ### Added
 
@@ -28,11 +15,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   watcher sees only this host's writes (NFS/SMB/FUSE): a per-directory activity
   score ranks the poll frontier, so hot directories are polled often and cold
   ones back off up to the resync interval.
-
-## [1.2.0]
-
-### Added
-
 - A sync trash: a deletion applied by the cycle moves the file into a
   device-local store (`<state dir>/trash`, `--trash-dir`) instead of unlinking
   it, kept for `--trash-retention` days (30 by default) under a
@@ -78,6 +60,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Peer download serving and its served-checksum cache derive the file identity
+  from the shared `hsync_common.fs_identity.open_file_identity`, and `autotune`
+  reuses the shared mountinfo parser instead of a private copy.
+- The file watcher skips directories the ignore rules exclude: an excluded
+  subtree costs no inotify watch and no polling scan, and the watch-limit budget
+  counts only watched directories. A mount whose native watcher cannot observe
+  every change (e.g. NFS/SMB) is logged as relying on periodic resync.
 - The offline-deletion mint records its markers in one batch: one store
   resolution and one installation counter write for the whole wave instead of
   one per marker, so a bulk deletion converges several times faster.
@@ -98,8 +87,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A host that cannot vouch for its clock publishes no modification time until it can,
   and a conflict whose timestamps differ by less than the measurement error is resolved
   by content.
+
 ### Fixed
 
+- A finished write drops the cached digest for that file, so a same-size rewrite
+  in the same timestamp tick is re-hashed instead of serving a pre-write digest.
 - A filename at the 255-byte component limit syncs end to end: the download
   `.part`, the delta `.delta.part`/`.part.lit` artifacts and the P2P master's
   received upload plus `upload-status` use the shared bounded artifact name
