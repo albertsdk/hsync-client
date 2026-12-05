@@ -16,7 +16,7 @@ from hsync_client.constants import (
     INOTIFY_WATCH_WARN_RATIO,
     OPEN_FDS_WARN_RATIO,
 )
-from hsync_client.events import emit_warning
+from hsync_client.events import WarningReason, WarningSource, emit_warning
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,10 +123,11 @@ def warn_if_inotify_watch_limit_low(watch_path: str) -> WatchBudget | None:
         emit_warning(
             "The shared folder has more sub-folders than the system lets one user "
             "watch, so real-time sync runs in polling mode",
-            source="watcher",
-            reason="inotify_watches",
+            source=WarningSource.watcher,
+            reason=WarningReason.inotify_watches_exceeded,
             needed=budget.dirs,
             limit=max_watches,
+            path=watch_path,
         )
         return budget
 
@@ -141,10 +142,11 @@ def warn_if_inotify_watch_limit_low(watch_path: str) -> WatchBudget | None:
     emit_warning(
         "The shared folder is close to the system's file-watcher limit: real-time "
         "sync may fall back to polling",
-        source="watcher",
-        reason="inotify_watches",
+        source=WarningSource.watcher,
+        reason=WarningReason.inotify_watches_near,
         needed=budget.dirs,
         limit=max_watches,
+        path=watch_path,
     )
     return budget
 
@@ -175,8 +177,8 @@ def warn_if_open_fds_high() -> None:
             emit_warning(
                 "The sync process is close to its open-file limit: transfers may "
                 "fail with 'Too many open files'",
-                source="watcher",
-                reason="fd_exhaustion",
+                source=WarningSource.watcher,
+                reason=WarningReason.fd_exhaustion,
                 needed=fd_count,
                 limit=int(soft),
             )

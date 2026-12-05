@@ -7,8 +7,8 @@ A non-fatal condition the sync keeps running through stayed in the log tail
 before: a stalled safety net, a shared folder that is gone, free space below the
 reserve, unreadable files, dropped real-time events, a file that never
 stabilises. Each one explains a behaviour the user cannot otherwise understand,
-so each emits a warning with a stable ``source`` (and ``reason="transient"`` when
-it heals itself).
+so each emits a warning with a stable ``source`` and ``reason`` (and
+``transient=True`` when it heals itself).
 """
 
 from unittest.mock import patch
@@ -100,7 +100,7 @@ class TestMissingBucketWarning:
 
         warn.assert_called_once()
         assert warn.call_args.kwargs["source"] == "path"
-        assert warn.call_args.kwargs["reason"] == "missing"
+        assert warn.call_args.kwargs["reason"] == "folder_missing"
         assert str(tmp_path) in warn.call_args.args[0]
 
 
@@ -111,7 +111,8 @@ class TestUnreadableFilesWarning:
 
         warn.assert_called_once()
         assert warn.call_args.kwargs["source"] == "scan"
-        assert warn.call_args.kwargs["reason"] == "transient"
+        assert warn.call_args.kwargs["reason"] == "scan_unreadable"
+        assert warn.call_args.kwargs["transient"] is True
 
     def test_a_clean_batch_is_silent(self):
         with patch.object(sync_mod, "emit_warning") as warn:
@@ -252,7 +253,8 @@ class TestTransferWarnings:
 
         warn.assert_called_once()
         assert warn.call_args.kwargs["source"] == "upload"
-        assert warn.call_args.kwargs["reason"] == "transient"
+        assert warn.call_args.kwargs["reason"] == "upload_changing"
+        assert warn.call_args.kwargs["transient"] is True
 
 
 class TestEventQueueWarning:
@@ -265,7 +267,8 @@ class TestEventQueueWarning:
         assert queue.dropped == 1
         warn.assert_called_once()
         assert warn.call_args.kwargs["source"] == "events"
-        assert warn.call_args.kwargs["reason"] == "transient"
+        assert warn.call_args.kwargs["reason"] == "events_dropped"
+        assert warn.call_args.kwargs["transient"] is True
 
 
 class TestInvalidNameWarning:
@@ -286,7 +289,8 @@ class TestInvalidNameWarning:
         assert {entry["filepath"] for entry in files} == {str(tmp_path / "ok.txt")}
         warn.assert_called_once()
         assert warn.call_args.kwargs["source"] == "names"
-        assert warn.call_args.kwargs["reason"] == "invalid-name"
+        assert warn.call_args.kwargs["reason"] == "invalid_names"
+        assert warn.call_args.kwargs["count"] == 2
         cleared.assert_not_called()
 
     def test_a_clean_scan_retracts_the_condition(self, tmp_path):

@@ -42,6 +42,8 @@ from hsync_client.constants import (
 )
 from hsync_client.events import (
     UiEventName,
+    WarningReason,
+    WarningSource,
     emit_event,
     emit_warning,
     emit_warning_cleared,
@@ -261,8 +263,10 @@ def _evaluate_master_pin(
             emit_warning(
                 f"P2P master {master.cid} identity accepted on first use "
                 f"(SHA256 {fingerprint}); verify it in the trusted-keys list.",
-                source="peer",
-                reason="tofu_first_use",
+                source=WarningSource.peer,
+                reason=WarningReason.tofu_first_use,
+                peer_cid=master.cid,
+                fingerprint=fingerprint,
             )
     return True
 
@@ -525,7 +529,13 @@ def _warn_direct_unavailable(master: Any, log) -> None:
         "trying the direct tier."
     )
     log.info(message)
-    emit_warning(message, source="p2p_quic", reason="direct_unavailable")
+    emit_warning(
+        message,
+        source=WarningSource.p2p_quic,
+        reason=WarningReason.direct_unavailable,
+        peer_cid=master.cid,
+        transient=True,
+    )
 
 
 def _clear_direct_warning() -> None:
@@ -696,7 +706,12 @@ def _warn_relay_unavailable(master: Any, dialer: Any, log) -> None:
         "with 'hsync-rendezvous run --relay'."
     )
     log.warning(message)
-    emit_warning(message, source="relay", reason="relay_unavailable")
+    emit_warning(
+        message,
+        source=WarningSource.relay,
+        reason=WarningReason.relay_unavailable,
+        peer_cid=master.cid,
+    )
 
 
 class _MasterEndpointGuard:

@@ -310,11 +310,12 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   source** (`hsync_client/p2p_rendezvous_rdv.py::RdvRendezvous._disable_source`,
   `source_disabled()`): the lease loop stops, the node is never contacted again
   (not even for the departure frame) and a structured warning
-  (`source="rendezvous"`, `reason="untrusted"`) is published; the mDNS source keeps
-  the group discoverable, so the run continues — there is no fatal rendezvous
-  error and no `ExitCode.FATAL` path for it (ADR-0045). An *unreachable* node is
-  retried at the `rdv/1` cadence with a transient warning
-  (`reason="unreachable"`). Readiness (`hsync_client/p2p_rendezvous_hybrid.py::HybridRendezvous.endpoint_published`)
+  (`source=WarningSource.rendezvous`, `reason=WarningReason.rendezvous_untrusted`) is
+  published; the mDNS source keeps the group discoverable, so the run continues —
+  there is no fatal rendezvous error and no `ExitCode.FATAL` path for it
+  (ADR-0045). An *unreachable* node is retried at the `rdv/1` cadence with a
+  warning (`reason=WarningReason.rendezvous_unreachable`). Readiness
+  (`hsync_client/p2p_rendezvous_hybrid.py::HybridRendezvous.endpoint_published`)
   follows the sources that can still carry traffic, so a disabled source never
   delays mastership. The desktop pre-flight mirrors the rule: an unreachable
   discovery servers produces a warning and the run proceeds on the local network,
@@ -527,9 +528,9 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   tick for the serving master), and a host holding a coarser anchor re-probes the
   authority whenever it outranks it, so a long-lived process never silently
   degrades to the SHA-256 fallback. Losing the anchor raises a standing
-  structured warning (`events.emit_warning`, `source="clock"`,
-  `reason="untrusted"`) that `emit_warning_cleared("clock")` retracts on
-  recovery. The retry floor (`timesync.py::_PROBE_RETRY_SECONDS`) only spaces
+  structured warning (`events.emit_warning`, `WarningSource.clock`,
+  `WarningReason.clock_unanchored`) that `emit_warning_cleared("clock")` retracts
+  on recovery. The retry floor (`timesync.py::_PROBE_RETRY_SECONDS`) only spaces
   retries after a real attempt — it is measured on `time.monotonic()`, i.e. the
   host uptime, so the "never probed" sentinel (`timesync.py::_NEVER_PROBED`)
   keeps the first cycle of a freshly booted host due immediately.
@@ -537,11 +538,12 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   The mapping is opt-in (`--map-data-port` / `HSYNC_MAP_DATA_PORT`) and a router
   without UPnP/IGD, a CGNAT, or a refusal must never end the run: the node keeps
   its LAN candidate and stays slave-only. A failed mapping publishes a structured
-  warning (`source="upnp"`, `RdvRendezvous._warn_upnp_unavailable`) whose
-  `reason` separates `no_gateway` (the network has no IGD, so there is nothing to
-  forward: a fact the front-end renders as a quiet notice) from `refused` (the
-  IGD declined the mapping, and the message names the port to forward); a
-  confirmed mapping clears it (`emit_warning_cleared`). While a master advertises
+  warning (`source=WarningSource.upnp`, `RdvRendezvous._warn_upnp_unavailable`)
+  whose `reason` separates `upnp_no_gateway` (the network has no IGD, so there is
+  nothing to forward: a fact published as `transient`, which the front-end renders
+  as a quiet notice) from `upnp_refused` (the IGD declined the mapping, and the
+  message names the port to forward); a confirmed mapping clears it
+  (`emit_warning_cleared`). While a master advertises
   an external endpoint the lease loop re-checks the mapping every
   `UPNP_VERIFY_INTERVAL_S`
   (`RdvRendezvous._verify_upnp_mapping`): `AddPortMapping` is idempotent, so

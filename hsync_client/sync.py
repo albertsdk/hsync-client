@@ -90,6 +90,8 @@ from hsync_client.constants import (
 )
 from hsync_client.events import (
     UiEventName,
+    WarningReason,
+    WarningSource,
     begin_activity,
     emit_event,
     emit_warning,
@@ -175,7 +177,12 @@ def _warn_invalid_names(names: list[str]) -> None:
         '< > : " / \\ | ? *, trailing dots or spaces, and reserved names such as CON.'
     )
     log.warning(message)
-    emit_warning(message, source="names", reason="invalid-name")
+    emit_warning(
+        message,
+        source=WarningSource.names,
+        reason=WarningReason.invalid_names,
+        count=len(names),
+    )
 
 
 def _warn_unreadable_files(count: int) -> None:
@@ -186,8 +193,10 @@ def _warn_unreadable_files(count: int) -> None:
         "Some files in the shared folder could not be read and stay out of the "
         "synchronisation: check their permissions or that no program is holding "
         "them open.",
-        source="scan",
-        reason="transient",
+        source=WarningSource.scan,
+        reason=WarningReason.scan_unreadable,
+        count=count,
+        transient=True,
     )
 
 
@@ -200,8 +209,9 @@ def _warn_missing_bucket(bucket: str) -> None:
     emit_warning(
         f"The shared folder '{bucket}' is not accessible: nothing can be "
         "synchronised until it is back (check the drive or network mount).",
-        source="path",
-        reason="missing",
+        source=WarningSource.path,
+        reason=WarningReason.folder_missing,
+        path=bucket,
     )
 
 
@@ -217,8 +227,9 @@ def _warn_folder_marker_missing(bucket: str) -> None:
         "synchronisation is stopped until it is back (reconnect the drive or "
         "network mount, or reset the sync state if the folder was emptied on "
         "purpose).",
-        source="path",
-        reason="marker_missing",
+        source=WarningSource.path,
+        reason=WarningReason.folder_marker_missing,
+        path=bucket,
     )
 
 
@@ -262,8 +273,8 @@ def _warn_disk_reserve(local_bucket: str) -> None:
     emit_warning(
         "Free disk space is below the configured reserve: incoming files are "
         "skipped until space is freed.",
-        source="storage",
-        reason="disk_reserve",
+        source=WarningSource.storage,
+        reason=WarningReason.disk_reserve,
     )
 
 
@@ -359,8 +370,8 @@ async def periodic_resync(
                         "A sync cycle is still running after the periodic resync "
                         "interval: changes the file watcher missed are not being "
                         "recovered until it finishes.",
-                        source="sync",
-                        reason="safety_net_stalled",
+                        source=WarningSource.sync,
+                        reason=WarningReason.safety_net_stalled,
                     )
                 else:
                     log.debug(skip_msg)
@@ -1096,8 +1107,9 @@ def _emit_case_conflict_warning(conflicts: list[tuple[str, str]]) -> None:
         f"{len(conflicts)} name(s) differ only by letter case and cannot be stored "
         f"together on this device: {examples}{more}. They are left as they are; "
         "rename one of each pair on a device that supports both.",
-        source="case-conflict",
-        reason="case-conflict",
+        source=WarningSource.case_conflict,
+        reason=WarningReason.case_conflict,
+        count=len(conflicts),
     )
 
 
@@ -1716,8 +1728,8 @@ async def sync(
                 emit_warning(
                     "The system clock changed during the run; timestamps are "
                     "re-anchored to the time authority.",
-                    source="clock",
-                    reason="skew",
+                    source=WarningSource.clock,
+                    reason=WarningReason.clock_skew,
                 )
             refresh_authority_clock_offset(log, force=stepped)
         offset_store.begin_epoch()

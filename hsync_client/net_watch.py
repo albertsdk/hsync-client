@@ -50,7 +50,7 @@ from dataclasses import dataclass
 
 from loguru import logger as log
 
-from hsync_client.events import emit_warning, emit_warning_cleared
+from hsync_client.events import WarningReason, WarningSource, emit_warning, emit_warning_cleared
 from hsync_client.net_utils import get_local_addresses, get_local_ip
 
 # Full-sample cadence: enumerating every interface is the expensive half (one
@@ -68,7 +68,7 @@ OFFLINE_SOURCE_IP = "127.0.0.1"
 
 # Warning source for "this host has no network at all". It is a distinct state
 # from a lost group link, so a front-end renders it as its own problem.
-NETWORK_WARNING_SOURCE = "network"
+NETWORK_WARNING_SOURCE = WarningSource.network
 
 _OFFLINE_MESSAGE = (
     "No network connection: this device has no route to any network, so device "
@@ -128,7 +128,11 @@ def _report_connectivity(signature: NetworkSignature) -> None:
     if signature.online:
         emit_warning_cleared(NETWORK_WARNING_SOURCE)
         return
-    emit_warning(_OFFLINE_MESSAGE, source=NETWORK_WARNING_SOURCE, reason="offline")
+    emit_warning(
+        _OFFLINE_MESSAGE,
+        source=NETWORK_WARNING_SOURCE,
+        reason=WarningReason.network_offline,
+    )
 
 
 class NetworkChangeMonitor:

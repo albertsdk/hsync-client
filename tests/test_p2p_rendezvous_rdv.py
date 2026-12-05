@@ -672,7 +672,7 @@ class TestAdvertisement:
         emitted: list[tuple[str, str, str]] = []
         monkeypatch.setattr(
             "hsync_client.p2p_rendezvous_rdv.emit_warning",
-            lambda message, *, source, reason="": emitted.append((message, source, reason)),
+            lambda message, **kwargs: emitted.append((message, kwargs["source"], kwargs["reason"])),
         )
 
         plan._log_refusal(RendezvousRefused("token_required"))
@@ -680,7 +680,7 @@ class TestAdvertisement:
         assert len(emitted) == 1
         message, source, reason = emitted[0]
         assert source == "rendezvous"
-        assert reason == "token_required"
+        assert reason == "rendezvous_token_required"
         assert "token_required" in message
         # Actionable, not just the raw code: name the gated bucket and the fix
         # (the node's key line must hold the DERIVED group key, not the password).
@@ -1139,7 +1139,9 @@ class TestRendezvousClockEcho:
             thread.join(timeout=5.0)
         assert not thread.is_alive()
         assert warnings, "a run of failures must reach the warning"
-        assert {(w["source"], w["reason"]) for w in warnings} == {("rendezvous", "unreachable")}
+        assert {(w["source"], w["reason"]) for w in warnings} == {
+            ("rendezvous", "rendezvous_unreachable")
+        }
         assert plan._consecutive_failures >= 2
         # A source that may come back is retried, not disabled.
         assert plan.source_disabled() is False
@@ -1271,7 +1273,8 @@ class TestUntrustedNodeDisablesTheSource:
                 "message": "rendezvous rdv.example.net:443: certificate fingerprint does not "
                 "match — rdv rendezvous stopped, local network discovery continues",
                 "source": "rendezvous",
-                "reason": "untrusted",
+                "reason": "rendezvous_untrusted",
+                "url": "rdv.example.net:443",
             }
         ]
 
@@ -1301,7 +1304,8 @@ class TestUpnpLifecycle:
                 "p2p port could not be opened automatically; the endpoint stays "
                 "reachable on the local network only",
                 "source": "upnp",
-                "reason": "no_gateway",
+                "reason": "upnp_no_gateway",
+                "transient": True,
             }
         ]
         kind, frame = plan._client.calls[-1]
@@ -1322,7 +1326,7 @@ class TestUpnpLifecycle:
 
         plan._publish_endpoint()
 
-        assert warnings[0]["reason"] == "refused"
+        assert warnings[0]["reason"] == "upnp_refused"
         assert "TCP 8443" in warnings[0]["message"]
         assert plan._shared_upnp.failure is UpnpFailure.refused
 
@@ -1421,7 +1425,7 @@ class TestUpnpLifecycle:
 
         assert fake_upnp.verifies == 1
         assert warnings and warnings[-1]["source"] == "upnp"
-        assert warnings[-1]["reason"] == "refused"
+        assert warnings[-1]["reason"] == "upnp_refused"
         assert plan._external_port is None
         assert plan._inbound is False
         _kind, frame = plan._client.calls[-1]

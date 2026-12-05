@@ -35,7 +35,7 @@ from logging import getLogger
 from time import time
 from typing import Any, Protocol
 
-from hsync_client.events import emit_warning
+from hsync_client.events import WarningReason, WarningSource, emit_warning
 
 
 class WebSocketProtocol(Protocol):
@@ -196,8 +196,10 @@ class EventQueue:
             emit_warning(
                 "Some real-time changes were queued faster than they could be "
                 "sent: the next full sync recovers them.",
-                source="events",
-                reason="transient",
+                source=WarningSource.events,
+                reason=WarningReason.events_dropped,
+                count=self.dropped,
+                transient=True,
             )
 
     async def _send_event(self, event: QueuedEvent) -> bool:

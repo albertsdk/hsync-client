@@ -27,7 +27,13 @@ from hsync_client.config import (
     get_rendezvous_server_trust,
     get_server_trust,
 )
-from hsync_client.events import UiEventName, emit_event, emit_warning
+from hsync_client.events import (
+    UiEventName,
+    WarningReason,
+    WarningSource,
+    emit_event,
+    emit_warning,
+)
 from hsync_client.server_trust import (
     default_server_trust_store,
     fetch_server_fingerprint,
@@ -210,8 +216,10 @@ def _evaluate_server_trust(config: HsyncConfig, log, host: str, port: int) -> st
         emit_warning(
             f"Sync server '{format_authority(host, port)}' identity accepted on "
             f"first use (SHA256 {observed}); verify it in the trusted-keys list.",
-            source="server",
-            reason="tofu_first_use",
+            source=WarningSource.server,
+            reason=WarningReason.tofu_first_use,
+            url=format_authority(host, port),
+            fingerprint=observed,
         )
         return observed
     if action is TrustAction.prompt:

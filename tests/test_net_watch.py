@@ -190,7 +190,7 @@ class TestConnectivityWarning:
         warnings = [e for e in _drain(read_fd) if e["event"] == "warning"]
         assert len(warnings) == 1
         assert warnings[0]["source"] == NETWORK_WARNING_SOURCE
-        assert warnings[0]["reason"] == "offline"
+        assert warnings[0]["reason"] == "network_offline"
         assert "No network connection" in warnings[0]["message"]
 
     def test_recovery_retracts_the_warning(self):

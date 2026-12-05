@@ -54,7 +54,12 @@ from watchdog.events import (
     FileMovedEvent,
 )
 
-from hsync_client.events import emit_warning, emit_warning_cleared
+from hsync_client.events import (
+    WarningReason,
+    WarningSource,
+    emit_warning,
+    emit_warning_cleared,
+)
 
 # ``watchdog.observers.Observer`` is the platform-native observer: InotifyObserver
 # on Linux, WindowsApiObserver / FSEventsObserver / KqueueObserver elsewhere.
@@ -111,6 +116,15 @@ class WatcherLimit(StrEnum):
     INOTIFY_INSTANCES = "inotify_instances"
     INOTIFY_WATCHES = "inotify_watches"
     FD_EXHAUSTION = "fd_exhaustion"
+
+
+# The structured cause behind each classified limit: the log line keeps the
+# platform hint, while this is what a front-end localizes for the user.
+_WATCHER_REASON: dict[WatcherLimit, WarningReason] = {
+    WatcherLimit.INOTIFY_INSTANCES: WarningReason.inotify_instances,
+    WatcherLimit.INOTIFY_WATCHES: WarningReason.inotify_watches_exceeded,
+    WatcherLimit.FD_EXHAUSTION: WarningReason.fd_exhaustion,
+}
 
 
 _WATCHER_LIMIT_HINTS: dict[WatcherLimit, str] = {
@@ -546,8 +560,11 @@ class WatcherManager:
         emit_warning(
             f"File watcher degraded to polling for '{self._watch_path}' "
             "(higher CPU usage, up to ~1 s event latency).",
-            source="watcher",
-            reason=cause.value if cause is not None else "polling_fallback",
+            source=WarningSource.watcher,
+            reason=(
+                _WATCHER_REASON[cause] if cause is not None else WarningReason.polling_fallback
+            ),
+            path=self._watch_path,
         )
 
     def _try_upgrade(self) -> None:
@@ -617,6 +634,7 @@ class WatcherManager:
         emit_warning(
             f"File watcher degraded to polling for '{self._watch_path}' "
             "(higher CPU usage, up to ~1 s event latency).",
-            source="watcher",
-            reason=kind.value,
+            source=WarningSource.watcher,
+            reason=_WATCHER_REASON[kind],
+            path=self._watch_path,
         )

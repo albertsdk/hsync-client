@@ -17,7 +17,7 @@ engine (requests/loguru) and never `zeroconf`/`watchdog` (LAN-only) or
 | `sync` | `hsync_client/sync.py::sync` | one full reconcile cycle (p2p_mode flag); an orchestrator over the phase helpers in this table (`_cycle_preflight`, `_collect_listings`, `_reconcile_tombstones`, `_retain_merge_bases`, `_partition_sync_actions`, `_apply_offline_renames`, `_apply_deletions`, `_preserve_conflicts`, `_replicate_symlinks`, `_finalize_cycle`). Every cycle is bracketed on the `activity` axis (`hsync_client/events.py::begin_activity` … `end_activity` in the `finally`), so the phase reaches the front-end whatever the outcome and never touches the link state |
 | `log_initial_sync_start` | `hsync_client/sync.py::log_initial_sync_start` (above `sync`) | emits the colored `[INITIAL SYNC]` phase marker; called by the initial-sync entry points (`p2p_handler._run_as_slave`, `remote_websocket.remote_connect`, the preview-confirm transition, `main_logic` one-shot) right before the first `sync()` of a run. Log only: the structured phase is the `activity` axis |
 | `periodic_resync` | `hsync_client/sync.py::periodic_resync` | shared RESYNC loop for remote + p2p slave; re-raises `CancelledError`. **Off switch lives here**: a non-positive `CONFIG["RESYNC"]` (`-i 0` / `HSYNC_RESYNC=0`) returns immediately, because the p2p caller (`hsync_client/p2p_websocket.py::_p2p_periodic_resync`) starts the loop unconditionally — remote mode keeps its own `if CONFIG["RESYNC"]` guard (`remote_websocket`). The interval default is the shared `hsync_common/defaults.py::RESYNC_DEFAULT` (`hsync_client/constants.py::RESYNC_DEFAULT`). **Safety-net watchdog**: the skip branch consults `sync_cycle_age()` and escalates to WARNING only when the running cycle is older than `_SAFETY_NET_STALL_FACTOR` intervals (2) — one overlap is the normal cost of a long cycle, two mean a whole period passed with no full check, and the WARNING is what keeps a permanently stuck cycle from silently disabling the only recovery for missed watcher events. Cycle timing is module bookkeeping (`_sync_cycle_started_at` / `_last_cycle_ended_at` under `_cycle_bookkeeping_lock`, exposed by `sync_cycle_age()` / `seconds_since_last_cycle()`); `sync()` rebinds it under an explicit `global` (a missing declaration would silently bind locals and the watchdog would always read "idle"). Measured cost of the loop itself: a quiescent cycle is **0.23–0.43 s on 2000 files** (0.7 s at 6000, extrapolated) against a 300 s interval, so the safety net is cheap — its risk is silence, not overhead |
-| `get_files_local` | `hsync_client/sync.py::get_files_local` | scan local tree (parallel, adaptive workers `_get_optimal_workers:816`); rejects file-symlinks whose target escapes `LOCAL_BUCKET` via `is_safe_symlink_target` (security: prevents exfiltrating out-of-bucket targets such as `secret -> /etc/passwd`). `os.walk` (followlinks=False) never descends into symlinked dirs, so an in-bucket dir-symlink pointing outside is not traversed. `_get_optimal_workers` bounds the `ThreadPoolExecutor` by the cgroup CPU quota **and**, when a cgroup memory limit is detected (containers), by `get_memory_limit_bytes` / `WORKER_MEMORY_BUDGET_BYTES` (8 MiB/worker); on bare metal the memory probe is `None` and only the CPU quota applies. **Unchanged files are never re-hashed across cycles**: `File.get`'s SHA-256 cache is keyed on the change identity (`hsync_common.fs_identity.content_identity`; per-filesystem fields, see `hsync-common/llm-wiki/modules/fs-profile.md`) and `sync()` keeps it across cycles — continuous-mode force resyncs are metadata-only. Applies the `--subdir` scope (`CONFIG["FILTER_PATH"]` through `_in_subdir`) so a scoped run restricts the **local** listing too — component-aware (`media` never matches `media2`); without it an upload/bidirectional `--subdir` run would still push files outside the subtree. Entries whose bucket-relative path fails `validate_remote_relpath` (a name some device cannot store: forbidden characters, trailing dot/space, a reserved name) are **left out of the run** and reported once per scan (`emit_warning`, `source="names"`, `reason="invalid-name"`), retracted by the next clean scan (`emit_warning_cleared`) — never renamed, because a renamed copy would stop matching the sender's |
+| `get_files_local` | `hsync_client/sync.py::get_files_local` | scan local tree (parallel, adaptive workers `_get_optimal_workers:816`); rejects file-symlinks whose target escapes `LOCAL_BUCKET` via `is_safe_symlink_target` (security: prevents exfiltrating out-of-bucket targets such as `secret -> /etc/passwd`). `os.walk` (followlinks=False) never descends into symlinked dirs, so an in-bucket dir-symlink pointing outside is not traversed. `_get_optimal_workers` bounds the `ThreadPoolExecutor` by the cgroup CPU quota **and**, when a cgroup memory limit is detected (containers), by `get_memory_limit_bytes` / `WORKER_MEMORY_BUDGET_BYTES` (8 MiB/worker); on bare metal the memory probe is `None` and only the CPU quota applies. **Unchanged files are never re-hashed across cycles**: `File.get`'s SHA-256 cache is keyed on the change identity (`hsync_common.fs_identity.content_identity`; per-filesystem fields, see `hsync-common/llm-wiki/modules/fs-profile.md`) and `sync()` keeps it across cycles — continuous-mode force resyncs are metadata-only. Applies the `--subdir` scope (`CONFIG["FILTER_PATH"]` through `_in_subdir`) so a scoped run restricts the **local** listing too — component-aware (`media` never matches `media2`); without it an upload/bidirectional `--subdir` run would still push files outside the subtree. Entries whose bucket-relative path fails `validate_remote_relpath` (a name some device cannot store: forbidden characters, trailing dot/space, a reserved name) are **left out of the run** and reported once per scan (`emit_warning`, `WarningSource.names`, `WarningReason.invalid_names`, with the count of the entries it left out), retracted by the next clean scan (`emit_warning_cleared`) — never renamed, because a renamed copy would stop matching the sender's |
 | `get_files_remote` | `hsync_client/sync.py::get_files_remote` | fetch remote file list |
 | `get_tombstones_remote` / `push_tombstones_remote` | `hsync_client/sync.py::get_tombstones_remote` / `hsync_client/sync.py::push_tombstones_remote` | tombstone exchange |
 | offline-deletion tombstone minting | `hsync_client/sync.py::mint_missing_base_deletions`, called by `hsync_client/sync.py::_reconcile_tombstones` | a merge-base entry missing from the local filesystem is tombstoned (deleted while offline, or below the watcher's radar in a one-shot run). The existence check uses the ignore-agnostic `_existing_file_paths` (`sync.py`) snapshot only — it enumerates every real file bypassing the active `IgnoreMatcher`, so a file hidden by `.hsyncignore` is never mistaken for a deletion ("exclude protects, it does not delete", rsync `--exclude`, Syncthing `.stignore`); it is a superset of the syncable listing for on-disk files, so no separate syncable `local_keys` set is kept: it would race a mid-scan deletion (a file deleted while `get_files_remote` retries bridge a transiently-unreachable master would survive in the stale listing and be resurrected). The same snapshot keeps the merge base alive across `retain`, so re-including the file later reconciles with full causal history instead of a false conflict. Paths are normalized via `relpath_in_bucket` before hashing (absolute-path hashes never match the relative-keyed store). The mint inherits the peer's advertised clock (`_parse_advertised_version` over the cycle's remote listing) when that copy is byte-identical to the merge base **and** the base records no foreign component: the base then provably descends from the deleted version, so the marker dominates it instead of looking concurrent and re-downloading the file; a base that already knows the peer, or a remote copy whose hash changed, keeps the marker's own clock (add-wins, ADR-0003). The pure plan lives in `hsync_client/sync.py::plan_offline_deletions` so the preview can simulate it. The serving role runs the same mint with no remote listing (`hsync_client/master_maintenance.py::local_reconcile`), which is gated whole on `hsync_client/sync.py::bucket_availability`: its replica is the reference, so there is no peer clock to inherit and its own is the authority |
@@ -223,34 +223,51 @@ degraded to polling because inotify/descriptor limits ran out, a rendezvous that
 could not be reached while rendezvous retried. The engine already logs each
 occurrence (`[WATCHER FALLBACK]`, `[FD EXHAUSTED]`, the rendezvous line); the
 structured counterpart is `emit_warning` (`hsync_client/events.py::emit_warning`), which
-publishes `UiEventName.warning` with `message` and a stable `source` identifier
-(`watcher`, `rendezvous`). It is **never** an `error`: a consumer must not report a
-failure, and the desktop surfaces it as a warning banner/notification.
+publishes `UiEventName.warning` with `message`, a `source` (`WarningSource`) and a
+`reason` (`WarningReason`) — both required and validated by `build_event`. It is
+**never** an `error`: a consumer must not report a failure, and the desktop
+surfaces it as a warning banner/notification.
+
+`message` is this process's English diagnostic sentence: a front-end logs it and
+renders the user-facing text from the vocabulary instead, so it stays stable (no
+varying detail). The facts the localized sentence needs travel as fields:
+`needed`/`limit` for a bounded resource (inotify watches, open descriptors),
+`path` (folder root or watched folder), `count` (invalid names, case collisions),
+`port` (a NAT mapping), `url`/`fingerprint`/`peer_cid` (a first-use identity).
 
 The emitter deduplicates: at most one event per `(source, message)` per
 `hsync_client/events.py::_WARNING_DEDUP_WINDOW_S` (10 min, bounded map, `reset_warning_dedup`
 for a new run). A flapping condition must not become a notification storm — that
-would be worse than the silence it replaces. `reason="transient"` marks a
-condition that heals itself, which a front-end shows as an ephemeral notice and
-never as a persistent problem. `needed`/`limit` carry the measured size of a
-bounded resource when the caller knows it (inotify watches, open descriptors), so
-the consumer can localize "needs N, limit M" itself instead of receiving English
-prose; they are payload only and never part of the dedup key.
+would be worse than the silence it replaces. `transient=True` marks a condition
+that heals itself, which a front-end shows as an ephemeral notice and never as a
+persistent problem — the flag is published beside the cause, so a reason never
+doubles as a presentation policy. The payload fields are never part of the dedup
+key.
 
 Sources wired today (`emit_warning` call sites):
 
 | `source` | Condition | `reason` | Level |
 | --- | --- | --- | --- |
-| `watcher` | the file watcher degraded to `PollingObserver` (`watcher.py`, startup downgrade and runtime swap) | `polling_fallback` / the `WatcherLimit` value | persistent |
-| `watcher` | the shared folder is at or past the inotify watch limit, or the tree cannot fit it at all (`hsync_client/utils/resources.py::warn_if_inotify_watch_limit_low`, carries `needed`/`limit`) | `inotify_watches` | persistent |
+| `watcher` | the file watcher degraded to `PollingObserver` (`watcher.py`, startup downgrade and runtime swap; carries `path`) | `polling_fallback` / the `WatcherLimit` mapping (`inotify_instances`, `inotify_watches_exceeded`, `fd_exhaustion`) | persistent |
+| `watcher` | the shared folder is at or past the inotify watch limit, or the tree cannot fit it at all (`hsync_client/utils/resources.py::warn_if_inotify_watch_limit_low`, carries `needed`/`limit`/`path`) | `inotify_watches_exceeded` / `inotify_watches_near` | persistent |
 | `watcher` | the process is close to its soft `RLIMIT_NOFILE` (`hsync_client/utils/resources.py::warn_if_open_fds_high`, carries `needed`/`limit`) | `fd_exhaustion` | persistent |
-| `rendezvous` | the rendezvous is unreachable in the lease loop (`p2p_rendezvous_rdv.py`) | `unreachable` | persistent |
+| `rendezvous` | the rendezvous is unreachable in the lease loop (`p2p_rendezvous_rdv.py`, carries the `url`) | `rendezvous_unreachable` | persistent |
+| `clock` | the group has no trusted time reference, or the host clock moved during the run (`timesync.py`, `sync.py`) | `clock_unanchored` / `clock_skew` | persistent |
 | `sync` | a cycle outlived two resync intervals (`_SAFETY_NET_STALL_FACTOR`), so the safety net recovers nothing (`hsync_client/sync.py::periodic_resync`) | `safety_net_stalled` | persistent |
-| `path` | the shared folder is not accessible at runtime — unmounted, renamed (`sync.py`) | `missing` | persistent |
+| `path` | the shared folder is not accessible at runtime — unmounted, renamed — or it lost its marker (`sync.py`, carries `path`) | `folder_missing` / `folder_marker_missing` | persistent |
 | `storage` | free space below `MIN_FREE_DISK_SPACE` (`hsync_client/sync.py::_warn_disk_reserve`, once per cycle) | `disk_reserve` | persistent |
-| `scan` | files that exist but cannot be read, aggregated per scan batch (`hsync_client/sync.py::_warn_unreadable_files`) | `transient` | transient |
-| `events` | real-time events dropped by a full queue (`hsync_client/event_queue.py::EventQueue._drop_event`) | `transient` | transient |
-| `upload` | a file never stabilised, so its upload was skipped (`hsync_client/transfer.py::_reschedule_upload`) | `transient` | transient |
+| `scan` | files that exist but cannot be read, aggregated per scan batch (`hsync_client/sync.py::_warn_unreadable_files`, carries `count`) | `scan_unreadable` | transient |
+| `events` | real-time events dropped by a full queue (`hsync_client/event_queue.py::EventQueue._drop_event`, carries `count`) | `events_dropped` | transient |
+| `upload` | a file never stabilised, so its upload was skipped (`hsync_client/transfer.py::_reschedule_upload`) | `upload_changing` | transient |
+| `rendezvous` | the node presented a different identity (the source is disabled for the run, carries the `url`) | `rendezvous_untrusted` | persistent |
+| `rendezvous` | a node gated the bucket with a group token (`rdv_client` / `p2p_rendezvous_rdv.py`, carries `url` + `path`) | `rendezvous_token_required` | persistent |
+| `server` / `rendezvous` / `peer` | an endpoint identity was accepted on first use (`server_trust_resolution.py`, `rdv_client.py`, `p2p_master_connect.py`; carries `url`/`peer_cid` + `fingerprint`) | `tofu_first_use` | persistent |
+| `upnp` | no IGD on the network (a fact about the path, published `transient`) or the router refused the mapping (`p2p_rendezvous_rdv.py`, carries `port` when refused) | `upnp_no_gateway` / `upnp_refused` | transient / persistent |
+| `relay` | no direct path and the node cannot relay the data plane (`p2p_master_connect.py`, carries `peer_cid`) | `relay_unavailable` | persistent |
+| `p2p_quic` | the session runs through the relay (a fact: published `transient`) | `direct_unavailable` | transient |
+| `network` | the host has no route to any network (`net_watch.py`) | `network_offline` | persistent |
+| `names` | entries whose names cannot exist on every device (`sync.py`, carries `count`) | `invalid_names` | persistent |
+| `case-conflict` | names differing only by case that cannot coexist here (`sync.py`, carries `count`) | `case-conflict` | persistent |
 
 A file skipped for insufficient space is *not* a warning: it is a terminal
 `transfer_failed` (`hsync_client/transfer.py::_has_download_space`), because that file will
@@ -265,8 +282,8 @@ currently standing and drops a retraction that was never raised, so a consumer
 never has to guard against one. Wired today: the watcher restore
 (`hsync_client/watcher.py::_try_upgrade`, the counterpart of the polling downgrade), a
 rendezvous lease succeeding again (`p2p_rendezvous_rdv.py`, which also covers a
-`token_required`/`untrusted` refusal because it fires only on a successful
-lease), and the p2p election giving the group a primary again
+`rendezvous_token_required`/`rendezvous_untrusted` refusal because it fires only
+on a successful lease), and the p2p election giving the group a primary again
 (`p2p_handler.py`, the counterpart of `no_master`). The relay follows the same
 rule from both edges: a tunnel that pairs retracts it
 (`hsync_client/p2p_master_connect.py::_relay_master_endpoint`, where the hint is already discarded),

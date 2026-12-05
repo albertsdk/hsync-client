@@ -59,7 +59,12 @@ from hsync_client.constants import (
     UPNP_VERIFY_INTERVAL_S,
     ActionLabel,
 )
-from hsync_client.events import emit_warning, emit_warning_cleared
+from hsync_client.events import (
+    WarningReason,
+    WarningSource,
+    emit_warning,
+    emit_warning_cleared,
+)
 from hsync_client.nat_traversal import TCP_PROTO, UDP_PROTO, CandidateEndpoint, candidate_endpoints
 from hsync_client.net_utils import get_local_ip
 from hsync_client.net_watch import (
@@ -110,7 +115,7 @@ _DEFAULT_REFRESH_S = RENDEZVOUS_REFRESH_INTERVAL
 
 # Stable warning source for the UPnP port-mapping condition. The front-end keys
 # its badge entry on this value (``warning_cleared`` retracts the same source).
-_UPNP_WARNING_SOURCE = "upnp"
+_UPNP_WARNING_SOURCE = WarningSource.upnp
 
 # Test-only override of the endpoint list a master publishes. Test-only: no CLI
 # flag, no config field, no packaging/docs surface — it exists so a black-box
@@ -981,7 +986,12 @@ class RdvRendezvous(RendezvousPlanState):
         )
         if self._consecutive_failures >= RDV_FAILURE_WARN_AFTER:
             log.warning(message + hint)
-            emit_warning(message, source="rendezvous", reason="unreachable")
+            emit_warning(
+                message,
+                source=WarningSource.rendezvous,
+                reason=WarningReason.rendezvous_unreachable,
+                url=authority,
+            )
         else:
             log.info(message + hint)
         self._burst_left = 0
@@ -1052,8 +1062,9 @@ class RdvRendezvous(RendezvousPlanState):
         log.error(guidance or message)
         emit_warning(
             f"{message} — rdv rendezvous stopped, local network discovery continues",
-            source="rendezvous",
-            reason="untrusted",
+            source=WarningSource.rendezvous,
+            reason=WarningReason.rendezvous_untrusted,
+            url=format_authority(self._rendezvous_host, self._rendezvous_port),
         )
         if self._peer_manager is not None:
             # The node will never be contacted again, so the evidence it
@@ -1085,8 +1096,10 @@ class RdvRendezvous(RendezvousPlanState):
                 f"{message} — the discovery server gates bucket '{self._bucket}': "
                 "its bucket=<key> line must hold the group key derived from the "
                 "shared password (hsync derive-group-key), not the password itself",
-                source="rendezvous",
-                reason="token_required",
+                source=WarningSource.rendezvous,
+                reason=WarningReason.rendezvous_token_required,
+                url=format_authority(self._rendezvous_host, self._rendezvous_port),
+                path=self._bucket,
             )
 
     def _current_connected(self) -> int:
@@ -1260,7 +1273,10 @@ class RdvRendezvous(RendezvousPlanState):
                 "could not be opened automatically; the endpoint stays reachable on the "
                 "local network only",
                 source=_UPNP_WARNING_SOURCE,
-                reason=UpnpFailure.no_gateway,
+                reason=WarningReason.upnp_no_gateway,
+                # A hotspot or a guest network has no router to forward on: the fact
+                # is permanent, so a front-end shows it and lets it fade.
+                transient=True,
             )
             return
         emit_warning(
@@ -1268,7 +1284,8 @@ class RdvRendezvous(RendezvousPlanState):
             f"TCP {self._port}; the p2p endpoint is not reachable from outside "
             f"(forward that port manually)",
             source=_UPNP_WARNING_SOURCE,
-            reason=UpnpFailure.refused,
+            reason=WarningReason.upnp_refused,
+            port=self._port,
         )
 
     def _retract_endpoint(self) -> None:

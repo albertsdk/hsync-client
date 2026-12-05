@@ -173,7 +173,8 @@ never opens looks exactly like a peer that published no udp candidate, so the us
 cannot tell that the two networks refuse punching (symmetric NAT, a UDP-blocking
 firewall) and that every session now pays the relay hop.
 `hsync_client/p2p_master_connect.py::_warn_direct_unavailable` publishes one
-warning per master (`source="p2p_quic"`, `reason="direct_unavailable"`, message
+warning per master (`source=WarningSource.p2p_quic`,
+`reason=WarningReason.direct_unavailable`, `transient=True`, message
 names `--relay` and `--no-p2p-quic`) and
 `hsync_client/p2p_master_connect.py::_clear_direct_warning` retracts it as soon as
 a direct session pairs; `--no-p2p-quic` never raises it, because a tier the
@@ -454,11 +455,13 @@ both sources run against one `PeerManager` (built once via
   identity is disabled on its own
   (`RdvRendezvous.source_disabled`, ADR-0045) — its lease loop stops, the
   node is never contacted again (not even for the departure frame), and a
-  structured warning (`source="rendezvous"`, `reason="untrusted"`) is published.
+  structured warning (`source=WarningSource.rendezvous`,
+  `reason=WarningReason.rendezvous_untrusted`) is published.
   The wait never raises for it: the mDNS source keeps the group discoverable, so
   there is no fatal rendezvous error and no fatal exit branch in
   `run_p2p_mode`. An *unreachable* node is not disabled — it is retried at the
-  `rdv/1` cadence with a transient warning (`reason="unreachable"`).
+  `rdv/1` cadence with a warning
+  (`reason=WarningReason.rendezvous_unreachable`).
 - **Readiness** is the AND of the sources that can still carry traffic:
   `endpoint_published()` requires the rendezvous's endpoint register (mDNS has no
   separate step), bounded by `READINESS_ENDPOINT_TIMEOUT_S`, and skips a disabled
@@ -1075,12 +1078,14 @@ falls back to a full `register`. Relayed peers are fed to `PeerManager` only
 when `reachable` is true and `proto == "tcp"`; the local CID is never re-added.
 
 UPnP is best-effort and must stay observable. A failed mapping publishes a
-structured warning (`source="upnp"`, `RdvRendezvous._warn_upnp_unavailable`)
-whose `reason` tells the two causes apart: `no_gateway` when discovery found no
-IGD at all (a phone hotspot, a guest network, UPnP switched off — no router to
-forward on, so the front-end renders it as a quiet notice, like
-`hsync_desktop/warnings.py::notice_text`), and `refused` when an IGD answered and
-declined `AddPortMapping` (actionable, and the message names the port to open).
+structured warning (`WarningSource.upnp`, `RdvRendezvous._warn_upnp_unavailable`)
+whose `reason` tells the two causes apart: `WarningReason.upnp_no_gateway` when
+discovery found no IGD at all (a phone hotspot, a guest network, UPnP switched
+off — no router to forward on, so it is published `transient=True` and the
+front-end renders it as a quiet notice via
+`hsync_desktop/warnings.py::warning_text`), and `WarningReason.upnp_refused` when
+an IGD answered and declined `AddPortMapping` (actionable, and the message names
+the port to open).
 The warning is cleared once a mapping exists (`emit_warning_cleared`); the node
 keeps the LAN candidate and stays slave-only. While a master advertises an
 external endpoint the lease loop re-checks the mapping every

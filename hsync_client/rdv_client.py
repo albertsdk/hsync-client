@@ -64,7 +64,13 @@ from loguru import logger as log
 
 from hsync_client.asyncio_utils import run_on_fresh_loop
 from hsync_client.constants import RDV_REPLY_TIMEOUT_S, RELAY_IDLE_TIMEOUT_S
-from hsync_client.events import UiEventName, emit_event, emit_warning
+from hsync_client.events import (
+    UiEventName,
+    WarningReason,
+    WarningSource,
+    emit_event,
+    emit_warning,
+)
 from hsync_client.rendezvous_trust import RendezvousTrustStore, default_rendezvous_trust_store
 from hsync_client.trust_messages import known_hosts_added_message, mismatch_guidance
 
@@ -887,8 +893,10 @@ class RendezvousClient:
             emit_warning(
                 f"Rendezvous {format_authority(self.host, self.port)} identity accepted on "
                 f"first use (SHA256 {observed}); verify it in the trusted-keys list.",
-                source="rendezvous",
-                reason="tofu_first_use",
+                source=WarningSource.rendezvous,
+                reason=WarningReason.tofu_first_use,
+                url=format_authority(self.host, self.port),
+                fingerprint=observed,
             )
             return
         if action is TrustAction.prompt:

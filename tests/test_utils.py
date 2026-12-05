@@ -811,9 +811,10 @@ class TestWarnIfInotifyWatchLimitLow:
         assert budget is not None and not budget.exhausted
         assert mock_emit.call_args.kwargs == {
             "source": "watcher",
-            "reason": "inotify_watches",
+            "reason": "inotify_watches_near",
             "needed": 6,
             "limit": 6,
+            "path": str(tmp_path),
         }
 
     def test_exhausted_tree_reports_numbers_and_remedy(self, tmp_path):
@@ -837,9 +838,10 @@ class TestWarnIfInotifyWatchLimitLow:
         assert budget is not None and budget.exhausted
         assert mock_emit.call_args.kwargs == {
             "source": "watcher",
-            "reason": "inotify_watches",
+            "reason": "inotify_watches_exceeded",
             "needed": 3,  # capped at max_watches + 1, see WatchBudget
             "limit": 2,
+            "path": str(tmp_path),
         }
 
     def test_no_op_when_limit_file_absent(self, tmp_path):

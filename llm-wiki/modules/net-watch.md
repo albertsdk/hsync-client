@@ -35,10 +35,11 @@ not leave a peer advertising a dead address nor the desktop stuck in its
   always the full one; comparing a cheap probe would hand subscribers a partial
   posture.
 - **The host-connectivity state is a warning, not only a log line.** Going
-  offline publishes `emit_warning(source="network", reason="offline")` and the
-  return publishes `emit_warning_cleared("network")`, so a front-end names the
-  cause instead of reporting "no primary device found". `start()` reports the
-  sampled posture too: a daemon started offline has no transition to report.
+  offline publishes `emit_warning(source=WarningSource.network,
+  reason=WarningReason.network_offline)` and the return publishes
+  `emit_warning_cleared("network")`, so a front-end names the cause instead of
+  reporting "no primary device found". `start()` reports the sampled posture too:
+  a daemon started offline has no transition to report.
 - **Callbacks run on the monitor thread** and are executed in subscription order;
   one raising subscriber is logged (`NetworkChange subscriber failed`) and never
   stops the others or the thread. A callback must be short and must not wait for

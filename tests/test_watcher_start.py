@@ -366,7 +366,7 @@ class TestWatchBudgetStartup:
         with patch("hsync_client.watcher.emit_warning") as warn:
             manager._request_downgrade(WatcherLimit.INOTIFY_WATCHES)
             manager._downgrade()
-        assert warn.call_args.kwargs["reason"] == "inotify_watches"
+        assert warn.call_args.kwargs["reason"] == "inotify_watches_exceeded"
         assert manager._last_limit is None  # consumed: not stale for the next swap
 
     def test_runtime_downgrade_without_a_known_cause_stays_generic(self, tmp_path):

@@ -15,6 +15,8 @@ import os
 from hsync_common.protocol.events import (
     EVENTS_SCHEMA_VERSION,
     UiEventName,
+    WarningReason,
+    WarningSource,
     parse_event_line,
 )
 
@@ -185,47 +187,118 @@ class TestWarningChannel:
         os.close(read_fd)
         return [event for event in parsed if event and event["event"] == "warning_cleared"]
 
-    def test_a_warning_carries_its_source(self):
+    def test_a_warning_carries_its_source_and_cause(self):
         read_fd = self._capture()
 
-        emit_warning("Rendezvous node:443 unreachable", source="rendezvous", reason="unreachable")
+        emit_warning(
+            "Rendezvous node:443 unreachable",
+            source=WarningSource.rendezvous,
+            reason=WarningReason.rendezvous_unreachable,
+        )
 
         events_out = self._warnings(read_fd)
         assert len(events_out) == 1
         assert events_out[0]["message"] == "Rendezvous node:443 unreachable"
         assert events_out[0]["source"] == "rendezvous"
-        assert events_out[0]["reason"] == "unreachable"
+        assert events_out[0]["reason"] == "rendezvous_unreachable"
+
+    def test_a_warning_carries_the_facts_its_sentence_needs(self):
+        """The localized text interpolates fields, never the English sentence."""
+        read_fd = self._capture()
+
+        emit_warning(
+            "File watcher degraded to polling for '/share'",
+            source=WarningSource.watcher,
+            reason=WarningReason.inotify_watches_exceeded,
+            needed=12000,
+            limit=8192,
+            path="/share",
+        )
+
+        warning = self._warnings(read_fd)[0]
+        assert warning["needed"] == 12000
+        assert warning["limit"] == 8192
+        assert warning["path"] == "/share"
+        # A persistent warning is not marked transient.
+        assert "transient" not in warning
+
+    def test_a_transient_warning_says_so(self):
+        read_fd = self._capture()
+
+        emit_warning(
+            "Some files stayed out of the sync",
+            source=WarningSource.scan,
+            reason=WarningReason.scan_unreadable,
+            count=4,
+            transient=True,
+        )
+
+        warning = self._warnings(read_fd)[0]
+        assert warning["transient"] is True
+        assert warning["count"] == 4
 
     def test_the_same_warning_is_reported_once_per_window(self):
         read_fd = self._capture()
 
-        emit_warning("same", source="rendezvous")
-        emit_warning("same", source="rendezvous")
+        emit_warning(
+            "same",
+            source=WarningSource.rendezvous,
+            reason=WarningReason.rendezvous_unreachable,
+        )
+        emit_warning(
+            "same",
+            source=WarningSource.rendezvous,
+            reason=WarningReason.rendezvous_unreachable,
+        )
 
         assert len(self._warnings(read_fd)) == 1
 
     def test_a_different_source_or_message_is_not_deduplicated(self):
         read_fd = self._capture()
 
-        emit_warning("same", source="rendezvous")
-        emit_warning("same", source="watcher")
-        emit_warning("other", source="rendezvous")
+        emit_warning(
+            "same",
+            source=WarningSource.rendezvous,
+            reason=WarningReason.rendezvous_unreachable,
+        )
+        emit_warning(
+            "same",
+            source=WarningSource.watcher,
+            reason=WarningReason.polling_fallback,
+        )
+        emit_warning(
+            "other",
+            source=WarningSource.rendezvous,
+            reason=WarningReason.rendezvous_unreachable,
+        )
 
         assert len(self._warnings(read_fd)) == 3
 
     def test_a_new_run_can_repeat_a_warning(self):
         read_fd = self._capture()
-        emit_warning("same", source="watcher")
+        emit_warning(
+            "same",
+            source=WarningSource.watcher,
+            reason=WarningReason.polling_fallback,
+        )
         assert len(self._warnings(read_fd)) == 1
 
         events.reset_warning_dedup()
         read_fd = self._capture()
-        emit_warning("same", source="watcher")
+        emit_warning(
+            "same",
+            source=WarningSource.watcher,
+            reason=WarningReason.polling_fallback,
+        )
         assert len(self._warnings(read_fd)) == 1
 
     def test_a_cleared_warning_carries_its_source(self):
         read_fd = self._capture()
-        emit_warning("Rendezvous node:443 unreachable", source="rendezvous")
+        emit_warning(
+            "Rendezvous node:443 unreachable",
+            source=WarningSource.rendezvous,
+            reason=WarningReason.rendezvous_unreachable,
+        )
 
         emit_warning_cleared("rendezvous")
 
@@ -242,9 +315,17 @@ class TestWarningChannel:
 
     def test_a_retraction_can_be_repeated_after_a_new_warning(self):
         read_fd = self._capture()
-        emit_warning("degraded", source="watcher")
+        emit_warning(
+            "degraded",
+            source=WarningSource.watcher,
+            reason=WarningReason.polling_fallback,
+        )
         emit_warning_cleared("watcher")
-        emit_warning("degraded again", source="watcher")
+        emit_warning(
+            "degraded again",
+            source=WarningSource.watcher,
+            reason=WarningReason.polling_fallback,
+        )
         emit_warning_cleared("watcher")
 
         assert len(self._cleared(read_fd)) == 2

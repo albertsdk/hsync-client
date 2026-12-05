@@ -471,7 +471,7 @@ def test_a_failed_punch_warns_once_and_a_paired_session_clears_it(monkeypatch):
     monkeypatch.setattr(
         p2p_master_connect,
         "emit_warning",
-        lambda message, *, source, reason="": warned.append((message, source, reason)),
+        lambda message, **kwargs: warned.append((message, kwargs["source"], kwargs["reason"])),
     )
     monkeypatch.setattr(p2p_master_connect, "emit_warning_cleared", cleared.append)
     monkeypatch.setattr(p2p_master_connect, "_active_direct_tunnel", None)

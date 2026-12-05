@@ -81,7 +81,13 @@ from hsync_client.delta_transfer import (
     prepare_delta_upload,
     upload_file_delta,
 )
-from hsync_client.events import UiEventName, emit_event, emit_warning
+from hsync_client.events import (
+    UiEventName,
+    WarningReason,
+    WarningSource,
+    emit_event,
+    emit_warning,
+)
 from hsync_client.exceptions import (
     DeclaredSizeMismatchError,
     PermanentDownloadError,
@@ -1956,8 +1962,9 @@ def _reschedule_upload(
         emit_warning(
             "A file kept changing while it was being sent and was skipped: it is "
             "retried on its next change or the next full sync.",
-            source="upload",
-            reason="transient",
+            source=WarningSource.upload,
+            reason=WarningReason.upload_changing,
+            transient=True,
         )
         return
 

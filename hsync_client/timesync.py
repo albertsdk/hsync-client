@@ -59,6 +59,7 @@ from hsync_common.models.time import TimeSyncReply, WireReference, parse_time_sy
 from hsync_common.time_utils import parse_iso_seconds
 from loguru import logger as log
 
+from hsync_client.events import WarningReason, WarningSource, emit_warning
 from hsync_client.utils import get_ssl_verify
 
 # Retry floor for :func:`maybe_refresh_clock_offset`: an offline host must not
@@ -173,11 +174,9 @@ def _wire_reference(source: ClockSource | None) -> WireReference | None:
     return None
 
 
-def _emit_warning(message: str, reason: str) -> None:
+def _emit_warning(message: str, reason: WarningReason) -> None:
     """Publish the structured counterpart of the clock log line (UI banner)."""
-    from hsync_client.events import emit_warning
-
-    emit_warning(message, source="clock", reason=reason)
+    emit_warning(message, source=WarningSource.clock, reason=reason)
 
 
 def _report_degraded(logger, detail: str) -> None:
@@ -187,7 +186,7 @@ def _report_degraded(logger, detail: str) -> None:
         "and conflicts resolve by content."
     )
     logger.warning(f"{ActionLabel.CLOCK_DEGRADED} {message}")
-    _emit_warning(message, "untrusted")
+    _emit_warning(message, WarningReason.clock_unanchored)
 
 
 def _degrade(logger, *, source: ClockSource, detail: str) -> None:

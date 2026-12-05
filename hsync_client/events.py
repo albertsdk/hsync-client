@@ -23,11 +23,19 @@ import threading
 from time import monotonic
 from typing import Any, TextIO
 
-from hsync_common.protocol.events import UiEventName, build_event, serialize_event
+from hsync_common.protocol.events import (
+    UiEventName,
+    WarningReason,
+    WarningSource,
+    build_event,
+    serialize_event,
+)
 
 __all__ = [
     "EventEmitter",
     "UiEventName",
+    "WarningReason",
+    "WarningSource",
     "begin_activity",
     "emit_event",
     "emit_progress",
@@ -214,10 +222,17 @@ def emit_progress(event: UiEventName | str, **payload: Any) -> None:
 def emit_warning(
     message: str,
     *,
-    source: str,
-    reason: str = "",
+    source: WarningSource,
+    reason: WarningReason,
     needed: int | None = None,
     limit: int | None = None,
+    path: str | None = None,
+    count: int | None = None,
+    port: int | None = None,
+    fingerprint: str | None = None,
+    peer_cid: str | None = None,
+    url: str | None = None,
+    transient: bool = False,
 ) -> None:
     """Publish a non-fatal warning on the structured channel, deduplicated.
 
@@ -229,16 +244,24 @@ def emit_warning(
 
     One entry per ``(source, message)`` per :data:`_WARNING_DEDUP_WINDOW_S`
     reaches the channel, so a flapping condition cannot become a notification
-    storm; the caller keeps logging every occurrence. ``source`` is a stable
-    subsystem identifier (never a user-facing sentence) used by the front-end
-    for its dedup and notification category, ``reason`` is the case class (or
-    ``"transient"`` for a condition that heals itself), and ``needed``/``limit``
-    quantify a bounded resource (inotify watches, descriptors) so the consumer
-    can localize "needs N, limit M" instead of shipping English prose.
+    storm; the caller keeps logging every occurrence. ``message`` is this
+    process's English diagnostic sentence: a front-end logs it and renders the
+    user-facing text from the vocabulary instead, so it must stay stable (no
+    varying detail) and free of the facts that travel as fields.
+
+    ``source``/``reason`` are :class:`~hsync_common.protocol.events.WarningSource`
+    and :class:`~hsync_common.protocol.events.WarningReason` members, enforced by
+    ``build_event``. ``transient`` marks a condition that heals itself (shown as
+    an auto-hiding notice, never as a problem), and the remaining arguments carry
+    the structured facts a front-end interpolates into its localized sentence:
+    ``needed``/``limit`` for a bounded resource (inotify watches, descriptors),
+    ``path`` (folder root or watched folder), ``count`` (invalid names, case
+    collisions), ``port`` (a NAT mapping), ``fingerprint``/``peer_cid``/``url``
+    (a first-use identity, a peer, a rendezvous or server authority).
 
     Consumers: hsync-desktop (``warning_occurred`` → banner + notification).
     """
-    key = (source, message)
+    key = (str(source), message)
     now = monotonic()
     with _warning_lock:
         last = _warning_seen.get(key)
@@ -251,14 +274,21 @@ def emit_warning(
         _warning_seen[key] = now
         # The condition is now standing: ``emit_warning_cleared`` publishes the
         # transition out of this set, never a retraction that was never raised.
-        _warning_sources.add(source)
+        _warning_sources.add(str(source))
     emit_event(
         UiEventName.warning,
         message=message,
-        source=source,
-        reason=reason or None,
+        source=str(source),
+        reason=str(reason),
         needed=needed,
         limit=limit,
+        path=path,
+        count=count,
+        port=port,
+        fingerprint=fingerprint,
+        peer_cid=peer_cid,
+        url=url,
+        transient=True if transient else None,
     )
 
 

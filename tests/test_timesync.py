@@ -700,7 +700,7 @@ class TestStructuredClockWarning:
     def test_losing_the_anchor_is_reported_as_a_clock_warning(self, monkeypatch):
         calls: list[tuple[str, dict]] = []
         monkeypatch.setattr(
-            "hsync_client.events.emit_warning",
+            "hsync_client.timesync.emit_warning",
             lambda message, **kwargs: calls.append((message, kwargs)),
         )
         offset_store.clear()
@@ -712,7 +712,7 @@ class TestStructuredClockWarning:
         assert timesync.probe_authority_clock_offset(server_url="https://master") is False
         assert calls
         assert calls[0][1]["source"] == "clock"
-        assert calls[0][1]["reason"] == "untrusted"
+        assert calls[0][1]["reason"] == "clock_unanchored"
 
     def test_recovering_retracts_the_warning(self, monkeypatch):
         cleared: list[str] = []
