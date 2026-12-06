@@ -190,6 +190,12 @@ def _patch_authority(
     monkeypatch.setattr("hsync_client.utils.http_get", lambda url, **kwargs: response)
 
 
+@pytest.fixture(autouse=True)
+def _fresh_degradation_episode(monkeypatch):
+    """The standing-gap flag is process state: every test starts unanchored."""
+    monkeypatch.setattr(timesync, "_degraded_reported", False)
+
+
 def _past_the_floor() -> float:
     """A monotonic stamp beyond the probe retry floor.
 
@@ -390,6 +396,75 @@ class TestNtpOptIn:
         )
         timesync.maybe_refresh_clock_offset()
         assert calls == []
+
+
+class TestDegradedReportOnce:
+    """A standing gap is one episode, not one warning per maintenance tick."""
+
+    class _Log:
+        def __init__(self):
+            self.warnings: list[str] = []
+            self.debugs: list[str] = []
+            self.infos: list[str] = []
+
+        def warning(self, message):
+            self.warnings.append(message)
+
+        def debug(self, message):
+            self.debugs.append(message)
+
+        def info(self, message):
+            self.infos.append(message)
+
+    def test_the_same_gap_is_reported_once(self, monkeypatch):
+        monkeypatch.delenv("HSYNC_NTP_HOSTS", raising=False)
+        monkeypatch.setattr(timesync, "_last_probe_monotonic", timesync._NEVER_PROBED)
+        offset_store.clear()
+        emitted: list[tuple[str, object]] = []
+        monkeypatch.setattr(
+            timesync, "_emit_warning", lambda message, reason: emitted.append((message, reason))
+        )
+        log = self._Log()
+
+        timesync.maybe_refresh_clock_offset(log)
+        assert len(emitted) == 1
+        message = emitted[0][0]
+        assert message == (
+            "The group clock is not anchored: corrected mtimes are unknown and "
+            "conflicts resolve by content."
+        )
+
+        # The floor elapses, the condition is unchanged: no second warning and no
+        # second structured event (the detail stays in the debug line).
+        monkeypatch.setattr(timesync, "_last_probe_monotonic", _past_the_floor())
+        timesync.maybe_refresh_clock_offset(log)
+
+        assert len(emitted) == 1
+        assert len(log.warnings) == 1
+        assert len(log.debugs) == 1
+        assert "still unanchored" in log.debugs[0]
+
+    def test_adopting_an_anchor_rearms_the_report(self, monkeypatch):
+        monkeypatch.delenv("HSYNC_NTP_HOSTS", raising=False)
+        monkeypatch.setattr(timesync, "_last_probe_monotonic", timesync._NEVER_PROBED)
+        offset_store.clear()
+        emitted: list[object] = []
+        monkeypatch.setattr(
+            timesync, "_emit_warning", lambda message, reason: emitted.append(reason)
+        )
+        log = self._Log()
+
+        timesync.maybe_refresh_clock_offset(log)
+        assert len(emitted) == 1
+
+        # An NTP measurement anchors the host: the next gap is a new episode.
+        timesync._adopt_measurement(offset=0.0, rtt=0.01, source=ClockSource.NTP, logger=log)
+        offset_store.revoke(ClockSource.NTP)
+        offset_store.record_untrusted()
+        monkeypatch.setattr(timesync, "_last_probe_monotonic", _past_the_floor())
+        timesync.maybe_refresh_clock_offset(log)
+
+        assert len(emitted) == 2
 
 
 class TestRefreshAuthorityClockOffset:

@@ -241,8 +241,9 @@ measurement expires (`CLOCK_OFFSET_MAX_AGE_SECONDS`), when the clock steps, and
 — throttled — when a better-ranked anchor becomes reachable (a p2p slave at the
 start of each cycle, the serving master from its maintenance tick). A host that
 loses its anchor records offset 0, publishes no corrected mtime, logs
-`[CLOCK DEGRADED]` and raises a `clock` warning the UI retracts as soon as a
-reference answers again; conflicts then resolve by content.
+`[CLOCK DEGRADED]` once per unanchored episode and raises a `clock` warning the
+UI retracts as soon as a reference answers again; conflicts then resolve by
+content.
 
 Android p2p has no rendezvous echo and is LAN-only: without an explicit SNTP
 source (`hsync.ntp.hosts` system property or `HSYNC_NTP_HOSTS`) its mesh has no

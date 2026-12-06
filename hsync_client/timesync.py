@@ -71,6 +71,10 @@ _PROBE_RETRY_SECONDS = 900.0
 # would be skipped for up to ``_PROBE_RETRY_SECONDS``.
 _NEVER_PROBED = -math.inf
 _last_probe_monotonic = _NEVER_PROBED
+# The standing "not anchored" condition is one episode: it is reported once and
+# re-armed when an anchor is adopted again, so a maintenance tick every few
+# minutes cannot become a notification storm.
+_degraded_reported = False
 # Separate floor for the authority probe (server/master): an explicit NTP probe
 # must not throttle the per-cycle authority refresh, and vice versa.
 _last_authority_probe_monotonic = _NEVER_PROBED
@@ -180,13 +184,34 @@ def _emit_warning(message: str, reason: WarningReason) -> None:
 
 
 def _report_degraded(logger, detail: str) -> None:
-    """Report that the group has no anchor: log it and raise the UI warning."""
+    """Report that the group has no anchor, once per unanchored episode.
+
+    A persistent condition is one event, not one per maintenance tick: the
+    structured warning carries a stable message so a front-end can recognise it,
+    and the varying detail (ages, error text) stays in the log, as the events
+    contract requires. ``_adopt_measurement`` re-arms the report, so a host that
+    anchors again and then loses its source reports the new episode.
+    """
+    global _degraded_reported
+    with _probe_lock:
+        first = not _degraded_reported
+        _degraded_reported = True
     message = (
-        f"The group clock is not anchored ({detail}): corrected mtimes are unknown "
-        "and conflicts resolve by content."
+        "The group clock is not anchored: corrected mtimes are unknown and "
+        "conflicts resolve by content."
     )
-    logger.warning(f"{ActionLabel.CLOCK_DEGRADED} {message}")
+    if not first:
+        logger.debug(f"{ActionLabel.CLOCK_DEGRADED} still unanchored ({detail})")
+        return
+    logger.warning(f"{ActionLabel.CLOCK_DEGRADED} {message} ({detail})")
     _emit_warning(message, WarningReason.clock_unanchored)
+
+
+def _note_anchor_adopted() -> None:
+    """Re-arm the degradation report now that a measurement is trusted again."""
+    global _degraded_reported
+    with _probe_lock:
+        _degraded_reported = False
 
 
 def _degrade(logger, *, source: ClockSource, detail: str) -> None:
@@ -231,6 +256,7 @@ def _adopt_measurement(
             f"the {source.value} measurement was not adopted"
         )
         return False
+    _note_anchor_adopted()
     relay = f" (relayed {relayed.value})" if relayed is not None else ""
     logger.info(
         f"{ActionLabel.CLOCK_SYNC} anchor via {source.value}{relay}: offset {offset:+.3f}s "
@@ -522,6 +548,9 @@ def maybe_refresh_clock_offset(logger: Any = log) -> None:
     if since_last < _PROBE_RETRY_SECONDS:
         return
     if not ntp_configured():
+        # This branch has no probe to pay for, so the retry floor is recorded
+        # here: the tick stays cheap and the log repeats at most every interval.
+        _mark_probe_attempt()
         _report_degraded(
             logger,
             f"the serving node's anchor expired or was revoked (age {offset_store.age():.0f}s)"
@@ -565,6 +594,7 @@ def start_ntp_clock_offset_probe(logger: Any = log) -> threading.Thread:
                 # was not granted by NTP.
                 offset_store.record_untrusted()
         if adopted:
+            _note_anchor_adopted()
             logger.info(
                 f"{ActionLabel.CLOCK_SYNC} anchor via ntp: offset {offset:+.3f}s "
                 f"(±{offset_store.uncertainty():.3f}s)"

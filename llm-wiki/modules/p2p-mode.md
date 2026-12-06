@@ -90,7 +90,11 @@ half round trip; the store's rank rule
 (`hsync_common/clock.py::ClockOffsetStore.record_measured`) then keeps the group
 on one basis and never lets a late SNTP result demote it. Losing the anchor is a
 standing structured warning (`events.emit_warning`, `source="clock"`) retracted by
-`emit_warning_cleared("clock")` when a reference answers again. Full contract:
+`emit_warning_cleared("clock")` when a reference answers again; it is emitted once
+per episode (`timesync._report_degraded`, with a stable message so the front-end's
+dedupe can recognise it) and re-armed by `timesync._adopt_measurement`. A master
+with no explicit source records the retry floor in `timesync.maybe_refresh_clock_offset`
+instead of re-reporting every maintenance tick. Full contract:
 `hsync-common/docs/p2p-protocol.md`, *Time authority*.
 TXT records advertise `protocol`, `cert_fp`, `sync_direction`,
 `peer_download` and the election flags.
