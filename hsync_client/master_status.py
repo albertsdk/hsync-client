@@ -258,14 +258,28 @@ class MasterSyncStatus:
             self._local_files = None
             self._local_at = float("-inf")
 
-    def stop(self) -> None:
-        """Stop the worker (idempotent)."""
+    def stop(self, timeout: float = 5.0) -> bool:
+        """Request termination and wait for the worker to leave ``run_now``.
+
+        Returns ``True`` only when the worker is gone, so no later pass can emit
+        a ``status_pass_*`` burst; ``False`` when it is still alive after
+        *timeout* and the reference is kept for a later check. A role transition
+        must wait for the status burst to end before starting requester work: the
+        two event pairs share the front-end's comparison state and cannot be
+        attributed to their producer (ADR 0041's bracket has no id).
+
+        Idempotent: a second call re-checks the same worker and can still report
+        ``True`` once it exits.
+        """
         self._stopped.set()
         self._pending.set()
         worker = self._worker
         if worker is not None and worker.is_alive():
-            worker.join(timeout=5.0)
+            worker.join(timeout=timeout)
+        if worker is not None and worker.is_alive():
+            return False
         self._worker = None
+        return True
 
     # ── pass ─────────────────────────────────────────────────────────────
 
@@ -309,8 +323,16 @@ class MasterSyncStatus:
         a front-end renders the comparison from them and settles its summary, and
         a pass never confirms a pending sync. The pair wraps every outcome,
         including the "cannot classify yet" one.
+
+        A retirement request that arrives before the pass starts wins: no burst
+        may open once :meth:`stop` has been observed, so a role transition never
+        sees a pass it did not wait for.
         """
+        if self._stopped.is_set():
+            return
         with self._run_lock:
+            if self._stopped.is_set():
+                return
             self._last_run = self._clock()
             emit_event(UiEventName.status_pass_start)
             try:

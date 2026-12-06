@@ -112,6 +112,7 @@ class TestRunPreview:
             patch("hsync_client.preview.get_tombstones_remote", return_value={}),
             patch("hsync_client.preview.get_sync_actions", return_value=[delete_action]),
             patch("hsync_client.preview.emit_event", _emit),
+            patch("hsync_client.plan_events.emit_event", _emit),
         ):
             _run_preview(mock_logger)
 
@@ -155,6 +156,7 @@ class TestRunPreview:
             patch("hsync_client.preview.get_tombstones_remote", return_value={}),
             patch("hsync_client.preview.get_sync_actions", return_value=[delete_action]),
             patch("hsync_client.preview.emit_event", _emit),
+            patch("hsync_client.plan_events.emit_event", _emit),
         ):
             _run_preview(mock_logger)
 
@@ -168,7 +170,11 @@ class TestRunPreview:
         from hsync_common.models.sync_action import SyncAction, SyncActionName
 
         mock_logger = MagicMock()
-        config = {"P2P_MODE": False, "DELETION_POLICY": "propagate"}
+        config = {
+            "P2P_MODE": False,
+            "DELETION_POLICY": "propagate",
+            "LOCAL_BUCKET": str(tmp_path),
+        }
         local = [File(str(tmp_path / "kept.txt")), File(str(tmp_path / "gone.txt"))]
         remote = [File(str(tmp_path / "kept.txt"))]
         delete_action = SyncAction(local[1], SyncActionName.delete)
@@ -186,6 +192,7 @@ class TestRunPreview:
             patch("hsync_client.preview.get_tombstones_remote", return_value={}),
             patch("hsync_client.preview.get_sync_actions", return_value=[delete_action]),
             patch("hsync_client.preview.emit_event", _emit),
+            patch("hsync_client.plan_events.emit_event", _emit),
         ):
             _run_preview(mock_logger)
 
@@ -197,7 +204,11 @@ class TestRunPreview:
         from hsync_common.models.sync_action import SyncAction, SyncActionName
 
         mock_logger = MagicMock()
-        config = {"P2P_MODE": False, "DELETION_POLICY": "propagate"}
+        config = {
+            "P2P_MODE": False,
+            "DELETION_POLICY": "propagate",
+            "LOCAL_BUCKET": str(tmp_path),
+        }
         file_obj = File(str(tmp_path / "gone.txt"))
         file_obj.size = 12
         delete_action = SyncAction(file_obj, SyncActionName.delete)
@@ -300,6 +311,7 @@ class TestRunPreview:
             patch("hsync_client.preview.get_tombstones_remote", return_value={}),
             patch("hsync_client.preview.get_sync_actions", return_value=[synced_action]),
             patch("hsync_client.preview.emit_event", _emit),
+            patch("hsync_client.plan_events.emit_event", _emit),
         ):
             _run_preview(mock_logger)
 
@@ -561,6 +573,7 @@ class TestEmptyDirectoryStatus:
             patch("hsync_client.preview.get_tombstones_remote", return_value={}),
             patch("hsync_client.preview.get_sync_actions", return_value=[]),
             patch("hsync_client.preview.emit_event", _emit),
+            patch("hsync_client.plan_events.emit_event", _emit),
         ):
             _run_preview(mock_logger)
 
@@ -626,7 +639,11 @@ class TestDeletionVerdicts:
         with (
             patch(
                 "hsync_client.preview.CONFIG",
-                {"P2P_MODE": False, "DELETION_POLICY": "propagate"},
+                {
+                    "P2P_MODE": False,
+                    "DELETION_POLICY": "propagate",
+                    "LOCAL_BUCKET": str(tmp_path),
+                },
             ),
             patch("hsync_client.preview.ensure_hsynckeep_files"),
             patch("hsync_client.preview.get_files_local", return_value=[]),
@@ -635,6 +652,10 @@ class TestDeletionVerdicts:
             patch("hsync_client.preview.get_sync_actions", return_value=actions),
             patch(
                 "hsync_client.preview.emit_event",
+                side_effect=lambda name, **kw: events.append((name, kw)),
+            ),
+            patch(
+                "hsync_client.plan_events.emit_event",
                 side_effect=lambda name, **kw: events.append((name, kw)),
             ),
         ):

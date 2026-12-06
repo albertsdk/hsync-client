@@ -29,6 +29,7 @@ from hsync_client.exceptions import (
 )
 from hsync_client.p2p_inventory import InventoryObserver
 from hsync_client.p2p_sources import P2PSourceResolver
+from hsync_client.plan_events import emit_file_verdict
 from hsync_client.presence import reemit_presence
 from hsync_client.state_backend import FolderAvailability
 from hsync_client.stdin_commands import StdinCommandHandler
@@ -47,7 +48,6 @@ from hsync_client.sync import (
     split_rename_pairs,
     sync,
 )
-from hsync_client.sync_state import synced_at_for_relpath
 from hsync_client.utils import reset_bandwidth_throttle
 
 _BANDWIDTH_KEY = Literal["MAX_BANDWIDTH_UPLOAD", "MAX_BANDWIDTH_DOWNLOAD"]
@@ -381,13 +381,7 @@ def _run_preview(log) -> bool:
                     f'{ActionLabel.SYNCED} "{a.file.filepath}" ({format_bytes(s)})'
                 ),
             )
-            emit_event(
-                UiEventName.file_status,
-                state="synced",
-                file=action.file.filepath,
-                size=size,
-                synced_at=synced_at_for_relpath(action.file.filepath),
-            )
+            emit_file_verdict(action.file, "synced")
         action_rows: list[tuple[list[SyncAction], str, str]] = [
             (downloads, ActionLabel.TO_DOWNLOAD, "to_download"),
             (uploads, ActionLabel.TO_UPLOAD, "to_upload"),
@@ -397,13 +391,7 @@ def _run_preview(log) -> bool:
             for action in actions:
                 size = action.file.size or 0
                 log.info(f'{label} "{action.file.filepath}" ({format_bytes(size)})')
-                emit_event(
-                    UiEventName.file_status,
-                    state=verdict,
-                    file=action.file.filepath,
-                    size=size,
-                    synced_at=synced_at_for_relpath(action.file.filepath),
-                )
+                emit_file_verdict(action.file, verdict)
         # A remote removal is a different outcome from a local one: the copy that
         # disappears is on the other side, and this device's trash cannot restore
         # it. The state tells a front-end where to say the removal happens.
@@ -413,13 +401,7 @@ def _run_preview(log) -> bool:
                 f'{ActionLabel.TO_DELETE} "{action.file.filepath}" '
                 f"on other device ({format_bytes(size)})"
             )
-            emit_event(
-                UiEventName.file_status,
-                state="to_delete_remote",
-                file=action.file.filepath,
-                size=size,
-                synced_at=synced_at_for_relpath(action.file.filepath),
-            )
+            emit_file_verdict(action.file, "to_delete_remote")
         for old_file, new_file in renames:
             size = new_file.size or 0
             log.info(

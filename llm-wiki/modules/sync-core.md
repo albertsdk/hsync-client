@@ -188,6 +188,21 @@ built lazily — it is the steady-state majority, so one INFO line per such file
 would drown the plan. The `file_status` event is emitted at every level: the row
 a front-end renders comes from it, never from the text log.
 
+**Applied-cycle queue** (ADR 0061): an actual cycle never publishes the full
+action plan, but it announces its **transfer queue** so a front-end lists every
+pending row at plan time instead of one by one at the first `progress` sample.
+`hsync_client/sync.py::sync` calls
+`hsync_client/plan_events.py::emit_sync_plan` right after `_apply_offline_renames`
+(the rename pairs are already applied with their own events) and before
+`_apply_deletions` and the transfers: it brackets one `file_status` per download
+(`to_download`) and per upload and permission-only upload (`to_upload`) with
+`sync_plan_start` / `sync_plan_end`, always — even for an empty queue — and the
+end is guaranteed by `finally`. Deletes, renames and empty directories are not in
+the queue: they are applied inline with their own immediate events, and the
+complete action plan stays the preview contract. A cycle preceded by a preview
+re-announces the same rows idempotently. The per-file payload is the shared
+`hsync_client/plan_events.py::emit_file_verdict` the preview uses too.
+
 An empty directory is synchronised as its internal `.hsynckeep` sentinel, which
 stays out of the plan (never user content). The directory itself is user
 content, so `hsync_client/empty_dirs.py::empty_dir_states` derives its own verdict from the

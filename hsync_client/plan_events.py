@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2025 Alberto Basso
+
+"""Per-file verdict and applied-cycle plan events (``--events-json-fd``)."""
+
+from __future__ import annotations
+
+from hsync_common.models.file import File
+from hsync_common.protocol.events import UiEventName
+
+from hsync_client.events import emit_event
+from hsync_client.sync_state import synced_at_for_relpath
+
+__all__ = ["emit_file_verdict", "emit_sync_plan"]
+
+
+def emit_file_verdict(file: File, state: str) -> None:
+    """Publish one ``file_status`` verdict for *file* in *state*.
+
+    The single builder of the payload shared by the preview and the applied-cycle
+    plan: ``synced_at`` is the engine's record of when this device last agreed on
+    the path (ADR 0060), so a front-end never dates the row with its own clock.
+
+    Consumers: hsync-desktop rows; tests.
+    """
+    emit_event(
+        UiEventName.file_status,
+        state=state,
+        file=file.filepath,
+        size=file.size or 0,
+        synced_at=synced_at_for_relpath(file.filepath),
+    )
+
+
+def emit_sync_plan(downloads: list[File], uploads: list[File]) -> None:
+    """Announce the transfer queue of an applied cycle (ADR 0061).
+
+    *downloads* and *uploads* are the cycle's file lists (the ``File`` objects the
+    partition already produced). Emits ``sync_plan_start``, one ``file_status``
+    per transfer — ``to_download`` for *downloads*, ``to_upload`` for *uploads* —
+    then ``sync_plan_end``. A front-end renders the rows at plan time, before the
+    first ``progress`` sample, so a cycle with no preview still lists its queue.
+    The pair is always emitted (even for an empty queue) and its end is guaranteed
+    even if a row emitter raises.
+
+    Consumers: hsync-desktop ``EventsMixin._on_sync_plan_ended``; tests.
+    """
+    emit_event(UiEventName.sync_plan_start)
+    try:
+        for file in downloads:
+            emit_file_verdict(file, "to_download")
+        for file in uploads:
+            emit_file_verdict(file, "to_upload")
+    finally:
+        emit_event(UiEventName.sync_plan_end)

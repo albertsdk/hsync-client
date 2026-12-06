@@ -6,9 +6,11 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from hsync_common.protocol.peer_download import build_p2p_inventory_frame
@@ -93,6 +95,44 @@ class TestMasterChannel:
         assert channel._p2p_ws_server.local_change_callback is None
         channel.close()
         store.close()
+
+    def test_retire_reports_a_pass_that_outlives_the_timeout(self, tmp_path, monkeypatch):
+        """A role transition may start requester work only after the pass ends."""
+        store = _store(tmp_path)
+        channel = _channel(store)
+        started = threading.Event()
+        release = threading.Event()
+
+        def _run_now() -> None:
+            started.set()
+            release.wait()
+
+        monkeypatch.setattr(channel._status, "run_now", _run_now)
+        channel._status.request()
+        assert started.wait(2)
+        try:
+            assert channel.retire(timeout=0.05) is False
+        finally:
+            release.set()
+        assert channel.retire(timeout=2) is True
+
+        store.close()
+
+    def test_a_failed_drain_keeps_the_channel_and_stops_the_transition(self):
+        """Fail closed: the loop must not enter the requester role."""
+        from hsync_client.p2p_handler import _retire_master_channel
+
+        state = SimpleNamespace(master_channel=MagicMock())
+        state.master_channel.retire.return_value = False
+        log = MagicMock()
+
+        assert _retire_master_channel(state, log) is False
+        assert state.master_channel is not None
+        assert log.error.called
+
+        state.master_channel.retire.return_value = True
+        assert _retire_master_channel(state, log) is True
+        assert state.master_channel is None
 
     def test_a_local_change_reclassifies_with_a_fresh_listing(self, tmp_path, monkeypatch):
         """A file the devices uploaded must stop reading as ``to_download``.
@@ -190,3 +230,83 @@ class TestMasterChannel:
         channel.stop()
         channel.close()
         store.close()
+
+
+class TestRoleTransitionBarrier:
+    """An undrained status pass must stop the transition, not race the preview."""
+
+    def test_a_failed_drain_refuses_to_enter_the_requester_role(self, monkeypatch):
+        from hsync_client import p2p_handler
+        from hsync_client.exitcodes import ExitCode
+
+        state = SimpleNamespace(
+            master_channel=MagicMock(),
+            master_serving=False,
+            seeder_attempted=True,
+            p2p_ws_server=MagicMock(),
+            p2p_server=MagicMock(),
+        )
+        state.master_channel.retire.return_value = False
+        started: list[bool] = []
+        monkeypatch.setattr(
+            p2p_handler,
+            "_run_as_slave",
+            lambda **_kwargs: started.append(True) or (True, 0),
+        )
+        monkeypatch.setattr(p2p_handler, "_warn_no_master", lambda *_a, **_k: None)
+
+        cont, code = p2p_handler._serve_slave_stint(
+            state,
+            config=MagicMock(),
+            log=MagicMock(),
+            p2p_sync=MagicMock(),
+            peer_manager=MagicMock(),
+            one_shot=True,
+            wait_indefinitely_for_peer=False,
+            notified={},
+        )
+
+        assert (cont, code) == (False, int(ExitCode.FATAL))
+        assert started == []
+
+    def test_a_lost_lease_never_starts_the_status_producer(self, monkeypatch):
+        """The producer must not be born after the lease is already gone."""
+        from hsync_client import p2p_handler
+
+        created: list[object] = []
+        monkeypatch.setattr(p2p_handler, "_MasterChannel", lambda *_a, **_k: created.append(1))
+        monkeypatch.setattr(p2p_handler, "_stop_slave_inventory", lambda *_a, **_k: None)
+        monkeypatch.setattr(p2p_handler, "_wire_master_ws_callbacks", lambda *_a, **_k: None)
+        monkeypatch.setattr(p2p_handler, "serve_blocks", lambda _config: False)
+        ws = SimpleNamespace(running=True, set_clients_changed_callback=MagicMock())
+        monkeypatch.setattr(p2p_handler, "_run_as_master", lambda **_k: (MagicMock(), ws))
+        monkeypatch.setattr(p2p_handler, "_stop_p2p_serving", lambda *_a, **_k: None)
+        monkeypatch.setattr(p2p_handler, "set_link_status", lambda *_a, **_k: None)
+        peer = MagicMock()
+        peer.is_master.return_value = False
+        peer.get_master_cid.return_value = None
+        state = SimpleNamespace(
+            no_master_since=None,
+            no_master_warned=False,
+            inventory_publisher=None,
+            seeder_attempted=False,
+            master_channel=None,
+            master_serving=False,
+            p2p_ws_server=MagicMock(),
+            p2p_server=MagicMock(),
+        )
+        p2p_sync = MagicMock()
+
+        assert (
+            p2p_handler._serve_master_stint(
+                state,
+                config=MagicMock(),
+                log=MagicMock(),
+                p2p_sync=p2p_sync,
+                peer_manager=peer,
+                cid_registry=None,
+            )
+            is True
+        )
+        assert created == []
+        p2p_sync.update_server_not_ready.assert_called_once()

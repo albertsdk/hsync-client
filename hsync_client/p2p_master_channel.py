@@ -18,6 +18,13 @@ from hsync_client.p2p_websocket import P2PWebSocketServer
 from hsync_client.presence import record_presence, slave_connected_count
 from hsync_client.stdin_commands import StdinCommandHandler
 
+# How long a role transition waits for an in-flight classification to end before
+# failing closed. A pass is a local stat/hash walk, normally seconds; an
+# unbounded wait would leave the node neither serving nor requesting, while
+# proceeding anyway would let the old status burst land inside the requester's
+# preview (the two pairs share the front-end's comparison state, ADR 0041).
+MASTER_STATUS_STOP_TIMEOUT_S = 30.0
+
 
 def _p2p_status(connected_clients: int) -> str:
     """p2p link status: an active peer is required to be "connected".
@@ -77,16 +84,21 @@ class _MasterChannel:
         self._reader: StdinCommandHandler | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._retired = False
 
     def start(self) -> None:
         """Start the command reader and classify once (idempotent).
 
         Called on every rendezvous iteration while the node stays master, so a
         running channel must be left alone: the inventory callback — not the
-        loop — drives the re-classification.
+        loop — drives the re-classification. A retired channel is single-use:
+        the next master stint creates a fresh one, because its worker and reader
+        are terminal.
         """
         if self._thread is not None:
             return
+        if self._retired:
+            raise RuntimeError("A retired master channel cannot be restarted")
         reader = StdinCommandHandler(self._log)
         # The answers are bracketed by the serving-side pass pair
         # (status_pass_start/status_pass_end): preview_start/preview_end belong to
@@ -135,6 +147,7 @@ class _MasterChannel:
 
     def stop(self) -> None:
         """Stop reading commands and detach from the change hooks (idempotent)."""
+        self._retired = True
         store = self._p2p_server.inventory_store
         if store is not None:
             store.set_change_callback(None)
@@ -146,6 +159,19 @@ class _MasterChannel:
         thread, self._thread = self._thread, None
         if thread is not None and thread.is_alive():
             thread.join(timeout=5.0)
+
+    def retire(self, timeout: float = MASTER_STATUS_STOP_TIMEOUT_S) -> bool:
+        """Detach the serving role and drain its classification worker.
+
+        Returns ``True`` only when no ``status_pass_*`` burst can be emitted after
+        the call, so the caller may start requester work (preview, initial sync)
+        without its comparison counters being reset by the serving pass.
+        ``False`` means the worker is still running: the caller must fail closed
+        (not switch roles) and may retry once the pass ends. The channel is
+        single-use; a later master stint builds a fresh one.
+        """
+        self.stop()
+        return self._status.stop(timeout=timeout)
 
     def close(self) -> None:
         """Full shutdown: stop the reader and the classification worker."""

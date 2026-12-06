@@ -110,6 +110,7 @@ from hsync_client.exceptions import (
 )
 from hsync_client.p2p_inventory import NOOP_INVENTORY_OBSERVER, InventoryObserver
 from hsync_client.p2p_sources import P2PCandidateMap, P2PSourceResolver
+from hsync_client.plan_events import emit_sync_plan
 from hsync_client.retry import retry_on_network_error
 from hsync_client.state_backend import FolderAvailability, folder_availability, local_cid
 from hsync_client.trash import TrashStore, delete_local_file, store_for_folder
@@ -1792,6 +1793,12 @@ async def sync(
         # Log files that are already in sync (no I/O needed)
         for file in nothing:
             nothing_to_do(file)
+
+        # Announce the transfer queue before anything moves, so a front-end lists
+        # every row at plan time instead of one by one at the first progress
+        # sample (ADR 0061). Renames are already applied above; deletes are
+        # applied below with their own immediate events.
+        emit_sync_plan(downloads, uploads + permission_uploads)
 
         deleted, guard_tripped = _apply_deletions(
             tombstone_deletes,

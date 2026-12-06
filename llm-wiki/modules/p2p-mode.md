@@ -386,6 +386,24 @@ front-end renders the comparison and settles its summary without inferring the
 end of a burst and without touching the preview confirmation. Cost: see
 [benchmarks.md](benchmarks.md).
 
+**Role transition barrier** (ADR 0062). Both pairs feed the same front-end
+comparison state and the rows carry no burst id, so a serving pass must not
+outlive its role. `hsync_client/p2p_master_channel.py::_MasterChannel.retire`
+stops the reader and the change hooks, then drains the worker through
+`hsync_client/master_status.py::MasterSyncStatus.stop(timeout)`, which reports
+whether the thread is really gone (a run that is still in `_classify` keeps its
+reference instead of being silently dropped). The transition
+(`hsync_client/p2p_handler.py::_retire_master_channel`, called from
+`hsync_client/p2p_handler.py::_handle_mastership_yield` and
+`hsync_client/p2p_handler.py::_serve_slave_stint`) revokes serving and
+readiness first — the protocol's prompt yield is preserved — and only then waits;
+a requester preview, initial sync or new status worker does not start until the
+drain succeeds. If the worker does not stop within
+`hsync_client/p2p_master_channel.py::MASTER_STATUS_STOP_TIMEOUT_S`, the loop exits
+with `ExitCode.FATAL` rather than racing a live producer. The channel is
+single-use: a later master stint creates a fresh one, because its reader, worker
+and stop event are terminal.
+
 The pass also classifies **empty directories**
 (`hsync_client/empty_dirs.py::empty_dir_states`, shared with the preview): they travel as
 their internal `.hsynckeep` sentinel, which carries no content to compare and

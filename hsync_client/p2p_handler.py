@@ -244,14 +244,16 @@ def run_p2p_mode(config: "HsyncConfig", log) -> int:
                 return gate_exit
 
             if peer_manager.is_master():
-                _serve_master_stint(
+                if not _serve_master_stint(
                     state,
                     config=config,
                     log=log,
                     p2p_sync=p2p_sync,
                     peer_manager=peer_manager,
                     cid_registry=cid_registry,
-                )
+                ):
+                    state.last_exit = int(ExitCode.FATAL)
+                    break
             else:
                 should_continue, exit_code = _serve_slave_stint(
                     state,
@@ -345,26 +347,57 @@ def _wire_master_ws_callbacks(p2p_sync: RendezvousPlan, p2p_ws_server: P2PWebSoc
     set_link_status(_p2p_status(p2p_ws_server.connected_clients))
 
 
+def _retire_master_channel(state: _P2PLoopState, log) -> bool:
+    """Drain the serving classification before a role change proceeds.
+
+    The status worker emits ``status_pass_*`` from its own thread; a pass that
+    outlives the yield would land inside the requester's preview and reset the
+    front-end's comparison counters, losing a deletion from the confirmation
+    (the event pairs share one state and carry no id). The caller retires the
+    serving role first — readiness is already revoked — then waits here.
+    ``False`` means the worker did not stop within its bound: fail closed rather
+    than let requester work start over a live producer. The channel is
+    single-use, so a later stint creates a fresh one.
+    """
+    channel = state.master_channel
+    if channel is None:
+        return True
+    if not channel.retire():
+        log.error(
+            "The serving classification did not stop in time; refusing to switch "
+            "role while its status pass could overwrite the requester's plan."
+        )
+        return False
+    state.master_channel = None
+    return True
+
+
 def _handle_mastership_yield(
     state: _P2PLoopState, p2p_sync: RendezvousPlan, peer_manager, log
-) -> None:
-    """Retire the serving role after losing mastership (ADR-0027 leadership lease)."""
+) -> bool:
+    """Retire the serving role after losing mastership (ADR-0027 leadership lease).
+
+    Serving stops and readiness is revoked before the drain, so the protocol's
+    prompt yield is never delayed by a local classification. Returns ``False``
+    when the status worker could not be drained: the caller must not enter the
+    requester role.
+    """
     _stop_p2p_serving(state.p2p_ws_server, state.p2p_server)
     state.master_serving = False
     state.inventory_publisher = None
-    if state.master_channel is not None:
-        state.master_channel.stop()
     p2p_sync.set_connected_clients_provider(None)
     state.p2p_ws_server.set_clients_changed_callback(None)
     p2p_sync.update_server_not_ready()
+    # Back to the rendezvous loop: the link status drops to "connecting" until the
+    # new master link is established. Show it before the drain so the prompt
+    # serving withdrawal is visible even when a classification is still ending.
+    set_link_status("connecting")
     log.warning(
         f"{ActionLabel.MASTER_YIELD} this client yielded mastership; "
         f"the deterministic election picked "
         f"{peer_manager.get_master_cid() or 'no eligible peer'}."
     )
-    # Back to the rendezvous loop: the link status drops to "connecting" until the
-    # new master link is established.
-    set_link_status("connecting")
+    return _retire_master_channel(state, log)
 
 
 def _serve_master_stint(
@@ -375,8 +408,8 @@ def _serve_master_stint(
     p2p_sync: RendezvousPlan,
     peer_manager,
     cid_registry: SlaveCidRegistry | None,
-) -> None:
-    """Serve one master stint; the master role is inherently continuous."""
+) -> bool:
+    """Serve one master stint; return ``False`` when the loop must stop."""
     state.no_master_since = None
     state.no_master_warned = False
     _stop_slave_inventory(
@@ -402,14 +435,21 @@ def _serve_master_stint(
     state.master_serving = state.p2p_ws_server.running
     # The serving role answers the front-end's PREVIEW/SYNC through its own
     # channel and re-classifies whenever a device publishes a new inventory.
-    if state.master_channel is None:
-        state.master_channel = _MasterChannel(
-            state.p2p_server, state.p2p_ws_server, peer_manager, log
-        )
-    state.master_channel.start()
-    # Check if we're still master after _run_as_master returns.
+    # No control plane and no mastership mean no status pass either: retire any
+    # channel a previous stint left instead of starting a producer that cannot
+    # serve or has already lost the lease.
+    if state.master_serving and peer_manager.is_master():
+        if state.master_channel is None:
+            state.master_channel = _MasterChannel(
+                state.p2p_server, state.p2p_ws_server, peer_manager, log
+            )
+        state.master_channel.start()
+    elif not _retire_master_channel(state, log):
+        return False
+    # The lease may have changed while the server was starting: yield it.
     if not peer_manager.is_master():
-        _handle_mastership_yield(state, p2p_sync, peer_manager, log)
+        return _handle_mastership_yield(state, p2p_sync, peer_manager, log)
+    return True
 
 
 def _warn_no_master(state: _P2PLoopState, peer_manager, log) -> None:
@@ -473,10 +513,13 @@ def _serve_slave_stint(
     if state.master_serving:
         _stop_p2p_serving(state.p2p_ws_server, state.p2p_server)
         state.master_serving = False
-        if state.master_channel is not None:
-            state.master_channel.stop()
         p2p_sync.set_connected_clients_provider(None)
         p2p_sync.update_server_not_ready()
+        set_link_status("connecting")
+    # Readiness is gone before the wait; a channel still draining cannot publish
+    # into the requester's comparison.
+    if not _retire_master_channel(state, log):
+        return False, int(ExitCode.FATAL)
 
     _warn_no_master(state, peer_manager, log)
 

@@ -607,6 +607,47 @@ class TestMasterSyncStatus:
             t.name == "hsync-master-status" and t.is_alive() for t in threading.enumerate()
         )
 
+    def test_stop_reports_a_pass_that_outlives_the_timeout(self, monkeypatch):
+        """A role transition needs the truth, not a dropped worker handle.
+
+        The pass that is still running after the timeout may emit its end marker
+        later; the caller must not proceed as though the burst had ended.
+        """
+        status = MasterSyncStatus(
+            lambda: None,
+            logging.getLogger("test-master-status"),
+            min_interval_s=0,
+            interval_s=0,
+        )
+        started = threading.Event()
+        release = threading.Event()
+
+        def _run_now() -> None:
+            started.set()
+            release.wait()
+
+        monkeypatch.setattr(status, "run_now", _run_now)
+        status.request()
+        assert started.wait(2)
+        try:
+            assert status.stop(timeout=0.05) is False
+        finally:
+            release.set()
+        assert status.stop(timeout=2) is True
+
+    def test_run_now_does_not_open_a_pass_after_stop(self, tmp_path, recorder, monkeypatch):
+        """A retirement request wins over a pass that has not opened yet."""
+        monkeypatch.setitem(CONFIG, "LOCAL_BUCKET", str(tmp_path))
+        store = _store(tmp_path, None, session=False)
+        status = self._status(store, [])
+        status.stop()
+        before = len(recorder.events)
+
+        status.run_now()
+
+        store.close()
+        assert len(recorder.events) == before
+
 
 class TestEmptyDirectoryStates:
     """An empty directory is classified under its own path, not as its sentinel."""
