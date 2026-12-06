@@ -5,7 +5,7 @@
 
 import threading
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from hsync_common.protocol.events import ConnectionErrorCode
 
@@ -250,6 +250,22 @@ def get_http_session(
 _http_session_cache = threading.local()
 
 
+def _dispatch(
+    method: str,
+    url: str,
+    cert_fingerprint: str | object | None,
+    kwargs: dict[str, Any],
+) -> "Response":
+    """Send one request through the fingerprint-pinned session for *method*.
+
+    The single place that decides which session a call uses (and applies the
+    ``_CONFIG_FINGERPRINT`` default), so the four verb helpers cannot drift on the
+    pinning rule.
+    """
+    response: Response = getattr(get_http_session(cert_fingerprint), method)(url, **kwargs)
+    return response
+
+
 def http_get(
     url: str,
     *,
@@ -257,7 +273,7 @@ def http_get(
     **kwargs,
 ) -> "Response":
     """GET ``url`` through a fingerprint-pinned session (see :func:`get_http_session`)."""
-    return get_http_session(cert_fingerprint).get(url, **kwargs)
+    return _dispatch("get", url, cert_fingerprint, kwargs)
 
 
 def http_post(
@@ -267,7 +283,7 @@ def http_post(
     **kwargs,
 ) -> "Response":
     """POST to ``url`` through a fingerprint-pinned session."""
-    return get_http_session(cert_fingerprint).post(url, **kwargs)
+    return _dispatch("post", url, cert_fingerprint, kwargs)
 
 
 def http_delete(
@@ -277,7 +293,17 @@ def http_delete(
     **kwargs,
 ) -> "Response":
     """DELETE ``url`` through a fingerprint-pinned session."""
-    return get_http_session(cert_fingerprint).delete(url, **kwargs)
+    return _dispatch("delete", url, cert_fingerprint, kwargs)
+
+
+def http_patch(
+    url: str,
+    *,
+    cert_fingerprint: str | object | None = _CONFIG_FINGERPRINT,
+    **kwargs,
+) -> "Response":
+    """PATCH ``url`` through a fingerprint-pinned session."""
+    return _dispatch("patch", url, cert_fingerprint, kwargs)
 
 
 # OpenSSL signatures emitted when an HTTPS client speaks to a plaintext HTTP
@@ -391,13 +417,3 @@ def classify_connection_error(exc: BaseException) -> str:
     if "proxy" in detail:
         return ConnectionErrorCode.proxy.value
     return ConnectionErrorCode.unknown.value
-
-
-def http_patch(
-    url: str,
-    *,
-    cert_fingerprint: str | object | None = _CONFIG_FINGERPRINT,
-    **kwargs,
-) -> "Response":
-    """PATCH ``url`` through a fingerprint-pinned session."""
-    return get_http_session(cert_fingerprint).patch(url, **kwargs)

@@ -64,6 +64,7 @@ from hsync_common.constants import (
 )
 from hsync_common.deletions import begin_tree_delete, covered_by_tree_delete, end_tree_delete
 from hsync_common.disk import check_free_space
+from hsync_common.fs import rmtree_converging
 from hsync_common.fs_identity import OpenFileIdentity, open_file_identity
 from hsync_common.hashing import compute_sha256, is_sha256_hex
 from hsync_common.ids import is_valid_cid
@@ -1552,7 +1553,7 @@ class P2PEndpointMixin(_HTTPTransportBase):
                     delete_local_tree(
                         store_for_folder(str(CONFIG.get("LOCAL_BUCKET") or "")), full_path
                     )
-                    self._rmtree_converging(full_path)
+                    rmtree_converging(full_path)
                 finally:
                     end_tree_delete(full_path)
             else:
@@ -1590,33 +1591,6 @@ class P2PEndpointMixin(_HTTPTransportBase):
         except Exception as e:
             log.error(f"Error deleting {full_path}: {e}")
             self._send_error_response(HTTP_INTERNAL_ERROR, f"Delete error: {e}")
-
-    @staticmethod
-    def _rmtree_converging(full_path: str, attempts: int = 3) -> None:
-        """Remove a tree even when content is written into it mid-removal.
-
-        ``rmtree`` walks depth-first and raises ``ENOTEMPTY`` when an entry
-        appears inside a directory after its children were removed. The
-        in-flight registry keeps new materialisation out, but a writer already
-        past that gate can still land one; the delete is the user's intent, so
-        retry instead of reporting a half-deleted tree as an error.
-        """
-        from shutil import rmtree
-
-        for attempt in range(attempts):
-            try:
-                rmtree(full_path, ignore_errors=False)
-                return
-            except FileNotFoundError:
-                # A concurrent request removed the tree (or part of it) first.
-                return
-            except OSError:
-                if attempt == attempts - 1 or not Path(full_path).exists():
-                    raise
-                log.debug(
-                    f"[TREE-DELETE] Retrying a recursive delete after a concurrent write: "
-                    f'"{full_path}"'
-                )
 
     @staticmethod
     def _ensure_sentinel_in_parent(path: str) -> None:

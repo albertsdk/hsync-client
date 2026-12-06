@@ -23,14 +23,14 @@ from pathlib import Path
 
 from hsync_common.models.folder import (
     client_state_db_path,
-    client_state_index_db_path,
     read_folder_marker,
     state_db_override,
 )
-from hsync_common.models.sqlstore import StateDb, get_state_db, reset_state_db_cache
+from hsync_common.models.sqlstore import get_state_db, reset_state_db_cache
 from hsync_common.time_utils import quarantine_timestamp
 
 from hsync_client.identity import InstanceLock, default_device_dir
+from hsync_client.state_backend import canonical_path, state_index_db
 
 __all__ = ["ResetReport", "reset_folder_state", "resolve_state_db"]
 
@@ -53,31 +53,6 @@ class ResetReport:
     quarantined: str = ""
 
 
-def _canonical(path: str | Path) -> str:
-    """Best-effort canonical path; fall back to the given string."""
-    try:
-        return os.path.realpath(str(path))
-    except OSError:
-        return str(path)
-
-
-def _index_db() -> StateDb | None:
-    """Return the folder-index DB the engine would consult, or None if absent.
-
-    With ``HSYNC_STATE_DB`` the engine resolves every folder from that single
-    file, so a marker-less re-anchor must search it too — looking at ``index.db``
-    would report "nothing to reset" for state that lives in the shared DB.
-    Guarded by ``exists()`` because opening a missing DB would create it.
-    """
-    override = state_db_override()
-    path = (
-        Path(override)
-        if override is not None
-        else client_state_index_db_path(Path(default_device_dir()))
-    )
-    return get_state_db(path) if path.exists() else None
-
-
 def _folder_id_for(folder: Path) -> str | None:
     """Resolve the folder UUID the way the sync engine would, without writing.
 
@@ -88,9 +63,11 @@ def _folder_id_for(folder: Path) -> str | None:
     forget — and resetting the shared UUID would clobber the original folder.
     Unlike the engine, no marker is created and no index row is written.
     """
-    current = _canonical(folder)
+    current = canonical_path(folder)
     marker = read_folder_marker(current)
-    index = _index_db()
+    # ``state_index_db`` honours ``HSYNC_STATE_DB``: the engine resolves every
+    # folder from that one file, so a marker-less re-anchor must search it too.
+    index = state_index_db()
 
     if marker is None:
         return None if index is None else index.find_folder_by_path(current)
@@ -98,7 +75,7 @@ def _folder_id_for(folder: Path) -> str | None:
     stored = None if index is None else index.folder_canonical_path(marker)
     if stored is None:
         return marker
-    stored_real = _canonical(stored)
+    stored_real = canonical_path(stored)
     if stored_real == current or os.path.normpath(stored) == os.path.normpath(current):
         return marker
     if os.path.isdir(stored_real) and read_folder_marker(stored_real) == marker:
@@ -143,7 +120,7 @@ def reset_folder_state(folder: str | Path, *, quarantine: bool = False) -> Reset
         OSError: the DB could not be opened, written or moved aside.
     """
     path = Path(folder)
-    canonical = _canonical(path)
+    canonical = canonical_path(path)
     resolved = resolve_state_db(path)
     if resolved is None:
         return ResetReport(folder=canonical)

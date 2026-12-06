@@ -35,10 +35,12 @@ from hsync_client.identity import default_device_dir
 __all__ = [
     "FolderAvailability",
     "bucket_dir",
+    "canonical_path",
     "folder_availability",
     "local_cid",
     "reset_bucket_folder_cache",
     "resolve_bucket_folder",
+    "state_index_db",
 ]
 
 # Cache of ``(folder_id, db_path)`` resolutions, keyed by the raw ``bucket_dir``
@@ -58,19 +60,27 @@ def reset_bucket_folder_cache() -> None:
     _folder_cache.clear()
 
 
-def _realpath(path: str | Path) -> str:
-    """Best-effort canonical path; fall back to the given string."""
+def canonical_path(path: str | Path) -> str:
+    """Best-effort canonical (symlink-resolved) path; the given string on failure.
+
+    One definition for the two readers of the per-device index: this module's
+    folder resolution and ``hsync_client/state_reset.py``, which must derive the
+    same key or a reset would look up a folder the engine recorded under another
+    spelling (``/var`` vs ``/private/var`` on macOS).
+    """
     try:
         return str(Path(path).resolve())
     except OSError:
         return str(path)
 
 
-def _index_db() -> StateDb | None:
+def state_index_db() -> StateDb | None:
     """Return the folder-index DB (or the ``HSYNC_STATE_DB`` override), read-only.
 
     Opened only when the file already exists: opening a missing DB would create
-    it, and this helper runs on a diagnostic path (ADR-0025).
+    it, and every caller is a diagnostic or reset path (ADR-0025).
+
+    Consumers: this module and ``hsync_client/state_reset.py``.
     """
     override = state_db_override()
     path = (
@@ -133,7 +143,7 @@ def folder_availability(bucket_dir_path: str) -> FolderAvailability:
     """
     if not bucket_dir_path or not os.path.isdir(bucket_dir_path):
         return FolderAvailability.root_missing
-    current = _realpath(bucket_dir_path)
+    current = canonical_path(bucket_dir_path)
     marker = read_folder_marker(bucket_dir_path)
     if marker is not None:
         cached = _folder_cache.get(bucket_dir_path)
@@ -146,7 +156,7 @@ def folder_availability(bucket_dir_path: str) -> FolderAvailability:
     if cached is not None:
         known = cached[0]
     else:
-        index = _index_db()
+        index = state_index_db()
         found = index.find_folder_by_path(current) if index is not None else None
         known = str(found) if found is not None else None
     if known is not None and _resolved_with_state(bucket_dir_path, known):
@@ -178,7 +188,7 @@ def resolve_bucket_folder(bucket_dir: str) -> tuple[str, str] | None:
     if cached is not None:
         return cached
 
-    current = _realpath(bucket_dir)
+    current = canonical_path(bucket_dir)
 
     override = state_db_override()
     if override is not None:
@@ -218,7 +228,7 @@ def resolve_bucket_folder(bucket_dir: str) -> tuple[str, str] | None:
         if stored is None:
             folder_id = marker
         else:
-            stored_real = _realpath(stored)
+            stored_real = canonical_path(stored)
             if stored_real == current or os.path.normpath(stored) == os.path.normpath(current):
                 folder_id = marker
             elif os.path.isdir(stored_real):

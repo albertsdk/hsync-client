@@ -28,7 +28,7 @@ All REST calls go through a single pinned/configured `requests.Session`:
 | Symbol | Location | Role |
 | ------ | -------- | ---- |
 | `get_http_session` | `hsync_client/utils/http.py::get_http_session` | shared session (keep-alive, TLS verify); honours the environment proxies — unlike the fingerprint-pinned p2p session, which sets `trust_env = False` |
-| `http_get/post/delete/patch` | `hsync_client/utils/http.py::http_get`–`hsync_client/utils/http.py::http_patch` | thin verbs over the session |
+| `http_get/post/delete/patch` | `hsync_client/utils/http.py::http_get`–`hsync_client/utils/http.py::http_patch` | thin verbs over the session; the pinning rule (which session, and the `_CONFIG_FINGERPRINT` default) lives once in `_dispatch` (`hsync_client/utils/http.py::_dispatch`) |
 | `get_ssl_verify` | `hsync_client/utils/http.py::get_ssl_verify` | TLS verification policy |
 | `diagnose_connection_error` | `hsync_client/utils/http.py::diagnose_connection_error` | classify TLS/plaintext mismatches for clear errors |
 | `classify_connection_error` | `hsync_client/utils/http.py::classify_connection_error` | stable `ConnectionErrorCode` for a transport failure (chained cause or message text), attached to the connectivity `error` event |

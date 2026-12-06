@@ -37,6 +37,7 @@ from hsync_common.constants import (
 )
 from hsync_common.disk import check_free_space
 from hsync_common.format import format_bytes, format_duration
+from hsync_common.fs import file_signature
 from hsync_common.hashing import adaptive_chunk_size, compute_sha256, is_sha256_hex
 from hsync_common.models.file import File
 from hsync_common.models.sentinel import is_sentinel_file
@@ -1804,15 +1805,6 @@ def _file_already_settled(file: File) -> bool:
     return (wall_time() - mtime) >= delay
 
 
-def _file_identity(path: str) -> tuple[int, int] | None:
-    """Return ``(size, st_mtime_ns)`` for *path*, or ``None`` if unreadable."""
-    try:
-        st = Path(path).stat()
-    except OSError:
-        return None
-    return (st.st_size, st.st_mtime_ns)
-
-
 def _apply_stat_metadata(file: File, st: stat_result) -> None:
     """Copy size, timestamps, and mode from a ``stat`` result onto *file*."""
     file.size = st.st_size
@@ -2204,7 +2196,7 @@ def upload_file(
             return False
 
     if check_size:
-        pre_identity = _file_identity(file.filepath)
+        pre_identity = file_signature(file.filepath)
         if not _wait_for_stable_file(file, from_closed):
             # File never stopped being written within the wait window: defer the
             # upload instead of transferring a half-written file.

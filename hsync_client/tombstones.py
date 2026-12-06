@@ -25,8 +25,10 @@ from hsync_common.models.tombstone import (
     MarkerSnapshot,
     TombstoneEntry,
     TombstoneStore,
+    clear_deletion_marker,
     destination_mutated,
     marker_snapshot,
+    record_deletion_marker,
     relpath_in_bucket,
 )
 
@@ -85,15 +87,14 @@ def record_deletion(
     if not relpath:
         return
     with _lock:
-        store = get_tombstone_store()
-        store.record(
+        record_deletion_marker(
+            get_tombstone_store(),
             relpath,
             sha256sum=sha256sum,
             origin_cid=origin_cid,
             prev_vclock=prev_vclock,
             timestamp=timestamp,
         )
-        _persist(store)
 
 
 def record_deletion_by_key(
@@ -177,9 +178,7 @@ def clear_deletion(abs_path: str) -> None:
     if not relpath:
         return
     with _lock:
-        store = get_tombstone_store()
-        if store.clear(relpath):
-            store.save()
+        clear_deletion_marker(get_tombstone_store(), relpath)
 
 
 def marker_vclock(relpath: str) -> dict[str, int] | None:

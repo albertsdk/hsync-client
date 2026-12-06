@@ -22,12 +22,14 @@ from hsync_common.logger import (
 from hsync_common.logger import (
     get_rotation_config as _get_rotation_config,
 )
+from hsync_common.logger import (
+    json_payload as _get_json_data,
+)
 
 from hsync_client.logger import (
     InterceptHandler,
     _format_record_colored,
     _format_record_plain,
-    _get_json_data,
     _patch_client_id,
     get_client_id,
     set_client_id,
@@ -464,7 +466,7 @@ class TestInterceptHandler:
 
 
 class TestGetJsonData:
-    """Tests for _get_json_data function."""
+    """Tests for the shared ``hsync_common.logger.json_payload`` extractor."""
 
     def test_returns_none_without_extra(self):
         """Returns None when no extra data."""

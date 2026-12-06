@@ -27,19 +27,16 @@ Log format: 2024-01-15T10:30:45.123Z - [12345] [<cid>] INFO: message
 """
 
 import logging
-import re
-import sys
 from contextvars import ContextVar
 from typing import TYPE_CHECKING
 
-from hsync_common.labels import colorize_labels
 from hsync_common.logger import (
     BaseInterceptHandler,
+    build_message_transform,
     build_record_formatter,
-    get_rotation_config,
+    configure_handlers,
 )
 from hsync_common.runtime import ColorMode, color_output_enabled
-from hsync_common.text import escape_loguru_markup
 from loguru import logger
 
 if TYPE_CHECKING:
@@ -137,80 +134,15 @@ def _patch_client_id(record: "Record") -> None:
 # =============================================================================
 
 
-def _get_json_data(record: "Record") -> dict | None:
-    """
-    Extract json_data from record extra, handling different loguru API patterns.
-
-    Loguru handles extra data differently depending on how it's passed:
-    - log.bind(json_data=...).debug(...) -> record["extra"]["json_data"]
-    - log.debug(..., json_data=...) via opt() -> record["extra"]["json_data"]
-    - log.debug(..., extra={...}) -> record["extra"]["extra"]["json_data"]
-
-    This function normalizes access to json_data regardless of how it was passed.
-    """
-    extra = record.get("extra", {})
-
-    # Check direct access (from bind() or opt())
-    if "json_data" in extra:
-        return extra["json_data"]
-
-    # Check nested access (from extra={...} parameter)
-    if "extra" in extra and isinstance(extra["extra"], dict):
-        return extra["extra"].get("json_data")
-
-    return None
-
-
-def _append_json_data(record: "Record", message: str) -> str:
-    """Append a pretty-printed, markup-escaped json_data payload to a message."""
-    import json
-
-    json_data = _get_json_data(record)
-    if json_data:
-        json_str = escape_loguru_markup(json.dumps(json_data, indent=2, default=str))
-        message = f"{message}\n{json_str}"
-    return message
-
-
-# A '<' that is not already backslash-escaped. ``BaseInterceptHandler`` escapes
-# stdlib records before loguru sees them, so escaping an already-escaped '<'
-# again would turn ``\<locals>`` into ``\\<locals>`` (a literal backslash then
-# the invalid ``<locals>`` tag).
-_UNESCAPED_OPEN_ANGLE = re.compile(r"(?<!\\)<")
-
-
-def _escape_unparsed_angle_brackets(message: str) -> str:
-    """Backslash-escape ``<`` in *message*, leaving an already-escaped one alone."""
-    return _UNESCAPED_OPEN_ANGLE.sub(r"\\<", message)
-
-
-def _transform_colored(record: "Record", message: str) -> str:
-    r"""Colorize action labels then append any json_data payload.
-
-    ``<`` is escaped for loguru (``\<`` renders a literal ``<``): the colored
-    console handler parses the formatted line for color tags, so a ``<fp>``-style
-    placeholder in any message (paths, recovery guidance) would otherwise make
-    the colorizer raise and drop the record. Only an *unescaped* ``<`` is
-    escaped: ``BaseInterceptHandler`` already neutralizes markup in stdlib
-    records, and escaping the ``<`` of an already-escaped ``\<locals>`` again
-    would produce ``\\<locals>``, which loguru reads as a literal backslash
-    followed by the ``<locals>`` color tag (the tenacity retry ValueError).
-    """
-    return _append_json_data(
-        record, colorize_labels(_escape_unparsed_angle_brackets(message), use_colors=True)
-    )
-
-
-def _transform_plain(record: "Record", message: str) -> str:
-    """Append any json_data payload (no label colorizing)."""
-    return _append_json_data(record, message)
-
-
 _format_record_colored = build_record_formatter(
-    colored=True, extra_fields=("client_id",), message_transform=_transform_colored
+    colored=True,
+    extra_fields=("client_id",),
+    message_transform=build_message_transform(colors=True),
 )
 _format_record_plain = build_record_formatter(
-    colored=False, extra_fields=("client_id",), message_transform=_transform_plain
+    colored=False,
+    extra_fields=("client_id",),
+    message_transform=build_message_transform(colors=False),
 )
 
 
@@ -244,73 +176,54 @@ def setup_logging(
 
     Returns:
         Configured loguru logger instance.
+
+    The sink recipe itself is the shared ``hsync_common.logger.configure_handlers``;
+    what stays local is only what is genuinely the client's: the CID patcher, the
+    asynchronous sinks, the resolved stdlib level and the aioquic chatter pin.
     """
-    # Remove default loguru handler
-    logger.remove()
-
-    # Inject the session CID into every record's ``extra`` so the shared
-    # formatter renders it as a correlation field (process-global value).
-    logger.configure(patcher=_patch_client_id)
-
-    if quiet:
-        # No handlers for quiet mode
-        return logger
-
     level = "DEBUG" if debug else "INFO"
 
-    if logfile:
-        # File handler with rotation - no colors
-        rotation_config = get_rotation_config()
-        logger.add(
-            logfile,
-            level=level,
-            format=_format_record_plain,
-            colorize=False,
-            encoding="utf-8",
-            rotation=rotation_config["rotation"],
-            retention=rotation_config["retention"],
-            compression=rotation_config["compression"],
-            # Asynchronous sink: formatting and the write syscall move to a
-            # dedicated loguru thread, so high-frequency log lines (e.g. one
-            # [LOCAL CREATE] per file during a burst — measured to cost ~2.5x
-            # on the watcher thread when synchronous) never throttle the
-            # engine. Callers that must read the file right after a log call
-            # wait for the queue via ``logger.complete()``.
-            enqueue=True,
-        )
+    if quiet:
+        # No handlers for quiet mode (``-q`` is the only suppressor).
+        logger.remove()
+        logger.configure(patcher=_patch_client_id)
+        return logger
 
-    # Console handler - colors follow --color (auto = TTY + NO_COLOR rules).
-    # Installed even when a log file is configured: ``--log-file`` mirrors the
-    # log, it does not replace the console. A parent process that drives the
-    # client has no other way to read the log (hsync-desktop renders exactly
-    # these lines in its log panel, and its Settings document the log file as
-    # "the same output"), so dropping the console sink would leave that parent
-    # blind as soon as a log file is set. ``-q`` remains the only suppressor.
+    # Console colors follow --color (auto = TTY + NO_COLOR rules). The console
+    # sink is installed even when a log file is configured: ``--log-file`` mirrors
+    # the log, it does not replace it. A parent process that drives the client has
+    # no other way to read the log (hsync-desktop renders exactly these lines in
+    # its log panel), so dropping the console sink would leave that parent blind
+    # as soon as a log file is set.
     use_colors = color_output_enabled(color)
-    format_func = _format_record_colored if use_colors else _format_record_plain
 
-    logger.add(
-        sys.stdout,
+    configure_handlers(
         level=level,
-        format=format_func,
-        colorize=use_colors,  # Enable loguru's color tag processing
-        # Async here too: when stdout is redirected to a file (service /
-        # test harness) every line pays the same write+flush as the file
-        # sink and must not throttle the engine (see above).
+        console_format=_format_record_colored if use_colors else _format_record_plain,
+        colorize=use_colors,
+        intercept_factory=InterceptHandler,
+        intercept_logger_names=(
+            "hsync",
+            "hsync_client",
+            "hsync.p2p",
+            "hsync.p2p_server",
+            "hsync.p2p_websocket",
+        ),
+        logfile=logfile,
+        file_format=_format_record_plain,
+        # Async sinks: formatting and the write syscall move to loguru's dedicated
+        # thread, so high-frequency lines (one [LOCAL CREATE] per file during a
+        # burst — measured ~2.5x on the watcher thread when synchronous) never
+        # throttle the engine.
         enqueue=True,
+        patcher=_patch_client_id,
+        # The resolved level, not loguru's usual ``level=0``: a NOTSET root logger
+        # answers True to ``isEnabledFor(DEBUG)``, so every DEBUG line a library
+        # emits would build a LogRecord and walk the stack in ``findCaller``
+        # before crossing into loguru — which then drops it. Measured on the P2P
+        # burst: 14-26 such records per transferred file, 6.5 us each.
+        stdlib_level=level,
     )
-
-    # Intercept standard logging (for modules using logging.getLogger).
-    #
-    # The level is the resolved one, not loguru's usual `level=0` recipe: a
-    # NOTSET root logger answers True to `isEnabledFor(DEBUG)` (0 <= 10), so
-    # every DEBUG line a library emits builds a LogRecord and walks the stack in
-    # `findCaller` before crossing into loguru — which then drops the record,
-    # because the sinks above are configured at this same level. Measured on the
-    # P2P burst: 14-26 such records per transferred file, 6.5 us each, against
-    # 0.08 us for the level check that avoids them. Output is unchanged: with
-    # `--debug` the level is DEBUG and everything still flows.
-    logging.basicConfig(handlers=[InterceptHandler()], level=level, force=True)
 
     # aioquic logs every QUIC connection lifecycle at INFO ("Retrying with
     # token", "Negotiated protocol version", "ALPN negotiated protocol",
@@ -321,17 +234,6 @@ def setup_logging(
     aioquic_level = logging.DEBUG if debug else logging.WARNING
     for noisy_logger in ("quic", "http3", "aioquic"):
         logging.getLogger(noisy_logger).setLevel(aioquic_level)
-
-    # Configure specific loggers to use intercept handler
-    for logger_name in (
-        "hsync",
-        "hsync_client",
-        "hsync.p2p",
-        "hsync.p2p_server",
-        "hsync.p2p_websocket",
-    ):
-        logging.getLogger(logger_name).handlers = [InterceptHandler()]
-        logging.getLogger(logger_name).propagate = False
 
     return logger
 

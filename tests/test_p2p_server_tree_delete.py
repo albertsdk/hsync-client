@@ -21,7 +21,7 @@ import pytest
 from hsync_common import deletions
 
 from hsync_client.p2p_peers import get_free_port
-from hsync_client.p2p_server import P2PEndpointMixin, P2PServer
+from hsync_client.p2p_server import P2PServer, rmtree_converging
 
 from .p2p_helpers import unauth_write_config
 
@@ -66,7 +66,7 @@ class TestConvergingRmtree:
             return real_rmtree(path, ignore_errors=ignore_errors)
 
         with patch("shutil.rmtree", flaky):
-            P2PEndpointMixin._rmtree_converging(str(tree))
+            rmtree_converging(str(tree))
 
         assert len(calls) == 2
         assert not tree.exists()
@@ -80,7 +80,7 @@ class TestConvergingRmtree:
             raise OSError(errno.ENOTEMPTY, "Directory not empty", str(path))
 
         with patch("shutil.rmtree", always_failing), pytest.raises(OSError):
-            P2PEndpointMixin._rmtree_converging(str(tree))
+            rmtree_converging(str(tree))
 
 
 class TestDeleteEndpointClosesItsTree:

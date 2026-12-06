@@ -9,7 +9,7 @@ Mirrors the central server's gate using the client's own sync-state store
 not an authority: every slave upload is arbitrated causally against the stored
 version for the path (ADR-0022), exactly as the central server does.
 
-The decision is the shared reference implementation in
+The decision and the self-record step are the shared reference implementation in
 :mod:`hsync_common.models.arbitration`; this module supplies only the
 client-side store/CID binding.
 """
@@ -23,11 +23,10 @@ from hsync_common.labels import ActionLabel
 from hsync_common.models.arbitration import (
     ArbitrationOutcome,
     ArbitrationResult,
+    apply_self_record,
     conflicted_copy_name,
     decide_arbitration,
-    plan_self_record,
 )
-from hsync_common.models.version import new_version_id
 from hsync_common.time_utils import conflict_timestamp
 from loguru import logger as log
 
@@ -106,22 +105,7 @@ def arbitrate_upload(
 
     relpath = relpath_in_bucket(abs_path, bucket_dir())
     store = get_sync_state_store()
-    stored = store.get(relpath) if relpath else None
-
-    # Self-record out-of-band edits: if the disk content differs from the
-    # stored base, the master's view is stale — advance it with the master cid
-    # before comparing (anti-aliasing invariant, ADR-0022 §3.4.7).
-    master_cid = local_cid()
-    advance = plan_self_record(stored, disk_hash, master_cid)
-    if advance is not None:
-        store.record(
-            relpath,
-            base_hash=advance.base_hash,
-            vclock=advance.vclock,
-            version_id=new_version_id(),
-            origin_cid=master_cid,
-        )
-        stored = store.get(relpath)
+    stored = apply_self_record(store, relpath, disk_hash, local_cid()) if relpath else None
 
     return decide_arbitration(
         stored=stored,

@@ -33,6 +33,8 @@ import struct
 from collections.abc import Callable
 from typing import Any, Protocol
 
+from hsync_common.streams import close_writer
+
 from hsync_client.constants import RELAY_BUFFER_BYTES, RELAY_KEEPALIVE_INTERVAL
 
 __all__ = [
@@ -94,15 +96,6 @@ async def read_substream(reader: Any) -> tuple[int, int, bytes] | None:
         except (asyncio.IncompleteReadError, ConnectionError, OSError):
             return None
     return kind, stream_id, payload
-
-
-def close_writer(writer: Any) -> None:
-    """Close a stream writer, tolerating an already-closed stream."""
-    try:
-        if not writer.is_closing():
-            writer.close()
-    except Exception:  # teardown must never raise
-        pass
 
 
 class LoopbackTunnel:

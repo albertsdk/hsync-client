@@ -628,6 +628,14 @@ class PeerManager:
         with self._connected_lock:
             return cid in self._connected_cids
 
+    def _mark_tunnel(self, cids: set[str], cid: str, up: bool) -> None:
+        """Add or drop *cid* in one tunnel-capability set, under the lock."""
+        with self._connected_lock:
+            if up:
+                cids.add(cid)
+            else:
+                cids.discard(cid)
+
     def mark_relay_tunnel(self, cid: str, up: bool) -> None:
         """Mark *cid* as reachable through a relay tunnel, or clear the mark.
 
@@ -635,11 +643,7 @@ class PeerManager:
         server and serving: the node pairs a session only for a target that has a
         listener, so an open tunnel holds the peer exactly like the WebSocket.
         """
-        with self._connected_lock:
-            if up:
-                self._relay_cids.add(cid)
-            else:
-                self._relay_cids.discard(cid)
+        self._mark_tunnel(self._relay_cids, cid, up)
 
     def is_relay_tunnel(self, cid: str) -> bool:
         """Return whether *cid* is currently reachable through a relay tunnel."""
@@ -653,11 +657,7 @@ class PeerManager:
         completed a QUIC handshake on a punched path with its pinned certificate,
         so an open tunnel holds the peer exactly like the WebSocket does.
         """
-        with self._connected_lock:
-            if up:
-                self._direct_cids.add(cid)
-            else:
-                self._direct_cids.discard(cid)
+        self._mark_tunnel(self._direct_cids, cid, up)
 
     def is_direct_tunnel(self, cid: str) -> bool:
         """Return whether *cid* is currently reachable through a direct tunnel."""

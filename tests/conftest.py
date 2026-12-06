@@ -39,6 +39,24 @@ def _reset_p2p_link_activity():
 
 
 @pytest.fixture(autouse=True)
+def _drain_loguru_sinks():
+    """Drain the asynchronous log sinks after every test.
+
+    ``setup_logging`` installs ``enqueue=True`` sinks bound to pytest's captured
+    stdout. A record still queued when the capture closes makes loguru's writer
+    thread fail with ``ValueError: I/O operation on closed file`` and print a
+    "Logging error in Loguru Handler" block — noise that does not fail the test
+    but hides real ones. Waiting for the queue here (then dropping the handlers,
+    so the next test starts clean) keeps the run silent.
+    """
+    from loguru import logger
+
+    yield
+    logger.complete()
+    logger.remove()
+
+
+@pytest.fixture(autouse=True)
 def _reset_realtime_pools():
     """Give every test a fresh realtime/transfer pool (test isolation).
 

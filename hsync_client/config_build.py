@@ -9,6 +9,7 @@ wiring (resolvers that produce the inputs and ``run_sync``) stays in
 ``hsync_client.main_logic``.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -167,26 +168,31 @@ def _get_reconnect_delay_value(
     )
 
 
+def _resolve_env_only(
+    getter: Callable[[], int | float | None],
+    default: int | float,
+    autotune: int | None,
+) -> tuple[float, TuningSource]:
+    """Priority: env > autotune > default, for the knobs with no CLI flag."""
+    raw = getter()
+    env: float | None = None if raw is None else float(raw)
+    tuned: float | None = autotune
+    value, source = _resolve_with_provenance(None, env, float(default), tuned)
+    return value, source
+
+
 def _get_transfer_retry_min_wait_value(autotune: int | None = None) -> tuple[float, TuningSource]:
     """Priority: env > autotune > default (no CLI flag)."""
     from hsync_client.config import get_transfer_retry_min_wait
 
-    env_value = get_transfer_retry_min_wait()
-    value, source = _resolve_with_provenance(
-        None, env_value, TRANSFER_RETRY_MIN_WAIT_DEFAULT, autotune
-    )
-    return float(value), source
+    return _resolve_env_only(get_transfer_retry_min_wait, TRANSFER_RETRY_MIN_WAIT_DEFAULT, autotune)
 
 
 def _get_transfer_retry_max_wait_value(autotune: int | None = None) -> tuple[float, TuningSource]:
     """Priority: env > autotune > default (no CLI flag)."""
     from hsync_client.config import get_transfer_retry_max_wait
 
-    env_value = get_transfer_retry_max_wait()
-    value, source = _resolve_with_provenance(
-        None, env_value, TRANSFER_RETRY_MAX_WAIT_DEFAULT, autotune
-    )
-    return float(value), source
+    return _resolve_env_only(get_transfer_retry_max_wait, TRANSFER_RETRY_MAX_WAIT_DEFAULT, autotune)
 
 
 def _get_mass_delete_guard_value(cli_value: bool | None) -> bool:

@@ -318,6 +318,22 @@ class RendezvousPlanState:
     # Address families the data-plane listener actually bound (4 and/or 6);
     # advertisement is filtered to them. Defaults to IPv4 until reported.
     _bound_families: frozenset[int]
+    # Whether the plan has already announced the rendezvous wait, so a continuous
+    # run logs it once at INFO and every later wake-up at DEBUG.
+    _rendezvous_announced: bool
+
+    def _announce_wait(self, timeout: float) -> None:
+        """Log the rendezvous wait: once at INFO, then at DEBUG.
+
+        The plans park the same window (mDNS, one lease loop or a multi-source
+        fan-out), so the line has one implementation: a peer watching a continuous
+        run must not see the same INFO every cycle.
+        """
+        if not self._rendezvous_announced:
+            log.info(f"Waiting {timeout}s for peer rendezvous...")
+            self._rendezvous_announced = True
+        else:
+            log.debug(f"Waiting {timeout}s for peer rendezvous...")
 
     def _init_common_fields(
         self,

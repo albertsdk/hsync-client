@@ -28,7 +28,6 @@ Consumers: ``hsync_client/sync.py`` (write path), ``hsync_client/cli.py``
 from __future__ import annotations
 
 import errno
-import json
 import os
 import shutil
 import stat
@@ -49,7 +48,7 @@ from hsync_common.defaults import (
     TRASH_RETENTION_DAYS_DEFAULT,
 )
 from hsync_common.disk import BYTES_PER_MB, share_of_volume_bytes
-from hsync_common.fs import atomic_write_text
+from hsync_common.fs import apply_recorded_metadata, read_json_record, write_json_record
 from hsync_common.hashing import compute_sha256
 from hsync_common.models.folder import read_folder_marker
 from hsync_common.models.trash import (
@@ -635,7 +634,9 @@ class TrashStore:
         try:
             destination.parent.mkdir(parents=True, exist_ok=True)
             _restore_payload(item.payload, destination)
-            _apply_metadata(destination, item.entry)
+            apply_recorded_metadata(
+                destination, mtime_ns=item.entry["mtime_ns"], mode=item.entry["mode"]
+            )
         except OSError as exc:
             return RestoreReport(
                 folder=canonical,
@@ -969,17 +970,12 @@ def _payload_intact(directory: Path, entry: TrashEntry) -> bool:
 
 def _read_entry(directory: Path) -> TrashEntry | None:
     """Return the validated record of *directory*, or None when unusable."""
-    try:
-        payload = json.loads((directory / TRASH_ENTRY_FILENAME).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return parse_trash_entry(payload)
+    return read_json_record(directory, TRASH_ENTRY_FILENAME, parse_trash_entry)
 
 
 def _write_entry(directory: Path, entry: TrashEntry) -> None:
     """Write ``entry.json`` atomically (tmp + replace)."""
-    target = directory / TRASH_ENTRY_FILENAME
-    atomic_write_text(target, json.dumps(entry, indent=2, sort_keys=True) + "\n")
+    write_json_record(directory, TRASH_ENTRY_FILENAME, entry)
 
 
 def _drop(directory: Path, dry_run: bool) -> None:
@@ -1025,21 +1021,3 @@ def _restore_payload(source: Path, destination: Path) -> None:
     _replace(partial, destination)
     clear_read_only(str(source))
     source.unlink()
-
-
-def _apply_metadata(destination: Path, entry: TrashEntry) -> None:
-    """Best-effort restore of the recorded mtime and permission bits.
-
-    The bytes are already in place; a filesystem that refuses one of the two
-    (FAT without POSIX modes, an immutable attribute) must not undo the restore.
-    """
-    if entry["mtime_ns"] > 0:
-        try:
-            os.utime(destination, ns=(entry["mtime_ns"], entry["mtime_ns"]))
-        except OSError:
-            pass
-    if entry["mode"] and os.name == "posix":
-        try:
-            os.chmod(destination, entry["mode"])
-        except OSError:
-            pass

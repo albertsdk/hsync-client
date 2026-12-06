@@ -42,7 +42,7 @@ makes it refuse instead of clearing state a running process keeps writing.
 | Symbol | Location | Role |
 | ------ | -------- | ---- |
 | `ResetReport` | `hsync_client/state_reset.py::ResetReport` | outcome (`folder`, `folder_id`, `db_path`, `found`, `versions_deleted`, `tombstones_deleted`, `quarantined`); serialized by `--json` — the field names are the desktop's contract (`hsync-desktop/hsync_desktop/engine/cli.py::reset_sync_state` parses them) |
-| `resolve_state_db` | `hsync_client/state_reset.py::resolve_state_db` | `(folder_id, db_path)` or `None`. Mirrors the read-only decisions of `state_backend.resolve_bucket_folder` (marker → `index.db` re-anchor → duplicate-marker copy gets no state) but **never** creates a `.hsyncfolder`, an index row or an empty DB. Honours `HSYNC_STATE_DB` |
+| `resolve_state_db` | `hsync_client/state_reset.py::resolve_state_db` | `(folder_id, db_path)` or `None`. Mirrors the read-only decisions of `state_backend.resolve_bucket_folder` (marker → `index.db` re-anchor → duplicate-marker copy gets no state) but **never** creates a `.hsyncfolder`, an index row or an empty DB. Honours `HSYNC_STATE_DB`. The two shared steps are imported from `state_backend` — `canonical_path` (`hsync_client/state_backend.py::canonical_path`) and `state_index_db` (`hsync_client/state_backend.py::state_index_db`) — so a reset can never derive a different canonical key or read a different index than the engine |
 | `reset_folder_state` | `hsync_client/state_reset.py::reset_folder_state` | `InstanceLock.acquire(folder)` → `StateDb.reset_folder(folder_id)` (common, one transaction) → release. `quarantine=True` renames an unreadable DB to `<db>.corrupt-<ts>` (with its `-wal`/`-shm`) instead of raising |
 | `hsync_client/cli.py::state_reset` | `hsync_client/cli.py::state_reset` | thin shell: `--folder` required, exit `ExitCode.FATAL` on lock/invalid path/DB error, `setup_logging(quiet=True)` so the lock's DEBUG lines stay off stderr |
 
@@ -107,7 +107,11 @@ exactly the contract's keys.
 
 Layout and the entry contract are SSOT in `hsync_common.models.trash`
 (`TrashEntry`, `trash_root`, `entry_payload_path`, `parse_trash_entry`) — see
-ADR 0056. The store never opens the per-folder state DB: listing and restoring
+ADR 0056. The record envelope itself is the shared one as well
+(`hsync_common/fs.py::read_json_record` / `hsync_common/fs.py::write_json_record`,
+the same pair the server history uses), and a restore re-applies the recorded
+`mtime_ns`/`mode` through `hsync_common/fs.py::apply_recorded_metadata`. The store
+never opens the per-folder state DB: listing and restoring
 work while a sync runs, and the state DB keeps its single writer. A restore is
 therefore a plain file write, and the engine's existing delete-vs-recreate rule
 (`hsync_client/sync_state.py::note_local_edit` minting a clock past the marker)
@@ -118,8 +122,8 @@ is what makes the file propagate again.
 | Symbol | Location | Role |
 | ------ | -------- | ---- |
 | `get_tombstone_store` | `hsync_client/tombstones.py::get_tombstone_store` | cached store; `load()` + `prune()` on first use (TTL via `get_tombstone_ttl_days`) |
-| `record_deletion` | `hsync_client/tombstones.py::record_deletion` | add causal marker (path, sha256, origin cid, inherited vclock) and persist |
-| `clear_deletion` | `hsync_client/tombstones.py::clear_deletion` | remove a marker (path re-created) |
+| `record_deletion` | `hsync_client/tombstones.py::record_deletion` | add causal marker (path, sha256, origin cid, inherited vclock) and persist — the record + prune + save sequence is the shared `hsync_common/models/tombstone_store.py::record_deletion_marker` |
+| `clear_deletion` | `hsync_client/tombstones.py::clear_deletion` | remove a marker (path re-created) through `hsync_common/models/tombstone_store.py::clear_deletion_marker` |
 | `merge_payload` | `hsync_client/tombstones.py::merge_payload` | causal-merge master/peer markers (dominance + content tie-break, gossip) |
 | `get_payload` | `hsync_client/tombstones.py::get_payload` | union to serve when this peer is master |
 | `deletion_marker_snapshot` | `hsync_client/tombstones.py::deletion_marker_snapshot` | opaque `(version_id, vclock)` snapshot of the marker for an absolute path (`None` when absent): every mint, merge and clear changes it |

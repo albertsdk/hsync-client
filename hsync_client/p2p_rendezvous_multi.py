@@ -110,11 +110,7 @@ class MultiRdvRendezvous(RendezvousPlanState):
         """Wait once on the shared manager: peers can arrive from any source."""
         if self._peer_manager is None:
             return
-        if not self._rendezvous_announced:
-            log.info(f"Waiting {timeout}s for peer rendezvous...")
-            self._rendezvous_announced = True
-        else:
-            log.debug(f"Waiting {timeout}s for peer rendezvous...")
+        self._announce_wait(timeout)
         self._peer_manager.wait_for_change(timeout)
         self.log_peer_count()
 

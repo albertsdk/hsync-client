@@ -521,11 +521,7 @@ class RdvRendezvous(RendezvousPlanState):
         """
         if self._peer_manager is None:
             return
-        if not self._rendezvous_announced:
-            log.info(f"Waiting {timeout}s for peer rendezvous...")
-            self._rendezvous_announced = True
-        else:
-            log.debug(f"Waiting {timeout}s for peer rendezvous...")
+        self._announce_wait(timeout)
 
         # Event-driven wait on the shared peer-change condition (no network),
         # in short slices: peers from the other sources keep arriving while
