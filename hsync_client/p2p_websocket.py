@@ -3218,9 +3218,10 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         if CONFIG.get("SYNC_DIRECTION") == "download-only":
             return
 
-        # Skip when the policy keeps deletions
+        # Skip when the policy keeps deletions. INFO (not DEBUG): the master keeps
+        # its copy, so this line is the only trace of why nothing propagated.
         if deletions_are_kept(CONFIG):
-            log.debug(f"{ActionLabel.LOCAL_DEL_KEPT} Deletion kept (deletion policy: keep)")
+            log.info(f'{ActionLabel.LOCAL_DEL_KEPT} "{src_path}" (deletion policy: keep)')
             return
 
         # Causal tombstone (ADR-0003): the deletion must survive locally even

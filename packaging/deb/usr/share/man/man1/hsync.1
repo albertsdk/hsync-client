@@ -1,7 +1,7 @@
 .\" Man page for HSYNC - file synchronization client
 .\" =====================================================================
 
-.TH HSYNC 1 "2026-12-03" "hsync 1.2.0" "User Commands"
+.TH HSYNC 1 "2026-12-07" "hsync 1.2.0" "User Commands"
 .
 .\" ---------------------------------------------------------------------
 .SH NAME
@@ -680,6 +680,10 @@ unlinked, so they stay recoverable (see
 .BR \-\-trash ).
 The store is device\-local: nothing in it reaches a peer, and a restored file
 returns to every peer as a new version that supersedes the deletion marker.
+It must stay outside the synced folder (\-\-trash\-dir or
+.BR HSYNC_TRASH_DIR );
+the client refuses to start otherwise, and every verb below that takes a folder
+refuses the same layout.
 .TP
 .B hsync trash add \-\-folder \fIDIR\fP \fIPATH\fP... [\-\-trash\-dir \fIDIR\fP] [\-\-json]
 Move files or folders of the folder into the trash instead of deleting them: the

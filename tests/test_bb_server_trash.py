@@ -28,6 +28,20 @@ pytestmark = pytest.mark.skipif(not _BB_ENABLED, reason=_BB_REASON)
 runner = CliRunner()
 
 
+@pytest.fixture(autouse=True)
+def _fresh_env_settings():
+    """Drop the cached env settings around every case.
+
+    A policy or a store root set through the environment must not leak into the
+    next test: the pydantic settings object is process-wide and cached.
+    """
+    from hsync_client.config import get_env_settings
+
+    get_env_settings.cache_clear()
+    yield
+    get_env_settings.cache_clear()
+
+
 @pytest.fixture
 def folder(tmp_path, monkeypatch):
     """A synced folder with its marker, plus an isolated store, as a daemon has."""
@@ -205,6 +219,38 @@ class TestEmptyAndPrune:
         assert (payload["expired"], payload["kept"]) == (0, 1)
 
 
+class TestKeepPolicy:
+    """A device that keeps deletions must not lose its local copy to the trash."""
+
+    def test_add_is_refused_and_nothing_moves(self, folder, monkeypatch):
+        # Given a file in a folder whose run keeps deletions
+        (folder / "report.txt").write_bytes(b"hello")
+        monkeypatch.setenv("HSYNC_DELETION_POLICY", "keep")
+
+        # When it is parked
+        added = _run("add", "--folder", str(folder), "report.txt")
+        listed = _run("list", "--folder", str(folder), "--json")
+
+        # Then the run is refused, the file stays and the store stays empty
+        assert added.exit_code == 1
+        assert "this device keeps deletions" in added.output
+        assert (folder / "report.txt").read_bytes() == b"hello"
+        assert json.loads(listed.output) == []
+
+    def test_a_folder_is_not_removed_either(self, folder, monkeypatch):
+        # Given a folder with a file and a run that keeps deletions
+        (folder / "sub").mkdir()
+        (folder / "sub" / "a.txt").write_bytes(b"a")
+        monkeypatch.setenv("HSYNC_DELETION_POLICY", "keep")
+
+        # When the folder is parked
+        added = _run("add", "--folder", str(folder), "sub")
+
+        # Then it is refused and the whole tree is untouched
+        assert added.exit_code == 1
+        assert (folder / "sub" / "a.txt").read_bytes() == b"a"
+
+
 class TestStoreLocationGuard:
     def test_a_store_inside_the_folder_stops_the_run(self, folder, monkeypatch):
         """The store is device-local: the client refuses to start with it inside."""
@@ -217,3 +263,31 @@ class TestStoreLocationGuard:
         # Then it refuses to start
         assert result.exit_code == 2
         assert "must not live inside the synced folder" in result.output
+
+    def test_add_refuses_a_store_inside_the_folder(self, folder):
+        """A verb must not turn the removal into a move inside the share."""
+        # Given a file and a store pointed inside the synced folder
+        (folder / "report.txt").write_bytes(b"hello")
+
+        # When it is parked there
+        added = _run(
+            "add", "--folder", str(folder), "--trash-dir", str(folder / ".trash"), "report.txt"
+        )
+
+        # Then the verb refuses and nothing moved (no store either)
+        assert added.exit_code == 1
+        assert "is inside the synced folder" in added.output
+        assert (folder / "report.txt").read_bytes() == b"hello"
+        assert not (folder / ".trash").exists()
+
+    def test_list_refuses_a_store_inside_the_folder(self, folder, monkeypatch):
+        """The listing cannot present a shared tree as a device-local store."""
+        # Given the store located inside the folder by the environment
+        monkeypatch.setenv("HSYNC_TRASH_DIR", str(folder / ".trash"))
+
+        # When the store is listed
+        listed = _run("list", "--folder", str(folder), "--json")
+
+        # Then the verb refuses instead of listing it
+        assert listed.exit_code == 1
+        assert "is inside the synced folder" in listed.output

@@ -1120,7 +1120,13 @@ class BaseFileEventHandler(FileSystemEventHandler):
             return
 
         if deletions_are_kept(CONFIG):
-            log.debug(f'{self._label("DEL KEPT", src_path)} "{src_path}" (deletion policy: keep)')
+            # INFO, not DEBUG: a discarded deletion leaves the peers holding the
+            # file, and this line is the only trace of why nothing propagated
+            # (the inbound directory MODIFY that follows is unrelated noise).
+            log.info(
+                f'{self._label("DEL KEPT", src_path)} "{src_path}" (deletion policy: keep)'
+                f"{self._cid_suffix(src_path)}"
+            )
             return
 
         # Buffer the event instead of broadcasting immediately: the sibling

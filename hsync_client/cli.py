@@ -1065,12 +1065,32 @@ def _trash_settings(trash_dir: str | None):
 
 
 def _trash_store(folder: str, trash_dir: str | None):
-    """Build the store for *folder*, honouring ``--trash-dir`` and the env."""
+    """Build the store for *folder*, honouring ``--trash-dir`` and the env.
+
+    Refuses a store inside the synced folder, exactly as the engine does at
+    startup (`hsync_client/cli_options.py`): the bytes would be shared with the
+    peers and a removal would become a move **inside** the share instead of a
+    deletion (ADR-0056). Every folder-taking verb goes through here, so no front
+    end can create that layout by accident.
+    """
     from pathlib import Path
 
+    from hsync_common.models.trash import trash_root_inside_folder
+
+    from hsync_client.exitcodes import ExitCode
     from hsync_client.trash import TrashStore
 
-    return TrashStore(Path(folder), settings=_trash_settings(trash_dir))
+    settings = _trash_settings(trash_dir)
+    if trash_root_inside_folder(settings.root, folder):
+        typer.echo(
+            f'The trash store "{settings.root}" is inside the synced folder: its bytes '
+            "would be shared with the peers and a removal would become a move inside "
+            "the share. Set --trash-dir or HSYNC_TRASH_DIR to a directory outside the "
+            "folder.",
+            err=True,
+        )
+        raise typer.Exit(code=int(ExitCode.FATAL))
+    return TrashStore(Path(folder), settings=settings)
 
 
 def _require_folder(folder: str):

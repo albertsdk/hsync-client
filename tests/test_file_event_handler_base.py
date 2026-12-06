@@ -1105,6 +1105,38 @@ class TestFileEventHandler:
             self.handler.on_deleted(event)
             mock_run.assert_not_called()
 
+    def test_on_deleted_keep_policy_logs_at_info(self):
+        """A discarded deletion is an INFO line, not a hidden DEBUG one.
+
+        It is the only trace of why nothing propagated: the peers keep the file
+        and the directory MODIFY that follows is unrelated noise.
+        """
+        from loguru import logger as loguru_logger
+
+        event = MagicMock()
+        event.is_directory = False
+        event.src_path = "/bucket/file.txt"
+        config = {"DELETION_POLICY": "keep"}
+
+        seen: list[tuple[str, str]] = []
+        sink = loguru_logger.add(
+            lambda message: seen.append((message.record["level"].name, message.record["message"])),
+            level="INFO",
+        )
+        try:
+            with (
+                patch("hsync_client.file_event_handler.CONFIG", config),
+                patch("hsync_client.file_event_handler.is_hidden_file", return_value=False),
+            ):
+                self.handler.on_deleted(event)
+        finally:
+            loguru_logger.remove(sink)
+
+        assert any(
+            level == "INFO" and "[LOCAL DEL KEPT]" in message and "/bucket/file.txt" in message
+            for level, message in seen
+        ), seen
+
     def test_on_deleted_broadcasts_visible_dir(self):
         """on_deleted broadcasts a recursive event for visible directory deletion."""
         event = MagicMock()

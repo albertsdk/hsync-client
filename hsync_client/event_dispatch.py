@@ -601,7 +601,12 @@ async def _rename_path(
 async def _apply_delete(src: dict, ctx: EventDispatchContext, origin_cid: object = None) -> None:
     """Apply a delete event for either a directory or a file."""
     if deletions_are_kept(CONFIG):
-        log.debug(f"{_tag('DEL KEPT')} Deletion kept (deletion policy: keep)")
+        # INFO (not DEBUG): the peer keeps its copy, so this line is the only
+        # trace of why the inbound deletion was discarded.
+        kept_path = src.get("path") if "path" in src else src.get("filepath")
+        log.info(
+            f'{_tag("DEL KEPT")} "{kept_path}" (deletion policy: keep){cid_suffix(origin_cid)}'
+        )
         return
 
     if "path" in src:

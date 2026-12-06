@@ -59,6 +59,12 @@ exit code is non-zero when any failed. Add `--json` to get the per-path outcome
 (`added` plus one `path`/`message` pair per refusal) instead of one line per
 file.
 
+The command refuses when the device keeps deletions (`--deletion-policy keep`,
+`HSYNC_DELETION_POLICY=keep`): such a device never deletes anything, so only the
+local copy would leave while every other device kept the file — and the next sync
+would download it again. Switch the policy to `propagate` to delete it everywhere;
+the log line for a deletion the policy discards is `[LOCAL DEL KEPT]`.
+
 Use it from a script or a desktop action instead of removing the path yourself:
 an ordinary `rm` leaves nothing to restore.
 
@@ -197,7 +203,10 @@ window (days)* field, and passes `--no-trash` when the switch is off.
 `$XDG_STATE_HOME/hsync/trash` (or `~/.local/state/hsync/trash`), one directory
 per folder. Relocate it with `--trash-dir DIR` or `HSYNC_TRASH_DIR`; it must stay
 outside the synced folder, which is shared with the other devices, and the client
-refuses to start when it does not.
+refuses to start when it does not. Every `hsync trash` verb that takes a folder
+refuses that layout too (`add`, `list`, `restore`, `empty`): inside the share the
+store's bytes would be uploaded to every device and a removal would become a move
+**inside** the share instead of a deletion.
 
 ## What is covered
 

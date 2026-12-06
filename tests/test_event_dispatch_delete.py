@@ -187,7 +187,9 @@ class TestApplyInboundDeleteEvent:
         assert not mock_log.warning.called
 
     async def test_delete_keep_policy(self, tmp_path):
-        """Skips deletion when the policy is keep."""
+        """Skips deletion when the policy is keep — and says so at INFO."""
+        from loguru import logger as loguru_logger
+
         file_to_keep = tmp_path / "keep_me.txt"
         file_to_keep.write_text("content")
 
@@ -204,10 +206,23 @@ class TestApplyInboundDeleteEvent:
         }
         config = {"LOCAL_BUCKET": str(tmp_path), "DELETION_POLICY": "keep"}
 
-        with patch("hsync_client.event_dispatch.CONFIG", config):
-            await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
+        seen: list[tuple[str, str]] = []
+        sink = loguru_logger.add(
+            lambda message: seen.append((message.record["level"].name, message.record["message"])),
+            level="INFO",
+        )
+        try:
+            with patch("hsync_client.event_dispatch.CONFIG", config):
+                await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
+        finally:
+            loguru_logger.remove(sink)
 
         assert file_to_keep.exists()
+        # The peer keeps its copy: an INFO line is the only trace of the refusal.
+        assert any(
+            level == "INFO" and "[REMOTE DEL KEPT]" in message and "keep_me.txt" in message
+            for level, message in seen
+        ), seen
 
     async def test_delete_hsynckeep_cleans_empty_parent(self, tmp_path):
         """Deleting ``.hsynckeep`` removes the now-empty parent directory."""
