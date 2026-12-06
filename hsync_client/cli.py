@@ -1158,11 +1158,11 @@ def trash_add(
         str,
         typer.Option(
             "--folder",
-            help="Synced folder the file belongs to.",
+            help="Synced folder the files belong to.",
             metavar="DIR",
         ),
     ],
-    path: Annotated[str, typer.Argument(help="File to move into the trash.")],
+    paths: Annotated[list[str], typer.Argument(help="Files or folders to move into the trash.")],
     trash_dir: Annotated[
         str | None,
         typer.Option(
@@ -1171,8 +1171,9 @@ def trash_add(
             metavar="DIR",
         ),
     ] = None,
+    as_json: bool = typer.Option(False, "--json", help="Emit the per-path outcome as JSON."),
 ) -> None:
-    """Move a file or folder into the trash instead of deleting it.
+    """Move files or folders into the trash instead of deleting them.
 
     A front-end's "delete" should park the bytes here rather than unlink them:
     the removal still propagates as a deletion (the watcher records the marker),
@@ -1181,45 +1182,83 @@ def trash_add(
     file; a symlink is only removed, never followed. Every entry is recorded with
     origin ``user`` so the trash view can tell it from the device's own
     deletions.
+
+    Several paths travel in one invocation: a front-end deleting a selection must
+    not pay one interpreter start per entry. Each path is attempted on its own —
+    one refusal does not stop the rest — and the exit code is non-zero when any
+    of them failed. With ``--json`` the per-path outcome is printed instead:
+    ``added`` lists the parked paths and ``failed`` carries one
+    ``{"path", "message"}`` per refusal.
+
+    A device that keeps deletions refuses the whole call: it would remove only
+    the local copy while the peers keep theirs, and the next cycle would download
+    it back (``hsync_client/config.py::deletions_are_kept``).
+    """
+    from hsync_client.config import get_deletion_policy
+    from hsync_client.exitcodes import ExitCode
+    from hsync_client.logger import setup_logging
+
+    setup_logging(quiet=True)
+    target_folder = _require_folder(folder)
+    if get_deletion_policy() == "keep":
+        typer.echo(
+            "Cannot move to the trash: this device keeps deletions "
+            "(deletion policy: keep), so only the local copy would be removed and "
+            "the next sync would bring it back. Set the deletion policy to "
+            '"propagate" to delete it on every device.',
+            err=True,
+        )
+        raise typer.Exit(code=int(ExitCode.FATAL))
+    store = _trash_store(str(target_folder), trash_dir)
+    added: list[str] = []
+    failed: list[dict[str, str]] = []
+    for raw in paths:
+        ok, message = _park_into_trash(store, target_folder, raw)
+        if ok:
+            added.append(raw)
+        else:
+            failed.append({"path": raw, "message": message})
+        if not as_json:
+            typer.echo(message, err=not ok)
+    if as_json:
+        typer.echo(json.dumps({"added": added, "failed": failed}, indent=2, sort_keys=True))
+    if failed:
+        raise typer.Exit(code=int(ExitCode.FATAL))
+
+
+def _park_into_trash(store, target_folder, raw: str) -> tuple[bool, str]:
+    """Park one path into *store*; return ``(ok, message)``.
+
+    A front-end's delete can target a whole folder or a symlink. Park the bytes
+    of every file the tree holds (ADR-0056) and remove it, exactly as a peer's
+    recursive deletion does; a symlink is only ever removed, never followed, so
+    its target is left untouched.
     """
     from pathlib import Path
     from shutil import rmtree
 
     from hsync_common.models.trash import TRASH_ORIGIN_USER
 
-    from hsync_client.exitcodes import ExitCode
-    from hsync_client.logger import setup_logging
     from hsync_client.trash import delete_local_tree
     from hsync_client.utils.fs_ops import remove_with_retry
 
-    setup_logging(quiet=True)
-    target_folder = _require_folder(folder)
-    candidate = Path(path).expanduser()
+    candidate = Path(raw).expanduser()
     if not candidate.is_absolute():
         candidate = target_folder / candidate
-    store = _trash_store(str(target_folder), trash_dir)
-    # A front-end's delete can target a whole folder or a symlink. Park the bytes
-    # of every file the tree holds (ADR-0056) and remove it, exactly as a peer's
-    # recursive deletion does; a symlink is only ever removed, never followed, so
-    # its target is left untouched.
     if candidate.is_symlink() or candidate.is_dir():
         try:
             if candidate.is_symlink():
                 remove_with_retry(str(candidate))
-                typer.echo(f'Removed "{path}".')
-            else:
-                kept, left = delete_local_tree(store, candidate)
-                rmtree(candidate)
-                note = f", {left} kept no copy" if left else ""
-                typer.echo(f'Moved "{path}" to the trash ({kept} file(s){note}).')
+                return True, f'Removed "{raw}".'
+            kept, left = delete_local_tree(store, candidate)
+            rmtree(candidate)
+            note = f", {left} kept no copy" if left else ""
+            return True, f'Moved "{raw}" to the trash ({kept} file(s){note}).'
         except OSError as exc:
-            typer.echo(f'Cannot move "{path}" to the trash: {exc}.', err=True)
-            raise typer.Exit(code=int(ExitCode.FATAL)) from exc
-        return
+            return False, f'Cannot move "{raw}" to the trash: {exc}.'
     result = store.move(candidate, origin=TRASH_ORIGIN_USER)
     if result.trashed:
-        typer.echo(f'Moved "{path}" to the trash.')
-        return
+        return True, f'Moved "{raw}" to the trash.'
     reasons = {
         "no-folder-id": "the folder was never synced (no .hsyncfolder marker)",
         "outside-folder": "the file is not inside the folder",
@@ -1227,8 +1266,7 @@ def trash_add(
         "disabled": "the trash is disabled",
     }
     reason = reasons.get(result.reason, result.reason or "the file could not be moved")
-    typer.echo(f'Cannot move "{path}" to the trash: {reason}.', err=True)
-    raise typer.Exit(code=int(ExitCode.FATAL))
+    return False, f'Cannot move "{raw}" to the trash: {reason}.'
 
 
 @_trash_app.command("restore")

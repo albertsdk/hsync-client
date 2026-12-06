@@ -593,6 +593,66 @@ class TestAddCommand:
         assert "not inside the folder" in result.output
         assert outside.exists()
 
+    def test_several_paths_are_parked_by_one_invocation(self, monkeypatch, tmp_path):
+        """A front-end selection must not pay one process per entry."""
+        folder = tmp_path / "shared"
+        folder.mkdir()
+        (folder / ".hsyncfolder").write_text(f"{uuid.uuid4()}\n", encoding="utf-8")
+        _write(folder, "a.txt", b"a")
+        _write(folder, "b.txt", b"b")
+        _write(folder, "docs/c.txt", b"c")
+
+        result = self._run(monkeypatch, tmp_path, folder, "a.txt", "b.txt", "docs/c.txt", "--json")
+
+        assert result.exit_code == 0, result.output
+        import json
+
+        report = json.loads(result.stdout)
+        assert sorted(report["added"]) == ["a.txt", "b.txt", "docs/c.txt"]
+        assert report["failed"] == []
+        assert not (folder / "a.txt").exists()
+        assert not (folder / "b.txt").exists()
+        assert not (folder / "docs/c.txt").exists()
+        store = TrashStore(folder, settings=TrashSettings(enabled=True, root=tmp_path / "trash"))
+        assert sorted(item.entry["relpath"] for item in store.entries()) == [
+            "a.txt",
+            "b.txt",
+            "docs/c.txt",
+        ]
+
+    def test_one_refusal_does_not_stop_the_rest(self, monkeypatch, tmp_path):
+        """Each path is attempted; the report names exactly the refusals."""
+        folder = tmp_path / "shared"
+        folder.mkdir()
+        (folder / ".hsyncfolder").write_text(f"{uuid.uuid4()}\n", encoding="utf-8")
+        _write(folder, "good.txt", b"g")
+        outside = tmp_path / "outside.txt"
+        outside.write_bytes(b"x")
+
+        result = self._run(monkeypatch, tmp_path, folder, str(outside), "good.txt", "--json")
+
+        assert result.exit_code == 1
+        import json
+
+        report = json.loads(result.stdout)
+        assert report["added"] == ["good.txt"]
+        assert [item["path"] for item in report["failed"]] == [str(outside)]
+        assert "not inside the folder" in report["failed"][0]["message"]
+        assert not (folder / "good.txt").exists()
+        assert outside.exists()
+
+    def test_without_json_each_outcome_is_a_line(self, monkeypatch, tmp_path):
+        folder = tmp_path / "shared"
+        folder.mkdir()
+        (folder / ".hsyncfolder").write_text(f"{uuid.uuid4()}\n", encoding="utf-8")
+        _write(folder, "a.txt", b"a")
+        _write(folder, "b.txt", b"b")
+
+        result = self._run(monkeypatch, tmp_path, folder, "a.txt", "b.txt")
+
+        assert result.exit_code == 0, result.output
+        assert result.output.count("to the trash") == 2
+
 
 class TestSyncCycle:
     """The write path: a deletion the cycle applies parks the bytes first."""

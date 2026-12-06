@@ -47,6 +47,18 @@ A folder works too: every file it holds is parked — one entry per file — and
 folder is then removed, so a deleted folder is as recoverable as a single file. A
 symlink is only removed, never followed, so its target is left untouched.
 
+Pass several paths in one call to delete a selection without starting the client
+once per file:
+
+```bash
+hsync trash add --folder SYNCED_FOLDER ONE_PATH ANOTHER_PATH
+```
+
+Each path is attempted on its own: one refusal does not stop the rest, and the
+exit code is non-zero when any failed. Add `--json` to get the per-path outcome
+(`added` plus one `path`/`message` pair per refusal) instead of one line per
+file.
+
 Use it from a script or a desktop action instead of removing the path yourself:
 an ordinary `rm` leaves nothing to restore.
 
