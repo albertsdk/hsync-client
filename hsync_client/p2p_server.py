@@ -68,6 +68,7 @@ from hsync_common.disk import check_free_space
 from hsync_common.fs import rmtree_converging
 from hsync_common.fs_identity import OpenFileIdentity, open_file_identity
 from hsync_common.hashing import compute_sha256, is_sha256_hex
+from hsync_common.http_range import parse_range_header
 from hsync_common.ids import is_valid_cid
 from hsync_common.listing import file_entry, iter_dir_entries, symlink_entry
 from hsync_common.models.file import File
@@ -2020,51 +2021,6 @@ class P2PEndpointMixin(_HTTPTransportBase):
         merged = merge_payload(payload)
         self._send_json_response(HTTP_OK, {"merged": merged})
 
-    def _parse_range_header(self, range_header: str, file_size: int) -> tuple[int, int] | None:
-        """
-        Parse HTTP Range header.
-
-        Args:
-            range_header: The Range header value (e.g., "bytes=1000-" or "bytes=1000-2000").
-            file_size: Total size of the file.
-
-        Returns:
-            Tuple of (start, end) byte positions, or None if invalid.
-        """
-        if not range_header or not range_header.startswith("bytes="):
-            return None
-
-        try:
-            range_spec = range_header[6:]  # Remove "bytes="
-            if "-" not in range_spec:
-                return None
-
-            start_str, end_str = range_spec.split("-", 1)
-
-            if start_str == "":
-                # Suffix range: "-500" means last 500 bytes
-                suffix_length = int(end_str)
-                start = max(0, file_size - suffix_length)
-                end = file_size
-            elif end_str == "":
-                # Range from start to end: "1000-"
-                start = int(start_str)
-                end = file_size
-            else:
-                # Explicit range: "1000-2000"
-                start = int(start_str)
-                end = int(end_str) + 1  # HTTP ranges are inclusive
-
-            if start < 0 or start >= file_size:
-                return None
-            end = min(end, file_size)
-            if start >= end:
-                return None
-
-            return (start, end)
-        except (ValueError, IndexError):
-            return None
-
     def _serve_range_download(
         self,
         stream: Any,
@@ -2258,9 +2214,7 @@ class P2PEndpointMixin(_HTTPTransportBase):
                     return
 
                 range_header = self.headers.get("Range")
-                range_tuple = (
-                    self._parse_range_header(range_header, file_size) if range_header else None
-                )
+                range_tuple = parse_range_header(range_header, file_size)
                 if range_header and range_tuple is None:
                     self.send_response(HTTP_RANGE_NOT_SATISFIABLE)
                     self.send_header("Content-Range", f"*/{file_size}")
