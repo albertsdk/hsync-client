@@ -59,6 +59,7 @@ from hsync_common.constants import (
     CONTENT_TYPE_OCTET_STREAM,
     HEADER_CHECKSUM_SHA256,
     HEADER_CLIENT_ID,
+    HEADER_UNCOMPRESSED_SIZE,
     MTIME_PROPAGATION_TOLERANCE_SECONDS,
     PARTIAL_DOWNLOAD_SUFFIX,
 )
@@ -2132,6 +2133,9 @@ class P2PEndpointMixin(_HTTPTransportBase):
         self.send_header("Content-Encoding", CONTENT_ENCODING_ZSTD)
         self.send_header("Transfer-Encoding", "chunked")
         self.send_header(HEADER_CHECKSUM_SHA256, checksum)
+        # The body is chunked, so this is the only length the receiver can bound
+        # the decoded bytes (and its progress) with.
+        self.send_header(HEADER_UNCOMPRESSED_SIZE, str(file_size))
         self.send_header("X-Permissions", permissions)
         self.end_headers()
         started[0] = True

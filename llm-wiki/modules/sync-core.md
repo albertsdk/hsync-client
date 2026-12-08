@@ -599,31 +599,42 @@ path too: a failed delta attempt's time is included in the full-transfer
 duration).
 
 Compressed downloads stream through `decompress_stream` with a hard output cap
-(anti decompression-bomb, `hsync_client/transfer.py::_upload_file_attempt`); the payload is never fully
-buffered in memory. The cap is `min(declared size, MAX_INBOUND_SIZE)`
-(`utils.inbound_size_cap` — the single implementation shared with LAN-master
-received uploads): the declared size alone is not a
-safe bound because a hostile server/master can declare an arbitrary size and
-expand a bomb up to it on disk before the SHA-256 check discards the content.
-The same cap also bounds uncompressed bodies, so an over-cap download (hostile
-or simply larger than the configured maximum) is aborted and the `.part`
-dropped. `MAX_INBOUND_SIZE` defaults to 10 GB (`--max-inbound-size`,
-mirroring the server's `max_upload_size`; `0` = declared size only). The
-declared-size guard is a *separate* check with a distinct message: if the
-streamed body exceeds the size the remote listing declared (`file.size`
-printed as the number), the remote copy changed while it was being transferred
-— never read that number as the configured cap. A listing entry's `size` and
-`sha256sum` always describe the same content version (the producer publishes a
-coherent snapshot, `hsync-common/docs/internal/adr/0063-coherent-file-metadata-snapshot.md`),
-so this condition is a genuine change between the listing and the GET, never a
-torn metadata pair. That condition raises
-`DeclaredSizeMismatchError` (under `PermanentDownloadError`, so the retry
-policy never retries it in the same instant), and `sync._record_permanent_download_failure`
-treats it as a **deferral, not a permanent skip**: the path is *not* written
-into the per-cycle skip-set, so the peer's next `modified` event re-queues the
-download immediately once the writer stabilises — no wait for the next resync
-cycle. Every other permanent failure (e.g. the absolute cap) keeps the
-skip-set behaviour. Wire-supplied permissions go through
+(anti decompression-bomb, `hsync_client/transfer.py::_stream_download_body`); the
+payload is never fully buffered in memory. The bound comes from the **response
+itself** — `Content-Length` for an identity body,
+`hsync_common/constants.py::HEADER_UNCOMPRESSED_SIZE` for a chunked zstd one —
+and never from the listing's declared size, which is only the fallback for a
+response that frames nothing (`hsync_client/transfer.py::_incoming_write_cap`;
+a resumed `206` counts the prefix it was asked for). `MAX_INBOUND_SIZE` stays
+the policy ceiling over both, so a hostile framing header cannot raise the
+bound it is meant to describe (`--max-inbound-size`, mirroring the server's
+`max_upload_size`; `0` = the framed length only), and a listing whose declared
+size alone exceeds it is still rejected before a connection is opened. LAN-master
+received uploads keep `utils.inbound_size_cap` (`min(declared,
+MAX_INBOUND_SIZE)`).
+
+Identity and completeness are separate decisions: the SHA-256 decides *which
+version* the body is, so a body whose digest matches the listing is accepted
+even when its length disagrees with a stale `size`, and `file.size` is
+reconciled to the bytes actually received (`transfer.py::_verify_download_digests`)
+— a torn listing no longer fails the transfer. A body that contradicts its own
+framing is a malformed source, and a canonical-server response whose
+`X-Checksum-SHA256` already names another version is refused **before the body**
+(`transfer.py::_validate_download_headers`): the header proves the GET would end
+in a digest mismatch. Both conditions surface as
+`DeclaredSizeMismatchError` (`hsync_client/exceptions.py::DeclaredSizeMismatchError`).
+
+That error is under `PermanentDownloadError`, so the retry policy never re-attempts
+it in the same instant, and `sync._record_permanent_download_failure` treats it as
+a **deferral with a scheduled retry**: the path never enters the per-cycle
+skip-set, and instead of being re-attempted on every `modified` event (an
+appending writer emits one per write, and each attempt against it fails again) it
+is parked for a doubling, capped window (`sync._defer_download`: 1 s, 2 s, … up to
+`sync._DEFER_MAX_S`, bounded to `sync._DEFERRED_PATHS_CAP` paths). The window is
+keyed by *path* — a growing file changes its hash on every append — and a
+successful download clears it (`sync._clear_download_deferral`). Every other
+permanent failure (e.g. the absolute cap) keeps the per-cycle skip-set.
+Wire-supplied permissions go through
 `utils.set_permissions` (`hsync_client/utils/permissions.py::set_permissions`) which strips setuid/setgid/sticky bits
 (`sanitize_remote_permissions`).
 

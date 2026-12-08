@@ -435,18 +435,17 @@ class TestLANSyncIntegration:
         assert response.status_code == 409, response.text
         assert not target.exists()
 
-    def test_download_of_a_growing_remote_file_over_p2p(self, master_server, tmp_path):
-        """End-to-end: a P2P master serving more bytes than declared.
+    def test_download_of_a_stale_declared_size_over_p2p(self, master_server, tmp_path):
+        """End-to-end: a listing size the stored version no longer matches.
 
-        The peer attempt is ranked as a malformed source; the canonical-master
-        fallback against the same server raises ``DeclaredSizeMismatchError``
-        (the distinct message, never the absolute-cap wording) and the ``.part``
-        is discarded from both attempts, so the next ``modified`` event can
-        re-queue the download immediately.
+        The master frames the body it sends (``Content-Length``) and advertises
+        the digest of that same version, so the response is authoritative: the
+        digest proves the body *is* the listed version and the transfer completes,
+        with the listing size reconciled to the real one instead of being
+        rejected mid-transfer (the torn-size failure this contract replaces).
         """
         from hsync_common.models.file import File
 
-        from hsync_client.exceptions import DeclaredSizeMismatchError
         from hsync_client.p2p_sources import P2PPeerSource
         from hsync_client.transfer import download_file
 
@@ -482,6 +481,9 @@ class TestLANSyncIntegration:
             def record_failure(self, source, kind, retry_after_s=None):
                 return None
 
+            def record_success(self, source, **kwargs):
+                return None
+
             def request_headers(self, source, *, resumed, compression_enabled):
                 return {}
 
@@ -505,8 +507,8 @@ class TestLANSyncIntegration:
                     "DELTA_ENABLED": False,
                     "SERVER_DELTA_ENABLED": False,
                     "COMPRESSION_ENABLED": False,
-                    # Far above both the declared and the real size, so only
-                    # the declared-size body guard can fire.
+                    # Far above both the declared and the real size: only the
+                    # framing/listing comparison could reject this body.
                     "MAX_INBOUND_SIZE": 10_000_000,
                     "TRANSFER_RETRY_ATTEMPTS": 1,
                     "P2P_PEER_SOURCES_MAX": 1,
@@ -514,14 +516,12 @@ class TestLANSyncIntegration:
             ),
             patch("hsync_client.transfer.get_ssl_verify", return_value=False),
         ):
-            with pytest.raises(
-                DeclaredSizeMismatchError,
-                match="received more bytes than the size declared by the remote",
-            ):
-                download_file(file, source_resolver=_Resolver())
+            download_file(file, source_resolver=_Resolver())
 
-        assert not (client_bucket / "grew.bin").exists()
+        assert (client_bucket / "grew.bin").read_bytes() == content
         assert not (client_bucket / "grew.bin.part").exists()
+        # The verified body wins over the stale listing size.
+        assert file.size == len(content)
 
 
 class TestLANDuplicateCidGuard:
