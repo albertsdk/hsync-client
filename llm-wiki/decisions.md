@@ -485,7 +485,7 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   `update_server_ready`/`update_endpoint_ready`; the rendezvous re-`register`s when
   the set changes). IPv6 link-local is never advertised (no portable scope);
   ULA/global are. IPv4-mapped sources (`::ffff:a.b.c.d`) are normalized at the
-  request ingress (`net_utils.py::normalize_peer_ip`) so the peer records and the
+  request ingress (`hsync-common/hsync_common/net.py::normalize_peer_ip`) so the peer records and the
   leave/ownership checks see one form. The relay attach tries the resolved
   candidates in order and pins the first that completes TLS+ALPN
   (`rdv_client.py::RendezvousClient.resolved_relay_ips`), deliberately without

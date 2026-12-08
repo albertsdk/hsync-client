@@ -31,6 +31,7 @@ from hsync_common.endpoint import (
 )
 from hsync_common.env import load_env_file as _load_env_file
 from hsync_common.models.tombstone import TOMBSTONE_TTL_DAYS_DEFAULT
+from hsync_common.path_validation import is_valid_group_name
 from hsync_common.protocol.pairing import (
     UNSCOPED_PIN_KEY,
     FingerprintPins,
@@ -186,6 +187,29 @@ class EnvSettings(BaseSettings):
         ),
     )
     p2p_group: str | None = Field(default=None, description="P2P group name for peer filtering")
+
+    @field_validator("p2p_group", mode="before")
+    @classmethod
+    def _validate_p2p_group(cls, v: object) -> str | None:
+        """Validate ``HSYNC_P2P_GROUP`` against the shared group-name rule.
+
+        The same rule the desktop GUI and the ``--group`` flag apply
+        (``hsync_common.path_validation.is_valid_group_name``): a name the GUI
+        accepts must be accepted here, and a typo must fail at startup instead of
+        silently selecting the wrong peer group.
+        """
+        if v is None:
+            return None
+        name = str(v).strip()
+        if not name:
+            return None
+        if not is_valid_group_name(name):
+            raise ValueError(
+                "invalid P2P group name: use letters, digits, '.', '_' and '-', "
+                "starting with a letter or digit"
+            )
+        return name
+
     p2p_listen_port: int | None = Field(
         default=None, ge=1, le=65535, description="P2P master TCP listen port"
     )

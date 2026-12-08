@@ -48,6 +48,7 @@ from hsync_common.models.file import (
     is_partial_file,
 )
 from hsync_common.models.tombstone import relpath_in_bucket
+from hsync_common.net import normalize_peer_ip
 from hsync_common.protocol.handshake import (
     PROTOCOL_VERSION_P2P,
     Capability,
@@ -114,7 +115,6 @@ from hsync_client.file_event_handler import (
     touch_log_line,
 )
 from hsync_client.inbound_queue import InboundEventQueue
-from hsync_client.net_utils import normalize_peer_ip
 from hsync_client.net_watch import NetworkSignature, get_network_monitor
 from hsync_client.p2p_inventory import (
     NOOP_INVENTORY_OBSERVER,

@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import os
 import sqlite3
-from dataclasses import dataclass
 from pathlib import Path
 
 from hsync_common.models.folder import (
@@ -27,30 +26,13 @@ from hsync_common.models.folder import (
     state_db_override,
 )
 from hsync_common.models.sqlstore import get_state_db, reset_state_db_cache
+from hsync_common.protocol.cli_report import ResetReport
 from hsync_common.time_utils import quarantine_timestamp
 
 from hsync_client.identity import InstanceLock, default_device_dir
 from hsync_client.state_backend import canonical_path, state_index_db
 
 __all__ = ["ResetReport", "reset_folder_state", "resolve_state_db"]
-
-
-@dataclass(frozen=True)
-class ResetReport:
-    """Outcome of one ``hsync state reset`` run.
-
-    ``found`` is False when the folder has no state yet (never synced, or the
-    DB was already removed): the command is then a successful no-op.
-    ``quarantined`` carries the new path when an unreadable DB was moved aside.
-    """
-
-    folder: str
-    folder_id: str = ""
-    db_path: str = ""
-    found: bool = False
-    versions_deleted: int = 0
-    tombstones_deleted: int = 0
-    quarantined: str = ""
 
 
 def _folder_id_for(folder: Path) -> str | None:

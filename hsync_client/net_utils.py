@@ -29,7 +29,6 @@ __all__ = [
     "address_family",
     "get_local_addresses",
     "get_local_ip",
-    "normalize_peer_ip",
     "same_subnet",
 ]
 
@@ -111,24 +110,6 @@ def get_local_addresses() -> LocalAddresses:
     ordered_v6 = [a for a in enumerated_v6 if _is_usable_ipv6(a)]
     ordered_v6.sort(key=lambda address: _parse_ip(address).is_global)
     return LocalAddresses(ipv4=tuple(ordered_v4) or (primary,), ipv6=tuple(ordered_v6))
-
-
-def normalize_peer_ip(value: str) -> str:
-    """Map an IPv4-mapped IPv6 source (``::ffff:a.b.c.d``) to plain IPv4.
-
-    A dual-stack listener reports IPv4 peers as mapped IPv6 addresses. The peer
-    records, the leave/ownership policy and the duplicate-identity check must see
-    one form, or the same host looks like two. Non-mapped values (hostnames,
-    IPv4, real IPv6) pass through unchanged; an optional ``%scope`` is ignored.
-    """
-    if not value:
-        return value
-    try:
-        parsed = _parse_ip(value.split("%", 1)[0])
-    except ValueError:
-        return value
-    mapped = getattr(parsed, "ipv4_mapped", None)
-    return str(mapped) if mapped is not None else value
 
 
 def _enumerate_local_addresses() -> tuple[list[str], list[str]]:

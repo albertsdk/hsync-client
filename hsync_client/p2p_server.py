@@ -73,6 +73,7 @@ from hsync_common.ids import is_valid_cid
 from hsync_common.listing import file_entry, iter_dir_entries, symlink_entry
 from hsync_common.models.file import File
 from hsync_common.models.tombstone import TOMBSTONE_MAX_ENTRIES
+from hsync_common.net import normalize_peer_ip
 from hsync_common.path_validation import open_within, resolve_within, validate_remote_relpath
 from hsync_common.protocol.p2p import P2P_FILES_SOURCES_SUFFIX, P2P_WS_EVENTS_PATH
 from hsync_common.protocol.peer_download import (
@@ -113,7 +114,6 @@ from hsync_client.multipart import (
     _CappedBytesWriter,
     _StreamingMultipartParser,
 )
-from hsync_client.net_utils import normalize_peer_ip
 from hsync_client.p2p_link import note_master_datapath_activity
 from hsync_client.progress import (
     ProgressReporter,
