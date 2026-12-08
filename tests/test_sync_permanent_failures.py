@@ -170,6 +170,25 @@ class TestDeclaredSizeMismatchIsDeferred:
             deadline, _ = _deferred_downloads[f.filepath]
             assert deadline - clock[0] == _DEFER_MAX_S
 
+    def test_a_lapsed_window_restarts_the_delay(self):
+        """A path that stops failing must not resume from a doubled window."""
+        from hsync_client.sync import _defer_download, _deferred_downloads
+
+        clock = [1000.0]
+        f = File(filepath="grew.bin", sha256sum="deadbeef", size=1)
+
+        with patch("hsync_client.sync.monotonic", lambda: clock[0]):
+            _defer_download(f)
+            _defer_download(f)
+            deadline, _ = _deferred_downloads[f.filepath]
+            assert deadline - clock[0] == 2.0
+
+            # Nobody failed during the window: it lapses.
+            clock[0] += 10.0
+            _defer_download(f)
+            deadline, _ = _deferred_downloads[f.filepath]
+            assert deadline - clock[0] == 1.0
+
     def test_a_successful_download_clears_the_window(self, tmp_path):
         """A path that converges starts over instead of keeping its backoff."""
         from hsync_client.exceptions import DeclaredSizeMismatchError

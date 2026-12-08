@@ -486,7 +486,12 @@ def _defer_download(file: File) -> None:
     if not file.filepath:
         return
     now = monotonic()
-    _, failures = _deferred_downloads.get(file.filepath, (0.0, 0))
+    deadline, failures = _deferred_downloads.get(file.filepath, (0.0, 0))
+    if deadline <= now:
+        # The previous window lapsed without a failure, so the streak is over:
+        # the next one starts again from the base delay instead of doubling a
+        # backoff nobody was waiting on.
+        failures = 0
     failures += 1
     delay = min(_DEFER_MAX_S, _DEFER_BASE_S * (2 ** min(failures - 1, 6)))
     if file.filepath not in _deferred_downloads and len(_deferred_downloads) >= _DEFERRED_PATHS_CAP:
