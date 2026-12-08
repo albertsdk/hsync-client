@@ -612,7 +612,11 @@ mirroring the server's `max_upload_size`; `0` = declared size only). The
 declared-size guard is a *separate* check with a distinct message: if the
 streamed body exceeds the size the remote listing declared (`file.size`
 printed as the number), the remote copy changed while it was being transferred
-— never read that number as the configured cap. That condition raises
+— never read that number as the configured cap. A listing entry's `size` and
+`sha256sum` always describe the same content version (the producer publishes a
+coherent snapshot, `hsync-common/docs/internal/adr/0063-coherent-file-metadata-snapshot.md`),
+so this condition is a genuine change between the listing and the GET, never a
+torn metadata pair. That condition raises
 `DeclaredSizeMismatchError` (under `PermanentDownloadError`, so the retry
 policy never retries it in the same instant), and `sync._record_permanent_download_failure`
 treats it as a **deferral, not a permanent skip**: the path is *not* written

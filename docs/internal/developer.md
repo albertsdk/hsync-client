@@ -68,13 +68,24 @@ graph LR
 
 ## Performance Optimizations
 
-### SHA-256 Cache with mtime Validation
+### SHA-256 Cache with Content-Identity Validation
 
-To avoid redundant SHA-256 computations during a single sync operation, the client maintains an in-memory cache that maps file paths to `(sha256sum, mtime)` tuples. On each `File.get()` call, the cached SHA-256 is returned only if the file's modification time hasn't changed — otherwise the entry is automatically invalidated and recomputed.
+To avoid redundant SHA-256 computations, the SHA-256 cache (owned by
+`hsync-common` and shared by the client) maps a file path to
+`(sha256sum, *content_identity)`, where the identity is the filesystem-aware
+tuple of the fields that move with the content (`size`, `mtime_ns`, `ctime_ns`
+on POSIX; the file ID instead of `ctime_ns` on NTFS). A `File.get()` call reuses
+a digest only while the identity still matches, so any rewrite or replace evicts
+the entry automatically; a hit costs a single `stat` and no re-hash.
 
-- Cache is cleared at the start of each sync cycle (`sync()`, `_run_preview()`)
-- Individual entries are invalidated after downloads/uploads and before watchdog `File.get()` calls
-- mtime validation provides automatic staleness detection even if manual invalidation is missed
+- The digest is only ever stored under the identity it was verified with, and
+  `File.get()` never publishes a `size`/`sha256sum` pair taken from two different
+  content versions (see `hsync-common/docs/internal/adr/0063-coherent-file-metadata-snapshot.md`)
+- Individual entries are invalidated after downloads/uploads and on watcher
+  events (`invalidate_sha256_cache`); the preview clears the whole cache
+  (`clear_sha256_cache`)
+- Continuous mode keeps the cache across sync cycles, so an unchanged bucket is
+  not re-hashed on every resync
 
 ### Adaptive Chunk Size for SHA-256 Computation and Transfer Reads
 

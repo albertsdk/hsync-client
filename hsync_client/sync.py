@@ -2205,7 +2205,9 @@ def _get_single_file_metadata(file_path: str) -> dict | None:
             file_obj = File.get(file_path)
             if file_obj:
                 return file_obj.to_dict()
-            # File doesn't exist (File.get returned None) - no retry needed
+            # No coherent snapshot: gone, unreadable, or still being written
+            # (``File.get`` never publishes a torn size/digest pair). The next
+            # cycle or watcher event retries, so there is nothing to retry here.
             return None
         except OSError as e:
             if e.errno in retry_errors and attempt < max_retries - 1:
