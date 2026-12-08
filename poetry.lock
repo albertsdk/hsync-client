@@ -1156,7 +1156,7 @@ files = [
 
 [[package]]
 name = "hsync-common"
-version = "1.2.0"
+version = "1.2.1"
 description = "HSYNC Common - shared models, constants, and compression utilities"
 optional = false
 python-versions = ">=3.12,<3.15"
@@ -1177,7 +1177,7 @@ url = "../hsync-common"
 
 [[package]]
 name = "hsync-server"
-version = "1.2.0"
+version = "1.2.1"
 description = "HSYNC File Server"
 optional = false
 python-versions = ">=3.12,<3.15"
@@ -1189,7 +1189,7 @@ develop = true
 aiofiles = ">=25.1.0,<26.0.0"
 cryptography = ">=50.0.2,<51.0.0"
 fastapi = ">=0.162.2,<0.166.0"
-hsync-common = "1.2.0"
+hsync-common = "1.2.1"
 loguru = ">=0.7.3,<0.9.0"
 prometheus-fastapi-instrumentator = ">=8.1.0,<9.0.0"
 pydantic-settings = ">=2.12.0,<3.0.0"
@@ -3558,4 +3558,4 @@ cffi = ["cffi (>=1.17,<2.0) ; platform_python_implementation != \"PyPy\" and pyt
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.12,<3.15"
-content-hash = "306eca71ab00afb656cdac974ae20e5b484ceb292607b5f23bd447f7ded38d66"
+content-hash = "149687c55807568e6d546c05b55c158796e199eb7ae8e3df50f725b9b1c029ae"
