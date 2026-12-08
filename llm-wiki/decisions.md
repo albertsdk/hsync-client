@@ -16,7 +16,7 @@ implements it, plus client-only operational rules.
 | [0005 protocol-versioning](https://github.com/albertsdk/hsync-common/blob/main/docs/internal/adr/0005-protocol-versioning.md) | WS handshake (`hsync_client/remote_websocket.py::remote_connect`); REST `X-Protocol-Version` (`utils/http.py`) — hard-fail on mismatch |
 | [0017 p2p-slave-outbound-event-reliability](https://github.com/albertsdk/hsync-common/blob/main/docs/internal/adr/0017-p2p-slave-outbound-event-reliability.md) | `P2PSlaveFileEventHandler` defer-to-close uploads (`_schedule_create_upload`/`_cancel_create_upload`) + `record_inbound_rename`/`is_inbound_rename_echo` 404 echo cache ([p2p-mode.md](modules/p2p-mode.md)) |
 | [0022 causal-vector-clock-conflict-model](https://github.com/albertsdk/hsync-common/blob/main/docs/internal/adr/0022-causal-vector-clock-conflict-model.md) | `_compare_files` (`hsync_client/sync.py::_compare_files`) resolves via `resolve_three_way` with vclocks; `_save_conflict_copy` (`hsync_client/sync.py::_save_conflict_copy`) on `conflict_download`; upload arbitration mirrored in `arbitration.py` (client) / `hsync_server.arbitration` (server). |
-| [0023 corrected-mtime-tie-break](https://github.com/albertsdk/hsync-common/blob/main/docs/internal/adr/0023-corrected-mtime-tie-break.md) | `timesync.py` (server RTT probe in `main_logic.py`, background NTP multi-host probe via `start_ntp_clock_offset_probe` called from `p2p_handler.run_p2p_mode`; `HSYNC_NTP_HOSTS` CSV with `host[:port]` entries); `sync_state._corrected_mtime_of`/`upload_version_fields` 3-tuple (`hsync_client/sync_state.py::_corrected_mtime_of`/`hsync_client/sync_state.py::upload_version_fields`) feeds `corrected_mtime` to upload + delta-apply (`hsync_client/sync_state.py::resolve_upload_version_fields`) and to the mirror master arbitration (`hsync_client/arbitration.py::arbitrate_upload`, `hsync_client/p2p_server.py::P2PServer`); `_compare_files` passes corrected mtimes to `resolve_three_way` (`hsync_client/sync.py::_compare_files`). |
+| [0023 corrected-mtime-tie-break](https://github.com/albertsdk/hsync-common/blob/main/docs/internal/adr/0023-corrected-mtime-tie-break.md) | `timesync.py` (server RTT probe in `main_logic.py`, master local basis via `maybe_refresh_clock_offset`, slave authority probe per cycle, background NTP multi-host probe via `start_ntp_clock_offset_probe`; `HSYNC_NTP_HOSTS` CSV with `host[:port]` entries); `sync_state._corrected_mtime_of`/`upload_version_fields` 3-tuple (`hsync_client/sync_state.py::_corrected_mtime_of`/`hsync_client/sync_state.py::upload_version_fields`) feeds `corrected_mtime` to upload + delta-apply (`hsync_client/sync_state.py::resolve_upload_version_fields`) and to the mirror master arbitration (`hsync_client/arbitration.py::arbitrate_upload`, `hsync_client/p2p_server.py::P2PServer`); `_compare_files` passes corrected mtimes to `resolve_three_way` (`hsync_client/sync.py::_compare_files`). |
 | [0025 sqlite-external-state-store](https://github.com/albertsdk/hsync-common/blob/main/docs/internal/adr/0025-sqlite-external-state-store.md) | `state_backend.resolve_bucket_folder`; `sync_state.py` / `tombstones.py` (folder UUID + per-folder DB under the device dir); `HSYNC_STATE_DIR` / `HSYNC_STATE_DB` |
 | [0030 p2p-seeder-capacity-advertisement](https://github.com/albertsdk/hsync-common/blob/main/docs/internal/adr/0030-p2p-seeder-capacity-advertisement.md) | Seeder advertisement (`p2p_websocket.py` `p2p_websocket_client` handshake), master session storage (`p2p_inventory.py` `begin_session(serve_slots=…)`/`session_serve_slots`), candidate echo (`p2p_sources.py` `P2PSourceService`), requester admission + busy-as-scheduling (`p2p_sources.py` `acquire_slot`/`release_slot`, `transfer.py` `_parse_retry_after`), seeder `Retry-After` (`p2p_server.py`) |
 | [0041 serving-side-status-pass-events](https://github.com/albertsdk/hsync-common/blob/main/docs/internal/adr/0041-serving-side-status-pass-events.md) | `MasterSyncStatus.run_now` brackets every classification pass with `status_pass_start`/`status_pass_end`; `_MasterChannel` dispatches the front-end's `PREVIEW`/`SYNC` to it ([p2p-mode.md](modules/p2p-mode.md)) |
@@ -504,38 +504,45 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   motivating case is `ifaddr`, which picks `_posix`/`_win32` from `os.name` at
   import. The list is guarded by `tests/test_compile_script.py`, which also
   asserts every declared module still resolves in the build environment.
-- **Time authority is the group's anchor, and NTP is opt-in.** The offset used by
-  the chronological tie-break (ADR-0023/0055) is measured against the current
-  authority's `/api/v1/time`: the sync server in server mode, the elected
-  **master** in p2p. Both answer one shared body
+- **The serving node is the group clock basis, and NTP is opt-in.** The offset
+  used by the chronological tie-break (ADR-0023/0055) is measured against the
+  current authority's `/api/v1/time`: the sync server in server mode, the
+  elected **master** in p2p. Both answer one shared body
   (`hsync_common/models/time.py::TimeSyncReply`) naming what anchors *their own*
-  clock: the server says `server`, a master says `ntp`/`rendezvous` (with that
-  measurement's root distance and age) or `null`
-  (`p2p_server.py::_handle_time` → `timesync.py::serving_time_reply`). A slave
-  adopts it with source `MASTER` only for the two measured anchors, and the
-  store's rank rule (`hsync_common/clock.py::ClockOffsetStore.record_measured`:
-  `rendezvous` < `ntp` < `master` < `server`) keeps the whole group on one clock
-  basis — a late SNTP result can never demote the master, and a master that
-  stops vouching revokes only its own grant (`ClockOffsetStore.revoke`). The
-  probe carries the client's `REQUEST_HEADERS` (the p2p key in Direct mode, the
-  API key in server mode): the central server's endpoint is public, but a p2p
-  master authenticates
-  **every** GET (`p2p_server.py::do_GET` → `_check_auth`), so an unauthenticated
-  probe is answered 401 and the coarse rendezvous anchor is never refined. An
-  operator who needs a specific source configures it on the serving
-  node/anchor. `HSYNC_NTP_HOSTS` is an **opt-in** deployment override
-  (`timesync.py::ntp_configured`), not a silent public-pool default; the
-  rendezvous `ack.server_time` is the coarse fallback. An expired offset is
+  clock: the server says `server`, a master says `local` (its own clock is the
+  basis) or `ntp`/`rendezvous` (with that measurement's root distance and age),
+  or `null` when it has no basis (`p2p_server.py::_handle_time` →
+  `timesync.py::serving_time_reply`). A slave measures the round trip and adopts
+  the reply with source `MASTER`; a `local` basis is adopted only when the two
+  clocks agree within `CORRECTED_MTIME_TIE_BREAK_BOUND_SECONDS`, otherwise the
+  slave records no trust and reports `clock_mismatch` instead of mixing a second
+  clock into the group. The store's rank rule
+  (`hsync_common/clock.py::ClockOffsetStore.record_measured`:
+  `local` < `rendezvous` < `ntp` < `master` < `server`) keeps the whole group on
+  one clock basis — a late SNTP result can never demote the master, and a master
+  that stops vouching revokes only its own grant (`ClockOffsetStore.revoke`).
+  The probe carries the client's `REQUEST_HEADERS` (the p2p key in Direct mode,
+  the API key in server mode): the central server's endpoint is public, but a
+  p2p master authenticates **every** GET (`p2p_server.py::do_GET` →
+  `_check_auth`), so an unauthenticated probe is answered 401 and the coarse
+  rendezvous anchor is never refined. An operator who needs a specific source
+  configures it on the serving node/anchor. `HSYNC_NTP_HOSTS` is an **opt-in**
+  deployment override (`timesync.py::ntp_configured`), not a silent public-pool
+  default; the rendezvous `ack.server_time` is the coarse fallback. A master with
+  no external anchor installs `ClockSource.LOCAL` through
+  `timesync.py::maybe_refresh_clock_offset`, from every master activation and
+  maintenance tick; a clock step re-establishes it. An expired measured offset is
   re-probed for every role (`sync()` for the server and a slave, the maintenance
-  tick for the serving master), and a host holding a coarser anchor re-probes the
-  authority whenever it outranks it, so a long-lived process never silently
-  degrades to the SHA-256 fallback. Losing the anchor raises a standing
-  structured warning (`events.emit_warning`, `WarningSource.clock`,
-  `WarningReason.clock_unanchored`) that `emit_warning_cleared("clock")` retracts
-  on recovery. The retry floor (`timesync.py::_PROBE_RETRY_SECONDS`) only spaces
-  retries after a real attempt — it is measured on `time.monotonic()`, i.e. the
-  host uptime, so the "never probed" sentinel (`timesync.py::_NEVER_PROBED`)
-  keeps the first cycle of a freshly booted host due immediately.
+  tick for the serving master), and a p2p slave re-verifies the master at every
+  cycle, so a long-lived process never silently degrades to the SHA-256
+  fallback. Losing the basis raises a standing structured warning
+  (`events.emit_warning`, `WarningSource.clock`, `WarningReason.clock_unanchored`)
+  and a local mismatch raises `WarningReason.clock_mismatch`; both are retracted
+  by `emit_warning_cleared("clock")` on recovery. The retry floor
+  (`timesync.py::_PROBE_RETRY_SECONDS`) only spaces server/NTP retries after a
+  real attempt — it is measured on `time.monotonic()`, i.e. the host uptime, so
+  the "never probed" sentinel (`timesync.py::_NEVER_PROBED`) keeps the first
+  cycle of a freshly booted host due immediately.
 - **UPnP port mapping is best-effort, observable, and periodically re-checked.**
   The mapping is opt-in (`--map-data-port` / `HSYNC_MAP_DATA_PORT`) and a router
   without UPnP/IGD, a CGNAT, or a refusal must never end the run: the node keeps

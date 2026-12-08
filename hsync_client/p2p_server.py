@@ -1853,12 +1853,13 @@ class P2PEndpointMixin(_HTTPTransportBase):
         self._send_json_response(HTTP_OK, {"status": "ok", "mode": "p2p_master"})
 
     def _handle_time(self) -> None:
-        """Serve this master's clock anchor to its slaves.
+        """Serve this master's clock basis to its slaves.
 
         The body is the shared ``hsync_common.models.time.TimeSyncReply`` form
         every authority answers: a slave measures the round trip itself and
-        adopts the offset only when ``reference`` names an anchor this node
-        measured (``ntp``/``rendezvous``). An unanchored master reports
+        adopts the offset when ``reference`` names a measured anchor
+        (``ntp``/``rendezvous``) or a ``local`` basis it can align with within
+        the tie-break resolution. A master with no basis reports
         ``reference: null``, so it never propagates a clock the group cannot
         order by (ADR-0055).
         """

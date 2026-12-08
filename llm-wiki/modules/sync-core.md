@@ -54,8 +54,8 @@ and never consults the wall clock.
 hashes, vclocks, `base_hash`, and `local_corrected_mtime` /
 `remote_corrected_mtime` (ADR-0023). The two timestamps reach it through
 `_chronological_inputs` (`hsync_client/sync.py::_chronological_inputs`), which
-returns `(0, 0, 0)` when no reference measured the local clock
-(`ClockOffsetStore.is_trusted` false): an unsynchronised host cannot rank
+returns `(0, 0, 0)` when no trusted basis is in force
+(`ClockOffsetStore.is_trusted` false): a host without a usable basis cannot rank
 concurrent versions by time, so the SHA-256 fallback decides (ADR-0054). The
 third value is the combined error bound (`2 * ClockOffsetStore.uncertainty`):
 a difference inside it is not an order either (ADR-0055).
@@ -267,7 +267,7 @@ Sources wired today (`emit_warning` call sites):
 | `watcher` | the shared folder is at or past the inotify watch limit, or the tree cannot fit it at all (`hsync_client/utils/resources.py::warn_if_inotify_watch_limit_low`, carries `needed`/`limit`/`path`) | `inotify_watches_exceeded` / `inotify_watches_near` | persistent |
 | `watcher` | the process is close to its soft `RLIMIT_NOFILE` (`hsync_client/utils/resources.py::warn_if_open_fds_high`, carries `needed`/`limit`) | `fd_exhaustion` | persistent |
 | `rendezvous` | the rendezvous is unreachable in the lease loop (`p2p_rendezvous_rdv.py`, carries the `url`) | `rendezvous_unreachable` | persistent |
-| `clock` | the group has no trusted time reference, or the host clock moved during the run (`timesync.py`, `sync.py`) | `clock_unanchored` / `clock_skew` | persistent |
+| `clock` | the group has no usable time basis, the serving node's `local` basis is outside the tie-break resolution, or the host clock moved during the run (`timesync.py`, `sync.py`) | `clock_unanchored` / `clock_mismatch` / `clock_skew` | persistent |
 | `sync` | a cycle outlived two resync intervals (`_SAFETY_NET_STALL_FACTOR`), so the safety net recovers nothing (`hsync_client/sync.py::periodic_resync`) | `safety_net_stalled` | persistent |
 | `path` | the shared folder is not accessible at runtime — unmounted, renamed — or it lost its marker (`sync.py`, carries `path`) | `folder_missing` / `folder_marker_missing` | persistent |
 | `storage` | free space below `MIN_FREE_DISK_SPACE` (`hsync_client/sync.py::_warn_disk_reserve`, once per cycle) | `disk_reserve` | persistent |

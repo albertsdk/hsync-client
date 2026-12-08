@@ -144,17 +144,12 @@ def run_p2p_mode(config: "HsyncConfig", log) -> int:
     """
     log.info("P2P mode enabled")
 
-    # Clock offset (ADR-0023): in P2P mode no server is known at startup, so
-    # the public SNTP hosts (HSYNC_NTP_HOSTS) are the time authority. The probe
-    # runs on a background thread: rendezvous and the first sync never wait on
-    # an external time source, and failures degrade to offset 0 (uncorrected
-    # local time) without blocking anything.
-    from hsync_client.timesync import ntp_configured, start_ntp_clock_offset_probe
-
-    # Explicit NTP is an opt-in deployment override (ADR-0055): without it the
-    # offset is anchored by the master and the rendezvous echo.
-    if ntp_configured():
-        start_ntp_clock_offset_probe(logger=log)
+    # Clock offset (ADR-0023 / ADR-0055): the probe starts with the role. A
+    # master installs its local basis (and probes an explicit SNTP source as an
+    # opt-in upgrade) as soon as it serves; a slave measures the authority and
+    # falls back to explicit SNTP only when no authority answers. Probing here,
+    # before the election, would turn an optional SNTP failure into a warning
+    # even though the group is about to have a usable basis.
 
     one_shot = config.get("ONE_SHOT", False)
     if not one_shot:
@@ -676,6 +671,14 @@ def _run_as_master(
     if peer_manager is None:
         raise RuntimeError("P2P peer manager is unavailable")
 
+    # The serving node is the group's clock basis (ADR-0055): with no external
+    # anchor it declares its own clock immediately, and a stale anchor adopted
+    # while it was a slave is replaced by that basis. The call is cheap while
+    # the basis is in force.
+    from hsync_client.timesync import maybe_refresh_clock_offset
+
+    maybe_refresh_clock_offset(log)
+
     # The inventory store and source service live for the whole master stint:
     # create them only on the first activation and reuse them on every re-entry
     # (the rendezvous loop re-enters this function roughly once a second while the
@@ -1095,9 +1098,10 @@ def _connect_to_master(
 
     set_config(config)
 
-    # The elected master is the mesh's time authority (ADR-0055): adopt its clock.
-    # Runs on a background thread so the reconnect loop never blocks on the
-    # master's time endpoint; the next sync cycle sees the result.
+    # The elected master is the mesh's clock basis (ADR-0055): adopt the basis it
+    # declares (its local clock or a measured anchor). Runs on a background
+    # thread so the reconnect loop never blocks on the master's time endpoint;
+    # the next sync cycle sees the result.
     from hsync_client.timesync import start_authority_clock_offset_probe
 
     start_authority_clock_offset_probe(log)

@@ -14,7 +14,7 @@ SSOT in `hsync-common`.
 
 | Symbol | Line | Role |
 | ------ | ---- | ---- |
-| `run_p2p_mode` | `hsync_client/p2p_handler.py::run_p2p_mode` | start rendezvous, elect, branch to role; kicks off the background SNTP clock-offset probe (`timesync.start_ntp_clock_offset_probe`) so rendezvous never waits on an external time source |
+| `run_p2p_mode` | `hsync_client/p2p_handler.py::run_p2p_mode` | start rendezvous, elect, branch to role; the clock basis is installed with the role (master local basis, slave authority probe), never before the election, so an optional SNTP failure cannot alarm while the group is about to get a usable basis |
 | `_run_as_master` | `hsync_client/p2p_handler.py::_run_as_master` | start the `P2PServer` (HTTPS REST + WSS on **one** port, with `P2PWebSocketServer` attached as the canonical `/api/v1/buckets/{bucket}/events/{cid}` route) + watcher; **readiness threshold**: after the listener is bound, the watcher is running and `update_server_ready()` ran, it logs `[READY] Master ready — serving …`. It re-checks `peer_manager.is_master()` first and yields instead of advertising readiness when a peer won during the startup window (a loser that advertised `server_ready` would out-rank the winner and re-serve the same bucket — see [decisions.md](../decisions.md)). On `WatcherStartError` (the watcher could not start even on the polling fallback, see [modules/sync-core.md](sync-core.md) "Watcher lifecycle") it does NOT advertise `server_ready` and backs off `WATCHER_START_RETRY_DELAY_S` before the rendezvous loop retries |
 | `_run_as_slave` | `hsync_client/p2p_handler.py::_run_as_slave` | TOFU-pin master, select the reachable data-plane endpoint (`_select_master_endpoint`: a multi-candidate rendezvous peer is probed host/LAN-first in **parallel rounds** — `_probe_round`, a short `MASTER_PROBE_FAST_TIMEOUT_S` round first and the full `MASTER_CANDIDATE_PROBE_TIMEOUT_S` only for the candidates that stayed silent — with the candidate order deciding the *preference*, so a LAN path wins in milliseconds while a silent candidate costs one round instead of one timeout each; a single-candidate peer keeps its endpoint), refresh tuning, then connect + sync; on `WatcherStartError` it backs off `WATCHER_START_RETRY_DELAY_S` before re-entering the rendezvous loop (a kernel limit never clears at the normal cadence) |
 | `_evaluate_master_pin` | `hsync_client/p2p_master_connect.py::_evaluate_master_pin` | apply pin decision before slave connect |
@@ -80,22 +80,28 @@ diagnosis. A host with no SNTP answer takes a second-resolution reference from t
 rendezvous `ack` echo (`hsync_client/timesync.py::record_rendezvous_clock_offset`,
 ADR-0055), which is TLS-pinned and traverses the same path as the lease.
 
-**The master is the group's clock anchor.** `hsync_client/p2p_server.py::P2PServer._handle_time`
+**The master is the group's clock basis.** `hsync_client/p2p_server.py::P2PServer._handle_time`
 serves `timesync.serving_time_reply()` (`GET /api/v1/time`), which names what
-anchors *this node's* clock (`ntp`/`rendezvous`) with the measurement's root
-distance and age, or `null` when it holds none — never a reference it adopted
-from another master. A slave adopts the reply with source `MASTER` only when the
-named anchor is `ntp`/`rendezvous`, adding the reported `uncertainty_s` to its own
-half round trip; the store's rank rule
+anchors *this node's* clock (`local`/`ntp`/`rendezvous`) with the measurement's
+root distance and age, or `null` when it holds none — never a reference it
+adopted from another master. With no external anchor the master declares its own
+clock `local`; a slave computes the round trip and adopts the reply with source
+`MASTER` only when the two clocks agree within
+`CORRECTED_MTIME_TIE_BREAK_BOUND_SECONDS` (a measured `ntp`/`rendezvous` anchor is
+adopted as before). The store's rank rule
 (`hsync_common/clock.py::ClockOffsetStore.record_measured`) then keeps the group
-on one basis and never lets a late SNTP result demote it. Losing the anchor is a
-standing structured warning (`events.emit_warning`, `source="clock"`) retracted by
-`emit_warning_cleared("clock")` when a reference answers again; it is emitted once
-per episode (`timesync._report_degraded`, with a stable message so the front-end's
-dedupe can recognise it) and re-armed by `timesync._adopt_measurement`. A master
-with no explicit source records the retry floor in `timesync.maybe_refresh_clock_offset`
-instead of re-reporting every maintenance tick. Full contract:
-`hsync-common/docs/p2p-protocol.md`, *Time authority*.
+on one basis and never lets a late SNTP result demote it. A `local` basis outside
+the bound records no trust at all, so the slave publishes no timestamp instead of
+mixing a second clock into the group. Losing the basis is a standing structured
+warning (`events.emit_warning`, `source="clock"`, reason `clock_unanchored`) and a
+`local` mismatch is `clock_mismatch`; both are retracted by
+`emit_warning_cleared("clock")` when a usable basis is adopted again. They are
+emitted once per episode (`timesync._report_clock_problem`, with a stable message
+so the front-end's dedupe can recognise it) and re-armed by
+`timesync._note_anchor_adopted`. The master installs its local basis through
+`timesync.maybe_refresh_clock_offset`, called from every master activation and
+maintenance tick; a configured SNTP source is only an opt-in upgrade. Full
+contract: `hsync-common/docs/p2p-protocol.md`, *Time authority*.
 TXT records advertise `protocol`, `cert_fp`, `sync_direction`,
 `peer_download` and the election flags.
 
