@@ -281,7 +281,8 @@ def test_a_node_without_the_relay_surfaces_an_actionable_hint(monkeypatch) -> No
     """``relay_unavailable`` becomes a warning that names the node-side fix.
 
     Without it the operator only sees the generic "No reachable endpoint" line
-    and cannot tell that the rendezvous needs ``--relay`` for a CGNAT pair.
+    and cannot tell that the rendezvous needs its relay enabled (the default)
+    for a CGNAT pair.
     """
     warnings = _capture_warnings(monkeypatch)
     dialer = _RefusingDialer("relay_unavailable")
@@ -290,7 +291,7 @@ def test_a_node_without_the_relay_surfaces_an_actionable_hint(monkeypatch) -> No
     assert _relay_master_endpoint(plan, _Master(), log, _PEERS) is None
 
     assert [(w["source"], w["reason"]) for w in warnings] == [("relay", "relay_unavailable")]
-    assert "--relay" in warnings[0]["message"]
+    assert "--no-relay" in warnings[0]["message"]
     assert _Master.cid in p2p_master_connect._relay_hint_masters
 
 
@@ -307,7 +308,7 @@ def test_the_actionable_hint_is_emitted_once_per_master(monkeypatch) -> None:
 
 
 def test_a_non_relay_refusal_never_claims_the_relay_is_disabled(monkeypatch) -> None:
-    """A rate limit or protocol error must not produce the ``--relay`` advice."""
+    """A rate limit or protocol error must not produce the relay hint."""
     warnings = _capture_warnings(monkeypatch)
 
     assert (

@@ -861,10 +861,11 @@ def _rendezvous_start(
 ) -> subprocess.Popen:
     """Spawn the sibling rendezvous on loopback (scrubbed env + ready file).
 
-    ``relay=True`` enables the data relay (``--relay``), so two peers that no
-    inbound NAT mapping reaches can sync through the node. ``extra_args`` appends
-    daemon flags (e.g. ``("--no-rate-limit", "--ephemeral")`` for the transport
-    stress, where admission policy must not mask transport cost). Raises
+    ``relay=True`` passes ``--relay``; ``relay=False`` passes ``--no-relay`` so
+    the daemon's default (relay on) never leaks into a test that intends a
+    direct-only node. ``extra_args`` appends daemon flags (e.g.
+    ``("--no-rate-limit", "--ephemeral")`` for the transport stress, where
+    admission policy must not mask transport cost). Raises
     ``FileNotFoundError`` when the sibling repo is not built; callers translate
     that into a skip.
     """
@@ -881,8 +882,7 @@ def _rendezvous_start(
         "--ready-file",
         str(ready_file),
     ]
-    if relay:
-        args.append("--relay")
+    args.append("--relay" if relay else "--no-relay")
     args.extend(extra_args)
     return subprocess.Popen(
         args,

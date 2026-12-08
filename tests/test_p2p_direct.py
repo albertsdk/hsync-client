@@ -492,7 +492,7 @@ def test_a_failed_punch_warns_once_and_a_paired_session_clears_it(monkeypatch):
     message, source, reason = warned[0]
     assert source == "p2p_quic"
     assert reason == "direct_unavailable"
-    assert "--relay" in message
+    assert "--no-relay" in message
 
     # The rendezvous loop retries underneath: no second warning for the same master.
     p2p_master_connect._direct_master_endpoint(

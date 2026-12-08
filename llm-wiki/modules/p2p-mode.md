@@ -148,26 +148,26 @@ third of the node's QUIC idle, so a single lost ping — or its ACK, on lossy
 CGNAT/mobile UDP — cannot idle-terminate the tunnel) and one on the data stream,
 which also keeps the node's per-session idle pump from reaping it. The full chain
 is exercised end-to-end by `tests/test_bb_p2p_rendezvous_relay.py` (gated
-`HSYNC_BB_P2P=1`, sibling rendezvous with `--relay`): the test-only seam
+`HSYNC_BB_P2P=1`, sibling rendezvous with its relay on): the test-only seam
 `hsync_client/p2p_rendezvous_rdv.py::_TEST_ADVERTISED_ENDPOINTS_ENV` makes the real master
 publish only undialable candidates on a single host, so the slave's probes fail
 and the file exchange must ride the relay — no real NAT isolation needed.
 
 The seam accepts a ``[proto:]host:port`` form (``proto`` = ``tcp`` default or
 ``udp``), which is how `tests/test_bb_p2p_direct.py` forces the direct tier: the
-node runs **without** ``--relay``, the master advertises only its udp data socket
+node runs with ``--no-relay``, the master advertises only its udp data socket
 (``udp:`` entry, port taken from the ``[P2P QUIC] publishing udp candidate`` line),
 and the slave must punch, attach and sync through the tunnel with no ``[RELAY]``
 line at all. Its second case pins the kill-switch (``HSYNC_P2P_QUIC=0``: no udp
 candidate, no probe, TCP only).
 
 When the node **refuses** to pair — `relay_unavailable`, the usual case for a node
-started without `--relay` — the refusal code reaches the handler
+started with `--no-relay` — the refusal code reaches the handler
 (`hsync_client/rdv_relay.py::RelayDialer.refusal`, aggregated by
 `hsync_client/rdv_relay.py::FailoverRelayDialer.refusal`) and
 `hsync_client/p2p_master_connect.py::_warn_relay_unavailable` logs and publishes one actionable
 warning per master (`source="relay"`, `reason="relay_unavailable"`, message names
-`--relay`) instead of leaving only the generic `No reachable endpoint for master`
+the node-side relay fix) instead of leaving only the generic `No reachable endpoint for master`
 line; it fires only after every direct candidate failed and is deduped per master
 so the rendezvous loop's retries do not repeat it. The structured counterpart goes
 through `hsync_client/events.py::emit_warning`, which the desktop surfaces as a banner.

@@ -3,7 +3,8 @@
 
 """Black-box end-to-end: two real clients exchange files through the rendezvous relay.
 
-The sibling ``hsync-rendezvous`` runs on loopback **with ``--relay``**; both clients
+The sibling ``hsync-rendezvous`` runs on loopback **with the relay enabled**
+(the default; ``--relay`` is explicit); both clients
 point at it instead of mDNS. The master advertises only undialable candidates
 (TEST-NET-2 addresses injected through the test seam
 ``HSYNC_P2P_TEST_ADVERTISED_ENDPOINTS``), so every direct-candidate probe on the
@@ -58,7 +59,7 @@ class TestRendezvousRelay:
         guesses of a CGNAT master. All probes fail, so the slave's data plane is
         forced through the rendezvous.
         """
-        # Given a loopback rendezvous started with --relay and the rate limit off
+        # Given a loopback rendezvous with the relay enabled and the rate limit off
         rendezvous_port = _reserve_udp_port()
         ready_file = tmp_path / "rendezvous.ready"
         try:
