@@ -91,9 +91,18 @@ class TestEventEmitter:
     def test_emit_multiple_events_one_line_each(self):
         read_fd, write_fd = os.pipe()
         emitter = EventEmitter(write_fd)
-        emitter.emit(UiEventName.preview_start)
+        emitter.emit(
+            UiEventName.comparison_start,
+            comparison_id="c1",
+            producer="preview",
+        )
         emitter.emit(UiEventName.file_status, state="synced", file="/f", synced_at=1_700_000_000)
-        emitter.emit(UiEventName.preview_end)
+        emitter.emit(
+            UiEventName.comparison_end,
+            comparison_id="c1",
+            producer="preview",
+            outcome="complete",
+        )
         emitter.close()
 
         lines = _read_lines(read_fd)
@@ -101,9 +110,9 @@ class TestEventEmitter:
 
         assert len(lines) == 3
         assert [parse_event_line(line)["event"] for line in lines] == [
-            "preview_start",
+            "comparison_start",
             "file_status",
-            "preview_end",
+            "comparison_end",
         ]
 
     def test_no_fd_is_inactive_noop(self):

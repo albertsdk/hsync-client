@@ -263,8 +263,8 @@ class TestMasterSyncStatus:
         status.stop()
         store.close()
         # The serving side brackets its pass and never uses the preview markers.
-        assert recorder.names() == ["status_pass_start", "sync_pending", "status_pass_end"]
-        assert recorder.events[1][1]["reason"] == "no_device"
+        assert recorder.names() == ["comparison_start", "comparison_end"]
+        assert recorder.events[1][1]["outcome"] == "no_comparable_devices"
 
     def test_a_pass_is_bracketed_without_preview_markers(self, tmp_path, recorder, monkeypatch):
         """Inventory-driven passes must not consume the front-end's preview one-shot."""
@@ -278,12 +278,16 @@ class TestMasterSyncStatus:
         store.close()
         names = recorder.names()
         assert names == [
-            "status_pass_start",
+            "comparison_start",
             "device_status",
             "file_status",
-            "status_pass_end",
+            "comparison_end",
         ]
-        assert "preview_start" not in names and "preview_end" not in names
+        assert all(
+            payload.get("producer") == "serving"
+            for name, payload in recorder.events
+            if name in ("comparison_start", "comparison_end")
+        )
         assert recorder.states() == [("synced", str(tmp_path / "a.bin"))]
         # Every verdict carries the moment the agreement was recorded, read from
         # the causal state (0 here: this share has no recorded base yet).
@@ -302,8 +306,8 @@ class TestMasterSyncStatus:
 
         status.stop()
         store.close()
-        assert recorder.names() == ["status_pass_start", "sync_pending", "status_pass_end"]
-        assert recorder.events[1][1]["reason"] == "awaiting_inventory"
+        assert recorder.names() == ["comparison_start", "comparison_end"]
+        assert recorder.events[1][1]["outcome"] == "no_comparable_devices"
 
     def test_a_connected_device_without_an_inventory_reports_waiting(
         self, tmp_path, recorder, monkeypatch
@@ -317,8 +321,41 @@ class TestMasterSyncStatus:
 
         status.stop()
         store.close()
-        assert recorder.names() == ["status_pass_start", "sync_pending", "status_pass_end"]
-        assert recorder.events[1][1]["reason"] == "awaiting_inventory"
+        assert recorder.names() == ["comparison_start", "device_status", "comparison_end"]
+        assert recorder.events[2][1]["outcome"] == "awaiting_inventory"
+
+    def test_an_awaiting_pass_drops_a_stale_backlog(self, tmp_path, recorder, monkeypatch):
+        """A pending publisher invalidates the previous pass's up-to-date verdict."""
+        monkeypatch.setitem(CONFIG, "LOCAL_BUCKET", str(tmp_path))
+        store = _store(tmp_path, None)
+        resets: list[bool] = []
+        status = self._status(
+            store,
+            [_local(str(tmp_path / "a.bin"), DIGEST_A, 1)],
+            device_backlog_reset_callback=lambda: resets.append(True),
+        )
+
+        status.run_now()
+
+        status.stop()
+        store.close()
+        assert resets == [True]
+
+    def test_a_complete_pass_does_not_drop_the_backlog(self, tmp_path, recorder, monkeypatch):
+        monkeypatch.setitem(CONFIG, "LOCAL_BUCKET", str(tmp_path))
+        store = _store(tmp_path, [{"path": "a.bin", "sha256": DIGEST_A, "size": 4}])
+        resets: list[bool] = []
+        status = self._status(
+            store,
+            [_local(str(tmp_path / "a.bin"), DIGEST_A, 4)],
+            device_backlog_reset_callback=lambda: resets.append(True),
+        )
+
+        status.run_now()
+
+        status.stop()
+        store.close()
+        assert resets == []
 
     def test_it_classifies_against_the_published_inventory(self, tmp_path, recorder, monkeypatch):
         monkeypatch.setitem(CONFIG, "LOCAL_BUCKET", str(tmp_path))
@@ -334,11 +371,11 @@ class TestMasterSyncStatus:
         status.stop()
         store.close()
         assert recorder.names() == [
-            "status_pass_start",
+            "comparison_start",
             "device_status",
             "file_status",
             "file_status",
-            "status_pass_end",
+            "comparison_end",
         ]
         assert recorder.states() == [
             ("synced", str(tmp_path / "a.bin")),
@@ -351,6 +388,25 @@ class TestMasterSyncStatus:
             if name == "file_status"
         ]
         assert coverage == [(1, 1), (0, 1)]
+
+    def test_a_completed_pass_feeds_each_device_backlog(self, tmp_path, recorder, monkeypatch):
+        """A complete pass hands every device's backlog to the presence roster."""
+        monkeypatch.setitem(CONFIG, "LOCAL_BUCKET", str(tmp_path))
+        store = _store(tmp_path, [{"path": "a.bin", "sha256": DIGEST_A, "size": 4}])
+        seen: list[tuple[str, int, int, int]] = []
+        status = self._status(
+            store,
+            [_local(str(tmp_path / "a.bin"), DIGEST_A, 4)],
+            device_backlog_callback=lambda cid, here, there, held: seen.append(
+                (cid, here, there, held)
+            ),
+        )
+
+        status.run_now()
+
+        status.stop()
+        store.close()
+        assert seen == [(CID_A, 0, 0, 1)]
 
     def test_upload_only_reports_no_pending_pull_per_device(self, tmp_path, recorder, monkeypatch):
         """A side the master will not apply is reported settled, not pending."""
@@ -403,13 +459,19 @@ class TestMasterSyncStatus:
             for name, payload in recorder.events
             if name == "device_status"
         }
-        assert devices[CID_A] == {
+        assert {
+            key: devices[CID_A][key]
+            for key in ("peer_cid", "held", "pending_here", "pending_there")
+        } == {
             "peer_cid": CID_A,
             "held": 1,
             "pending_here": 0,
             "pending_there": 0,
         }
-        assert devices[CID_B] == {
+        assert {
+            key: devices[CID_B][key]
+            for key in ("peer_cid", "held", "pending_here", "pending_there")
+        } == {
             "peer_cid": CID_B,
             "held": 0,
             "pending_here": 0,
@@ -439,10 +501,10 @@ class TestMasterSyncStatus:
 
         status.stop()
         store.close()
-        assert recorder.names() == ["status_pass_start", "sync_pending", "status_pass_end"]
-        payload = recorder.events[1][1]
-        assert payload["reason"] == "awaiting_inventory"
-        assert (payload["devices"], payload["expected"]) == (1, 2)
+        assert recorder.names() == ["comparison_start", "device_status", "comparison_end"]
+        payload = recorder.events[2][1]
+        assert payload["outcome"] == "awaiting_inventory"
+        assert (payload["published"], payload["expected"]) == (1, 2)
 
     def test_the_local_listing_is_reused_between_passes(self, tmp_path, recorder, monkeypatch):
         monkeypatch.setitem(CONFIG, "LOCAL_BUCKET", str(tmp_path))
@@ -673,7 +735,7 @@ class TestEmptyDirectoryStates:
         status.stop()
         store.close()
         dirs = [payload for name, payload in recorder.events if name == "dir_status"]
-        assert dirs == [{"path": "empty", "state": "synced"}]
+        assert [(row["path"], row["state"]) for row in dirs] == [("empty", "synced")]
         # The sentinel never becomes a file row, so it never enters the counts.
         assert recorder.states() == []
 
@@ -687,7 +749,7 @@ class TestEmptyDirectoryStates:
         status.stop()
         store.close()
         dirs = [payload for name, payload in recorder.events if name == "dir_status"]
-        assert dirs == [{"path": "empty", "state": "to_download"}]
+        assert [(row["path"], row["state"]) for row in dirs] == [("empty", "to_download")]
 
     def test_a_local_only_empty_directory(self, tmp_path, recorder, monkeypatch):
         monkeypatch.setitem(CONFIG, "LOCAL_BUCKET", str(tmp_path))
@@ -700,4 +762,4 @@ class TestEmptyDirectoryStates:
         status.stop()
         store.close()
         dirs = [payload for name, payload in recorder.events if name == "dir_status"]
-        assert dirs == [{"path": "empty", "state": "to_upload"}]
+        assert [(row["path"], row["state"]) for row in dirs] == [("empty", "to_upload")]

@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import uuid
+
 from hsync_common.models.file import File
 from hsync_common.protocol.events import UiEventName
 
@@ -14,7 +16,13 @@ from hsync_client.sync_state import synced_at_for_relpath
 __all__ = ["emit_file_verdict", "emit_sync_plan"]
 
 
-def emit_file_verdict(file: File, state: str) -> None:
+def emit_file_verdict(
+    file: File,
+    state: str,
+    *,
+    plan_id: str | None = None,
+    comparison_id: str | None = None,
+) -> None:
     """Publish one ``file_status`` verdict for *file* in *state*.
 
     The single builder of the payload shared by the preview and the applied-cycle
@@ -23,13 +31,17 @@ def emit_file_verdict(file: File, state: str) -> None:
 
     Consumers: hsync-desktop rows; tests.
     """
-    emit_event(
-        UiEventName.file_status,
-        state=state,
-        file=file.filepath,
-        size=file.size or 0,
-        synced_at=synced_at_for_relpath(file.filepath),
-    )
+    payload: dict[str, object] = {
+        "state": state,
+        "file": file.filepath,
+        "size": file.size or 0,
+        "synced_at": synced_at_for_relpath(file.filepath),
+    }
+    if plan_id is not None:
+        payload["plan_id"] = plan_id
+    if comparison_id is not None:
+        payload["comparison_id"] = comparison_id
+    emit_event(UiEventName.file_status, **payload)
 
 
 def emit_sync_plan(downloads: list[File], uploads: list[File]) -> None:
@@ -45,11 +57,12 @@ def emit_sync_plan(downloads: list[File], uploads: list[File]) -> None:
 
     Consumers: hsync-desktop ``EventsMixin._on_sync_plan_ended``; tests.
     """
-    emit_event(UiEventName.sync_plan_start)
+    plan_id = uuid.uuid4().hex
+    emit_event(UiEventName.sync_plan_start, plan_id=plan_id)
     try:
         for file in downloads:
-            emit_file_verdict(file, "to_download")
+            emit_file_verdict(file, "to_download", plan_id=plan_id)
         for file in uploads:
-            emit_file_verdict(file, "to_upload")
+            emit_file_verdict(file, "to_upload", plan_id=plan_id)
     finally:
-        emit_event(UiEventName.sync_plan_end)
+        emit_event(UiEventName.sync_plan_end, plan_id=plan_id)

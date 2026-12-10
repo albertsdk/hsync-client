@@ -134,7 +134,7 @@ class TestRegisterPeerFromInfo:
         assert "Ignoring peer peer-cid-1" in message
         assert "hsync 1.2.3" in message
         assert "at 192.168.1.50:37429" in message
-        assert "incompatible protocol lan/1 (local: p2p/1)" in message
+        assert "incompatible protocol lan/1 (local: p2p/2)" in message
         assert "update and restart the hsync client on that device" in message
 
     def test_missing_protocol_is_ignored(self, monkeypatch):
@@ -144,7 +144,7 @@ class TestRegisterPeerFromInfo:
         del props[b"protocol"]
         listener._register_peer_from_info(_make_info(props, port=37429))
         assert pm._peers == {}
-        assert "incompatible protocol missing (local: p2p/1)" in warnings[0]
+        assert "incompatible protocol missing (local: p2p/2)" in warnings[0]
 
     def test_wrong_protocol_without_address_still_actionable(self, monkeypatch):
         listener, pm = _listener_with_pm(group="team-a")

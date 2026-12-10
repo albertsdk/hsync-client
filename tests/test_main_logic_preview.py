@@ -121,7 +121,11 @@ class TestRunPreview:
             "the summary must count the skipped deletions as zero"
         )
         # The plan dropped them: the front-end is told how many, and why.
-        skipped = [payload for name, payload in events if name == "preview_skipped"]
+        skipped = [
+            {key: value for key, value in payload.items() if key != "comparison_id"}
+            for name, payload in events
+            if name == "preview_skipped"
+        ]
         assert skipped == [
             {"reason": "deletion_policy", "count": 1, "size": 12},
         ]
@@ -160,7 +164,11 @@ class TestRunPreview:
         ):
             _run_preview(mock_logger)
 
-        warnings = [payload for name, payload in events if name == "preview_warning"]
+        warnings = [
+            {key: value for key, value in payload.items() if key != "comparison_id"}
+            for name, payload in events
+            if name == "preview_warning"
+        ]
         assert warnings == [
             {"reason": "mass_delete_guard", "deletes": 1, "local": 2, "side": "local"}
         ]
@@ -328,7 +336,10 @@ class TestRunPreview:
         # The event is level-independent: it is what renders the row per file.
         # ``synced_at`` is 0 here: this path never reached a recorded base, so the
         # engine reports "no agreement yet" rather than inventing a time.
-        assert [payload for name, payload in events if name == "file_status"] == [
+        rows = [payload for name, payload in events if name == "file_status"]
+        assert len(rows) == 1
+        assert isinstance(rows[0].pop("comparison_id"), str)
+        assert rows == [
             {
                 "state": "synced",
                 "file": str(tmp_path / "synced.txt"),
@@ -737,7 +748,11 @@ class TestPreviewPlansTheRunTombstones:
         ):
             _run_preview(MagicMock())
 
-        warnings = [payload for name, payload in events if name == "preview_warning"]
+        warnings = [
+            {key: value for key, value in payload.items() if key != "comparison_id"}
+            for name, payload in events
+            if name == "preview_warning"
+        ]
         assert warnings == [
             {"reason": "mass_delete_guard", "deletes": 2, "local": 2, "side": "remote"}
         ]

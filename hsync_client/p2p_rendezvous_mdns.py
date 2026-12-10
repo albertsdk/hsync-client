@@ -59,7 +59,6 @@ from hsync_client.p2p_peers import (
 )
 from hsync_client.p2p_rendezvous import RendezvousPlanState
 from hsync_client.peer_roles import serve_blocks
-from hsync_client.presence import record_presence, slave_connected_count
 
 HSYNC_SERVICE_TYPE = "_hsync._tcp.local."
 
@@ -192,7 +191,7 @@ class MdnsRendezvous(RendezvousPlanState):
         # these guards keep the "waiting"/result messages from being repeated
         # on every iteration once nothing relevant changes.
         self._rendezvous_announced = False
-        self._last_rendezvous_state: tuple[int, int] | None = None
+        self._last_rendezvous_state: int | None = None
 
         # Presence state: the number of WebSocket clients currently connected
         # to this node (only meaningful while it serves as master) and the
@@ -819,12 +818,6 @@ class MdnsRendezvous(RendezvousPlanState):
         # quiescent node's record is never falsely expired. Never part of the
         # election.
         properties["heartbeat"] = str(self._heartbeat_counter)
-        # Add the connected-clients count once this node serves as master.
-        # Diagnostic only: slaves mirror it for presence display, it never
-        # participates in the election.
-        if server_ready:
-            properties["connected"] = str(self._connected_clients)
-
         return ServiceInfo(
             HSYNC_SERVICE_TYPE,
             service_name,
@@ -873,25 +866,8 @@ class MdnsRendezvous(RendezvousPlanState):
         peers = self._peer_manager.get_alive_peers()
         total = 1 + len(peers)
 
-        # Connected count: while this node serves as master, the provider
-        # installed by the P2P handler gives the live WebSocket client
-        # count. As a slave, the master's published count (or the local
-        # snapshot) is the shared group value.
-        if self._connected_clients_provider is not None:
-            self._connected_clients = max(self._connected_clients_provider(), 0)
-        elif self._peer_manager.get_master_cid() != self._cid:
-            master_peer = self._peer_manager.get_master()
-            if master_peer is not None:
-                self._connected_clients = slave_connected_count(self._peer_manager, master_peer)
-        connected = 1 + self._connected_clients
-        # Guard the display invariant: a stale mDNS count can exceed the
-        # currently-known total, so connected is clamped to total.
-        connected = min(connected, total)
-
-        changed = (self._connected_clients, total) != self._last_rendezvous_state
-        self._last_rendezvous_state = (self._connected_clients, total)
-
-        record_presence(connected, total)
+        changed = total != self._last_rendezvous_state
+        self._last_rendezvous_state = total
 
         if peers:
             if changed:

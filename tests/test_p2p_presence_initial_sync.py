@@ -65,9 +65,6 @@ def _patch_plumbing(monkeypatch, sync_impl, records) -> None:
     monkeypatch.setattr(handler, "emit_event", lambda *a, **k: None)
     monkeypatch.setattr(handler, "log_initial_sync_start", lambda *a, **k: None)
     monkeypatch.setattr(handler, "P2PSourceResolver", lambda *a, **k: object())
-    monkeypatch.setattr(
-        "hsync_client.p2p_master_channel.record_presence", lambda c, t: records.append((c, t))
-    )
     monkeypatch.setattr(handler, "sync", sync_impl)
 
 
@@ -75,32 +72,29 @@ def test_master_is_credited_during_the_initial_sync(monkeypatch):
     pm = _manager()
     assert pm.get_master() is not None
     seen: dict[str, bool] = {}
-    records: list[tuple[int, int]] = []
 
     async def fake_sync(**kwargs):
         seen["connected_during_sync"] = pm.is_wss_connected(MASTER)
         return None
 
-    _patch_plumbing(monkeypatch, fake_sync, records)
+    _patch_plumbing(monkeypatch, fake_sync, [])
 
     result = _run_as_slave(_config(), _Log(), one_shot=True, peer_manager=pm)
 
     assert result == (False, 0)
     assert seen["connected_during_sync"] is True
-    assert (2, 2) in records
 
 
 def test_failed_initial_sync_clears_the_credit(monkeypatch):
     pm = _manager()
     assert pm.get_master() is not None
     seen: dict[str, bool] = {}
-    records: list[tuple[int, int]] = []
 
     async def failing_sync(**kwargs):
         seen["connected_during_sync"] = pm.is_wss_connected(MASTER)
         raise handler.NetworkError("master offline")
 
-    _patch_plumbing(monkeypatch, failing_sync, records)
+    _patch_plumbing(monkeypatch, failing_sync, [])
 
     result = _run_as_slave(_config(), _Log(), one_shot=True, peer_manager=pm)
 
@@ -119,14 +113,13 @@ def test_the_link_is_published_before_the_websocket(monkeypatch):
     """
     pm = _manager()
     seen: dict[str, list[str]] = {}
-    records: list[tuple[int, int]] = []
     statuses: list[str] = []
 
     async def fake_sync(**kwargs):
         seen["during_sync"] = list(statuses)
         return None
 
-    _patch_plumbing(monkeypatch, fake_sync, records)
+    _patch_plumbing(monkeypatch, fake_sync, [])
     monkeypatch.setattr(handler, "set_link_status", statuses.append)
 
     assert _run_as_slave(_config(), _Log(), one_shot=True, peer_manager=pm) == (False, 0)
@@ -140,13 +133,12 @@ def test_a_failed_sync_returns_to_connecting(monkeypatch):
     retry state is the pre-connection one.
     """
     pm = _manager()
-    records: list[tuple[int, int]] = []
     statuses: list[str] = []
 
     async def failing_sync(**kwargs):
         raise handler.NetworkError("master offline")
 
-    _patch_plumbing(monkeypatch, failing_sync, records)
+    _patch_plumbing(monkeypatch, failing_sync, [])
     monkeypatch.setattr(handler, "set_link_status", statuses.append)
 
     assert _run_as_slave(_config(), _Log(), one_shot=True, peer_manager=pm) == (False, 1)

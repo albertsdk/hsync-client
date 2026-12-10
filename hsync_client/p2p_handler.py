@@ -9,6 +9,7 @@ master election, and WebSocket communication.
 """
 
 import os
+import threading
 import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -44,12 +45,7 @@ from hsync_client.p2p_inventory import P2PInventoryStore
 from hsync_client.p2p_inventory_publisher import (
     P2PInventoryPublisher,
 )
-from hsync_client.p2p_master_channel import (
-    _emit_master_presence,
-    _emit_slave_presence,
-    _MasterChannel,
-    _p2p_status,
-)
+from hsync_client.p2p_master_channel import _MasterChannel, _p2p_status
 from hsync_client.p2p_master_connect import (
     _clear_direct_warning,
     _close_direct_tunnel,
@@ -87,6 +83,7 @@ from hsync_client.peer_roles import fetch_from_peers, serve_blocks
 from hsync_client.preview import _run_preview, _run_stdin_wait, _with_stdin_commands
 from hsync_client.sync import SyncCycleResult, log_initial_sync_start, sync
 from hsync_client.utils import http_to_ws
+from hsync_client.utils.http import get_http_session, http_connect_timeout, request_headers
 
 if TYPE_CHECKING:
     from hsync_client.config import HsyncConfig
@@ -310,36 +307,23 @@ class _P2PLoopState:
     no_master_warned: bool = False
 
 
-def _wire_master_ws_callbacks(p2p_sync: RendezvousPlan, p2p_ws_server: P2PWebSocketServer) -> None:
-    """Wire the master's live WS client count into rendezvous presence before serving.
-
-    The provider feeds ``wait_for_rendezvous`` (the single owner of the peers
-    event) and the callback refreshes this node's mDNS ``connected`` TXT value on
-    every join/leave. Wiring it only after ``_run_as_master`` would let the master
-    advertise ``connected=0`` and miss clients that connect while it is serving.
-    """
-    ws_server = p2p_ws_server
-
-    def ws_connected_count() -> int:
-        return ws_server.connected_clients
+def _wire_master_ws_callbacks(
+    p2p_sync: RendezvousPlan, p2p_ws_server: P2PWebSocketServer, coordinator
+) -> None:
+    """Wire WebSocket sessions into the authoritative group-presence roster."""
 
     def on_clients_changed(count: int) -> None:
-        p2p_sync.set_connected_clients(count)
-        manager = p2p_sync.peer_manager
-        if manager is not None:
-            # The rendezvous loop is blocked while serving; refresh the master's
-            # own presence on join/leave.
-            _emit_master_presence(count, manager)
         # "connected" means an active peer link: a lone serving master is
         # "waiting" for a device to connect.
         set_link_status(_p2p_status(count))
 
-    p2p_sync.set_connected_clients_provider(ws_connected_count)
+    def on_peer_session(cid: str, connected: bool, publishes_index: bool) -> None:
+        coordinator.note_session(cid, connected, publishes_index=publishes_index)
+
     p2p_ws_server.set_clients_changed_callback(on_clients_changed)
-    # Re-evaluate on every re-entry: the data-plane hold expires on its own, so
-    # this is what returns a master nobody is talking to to "waiting for a
-    # device" instead of leaving it "connected".
-    set_link_status(_p2p_status(p2p_ws_server.connected_clients))
+    p2p_ws_server.set_peer_session_callback(on_peer_session)
+    initial_count = p2p_ws_server.connected_clients
+    set_link_status(_p2p_status(initial_count if isinstance(initial_count, int) else 0))
 
 
 def _retire_master_channel(state: _P2PLoopState, log) -> bool:
@@ -414,8 +398,6 @@ def _serve_master_stint(
     )
     state.inventory_publisher = None
     state.seeder_attempted = False
-
-    _wire_master_ws_callbacks(p2p_sync, state.p2p_ws_server)
 
     state.p2p_server, state.p2p_ws_server = _run_as_master(
         config=config,
@@ -639,7 +621,7 @@ def _rendezvous_loop_gate(
     return "proceed", 0
 
 
-def _run_as_master(
+def _run_as_master(  # noqa: C901
     config: "HsyncConfig",
     log,
     p2p_sync: RendezvousPlan,
@@ -678,6 +660,34 @@ def _run_as_master(
     from hsync_client.timesync import maybe_refresh_clock_offset
 
     maybe_refresh_clock_offset(log)
+
+    from hsync_common.protocol.handshake import build_p2p_group_presence
+
+    from hsync_client.group_presence import (
+        GroupPresenceCoordinator,
+        get_active,
+        set_active,
+    )
+
+    coordinator = get_active()
+    if coordinator is None or coordinator.role != "master":
+        coordinator = GroupPresenceCoordinator(
+            self_cid=str(CONFIG.get("CID") or ""),
+            role="master",
+            log=log,
+        )
+        set_active(coordinator)
+
+    def _broadcast_presence() -> None:
+        p2p_ws_server.broadcast_sync(build_p2p_group_presence(coordinator.snapshot().to_payload()))
+
+    from hsync_client.progress import set_default_peer_cid
+
+    set_default_peer_cid("")
+    coordinator.set_change_callback(_broadcast_presence)
+    _wire_master_ws_callbacks(p2p_sync, p2p_ws_server, coordinator)
+    coordinator.prune()
+    coordinator.emit_local(force=True)
 
     # The inventory store and source service live for the whole master stint:
     # create them only on the first activation and reuse them on every re-entry
@@ -873,6 +883,79 @@ def _endpoint_retry_delay(config: "HsyncConfig") -> float:
     return max(1.0, min(delay, 30.0))
 
 
+def _presence_bootstrap_url() -> str | None:
+    """Return the master's HTTPS presence endpoint derived from the API base."""
+    api = CONFIG.get("API")
+    if not isinstance(api, dict):
+        return None
+    buckets = api.get("buckets")
+    if not isinstance(buckets, str) or not buckets.endswith("/buckets"):
+        return None
+    return buckets[: -len("/buckets")] + "/presence"
+
+
+def _start_presence_bootstrap(log) -> tuple[threading.Event, threading.Thread | None]:
+    """Poll the authoritative roster over HTTPS until the WSS takes over.
+
+    C's initial sync runs before the WebSocket exists, so a WSS-only roster would
+    leave the newcomer invisible for the whole first transfer. The poll uses the
+    same authenticated endpoint and session token as the steady-state bootstrap;
+    the WSS pushes the current snapshot at admission, so stopping the poll never
+    rewinds state.
+    """
+    stop = threading.Event()
+    url = _presence_bootstrap_url()
+    cid = str(CONFIG.get("CID") or "")
+    if not url or not cid:
+        return stop, None
+    from hsync_client.group_presence import GroupPresenceCoordinator, get_active, set_active
+
+    coordinator = get_active()
+    if coordinator is None or coordinator.role != "member":
+        coordinator = GroupPresenceCoordinator(self_cid=cid, role="member", log=log)
+        set_active(coordinator)
+
+    def _poll() -> None:
+        session = get_http_session()
+        token: str | None = None
+        timeout = http_connect_timeout()
+        while not stop.is_set():
+            try:
+                params = {"cid": cid}
+                if token is not None:
+                    params["token"] = token
+                response = session.get(
+                    url,
+                    params=params,
+                    headers=request_headers(),
+                    timeout=timeout,
+                )
+                if response.status_code != 200:
+                    continue
+                body = response.json()
+                if not isinstance(body, dict):
+                    continue
+                from hsync_common.protocol.handshake import PROTOCOL_VERSION_P2P
+
+                if body.get("protocol_version") != PROTOCOL_VERSION_P2P:
+                    continue
+                issued = body.get("session_token")
+                if isinstance(issued, str):
+                    token = issued
+                presence = body.get("presence")
+                if isinstance(presence, dict):
+                    coordinator.apply_snapshot(presence)
+            except Exception:
+                # Presence is diagnostic: a transient failure must never block
+                # or fail the sync itself.
+                pass
+            stop.wait(2.0)
+
+    thread = threading.Thread(target=_poll, name="hsync-presence-bootstrap", daemon=True)
+    thread.start()
+    return stop, thread
+
+
 def _run_slave_initial_sync(
     log,
     master,
@@ -895,7 +978,6 @@ def _run_slave_initial_sync(
     # WebSocket, and the master's advertised client count, only come up
     # afterwards). Cleared again if the sync fails.
     peer_manager.mark_peer_connected(master.cid)
-    _emit_slave_presence(peer_manager)
     # The link is the data plane: publish it as connected at the same point, or a
     # long first sync (and every resync after a reconnect) leaves the front-end on
     # "Connecting…" with no master/slave role while the transfer is running.
@@ -914,6 +996,7 @@ def _run_slave_initial_sync(
             if peer.cid not in (master.cid, CONFIG.get("CID"))
         ]
 
+    presence_stop, presence_thread = _start_presence_bootstrap(log)
     try:
         log_initial_sync_start()
         if inventory_publisher is None:
@@ -952,6 +1035,10 @@ def _run_slave_initial_sync(
         peer_manager.mark_peer_disconnected(master.cid)
         set_link_status("connecting")
         return False, int(ExitCode.FATAL)
+    finally:
+        presence_stop.set()
+        if presence_thread is not None:
+            presence_thread.join(timeout=2.0)
     if isinstance(result, SyncCycleResult):
         return exit_code_for_result(
             failed_transfers=result.failed,
@@ -1097,6 +1184,9 @@ def _connect_to_master(
         log.debug("Master advertises lossy local permissions (advisory TXT hint)")
 
     set_config(config)
+    from hsync_client.progress import set_default_peer_cid
+
+    set_default_peer_cid(master.cid)
 
     # The elected master is the mesh's clock basis (ADR-0055): adopt the basis it
     # declares (its local clock or a measured anchor). Runs on a background
@@ -1189,7 +1279,6 @@ def _run_dry_run_session(
             # The preview-confirm flow's first real sync uses the HTTPS data plane:
             # credit the master for presence and publish the link now.
             peer_manager.mark_peer_connected(master.cid)
-            _emit_slave_presence(peer_manager)
             set_link_status("connected")
 
         def _clear_master_credit() -> None:
@@ -1306,10 +1395,6 @@ def _run_as_slave(
         # falsely demote it while the WebSocket link is healthy. Mark the master
         # live via the WebSocket channel for the whole connection lifetime.
         peer_manager.mark_peer_connected(master.cid)
-        # Refresh our own presence now the link is live: the rendezvous loop that
-        # owns the ``peers`` event is blocked for the whole WebSocket run, so
-        # without this a connected slave keeps the pre-connect ``1/N`` pair.
-        _emit_slave_presence(peer_manager)
         # Watch the master's advertised endpoint for the whole session: a master
         # that moves networks must not keep being dialed at its stale address. A
         # relayed session is reached through a stable loopback tunnel, so its

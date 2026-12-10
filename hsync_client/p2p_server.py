@@ -33,6 +33,7 @@ import stat as stat_module
 import tempfile
 import threading
 import time
+import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -75,6 +76,7 @@ from hsync_common.models.file import File
 from hsync_common.models.tombstone import TOMBSTONE_MAX_ENTRIES
 from hsync_common.net import normalize_peer_ip
 from hsync_common.path_validation import open_within, resolve_within, validate_remote_relpath
+from hsync_common.protocol.handshake import PROTOCOL_VERSION_P2P
 from hsync_common.protocol.p2p import P2P_FILES_SOURCES_SUFFIX, P2P_WS_EVENTS_PATH
 from hsync_common.protocol.peer_download import (
     P2P_SOURCES_MAX_BODY_BYTES,
@@ -436,6 +438,48 @@ API_PREFIX = f"/api/{API_VERSION}"
 # API endpoint paths
 ENDPOINT_HEALTH = f"{API_PREFIX}/health"
 ENDPOINT_TIME = f"{API_PREFIX}/time"
+ENDPOINT_PRESENCE = f"{API_PREFIX}/presence"
+
+# The presence bootstrap is a short-lived authenticated handle: it binds the
+# claiming CID to the caller address for a bounded window. The WSS admission is
+# the steady-state identity check; this handle only correlates the HTTPS phase.
+_PRESENCE_SESSION_TTL_S = 120.0
+_presence_sessions: dict[str, tuple[str, str, float]] = {}
+_presence_sessions_lock = threading.Lock()
+
+
+def _note_authenticated_peer(cid: str | None) -> None:
+    """Credit an authenticated data-plane request to the p2p roster."""
+    if not cid:
+        return
+    from hsync_client.group_presence import get_active
+
+    coordinator = get_active()
+    if coordinator is not None:
+        coordinator.note_data_activity(cid)
+
+
+def _note_peer_transfer(cid: str | None, *, active: bool) -> None:
+    """Track a peer's coarse ``transferring`` state for one served transfer.
+
+    Only the serving master owns the authoritative roster, so a seeder or a slave
+    replica never mutates it from a data-plane request (that would invent
+    membership off the election). The coordinator is looked up per call so a
+    role transition does not leave a stale reference.
+    """
+    if not cid:
+        return
+    from hsync_client.group_presence import get_active
+
+    coordinator = get_active()
+    if coordinator is None or coordinator.role != "master":
+        return
+    if active:
+        coordinator.begin_transfer(cid)
+    else:
+        coordinator.end_transfer(cid)
+
+
 # API endpoint paths. The peer-download suffixes are the shared SSOT
 # (``hsync_common.protocol.p2p``); the local names stay for readability.
 ENDPOINT_BUCKETS_PREFIX = REST_BUCKETS_PREFIX
@@ -795,6 +839,7 @@ class P2PEndpointMixin(_HTTPTransportBase):
         parsed = urlparse(self.path)
         path = parsed.path
         query = _parse_request_query(self.path)
+        _note_authenticated_peer(self._valid_origin(query))
 
         # Health and clock are role-independent: serving them before the seeder
         # split keeps one implementation instead of one per role.
@@ -803,6 +848,9 @@ class P2PEndpointMixin(_HTTPTransportBase):
             return
         if path == ENDPOINT_TIME:
             self._handle_time()
+            return
+        if path == ENDPOINT_PRESENCE:
+            self._handle_presence(query)
             return
 
         if self._is_seeder():
@@ -902,6 +950,7 @@ class P2PEndpointMixin(_HTTPTransportBase):
         note_master_datapath_activity()
         parsed = urlparse(self.path)
         path = parsed.path
+        _note_authenticated_peer(self._valid_origin(_parse_request_query(self.path)))
 
         source_service = self.server.source_service
         if path.endswith(ENDPOINT_FILES_SOURCES_SUFFIX):
@@ -1852,6 +1901,75 @@ class P2PEndpointMixin(_HTTPTransportBase):
         """Handle health check endpoint."""
         self._send_json_response(HTTP_OK, {"status": "ok", "mode": "p2p_master"})
 
+    def _handle_presence(self, query: dict) -> None:
+        """Return the authoritative roster to an admitted HTTPS peer.
+
+        The first request with a valid CID issues a bounded session token; later
+        polls must present it. The token correlates requests with this bootstrap
+        only: it does not grant writes or bypass the normal bucket/role checks.
+        """
+        cid = self._valid_origin(query)
+        if cid is None:
+            self._send_error_response(HTTP_BAD_REQUEST, "Invalid presence query")
+            return
+        token = _first(query, "token")
+        if token is not None and not self._presence_token_valid(token, cid):
+            self._send_error_response(HTTP_FORBIDDEN, "Invalid presence session")
+            return
+        if token is None:
+            token = self._issue_presence_token(cid)
+        from hsync_client.group_presence import get_active
+
+        coordinator = get_active()
+        if coordinator is None:
+            self._send_error_response(HTTP_SERVICE_UNAVAILABLE, "Presence is unavailable")
+            return
+        coordinator.note_data_activity(cid)
+        self._send_json_response(
+            HTTP_OK,
+            {
+                "protocol_version": PROTOCOL_VERSION_P2P,
+                "session_token": token,
+                "presence": coordinator.snapshot().to_payload(),
+            },
+        )
+
+    def _presence_client_ip(self) -> str:
+        return (
+            self.client_address[0]
+            if isinstance(self.client_address, tuple)
+            else str(self.client_address)
+        )
+
+    def _issue_presence_token(self, cid: str) -> str:
+        token = uuid.uuid4().hex
+        expires = time.monotonic() + _PRESENCE_SESSION_TTL_S
+        with _presence_sessions_lock:
+            now = time.monotonic()
+            expired = [key for key, value in _presence_sessions.items() if value[2] <= now]
+            for key in expired:
+                _presence_sessions.pop(key, None)
+            _presence_sessions[token] = (cid, self._presence_client_ip(), expires)
+        return token
+
+    def _presence_token_valid(self, token: str, cid: str) -> bool:
+        with _presence_sessions_lock:
+            entry = _presence_sessions.get(token)
+            if entry is None:
+                return False
+            bound_cid, bound_ip, expires = entry
+            if expires <= time.monotonic() or bound_cid != cid:
+                _presence_sessions.pop(token, None)
+                return False
+            if bound_ip != self._presence_client_ip():
+                return False
+            _presence_sessions[token] = (
+                bound_cid,
+                bound_ip,
+                time.monotonic() + _PRESENCE_SESSION_TTL_S,
+            )
+            return True
+
     def _handle_time(self) -> None:
         """Serve this master's clock basis to its slaves.
 
@@ -2198,6 +2316,7 @@ class P2PEndpointMixin(_HTTPTransportBase):
         # transport. Keyed by the requesting CID so only its own echo applies.
         serve_cid = origin_cid or ""
         note_serving(normalized, display_path, serve_cid)
+        _note_peer_transfer(serve_cid or None, active=True)
         response_started = [False]
         try:
             with _open_regular_beneath(local_bucket, normalized) as (stream, opened):
@@ -2284,6 +2403,7 @@ class P2PEndpointMixin(_HTTPTransportBase):
             # accepting echoes for it and drop the delivery marks so a later
             # serve of the same file reports again.
             stop_serving(normalized, serve_cid)
+            _note_peer_transfer(serve_cid or None, active=False)
 
     def _handle_upload_status(self, query: dict) -> None:
         """Handle GET /api/v1/buckets/{bucket}/files/upload-status.
@@ -2558,6 +2678,7 @@ class P2PEndpointMixin(_HTTPTransportBase):
                 max(0, declared_size),
                 "download",
                 echo=self._upload_progress_echo(form_fields, rel_dest, declared_size),
+                peer_cid=form_fields.get("cid", ""),
             )
         )
         counted = ProgressWriter(

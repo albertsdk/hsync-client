@@ -176,6 +176,6 @@ def test_preview_emits_no_plan_event(tmp_path):
     ):
         preview_module._run_preview(logger)
 
-    assert UiEventName.preview_start in events
-    assert UiEventName.preview_end in events
+    assert UiEventName.comparison_start in events
+    assert UiEventName.comparison_end in events
     assert not [name for name in events if name.startswith("sync_plan_")]

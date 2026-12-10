@@ -171,6 +171,9 @@ def _stop_p2p_serving(ws_server: P2PWebSocketServer | None, http_server: P2PServ
         # Drop the retired role's parked delta payloads/tokens: the listener is
         # reused, so they must not survive into the next role (ADR-0027).
         http_server.reset_delta_state()
+    from hsync_client.group_presence import clear_active
+
+    clear_active()
 
 
 def _refresh_p2p_network_tuning(

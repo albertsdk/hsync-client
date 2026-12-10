@@ -513,6 +513,7 @@ class P2PWebSocketServer:
         self._clients_lock = threading.Lock()
         self._on_clients_changed: Callable[[int], None] | None = None
         self._on_peer_connection: Callable[[str, bool], None] | None = None
+        self._on_peer_session: Callable[[str, bool, bool], None] | None = None
         self._on_local_change: Callable[[], None] | None = None
 
     def set_loop(self, loop: asyncio.AbstractEventLoop) -> None:
@@ -560,6 +561,16 @@ class P2PWebSocketServer:
         record with the updated ``connected`` count).
         """
         self._on_clients_changed = callback
+
+    def set_peer_session_callback(self, callback: Callable[[str, bool, bool], None] | None) -> None:
+        """Install (or clear) the callback invoked as ``(cid, connected, publishes_index)``.
+
+        Fires from the asyncio loop thread on every slave connect/disconnect and
+        feeds the group-presence coordinator. ``publishes_index`` is false only
+        for a peer that cannot publish an inventory at all; a peer whose
+        publication was refused for quota/storage is still expected to publish.
+        """
+        self._on_peer_session = callback
 
     def set_peer_connection_callback(self, callback: Callable[[str, bool], None] | None) -> None:
         """Install (or clear) the callback invoked as ``(cid, connected)``.
@@ -996,6 +1007,10 @@ class P2PWebSocketServer:
                 # replacement still holds.
                 if self._cid_registry.release(client_cid, websocket):
                     self._notify_peer_connection(client_cid, False)
+                    if self._on_peer_session is not None:
+                        self._on_peer_session(
+                            client_cid, False, inventory_rejection != "unsupported"
+                        )
             self._notify_clients_changed()
             log.info(f"WebSocket client disconnected: {client_addr} (CID: {client_cid})")
 
@@ -1058,6 +1073,20 @@ class P2PWebSocketServer:
         self._notify_clients_changed()
         if client_cid != "unknown":
             self._notify_peer_connection(client_cid, True)
+            if self._on_peer_session is not None:
+                self._on_peer_session(client_cid, True, inventory_rejection != "unsupported")
+            from hsync_common.protocol.handshake import build_p2p_group_presence
+
+            from hsync_client.group_presence import get_active
+
+            coordinator = get_active()
+            if coordinator is not None:
+                with contextlib.suppress(Exception):
+                    await websocket.send_str(
+                        compact_json_str(
+                            build_p2p_group_presence(coordinator.snapshot().to_payload())
+                        )
+                    )
 
         await self._serve_slave_messages(
             websocket, client_addr, client_cid, inventory_token, inventory_rejection
@@ -1856,7 +1885,7 @@ async def _teardown_ws_client(
         set_link_status("waiting")
 
 
-async def p2p_websocket_client(
+async def p2p_websocket_client(  # noqa: C901
     host: str,
     port: int,
     use_https: bool = False,
@@ -1882,6 +1911,18 @@ async def p2p_websocket_client(
     """
     global _slave_event_handler
     import websockets
+
+    from hsync_client.group_presence import GroupPresenceCoordinator, get_active, set_active
+
+    coordinator = get_active()
+    if coordinator is None or coordinator.role != "member":
+        set_active(
+            GroupPresenceCoordinator(
+                self_cid=str(CONFIG.get("CID") or ""),
+                role="member",
+                log=log,
+            )
+        )
 
     protocol = "wss" if use_https else "ws"
     uri = build_url(
@@ -2055,6 +2096,15 @@ async def p2p_websocket_client(
             async for message in websocket:
                 try:
                     event_data = json.loads(message)
+                    if isinstance(event_data, dict) and event_data.get("type") == "presence":
+                        presence = event_data.get("presence")
+                        active = get_active()
+                        if active is not None and isinstance(presence, dict):
+                            try:
+                                active.apply_snapshot(presence)
+                            except ValueError:
+                                log.warning("Ignored malformed group presence snapshot")
+                        continue
                     if inventory_publisher is not None and inventory_publisher.handle_ack(
                         event_data
                     ):

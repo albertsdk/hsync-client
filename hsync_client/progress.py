@@ -29,6 +29,7 @@ row keeps its last progress sample forever.
 from __future__ import annotations
 
 import threading
+import uuid
 from collections.abc import Callable
 from time import monotonic
 from typing import Any
@@ -52,6 +53,17 @@ PROGRESS_MIN_INTERVAL = 0.25
 DELIVERY_HOLD_SECONDS = 4 * PROGRESS_MIN_INTERVAL
 _delivery_paths: dict[str, float] = {}
 _delivery_lock = threading.Lock()
+
+# Peer attribution for the local engine's own transfers. A slave attributes
+# them to the master; the serving node leaves it empty (each upload/serve path
+# passes the requesting CID explicitly).
+_default_peer_cid = ""
+
+
+def set_default_peer_cid(cid: str) -> None:
+    """Set the peer attributed to local transfers (slave: the master CID)."""
+    global _default_peer_cid
+    _default_peer_cid = cid or ""
 
 
 def note_delivery_progress(path: str) -> None:
@@ -165,7 +177,7 @@ def stop_serving(rel: str, cid: str) -> None:
 class ProgressReporter:
     """Emit throttled ``progress`` events for a single in-flight transfer."""
 
-    __slots__ = ("_echo", "_last_ts", "_op", "_path", "_total")
+    __slots__ = ("_echo", "_last_ts", "_op", "_path", "_peer_cid", "_total", "_transfer_id")
 
     def __init__(
         self,
@@ -174,10 +186,14 @@ class ProgressReporter:
         op: str,
         *,
         echo: Callable[[int], None] | None = None,
+        peer_cid: str = "",
+        transfer_id: str | None = None,
     ) -> None:
         self._path = path
         self._total = total
         self._op = op
+        self._peer_cid = peer_cid or _default_peer_cid
+        self._transfer_id = transfer_id or uuid.uuid4().hex
         self._last_ts = 0.0
         # Receiver-side report of the same sample: the master publishing the
         # bytes it stored for a peer's upload, so the sender's row shows the
@@ -206,6 +222,8 @@ class ProgressReporter:
             transferred=transferred,
             total=self._total,
             op=self._op,
+            peer_cid=self._peer_cid,
+            transfer_id=self._transfer_id,
         )
 
 
@@ -239,7 +257,13 @@ class ProgressWriter:
 
 
 def progress_reporter(
-    path: str, total: int, op: str, *, echo: Callable[[int], None] | None = None
+    path: str,
+    total: int,
+    op: str,
+    *,
+    echo: Callable[[int], None] | None = None,
+    peer_cid: str = "",
+    transfer_id: str | None = None,
 ) -> ProgressReporter | None:
     """Return a reporter for *path*, or ``None`` when it is an engine sentinel.
 
@@ -248,7 +272,13 @@ def progress_reporter(
     at the source instead of creating a row for them. ``echo`` is the
     receiver-side report of the same sample (see :class:`ProgressReporter`).
     """
-    return None if is_sentinel_file(path) else ProgressReporter(path, total, op, echo=echo)
+    return (
+        None
+        if is_sentinel_file(path)
+        else ProgressReporter(
+            path, total, op, echo=echo, peer_cid=peer_cid, transfer_id=transfer_id
+        )
+    )
 
 
 def emit_completed_transfer(op: str, path: str, size: int) -> None:

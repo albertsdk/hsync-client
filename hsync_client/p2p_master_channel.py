@@ -15,7 +15,6 @@ from hsync_client.p2p_link import master_link_status
 from hsync_client.p2p_peers import PeerManager
 from hsync_client.p2p_server import P2PServer
 from hsync_client.p2p_websocket import P2PWebSocketServer
-from hsync_client.presence import record_presence, slave_connected_count
 from hsync_client.stdin_commands import StdinCommandHandler
 
 # How long a role transition waits for an in-flight classification to end before
@@ -38,17 +37,12 @@ def _p2p_status(connected_clients: int) -> str:
     return master_link_status(connected_clients)
 
 
-def _emit_master_presence(count: int, peer_manager: "PeerManager") -> None:
-    """Re-emit the local ``peers`` pair while the master serves.
+def _emit_current_presence() -> None:
+    from hsync_client.group_presence import get_active
 
-    The rendezvous loop that normally owns the ``peers`` event is blocked inside
-    ``_run_as_master``, so a client joining/leaving must refresh the master's own
-    presence too (the mDNS TXT record is updated separately). ``connected``
-    includes this node; ``max`` keeps ``2/2`` even when the mDNS peer entry lags
-    the WebSocket join.
-    """
-    total = max(1 + len(peer_manager.get_alive_peers()), 1 + count)
-    record_presence(min(1 + count, total), total)
+    coordinator = get_active()
+    if coordinator is not None:
+        coordinator.emit_local(force=True)
 
 
 class _MasterChannel:
@@ -76,10 +70,45 @@ class _MasterChannel:
         self._p2p_ws_server = p2p_ws_server
         self._peer_manager = peer_manager
         self._log = log
+        from hsync_client.group_presence import get_active
+
+        def expected_publishers() -> set[str]:
+            coordinator = get_active()
+            if coordinator is not None:
+                return coordinator.expected_publishers()
+            store = self._p2p_server.inventory_store
+            return set(store.live_session_cids()) if store is not None else set()
+
+        def presence_context() -> tuple[str, int]:
+            coordinator = get_active()
+            if coordinator is None:
+                return "", 0
+            return coordinator.authority_instance, coordinator.generation
+
+        def device_backlog(cid: str, pending_here: int, pending_there: int, held: int) -> None:
+            coordinator = get_active()
+            if coordinator is None:
+                return
+            from hsync_common.models.presence import Backlog
+
+            coordinator.note_backlog(
+                cid,
+                Backlog(pending_here=pending_here, pending_there=pending_there, held=held),
+            )
+
+        def reset_device_backlog() -> None:
+            coordinator = get_active()
+            if coordinator is not None:
+                coordinator.clear_backlog()
+
         self._status = MasterSyncStatus(
             lambda: self._p2p_server.inventory_store,
             log,
             connected_provider=lambda: self._p2p_ws_server.connected_clients,
+            expected_publishers_provider=expected_publishers,
+            presence_context_provider=presence_context,
+            device_backlog_callback=device_backlog,
+            device_backlog_reset_callback=reset_device_backlog,
         )
         self._reader: StdinCommandHandler | None = None
         self._stop = threading.Event()
@@ -107,12 +136,7 @@ class _MasterChannel:
         # A master is the source of the share: there is nothing to pull, but the
         # command must still acknowledge by refreshing the reported status.
         reader.register("SYNC", lambda **_kw: self._status.request())
-        reader.register(
-            "PEERS",
-            lambda **_kw: _emit_master_presence(
-                self._p2p_ws_server.connected_clients, self._peer_manager
-            ),
-        )
+        reader.register("PEERS", lambda **_kw: _emit_current_presence())
         self._reader = reader
         self._stop.clear()
         self._thread = threading.Thread(
@@ -128,8 +152,20 @@ class _MasterChannel:
         """(Re)wire the change hooks and ask for a classification."""
         store = self._p2p_server.inventory_store
         if store is not None:
-            store.set_change_callback(self._status.request)
+            store.set_change_callback(self._on_store_change)
         self._p2p_ws_server.set_local_change_callback(self.local_change)
+        self._status.request()
+
+    def _on_store_change(self) -> None:
+        """Mirror committed inventories into the roster, then request a pass."""
+        from hsync_client.group_presence import get_active
+
+        store = self._p2p_server.inventory_store
+        coordinator = get_active()
+        if store is not None and coordinator is not None:
+            published = set(store.published_session_cids())
+            for cid in store.live_session_cids():
+                coordinator.note_inventory(cid, published=cid in published)
         self._status.request()
 
     def local_change(self) -> None:
@@ -181,21 +217,3 @@ class _MasterChannel:
     def invalidate_local(self) -> None:
         """The share changed on disk: do not reuse the cached listing."""
         self._status.invalidate_local()
-
-
-def _emit_slave_presence(peer_manager: "PeerManager") -> None:
-    """Re-emit the local ``peers`` pair when this slave links to the master.
-
-    The rendezvous loop that normally owns the ``peers`` event is blocked inside
-    the WebSocket run for the whole connection, so a slave joining a master must
-    refresh its own presence too; otherwise it keeps the ``1/N`` pair it emitted
-    before connecting (the master's mDNS TXT count lags the join). ``connected``
-    includes this node and a live WSS link proves the master is reachable, so a
-    two-node group reads ``2/2`` even before the master's TXT count converges.
-    """
-    master = peer_manager.get_master()
-    if master is None:
-        return
-    total = 1 + len(peer_manager.get_alive_peers())
-    connected = 1 + slave_connected_count(peer_manager, master)
-    record_presence(min(connected, total), total)

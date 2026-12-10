@@ -198,8 +198,8 @@ class TestMasterChannel:
 
         reader._dispatch_in_thread(b'{"cmd": "PREVIEW"}\n')
 
-        assert _wait_for(events, "status_pass_end") is True
-        assert "status_pass_start" in events
+        assert _wait_for(events, "comparison_end") is True
+        assert "comparison_start" in events
         assert "file_status" in events
         channel.stop()
         channel.close()
@@ -224,8 +224,8 @@ class TestMasterChannel:
 
         # An inventory-driven pass reports itself with the serving-side pair, never
         # with the preview markers (those belong to the passes a front-end asks for).
-        assert _wait_for(events, "status_pass_end") is True
-        assert "status_pass_start" in events
+        assert _wait_for(events, "comparison_end") is True
+        assert "comparison_start" in events
         assert "preview_end" not in events
         channel.stop()
         channel.close()

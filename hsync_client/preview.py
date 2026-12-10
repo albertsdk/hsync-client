@@ -9,6 +9,7 @@ import between the two modules and eliminate duplicated code.
 """
 
 import contextlib
+import uuid
 from collections.abc import Callable
 from typing import Literal
 
@@ -32,6 +33,8 @@ from hsync_client.p2p_sources import P2PSourceResolver
 from hsync_client.plan_events import emit_file_verdict
 from hsync_client.presence import reemit_presence
 from hsync_client.state_backend import FolderAvailability
+
+_ACTIVE_PREVIEW_COMPARISON_ID: str | None = None
 from hsync_client.stdin_commands import StdinCommandHandler
 from hsync_client.sync import (
     _mass_deletion_blocked,
@@ -220,6 +223,7 @@ def _plan_preview_tombstones(
     if outgoing_blocked:
         emit_event(
             UiEventName.preview_warning,
+            comparison_id=_ACTIVE_PREVIEW_COMPARISON_ID,
             reason="mass_delete_guard",
             deletes=len(offline_plan.entries),
             local=offline_plan.tracked,
@@ -253,6 +257,7 @@ def _report_preview_deletions(
     if deletions_are_kept(CONFIG):
         emit_event(
             UiEventName.preview_skipped,
+            comparison_id=_ACTIVE_PREVIEW_COMPARISON_ID,
             reason="deletion_policy",
             count=len(deletes),
             size=sum(action.file.size or 0 for action in deletes),
@@ -269,6 +274,7 @@ def _report_preview_deletions(
     if blocked:
         emit_event(
             UiEventName.preview_warning,
+            comparison_id=_ACTIVE_PREVIEW_COMPARISON_ID,
             reason="mass_delete_guard",
             deletes=len(unconfirmed),
             local=len(local_files),
@@ -295,8 +301,14 @@ def _run_preview(log) -> bool:
         Whether the bucket was available when the preview ran. A caller that maps
         a process exit code turns ``False`` into the folder-unavailable code.
     """
+    global _ACTIVE_PREVIEW_COMPARISON_ID
+    _ACTIVE_PREVIEW_COMPARISON_ID = uuid.uuid4().hex
     log.info("--- Preview (dry-run) ---")
-    emit_event(UiEventName.preview_start)
+    emit_event(
+        UiEventName.comparison_start,
+        comparison_id=_ACTIVE_PREVIEW_COMPARISON_ID,
+        producer="preview",
+    )
     available = True
     try:
         # The availability probe reports the condition once; the preview must not
@@ -382,7 +394,11 @@ def _run_preview(log) -> bool:
                     f'{ActionLabel.SYNCED} "{a.file.filepath}" ({format_bytes(s)})'
                 ),
             )
-            emit_file_verdict(action.file, "synced")
+            emit_file_verdict(
+                action.file,
+                "synced",
+                comparison_id=_ACTIVE_PREVIEW_COMPARISON_ID,
+            )
         action_rows: list[tuple[list[SyncAction], str, str]] = [
             (downloads, ActionLabel.TO_DOWNLOAD, "to_download"),
             (uploads, ActionLabel.TO_UPLOAD, "to_upload"),
@@ -392,7 +408,11 @@ def _run_preview(log) -> bool:
             for action in actions:
                 size = action.file.size or 0
                 log.info(f'{label} "{action.file.filepath}" ({format_bytes(size)})')
-                emit_file_verdict(action.file, verdict)
+                emit_file_verdict(
+                    action.file,
+                    verdict,
+                    comparison_id=_ACTIVE_PREVIEW_COMPARISON_ID,
+                )
         # A remote removal is a different outcome from a local one: the copy that
         # disappears is on the other side, and this device's trash cannot restore
         # it. The state tells a front-end where to say the removal happens.
@@ -402,7 +422,11 @@ def _run_preview(log) -> bool:
                 f'{ActionLabel.TO_DELETE} "{action.file.filepath}" '
                 f"on other device ({format_bytes(size)})"
             )
-            emit_file_verdict(action.file, "to_delete_remote")
+            emit_file_verdict(
+                action.file,
+                "to_delete_remote",
+                comparison_id=_ACTIVE_PREVIEW_COMPARISON_ID,
+            )
         for old_file, new_file in renames:
             size = new_file.size or 0
             log.info(
@@ -411,6 +435,7 @@ def _run_preview(log) -> bool:
             )
             emit_event(
                 UiEventName.rename_status,
+                comparison_id=_ACTIVE_PREVIEW_COMPARISON_ID,
                 src=old_file.filepath,
                 dst=new_file.filepath,
                 size=size,
@@ -450,7 +475,13 @@ def _run_preview(log) -> bool:
                 reason = ""
             emit_event(UiEventName.error, message=f"Preview failed: {e}", reason=reason)
     log.info("--- End Preview ---")
-    emit_event(UiEventName.preview_end)
+    emit_event(
+        UiEventName.comparison_end,
+        comparison_id=_ACTIVE_PREVIEW_COMPARISON_ID,
+        producer="preview",
+        outcome="complete" if available else "failed",
+    )
+    _ACTIVE_PREVIEW_COMPARISON_ID = None
     return available
 
 

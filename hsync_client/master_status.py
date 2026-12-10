@@ -37,6 +37,7 @@ from __future__ import annotations
 import os
 import threading
 import time
+import uuid
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
@@ -197,6 +198,10 @@ class MasterSyncStatus:
         local_cache_ttl_s: float = LOCAL_CACHE_TTL_S,
         interval_s: float = CLASSIFY_INTERVAL_S,
         clock: Callable[[], float] = time.monotonic,
+        expected_publishers_provider: Callable[[], set[str]] | None = None,
+        presence_context_provider: Callable[[], tuple[str, int]] | None = None,
+        device_backlog_callback: Callable[[str, int, int, int], None] | None = None,
+        device_backlog_reset_callback: Callable[[], None] | None = None,
     ) -> None:
         self._store_provider = store_provider
         self._log = log
@@ -206,6 +211,11 @@ class MasterSyncStatus:
         self._local_cache_ttl_s = local_cache_ttl_s
         self._interval_s = interval_s
         self._clock = clock
+        self._expected_publishers_provider = expected_publishers_provider
+        self._presence_context_provider = presence_context_provider
+        self._device_backlog_callback = device_backlog_callback
+        self._device_backlog_reset_callback = device_backlog_reset_callback
+        self._active_comparison_id: str | None = None
         self._pending = threading.Event()
         self._stopped = threading.Event()
         self._run_lock = threading.Lock()
@@ -316,13 +326,11 @@ class MasterSyncStatus:
         return store is not None and bool(store.published_session_cids())
 
     def run_now(self) -> None:
-        """Classify the local share against the devices and emit the events.
+        """Classify the local share against the devices and emit one bounded burst.
 
-        The pass is bracketed by ``status_pass_start``/``status_pass_end``, the
-        serving-side counterpart of a requester's ``preview_start``/``preview_end``:
-        a front-end renders the comparison from them and settles its summary, and
-        a pass never confirms a pending sync. The pair wraps every outcome,
-        including the "cannot classify yet" one.
+        Each pass carries an engine-local ``comparison_id`` and the serving
+        stint/generation, so a front-end can attribute or discard every row. A
+        pass never confirms a pending preview.
 
         A retirement request that arrives before the pass starts wins: no burst
         may open once :meth:`stop` has been observed, so a role transition never
@@ -334,43 +342,71 @@ class MasterSyncStatus:
             if self._stopped.is_set():
                 return
             self._last_run = self._clock()
-            emit_event(UiEventName.status_pass_start)
+            comparison_id = uuid.uuid4().hex
+            self._active_comparison_id = comparison_id
+            authority_instance, generation = (
+                self._presence_context_provider()
+                if self._presence_context_provider is not None
+                else ("", 0)
+            )
+            expected: int | None = None
+            published: int | None = None
+            missing: list[str] = []
+            outcome = "failed"
+            emit_event(
+                UiEventName.comparison_start,
+                comparison_id=comparison_id,
+                producer="serving",
+                group_generation=generation,
+                authority_instance=authority_instance,
+            )
             try:
-                self._classify()
+                expected, published, missing, outcome = self._classify()
+            except Exception:
+                self._log.exception("master status classification failed")
             finally:
-                emit_event(UiEventName.status_pass_end)
+                emit_event(
+                    UiEventName.comparison_end,
+                    comparison_id=comparison_id,
+                    producer="serving",
+                    group_generation=generation,
+                    authority_instance=authority_instance,
+                    outcome=outcome,
+                    expected=expected,
+                    published=published,
+                    missing_cids=missing,
+                )
+                self._active_comparison_id = None
+                if outcome != "complete" and self._device_backlog_reset_callback is not None:
+                    self._device_backlog_reset_callback()
 
-    def _classify(self) -> None:
+    def _classify(self) -> tuple[int | None, int | None, list[str], str]:
         store = self._store_provider()
         if store is None:
-            emit_event(UiEventName.sync_pending, reason="no_device")
-            return
+            return 0, 0, [], "no_comparable_devices"
         connected = self._connected_provider()
-        # A session that opened but never committed its snapshot says nothing
-        # about what the device holds, so only the published ones are compared.
-        expected = max(connected, len(store.live_session_cids()))
-        published = store.published_session_cids()
+        if self._expected_publishers_provider is not None:
+            expected_ids = set(self._expected_publishers_provider())
+        else:
+            expected_ids = set(store.live_session_cids())
+        if not expected_ids and not connected:
+            return 0, 0, [], "no_comparable_devices"
+        published_ids = set(store.published_session_cids())
+        expected = len(expected_ids)
+        published = len(published_ids & expected_ids) if expected_ids else len(published_ids)
+        missing = sorted(expected_ids - published_ids)
+        if expected and missing:
+            for cid in missing:
+                emit_event(
+                    UiEventName.device_status,
+                    comparison_id=self._active_comparison_id,
+                    peer_cid=cid,
+                    inventory_state="pending",
+                    connection="connected",
+                )
+            return expected, published, missing, "awaiting_inventory"
         if not expected:
-            # Nobody to compare with: no device joined and no session is open.
-            emit_event(
-                UiEventName.sync_pending,
-                reason="no_device",
-                devices=0,
-                expected=0,
-            )
-            return
-        if len(published) < expected:
-            # Every verdict below would be computed on a partial group: a device
-            # without a published inventory is invisible to the comparison.
-            # Report the waiting state with both counts instead of a file verdict
-            # that could claim an alignment nobody verified.
-            emit_event(
-                UiEventName.sync_pending,
-                reason="awaiting_inventory" if expected else "no_device",
-                devices=len(published),
-                expected=expected,
-            )
-            return
+            return 0, 0, [], "no_comparable_devices"
         local_files = self._local_listing()
         bucket_dir = str(CONFIG.get("LOCAL_BUCKET") or "")
         local = local_identities(local_files, bucket_dir)
@@ -393,19 +429,25 @@ class MasterSyncStatus:
             pending_there = view.pending_there if direction != "download-only" else 0
             emit_event(
                 UiEventName.device_status,
+                comparison_id=self._active_comparison_id,
                 peer_cid=view.cid,
                 held=view.held,
                 pending_here=pending_here,
                 pending_there=pending_there,
+                inventory_state="published",
+                connection="connected",
             )
+            if self._device_backlog_callback is not None:
+                self._device_backlog_callback(view.cid, pending_here, pending_there, view.held)
         for state, path, size, holders in states:
             emit_event(
                 UiEventName.file_status,
+                comparison_id=self._active_comparison_id,
                 state=state,
                 file=path,
                 size=size,
                 holders=holders,
-                devices=len(published),
+                devices=published,
                 synced_at=synced_at_for_relpath(path),
             )
         # The empty directories: their sentinel never becomes a file row, so
@@ -413,7 +455,13 @@ class MasterSyncStatus:
         # every directory that holds content on either side, so a marker a peer
         # left behind in a populated directory produces no verdict.
         for state, directory in empty_dir_states(comparison.held, local_files, bucket_dir):
-            emit_event(UiEventName.dir_status, path=directory, state=state)
+            emit_event(
+                UiEventName.dir_status,
+                comparison_id=self._active_comparison_id,
+                path=directory,
+                state=state,
+            )
+        return expected, published, [], "complete"
 
     def _local_listing(self) -> list[dict]:
         now = self._clock()

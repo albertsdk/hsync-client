@@ -8,7 +8,7 @@
 > and run tests `N1`–`N10` (§7.3), then fill §7.5 and take the decision in §6.
 >
 > **Scope:** `hsync-client` p2p rendezvous only. `hsync-server`, the data plane
-> (`p2p/1`) and the master election are out of scope and must not change.
+> (`p2p/2`) and the master election are out of scope and must not change.
 
 ## 1. Question
 
