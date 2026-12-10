@@ -68,6 +68,9 @@ class TestP2PGroupFiltering:
                 assert _wait_for_text_in_stderr(
                     slave, "No other peers discovered", timeout=10
                 ) or _wait_for_text_in_stderr(slave, "not found", timeout=5)
+                assert not _wait_for_file(str(Path(p2p_slave_dir) / "group_test.txt"), timeout=6), (
+                    "a peer in a different group received the file"
+                )
             finally:
                 _terminate(slave)
         finally:

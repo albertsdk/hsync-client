@@ -242,9 +242,8 @@ class TestP2PSlaveRestart:
                     _terminate(slave2)
             finally:
                 _terminate(slave1)
-        except BaseException:
+        finally:
             _terminate(master)
-            raise
 
 
 # =============================================================================
@@ -380,9 +379,8 @@ class TestP2PConflict:
                     _terminate(slave2)
             finally:
                 _terminate(slave1)
-        except BaseException:
+        finally:
             _terminate(master)
-            raise
 
     def test_same_file_conflict_slave_wins_master_preserves_copy(
         self, p2p_master_dir, p2p_slave_dir, p2p_bucket
@@ -482,9 +480,8 @@ class TestP2PConflict:
                     _terminate(slave2)
             finally:
                 _terminate(slave1)
-        except BaseException:
+        finally:
             _terminate(master)
-            raise
 
 
 # =============================================================================

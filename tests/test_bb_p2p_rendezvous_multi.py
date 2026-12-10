@@ -115,19 +115,21 @@ def test_a_dead_node_does_not_hide_the_other_nodes_peers(tmp_path):
     """Availability: the surviving node still answers for its own peers."""
     # Given two live nodes with one distinct peer registered on each
     proc_a, node_a = _node(tmp_path, "a")
-    proc_b, node_b = _node(tmp_path, "b")
     try:
-        _register(_client(node_a), CID_C)
-        _register(_client(node_b), CID_D)
-    finally:
-        # When node B is taken away
-        _stop_rendezvous(proc_b)
+        proc_b, node_b = _node(tmp_path, "b")
+        try:
+            _register(_client(node_a), CID_C)
+            _register(_client(node_b), CID_D)
+        finally:
+            # When node B is taken away
+            _stop_rendezvous(proc_b)
 
-    # Then node A is untouched and still answers for its own peer
-    # Node A is untouched by B's disappearance, and B's peers are simply gone
-    # from B's table (the client re-registers there when it comes back).
-    assert _peers(_client(node_a)) == {CID_C}
-    _stop_rendezvous(proc_a)
+        # Then node A is untouched and still answers for its own peer
+        # Node A is untouched by B's disappearance, and B's peers are simply gone
+        # from B's table (the client re-registers there when it comes back).
+        assert _peers(_client(node_a)) == {CID_C}
+    finally:
+        _stop_rendezvous(proc_a)
 
 
 def test_the_same_peer_seen_through_both_nodes_is_one_candidate(tmp_path):

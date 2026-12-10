@@ -62,7 +62,8 @@ floor on the primary Python 3.13 entry**; it must stay fast. The live server and
 `.github/workflows/bb.yml`:
 
 - **Nightly** — the server black-box suite and the mDNS-only p2p core
-  (`test_bb_p2p_core.py`, `test_bb_p2p_files.py`, `test_bb_p2p_features.py`).
+  (`test_bb_p2p_core.py`, `test_bb_p2p_files.py`, `test_bb_p2p_features.py`,
+  `test_bb_p2p_passphrase_auth.py`).
 - **Weekly** — the full p2p suite, including the sibling rendezvous.
 - **Manual** — `workflow_dispatch` runs all of them.
 
@@ -185,7 +186,7 @@ Used by `test_bb_server_remote_sync.py`, `test_bb_server_continuous_sync.py`,
 | `live_server` | module | Starts the **real `hsync-server`** as a separate subprocess on loopback HTTPS with a self‑signed certificate; readiness is probed via `GET /health`. Runs with isolated `HSYNC_BUCKETS`/`HSYNC_STATE_DIR`. Yields `(base_url, api_key)`. Disables rate‑limiting and docs. |
 | `bb_bucket` | function | Creates a uniquely‑named bucket on the live server for one test and deletes it afterwards. |
 | `local_dir` | function | Creates a temp directory used as the client's local sync path. |
-| `run_sync_once` | function | Returns a callable that runs a **one‑shot** client sync via `CliRunner` (Typer) with `--allow-deletions --insecure --min-free-disk-space 0`. Wraps the invocation in `_ClientGlobalsGuard`. |
+| `run_sync_once` | function | Returns a callable that runs a **one‑shot** client sync as a real subprocess (`python -m hsync_client`) with `--allow-deletions --insecure --min-free-disk-space 0`. Returns a `ClientCliResult` (`exit_code` + merged `output`). |
 | `run_cli` | function | Like `run_sync_once` but adds no safety flags of its own — used by tests that must control `--allow-deletions` / `--sync-direction` / `--min-free-disk-space` precisely. |
 | `watch_sync` | function | Returns a callable that starts the client in **continuous mode** as a subprocess. The caller receives the `Popen` handle and must terminate it. |
 | `bb_server_upload` | function | Helper to upload a file directly to the live server (skips the client). |
@@ -215,13 +216,13 @@ def test_a_downloaded_file_is_isolated(tmp_path):
 For the comparison engine, follow `test_sync_local.py`: it builds the known
 file sets on `tmp_path` and asserts the generated `SyncAction`s.
 
-### `_ClientGlobalsGuard`
+### Black-box CLI execution
 
-Every `run_sync_once` / `run_cli` call wraps the client invocation in
-`_ClientGlobalsGuard`. It snapshots the process‑wide `CONFIG` dict,
-the active `IgnoreMatcher`, the event emitter and debug mode before the
-run and restores them after. This prevents the black‑box suite from
-perturbing the existing (mock‑based) tests that share the same process.
+The black-box suites drive the shipped client (`python -m hsync_client`) as a
+subprocess: `run_sync_once` / `run_cli`, the trash suite and the p2p guard
+cases all go through the real entry point, so no process‑wide `CONFIG`,
+`IgnoreMatcher`, emitter or settings cache is involved and no in‑process global
+guard is needed.
 
 ## Writing new tests
 
@@ -359,7 +360,7 @@ poetry install --with blackbox
 
 | File | What it covers |
 |------|---------------|
-| `test_bb_server_remote_sync.py` | Full sync cycle: upload, download, deletion, rename, directory sync, Unicode filenames, feature flags (compression, delta, autotune), dry‑run, ignore patterns, bucket isolation. |
+| `test_bb_server_remote_sync.py` | Full sync cycle: upload, download, deletion, rename, directory sync, Unicode filenames, feature flags (compression, delta, autotune flag), dry‑run, ignore patterns, bucket isolation. |
 | `test_bb_server_continuous_sync.py` | Continuous mode (default daemon): file creation, modification, and deletion are propagated while the client runs continuously. |
 | `test_bb_server_offline_changes.py` | Continuous-mode resilience: local changes made during a server outage are reconciled after reconnection. |
 | `test_bb_server_safety_guards.py` | Mass‑deletion guard, mass‑deletion percent guard, insufficient disk‑space abort, download‑only interactive prompts. |
@@ -378,17 +379,18 @@ HSYNC_BB_SERVER=1 .venv/bin/python -m pytest tests/test_bb_server_*
 
 Tests the p2p peer‑to‑peer sync use case: two real client instances that
 discover each other via mDNS/zeroconf, elect a master, and sync over
-HTTPS/WSS with TOFU certificate pinning. The suite is split across twenty‑eight
+HTTPS/WSS with TOFU certificate pinning. The suite is split across thirty
 files:
 
 | File | What it covers |
 |------|---------------|
 | `test_bb_p2p_core.py` | Core LAN sync cycle: rendezvous, election, full sync. |
+| `test_bb_p2p_passphrase_auth.py` | Passphrase authentication: peers sharing `HSYNC_P2P_PASSPHRASE` authenticate and sync; a mismatched passphrase is rejected at the handshake. |
 | `test_bb_p2p_advanced.py` | Advanced LAN scenarios (edge cases, complex file trees). |
 | `test_bb_p2p_auth_direction.py` | LAN authentication and sync‑direction enforcement. |
 | `test_bb_p2p_delta.py` | LAN delta transfer over the public REST surface (reconstruct, 404s). |
 | `test_bb_p2p_delta_apply.py` | LAN delta‑apply (upload‑side delta) over the public REST surface (reconstruct, missing‑base 404). |
-| `test_bb_p2p_features.py` | LAN feature flags (compression, delta, autotune), group filtering and bucket isolation. |
+| `test_bb_p2p_features.py` | LAN feature flags (compression, delta), group filtering and bucket isolation. |
 | `test_bb_p2p_files.py` | LAN file operations (create, modify, delete, rename). |
 | `test_bb_p2p_resumable.py` | LAN resumable upload and HTTP Range (206/416) download over the public REST surface. |
 | `test_bb_p2p_security.py` | p2p security (TOFU pinning, certificate validation). |
@@ -588,10 +590,11 @@ single source of truth for syntax, defaults and the verification model is
 
 Notes:
 
-- **Server mode runs in-process by default** (``CliRunner``) so timings stay
-  comparable; set `HSYNC_BB_STRESS_SUBPROCESS=1` to drive the client as a real
-  wall-clock subprocess instead (server mode only — the LAN suite already runs
-  real peer subprocesses).
+- **Server mode drives the client as a subprocess** (`python -m hsync_client`),
+  so timings are wall-clock; set `HSYNC_BB_STRESS_SUBPROCESS=1` to use the
+  dedicated timed runner (per-run log file + hard timeout) instead of the
+  shared `run_sync_once` fixture (the LAN suite already runs real peer
+  subprocesses).
 - At the end of a stress session the suite prints an **aggregate table with
   median + min/max per phase** (and per concurrency value for the sweep),
   computed across the `ITERATIONS` runs.

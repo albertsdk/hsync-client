@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.conftest import free_space_reserve_above
+
 _BB_SERVER_ENABLED = os.environ.get("HSYNC_BB_SERVER") == "1"
 _BB_SERVER_REASON = "Black-box server-mode tests require HSYNC_BB_SERVER=1"
 
@@ -23,16 +25,25 @@ pytestmark = pytest.mark.skipif(not _BB_SERVER_ENABLED, reason=_BB_SERVER_REASON
 
 class TestDiskSpaceGuard:
     def test_insufficient_disk_space_aborts(self, live_server, local_dir, run_cli):
-        # Given a local dir with content and an impossibly high free-space requirement
+        # Given a local dir with content and a reserve just above the free space
         (Path(local_dir) / "a.txt").write_bytes(b"a")
+        reserve = free_space_reserve_above(local_dir)
+        if reserve is None:
+            pytest.skip("host has more free space than the CLI's maximum reserve")
 
-        # When running with a free-space reserve outside the accepted range
+        # When running with a valid in-range reserve the host cannot satisfy
         result = run_cli(
-            "anybucket", local_dir, "--allow-deletions", "--min-free-disk-space", "1TB"
+            "anybucket",
+            local_dir,
+            "--allow-deletions",
+            "--min-free-disk-space",
+            reserve,
         )
 
-        # Then the sync aborts (non-zero exit) without proceeding
+        # Then the runtime disk-space guard aborts (not the CLI range parser)
         assert result.exit_code != 0
+        assert "insufficient disk space" in result.output.lower(), result.output
+        assert "min-free-disk-space must be between" not in result.output.lower()
 
 
 class TestMassDeleteGuard:

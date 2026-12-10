@@ -3,8 +3,8 @@
 
 """Black-box tests for the remote (server-mode) sync use case.
 
-Drives the real client through its public CLI against a real in-process
-hsync-server. Verifies the observable filesystem outcome and exit code — no
+Drives the real client through its public CLI against a real hsync-server
+subprocess. Verifies the observable filesystem outcome and exit code — no
 internal modules are imported or mocked.
 
 Requires HSYNC_BB_SERVER=1 to run.
@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 import requests
 
-from tests.conftest import BB_CLIENT_CID
+from tests.conftest import BB_CLIENT_CID, bb_server_cli_args, run_client_cli
 
 _BB_SERVER_ENABLED = os.environ.get("HSYNC_BB_SERVER") == "1"
 _BB_SERVER_REASON = "Black-box server-mode tests require HSYNC_BB_SERVER=1"
@@ -1110,38 +1110,26 @@ class TestRemoteMoreFlags:
 
 class TestRemoteSyncNegative:
     def test_wrong_api_key_aborts(self, live_server, bb_bucket, local_dir, monkeypatch):
-        from hsync_client.config import get_env_settings
-
-        # Given a wrong API key injected into the environment
+        # Given the real CLI running with a wrong API key in its environment
         monkeypatch.setenv("HSYNC_API_KEY", "wrong-key")
-        get_env_settings.cache_clear()
-        from typer.testing import CliRunner
-
-        from hsync_client.cli import app
-
-        from .conftest import _ClientGlobalsGuard, bb_server_cli_args
-
         base_url, _ = live_server
 
-        # When a one-shot sync runs in-process with the wrong key
-        with _ClientGlobalsGuard():
-            result = CliRunner().invoke(
-                app,
-                [
-                    "server",
-                    "-b",
-                    bb_bucket,
-                    *bb_server_cli_args(base_url),
-                    "-p",
-                    local_dir,
-                    "--once",
-                    "--allow-deletions",
-                    "--insecure",
-                    "--min-free-disk-space",
-                    "0",
-                ],
-            )
-        get_env_settings.cache_clear()
+        # When a one-shot sync runs as a subprocess
+        result = run_client_cli(
+            [
+                "server",
+                "-b",
+                bb_bucket,
+                *bb_server_cli_args(base_url),
+                "-p",
+                local_dir,
+                "--once",
+                "--allow-deletions",
+                "--insecure",
+                "--min-free-disk-space",
+                "0",
+            ]
+        )
 
         # Then the CLI aborts (auth failure) and does not touch the local dir
         assert result.exit_code != 0
@@ -1149,71 +1137,60 @@ class TestRemoteSyncNegative:
         assert local_files == [] or all(p.name.startswith(".hsync") for p in local_files)
 
     def test_unreachable_server_reports_error(self, tmp_path):
-        from typer.testing import CliRunner
-
-        from hsync_client.cli import app
-
-        from .conftest import _ClientGlobalsGuard
-
         # Given a local dir and an unreachable server (closed port)
         local = tmp_path / "local"
         local.mkdir()
+        env = dict(os.environ)
+        env["HSYNC_API_KEY"] = "some-key-1234567890"
 
-        # When a one-shot sync runs in-process against it
-        with _ClientGlobalsGuard():
-            result = CliRunner().invoke(
-                app,
-                [
-                    "server",
-                    "-b",
-                    "anybucket",
-                    "127.0.0.1",
-                    "--port",
-                    "1",
-                    "-p",
-                    str(local),
-                    "--once",
-                    "--allow-deletions",
-                    "--min-free-disk-space",
-                    "0",
-                ],
-                env={"HSYNC_API_KEY": "some-key-1234567890"},
-            )
+        # When a one-shot sync runs as a subprocess against it
+        result = run_client_cli(
+            [
+                "server",
+                "-b",
+                "anybucket",
+                "--server-url",
+                "127.0.0.1:1",
+                "-p",
+                str(local),
+                "--once",
+                "--allow-deletions",
+                "--min-free-disk-space",
+                "0",
+            ],
+            env=env,
+        )
 
-        # Then the CLI exits non-zero (sync failure)
+        # Then the CLI exits non-zero (sync failure), not for a usage error
         assert result.exit_code != 0
+        assert "unexpected extra argument" not in result.output.lower()
+        assert "127.0.0.1:1" in result.output or "connect" in result.output.lower()
 
     def test_tls_without_insecure_aborts(self, live_server, bb_bucket, local_dir):
         """Connecting to an HTTPS server with a self-signed cert without
         --insecure must abort (TLS verification failure)."""
         # Given an HTTPS live server with a self-signed certificate
-        from typer.testing import CliRunner
-
-        from hsync_client.cli import app
-
-        from .conftest import _ClientGlobalsGuard, bb_server_cli_args
-
         base_url, api_key = live_server
+        env = dict(os.environ)
+        env["HSYNC_API_KEY"] = api_key
 
         # When the client syncs without --insecure (but with a valid API key
         # so the failure is TLS verification, not a missing-key abort)
-        with _ClientGlobalsGuard():
-            result = CliRunner().invoke(
-                app,
-                [
-                    "server",
-                    "-b",
-                    bb_bucket,
-                    *bb_server_cli_args(base_url),
-                    "-p",
-                    local_dir,
-                    "--once",
-                    "--allow-deletions",
-                    "--min-free-disk-space",
-                    "0",
-                ],
-                env={"HSYNC_API_KEY": api_key},
-            )
+        result = run_client_cli(
+            [
+                "server",
+                "-b",
+                bb_bucket,
+                *bb_server_cli_args(base_url),
+                "-p",
+                local_dir,
+                "--once",
+                "--allow-deletions",
+                "--min-free-disk-space",
+                "0",
+            ],
+            env=env,
+        )
 
         # Then the CLI aborts (TLS verification failure) and does not sync
         assert result.exit_code != 0

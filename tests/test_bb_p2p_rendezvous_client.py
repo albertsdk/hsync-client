@@ -30,6 +30,7 @@ from hsync_client.rdv_frames import (
 from tests.p2p_helpers import (
     _rendezvous_start,
     _reserve_udp_port,
+    _stderr_text,
     _stop_rendezvous,
     _wait_for_rendezvous,
 )
@@ -55,8 +56,7 @@ def rendezvous_endpoint(tmp_path):
         pytest.skip("hsync-rendezvous is not built (sibling repo venv missing)")
     try:
         if not _wait_for_rendezvous(proc, ready_file):
-            output = proc.stdout.read() if proc.stdout else ""
-            pytest.skip(f"rendezvous did not become ready: {output}")
+            pytest.skip(f"rendezvous did not become ready: {_stderr_text(proc)}")
         yield "127.0.0.1", port
     finally:
         _stop_rendezvous(proc)

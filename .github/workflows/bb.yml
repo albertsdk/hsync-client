@@ -105,6 +105,7 @@ jobs:
         run: >-
           poetry run pytest -q
           tests/test_bb_p2p_core.py tests/test_bb_p2p_files.py tests/test_bb_p2p_features.py
+          tests/test_bb_p2p_passphrase_auth.py
           --maxfail=1
 
   bb-p2p-full:

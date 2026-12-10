@@ -16,30 +16,13 @@ import os
 import uuid
 
 import pytest
-from typer.testing import CliRunner
 
-from hsync_client.cli import app
+from tests.conftest import run_client_cli
 
 _BB_ENABLED = os.environ.get("HSYNC_BB_SERVER") == "1"
 _BB_REASON = "Black-box client tests require HSYNC_BB_SERVER=1"
 
 pytestmark = pytest.mark.skipif(not _BB_ENABLED, reason=_BB_REASON)
-
-runner = CliRunner()
-
-
-@pytest.fixture(autouse=True)
-def _fresh_env_settings():
-    """Drop the cached env settings around every case.
-
-    A policy or a store root set through the environment must not leak into the
-    next test: the pydantic settings object is process-wide and cached.
-    """
-    from hsync_client.config import get_env_settings
-
-    get_env_settings.cache_clear()
-    yield
-    get_env_settings.cache_clear()
 
 
 @pytest.fixture
@@ -54,7 +37,7 @@ def folder(tmp_path, monkeypatch):
 
 
 def _run(*args):
-    return runner.invoke(app, ["trash", *args])
+    return run_client_cli(["trash", *args])
 
 
 class TestListAndAdd:
@@ -258,7 +241,7 @@ class TestStoreLocationGuard:
         monkeypatch.setenv("HSYNC_TRASH_DIR", str(folder / ".trash"))
 
         # When the client is started
-        result = runner.invoke(app, ["p2p", "-b", "shared", "-p", str(folder)])
+        result = run_client_cli(["p2p", "-b", "shared", "-p", str(folder), "--once"], timeout=60)
 
         # Then it refuses to start
         assert result.exit_code == 2

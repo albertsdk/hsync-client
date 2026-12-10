@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from .conftest import free_space_reserve_above, run_client_cli
 from .p2p_helpers import (
     _p2p_ready_path,
     _p2p_start,
@@ -27,6 +28,10 @@ _P2P_ENABLED = os.environ.get("HSYNC_BB_P2P") == "1"
 _P2P_REASON = (
     "P2P e2e needs loopback mDNS + two live client instances; set HSYNC_BB_P2P=1 to enable"
 )
+
+# Raw group key satisfies the client's 32-char floor, so the guard under test is
+# the disk-space check and not the earlier key validation.
+_VALID_P2P_KEY = "ab" * 32
 
 pytestmark = pytest.mark.skipif(not _P2P_ENABLED, reason=_P2P_REASON)
 
@@ -225,25 +230,28 @@ class TestP2PSymlinkEscape:
         # Given a symlink on the master pointing outside the sync dir
         outside = Path("/tmp") / f"hsync-esc-{p2p_bucket}"
         outside.write_bytes(b"outside\n")
-
-        master = _p2p_start(p2p_master_dir, p2p_bucket, prefer_master=True)
         try:
-            _wait_for_master(master, p2p_slave_dir, p2p_bucket)
-
-            link = Path(p2p_master_dir) / "escape.txt"
-            link.symlink_to(str(outside))
-            slave = _p2p_start(p2p_slave_dir, p2p_bucket, never_master=True)
+            master = _p2p_start(p2p_master_dir, p2p_bucket, prefer_master=True)
             try:
-                _wait_for_text_in_stderr(slave, "Initial sync complete", timeout=30)
-                time.sleep(3)
-                # Then the escaping symlink is not followed into a regular file
-                if (Path(p2p_slave_dir) / "escape.txt").exists():
-                    content = (Path(p2p_slave_dir) / "escape.txt").read_bytes()
-                    assert content != b"outside\n", "Escaping symlink content was followed"
+                _wait_for_master(master, p2p_slave_dir, p2p_bucket)
+
+                link = Path(p2p_master_dir) / "escape.txt"
+                link.symlink_to(str(outside))
+                assert link.is_symlink(), "test setup: the escaping link was not created"
+                slave = _p2p_start(p2p_slave_dir, p2p_bucket, never_master=True)
+                try:
+                    _wait_for_text_in_stderr(slave, "Initial sync complete", timeout=30)
+                    time.sleep(3)
+                    # Then the escaping symlink is not replicated at all: the
+                    # walk classifies an out-of-bucket target as unsafe.
+                    slave_link = Path(p2p_slave_dir) / "escape.txt"
+                    assert not slave_link.is_symlink(), "escaping symlink was replicated"
+                    assert not slave_link.exists(), "escaping symlink target was materialized"
+                finally:
+                    _terminate(slave)
             finally:
-                _terminate(slave)
+                _terminate(master)
         finally:
-            _terminate(master)
             outside.unlink(missing_ok=True)
 
 
@@ -327,81 +335,67 @@ class TestP2PLogfile:
 # =============================================================================
 # Parity with the server-mode safety-guard suite (test_bb_server_safety_guards).
 # The guards fire during run_sync startup, BEFORE P2P mDNS discovery, so the
-# abort cases can be driven in-process without ever needing a second peer.
+# abort cases run the shipped CLI as a subprocess and never need a second peer.
 # =============================================================================
 
 
-def _invoke_p2p_cli(monkeypatch, bucket: str, local: str, *extra: str, p2p_key: str | None = None):
-    """Run the public CLI in-process with the lan subcommand and return the result.
+def _invoke_p2p_cli(bucket: str, local: str, *extra: str, p2p_key: str | None = None):
+    """Run the shipped ``p2p`` subcommand as a subprocess and return the result.
 
     A *p2p_key* is set only when the target guard runs after the P2P-key write
     policy (e.g. the disk-space guard); the deletion-risk guard fires first and
-    needs no key. Mirrors the server-mode ``run_cli`` harness: env cache
-    cleared around the run and process-wide globals guarded.
-
-    Ambient ``HSYNC_*`` variables are scrubbed (keeping only the autouse
-    isolation dirs) so the developer's own configuration can never leak into the
-    in-process run — the same guarantee the scrubbed ``_p2p_start`` subprocess
-    harness provides.
+    needs no key. ``--once`` guarantees the process exits even if a guard
+    regresses, instead of waiting forever in the continuous loop.
     """
-    from typer.testing import CliRunner
-
-    from hsync_client.cli import app
-    from hsync_client.config import get_env_settings
-
-    from .conftest import _ClientGlobalsGuard
-
-    _keep = {"HSYNC_DEVICE_DIR", "HSYNC_LOCKS_DIR", "HSYNC_STATE_DIR"}
-    for key in [k for k in os.environ if k.startswith("HSYNC_") and k not in _keep]:
-        monkeypatch.delenv(key, raising=False)
+    env = dict(os.environ)
     if p2p_key is not None:
-        monkeypatch.setenv("HSYNC_P2P_KEY", p2p_key)
-    get_env_settings.cache_clear()
-    runner = CliRunner()
-    with _ClientGlobalsGuard():
-        result = runner.invoke(app, ["p2p", "-b", bucket, "-p", local, *extra])
-    get_env_settings.cache_clear()
+        env["HSYNC_P2P_KEY"] = p2p_key
+    result = run_client_cli(
+        ["p2p", "-b", bucket, "-p", local, "--once", *extra],
+        env=env,
+        timeout=120.0,
+    )
     if result.output:
         print(f"--- hsync-client (lan) output ---\n{result.output}")
     return result
 
 
 class TestP2PDiskSpaceGuard:
-    def test_insufficient_disk_space_aborts(self, p2p_bucket, local_dir, monkeypatch):
-        # Given a local dir with content and an impossibly high free-space requirement
+    def test_insufficient_disk_space_aborts(self, p2p_bucket, local_dir):
+        # Given a local dir with content and a reserve just above the free space
         (Path(local_dir) / "a.txt").write_bytes(b"a")
+        reserve = free_space_reserve_above(local_dir)
+        if reserve is None:
+            pytest.skip("host has more free space than the CLI's maximum reserve")
 
-        # When running lan with a free-space reserve outside the accepted range
+        # When running lan with a valid in-range reserve the host cannot satisfy
         result = _invoke_p2p_cli(
-            monkeypatch,
             p2p_bucket,
             local_dir,
             "--min-free-disk-space",
-            "1TB",
-            p2p_key="test-lan-key",
+            reserve,
+            p2p_key=_VALID_P2P_KEY,
         )
 
-        # Then the disk-space guard aborts (non-zero exit) before rendezvous, and
-        # the guard-specific diagnostic is surfaced (logged or via the raised
-        # exception), proving it was this guard — not an unrelated failure.
+        # Then the runtime disk-space guard aborts (not the CLI range parser)
         assert result.exit_code != 0
-        assert "min-free-disk-space" in (result.output + str(result.exception or "")).lower(), (
-            f"abort was not the disk-space guard: {result.output!r} / {result.exception!r}"
+        combined = result.output.lower()
+        assert "insufficient disk space" in combined, (
+            f"abort was not the disk-space guard: {result.output!r}"
+        )
+        assert "min-free-disk-space must be between" not in combined, (
+            f"the reserve was rejected by the CLI parser: {result.output!r}"
         )
 
 
 class TestP2PDeletionRiskGuard:
-    def test_download_only_without_yes_aborts_in_noninteractive(
-        self, p2p_bucket, local_dir, monkeypatch
-    ):
+    def test_download_only_without_yes_aborts_in_noninteractive(self, p2p_bucket, local_dir):
         # Given a non-empty local dir and a download-only direction that could
         # delete local files, with no --allow-deletions confirmation
         (Path(local_dir) / "keep.txt").write_bytes(b"keep")
 
         # When running lan download-only without --allow-deletions
-        result = _invoke_p2p_cli(
-            monkeypatch, p2p_bucket, local_dir, "--sync-direction", "download-only"
-        )
+        result = _invoke_p2p_cli(p2p_bucket, local_dir, "--sync-direction", "download-only")
 
         # Then the deletion-risk guard aborts with its specific confirmation
         # diagnostic (proving it was this guard), and the local file is kept

@@ -745,9 +745,13 @@ class TestP2PFilterPath:
 # =============================================================================
 
 
-class TestP2PBandwidthThrottle:
-    def test_bandwidth_throttle_allows_sync(self, p2p_master_dir, p2p_slave_dir, p2p_bucket):
-        """--limit-download with a generous limit still allows sync."""
+class TestP2PBandwidthLimitConfigured:
+    def test_sync_completes_with_bandwidth_limit(self, p2p_master_dir, p2p_slave_dir, p2p_bucket):
+        """--limit-download/--limit-upload with a generous limit still allows sync.
+
+        This asserts the options do not break the transfer; it does not measure
+        pacing (the file is far below the limit, so any throttling is invisible).
+        """
         # Given a serving master
         master = _p2p_start(p2p_master_dir, p2p_bucket, prefer_master=True)
         try:

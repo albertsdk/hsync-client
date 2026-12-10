@@ -41,13 +41,17 @@ def _master_then_role_slave(p2p_master_dir, p2p_slave_dir, p2p_bucket, *role_arg
     caller terminates both (the serving master first, the slave before it).
     """
     master = _p2p_start(p2p_master_dir, p2p_bucket, prefer_master=True)
-    _wait_for_master(master, p2p_slave_dir, p2p_bucket)
-    slave = _p2p_start(
-        p2p_slave_dir,
-        p2p_bucket,
-        never_master=True,
-        extra_args=role_args,
-    )
+    try:
+        _wait_for_master(master, p2p_slave_dir, p2p_bucket)
+        slave = _p2p_start(
+            p2p_slave_dir,
+            p2p_bucket,
+            never_master=True,
+            extra_args=role_args,
+        )
+    except BaseException:
+        _terminate(master)
+        raise
     return master, slave
 
 

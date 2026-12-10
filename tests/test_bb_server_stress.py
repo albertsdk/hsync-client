@@ -258,7 +258,8 @@ def _subprocess_run(live_server, bucket: str, local_path: str, *extra: str) -> _
 def sync_runner(run_sync_once, live_server):
     """Client runner used by the stress tests (plan §13.5).
 
-    In-process ``run_sync_once`` by default; a wall-clock subprocess when
+    Uses the shared subprocess ``run_sync_once`` by default, or a dedicated
+    wall-clock runner (log-file capture + hard timeout) when
     ``HSYNC_BB_STRESS_SUBPROCESS=1``. Both expose ``(bucket, local_path, *extra)
     -> result`` with ``exit_code`` / ``output``, so the test bodies are identical
     under either mode.

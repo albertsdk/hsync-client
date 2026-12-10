@@ -68,9 +68,9 @@ def _plant(root: Path) -> None:
 def _start_ready(directory: str, bucket: str, *, timeout: float = 60, **kwargs):
     """Start a peer and wait for its own ready file (PID-checked)."""
     proc = _p2p_start(directory, bucket, **kwargs)
-    assert _wait_for_client_ready(proc, _p2p_ready_path(directory), timeout=timeout), (
-        f"client on {directory} never became ready\n{_stderr_text(proc)}"
-    )
+    if not _wait_for_client_ready(proc, _p2p_ready_path(directory), timeout=timeout):
+        _terminate(proc)
+        raise AssertionError(f"client on {directory} never became ready\n{_stderr_text(proc)}")
     return proc
 
 

@@ -572,7 +572,7 @@ def _wait_for_master(
     probe_dir = tempfile.mkdtemp(prefix="probe-", dir=str(Path(slave_dir).parent))
     slave = _p2p_start(probe_dir, bucket, never_master=True, extra_args=slave_extra_args)
     try:
-        assert _wait_for_text_in_stderr(master, "MASTER", timeout=timeout), (
+        assert _wait_for_text_in_stderr(master, "This client is the MASTER", timeout=timeout), (
             "Master did not become ready"
         )
     finally:
@@ -678,7 +678,7 @@ def _p2p_serving_master(
     try:
         slave = _p2p_start(slave_dir, bucket, never_master=True, extra_args=slave_extra)
         try:
-            assert _wait_for_text_in_stderr(master, "MASTER", timeout=60), (
+            assert _wait_for_text_in_stderr(master, "This client is the MASTER", timeout=60), (
                 "master did not win election and start serving"
             )
             # The master writes its PID into the ready file once HTTP + WS servers
@@ -904,13 +904,22 @@ def _rendezvous_start(
     ]
     args.append("--relay" if relay else "--no-relay")
     args.extend(extra_args)
-    return subprocess.Popen(
-        args,
-        env=_rendezvous_env(),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-    )
+    # Daemon output goes to a sibling log FILE, never to an undrained PIPE: a
+    # verbose rendezvous under stress would fill the 64 KiB buffer and block in
+    # write(), stalling the daemon (the same rule the peer harness follows).
+    log_path = Path(str(ready_file) + ".log")
+    log_fh = open(log_path, "wb")
+    try:
+        proc = subprocess.Popen(
+            args,
+            env=_rendezvous_env(),
+            stdout=log_fh,
+            stderr=subprocess.STDOUT,
+        )
+    finally:
+        log_fh.close()
+    proc._hsync_log_path = str(log_path)  # type: ignore[attr-defined]
+    return proc
 
 
 def _wait_for_rendezvous(proc: subprocess.Popen, ready_file: Path, timeout: float = 20.0) -> bool:

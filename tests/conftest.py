@@ -6,6 +6,7 @@ Shared pytest fixtures for the hsync-client test suite.
 """
 
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Generator
@@ -14,6 +15,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from hsync_common.defaults import MIN_FREE_DISK_SPACE_MAX
 
 from .p2p_helpers import (  # noqa: F401
     _upload_form_fields,
@@ -423,6 +425,59 @@ def bb_server_cli_args(base_url: str) -> list[str]:
     return ["--server-url", f"{parsed.hostname}:{parsed.port}"]
 
 
+@dataclass(frozen=True)
+class ClientCliResult:
+    """Outcome of one real client invocation (``exit_code`` + merged output)."""
+
+    exit_code: int
+    output: str
+
+
+_GIB = 1024**3
+
+
+def free_space_reserve_above(path: str | Path) -> str | None:
+    """Return a ``--min-free-disk-space`` value just above the free space.
+
+    The value stays within the CLI's accepted upper bound
+    (``MIN_FREE_DISK_SPACE_MAX``); when the host has more free space than that
+    bound, an unsatisfiable reserve cannot be expressed and ``None`` lets the
+    caller skip instead of testing the range parser by accident.
+    """
+    free_gib = shutil.disk_usage(path).free // _GIB
+    reserve = (free_gib + 1) * _GIB
+    if reserve > MIN_FREE_DISK_SPACE_MAX:
+        return None
+    return f"{reserve // _GIB}GB"
+
+
+def run_client_cli(
+    args: list[str],
+    *,
+    env: dict[str, str] | None = None,
+    timeout: float = 300.0,
+) -> ClientCliResult:
+    """Run the shipped client entry point as a subprocess (true black-box).
+
+    The caller supplies the full subcommand argument list (without the program
+    name). ``env`` defaults to the current process environment, which the
+    autouse isolation fixtures keep scrubbed of developer configuration; pass an
+    explicit mapping to inject a wrong key or another test-specific value.
+    stdout and stderr are merged so the loguru stream and Typer messages land in
+    one ``output`` string, exactly as a terminal would show them.
+    """
+    run_env = dict(os.environ if env is None else env)
+    proc = subprocess.run(
+        [sys.executable, "-m", "hsync_client", *args],
+        env=run_env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        timeout=timeout,
+    )
+    return ClientCliResult(proc.returncode, proc.stdout or "")
+
+
 # ---------------------------------------------------------------------------
 # Black-box test-data helpers
 #
@@ -528,52 +583,6 @@ def _free_port() -> int:
         return sock.getsockname()[1]
     finally:
         sock.close()
-
-
-class _ClientGlobalsGuard:
-    """Save/restore the client's process-wide globals around an in-process run.
-
-    ``run_sync`` mutates the global ``CONFIG`` dict in-place, installs a
-    process-wide ``IgnoreMatcher``, replaces the event emitter, and toggles
-    debug mode — all of which leak into later tests when the real sync runs
-    under ``CliRunner``. This guard snapshots those globals before the run and
-    restores them after, so the black-box suite cannot perturb the existing
-    (mock-based) tests.
-    """
-
-    def __enter__(self):
-        import copy
-
-        from hsync_client import config as cfg_mod
-
-        self._cfg_mod = cfg_mod
-        self._saved_config = copy.deepcopy(dict(cfg_mod.CONFIG))
-        self._saved_debug = cfg_mod.DEBUG
-        from hsync_common.ignore import get_active_matcher, set_active_matcher
-
-        self._saved_matcher = get_active_matcher()
-        self._set_matcher = set_active_matcher
-
-        from hsync_client import events as events_mod
-
-        self._events_mod = events_mod
-        self._saved_emitter = events_mod.get_emitter()
-        return self
-
-    def __exit__(self, *exc):
-        # Restore CONFIG in-place (the same object every module imported).
-        # Must clear the real dict, not a copy: dict(CONFIG).clear() would
-        # only clear a throwaway snapshot and leave run_sync's new keys.
-        self._cfg_mod.CONFIG.clear()
-        self._cfg_mod.CONFIG.update(self._saved_config)
-        self._cfg_mod.set_debug(self._saved_debug)
-        if self._set_matcher is not None:
-            self._set_matcher(self._saved_matcher)
-        # Restore the event emitter (run_sync always calls init_emitter,
-        # replacing the prior instance even when the fd is None).
-        if self._events_mod is not None:
-            self._events_mod._emitter = self._saved_emitter
-        return False
 
 
 def _self_signed_cert(cert_dir):
@@ -1250,57 +1259,50 @@ def bb_restartable_server_files(restartable_live_server):
     return _list
 
 
+def _make_once_runner(live_server, *, safety_flags: tuple[str, ...]):
+    """Build the shared one-shot subprocess runner used by both fixtures.
+
+    The real client runs as ``python -m hsync_client``: the test never touches
+    the in-process settings cache or process-wide globals. The API key is
+    injected through ``HSYNC_API_KEY`` so it never appears on the command line;
+    ``--insecure`` (supplied by the caller's flags) skips the self-signed cert
+    over loopback HTTPS.
+    """
+    base_url, api_key = live_server
+
+    def _run(bucket: str, local_path: str, *extra: str) -> ClientCliResult:
+        env = dict(os.environ)
+        env["HSYNC_API_KEY"] = api_key
+        args = [
+            "server",
+            "-b",
+            bucket,
+            *bb_server_cli_args(base_url),
+            "-p",
+            local_path,
+            "--once",
+            *safety_flags,
+            *extra,
+        ]
+        result = run_client_cli(args, env=env)
+        if result.output:
+            print(f"--- hsync-client output ---\n{result.output}")
+        return result
+
+    return _run
+
+
 @pytest.fixture
 def run_sync_once(live_server):
     """Return a callable that runs a one-shot client sync via the public CLI.
 
-    The client's API key is injected through ``HSYNC_API_KEY`` (with its env
-    cache cleared around the run) so no key ever appears on the command line.
-    ``--insecure`` skips the self-signed cert verification over loopback HTTPS.
+    Adds the standard sync safety/cleanup flags
+    (``--allow-deletions --insecure --min-free-disk-space 0``).
     """
-    import os
-
-    from typer.testing import CliRunner
-
-    from hsync_client.config import get_env_settings
-
-    runner = CliRunner()
-    base_url, api_key = live_server
-
-    def _run(bucket: str, local_path: str, *extra: str):
-        old = os.environ.get("HSYNC_API_KEY")
-        os.environ["HSYNC_API_KEY"] = api_key
-        get_env_settings.cache_clear()
-        try:
-            args = [
-                "server",
-                "-b",
-                bucket,
-                *bb_server_cli_args(base_url),
-                "-p",
-                local_path,
-                "--once",
-                "--allow-deletions",
-                "--insecure",
-                "--min-free-disk-space",
-                "0",
-                *extra,
-            ]
-            with _ClientGlobalsGuard():
-                result = runner.invoke(__import__("hsync_client.cli", fromlist=["app"]).app, args)
-            # CliRunner captures all client output; echo it so pytest includes
-            # the client log in the failure report instead of hiding it.
-            if result.output:
-                print(f"--- hsync-client output ---\n{result.output}")
-            return result
-        finally:
-            if old is None:
-                os.environ.pop("HSYNC_API_KEY", None)
-            else:
-                os.environ["HSYNC_API_KEY"] = old
-            get_env_settings.cache_clear()
-
-    return _run
+    return _make_once_runner(
+        live_server,
+        safety_flags=("--allow-deletions", "--insecure", "--min-free-disk-space", "0"),
+    )
 
 
 @pytest.fixture
@@ -1310,43 +1312,4 @@ def run_cli(live_server):
     Used by safety-guard tests that need to control ``--allow-deletions`` /
     ``--min-free-disk-space`` / ``--sync-direction`` precisely.
     """
-    import os
-
-    from typer.testing import CliRunner
-
-    from hsync_client.config import get_env_settings
-
-    runner = CliRunner()
-    base_url, api_key = live_server
-
-    def _run(bucket: str, local_path: str, *extra: str):
-        old = os.environ.get("HSYNC_API_KEY")
-        os.environ["HSYNC_API_KEY"] = api_key
-        get_env_settings.cache_clear()
-        try:
-            args = [
-                "server",
-                "-b",
-                bucket,
-                *bb_server_cli_args(base_url),
-                "-p",
-                local_path,
-                "--once",
-                "--insecure",
-                *extra,
-            ]
-            with _ClientGlobalsGuard():
-                result = runner.invoke(__import__("hsync_client.cli", fromlist=["app"]).app, args)
-            # CliRunner captures all client output; echo it so pytest includes
-            # the client log in the failure report instead of hiding it.
-            if result.output:
-                print(f"--- hsync-client output ---\n{result.output}")
-            return result
-        finally:
-            if old is None:
-                os.environ.pop("HSYNC_API_KEY", None)
-            else:
-                os.environ["HSYNC_API_KEY"] = old
-            get_env_settings.cache_clear()
-
-    return _run
+    return _make_once_runner(live_server, safety_flags=("--insecure",))

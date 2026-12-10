@@ -195,9 +195,12 @@ class TestP2PIgnoreDelete:
 
                 # When the file is deleted on the master with --deletion-policy
                 (Path(p2p_master_dir) / "keep_me.txt").unlink()
-                time.sleep(5)
 
-                # Then the slave copy survives
+                # Then the slave processed the inbound delete but kept its copy
+                assert _wait_for_text_in_stderr(slave, "[REMOTE DEL KEPT]", timeout=30), (
+                    "the slave never processed the inbound delete"
+                )
+                assert "keep_me.txt" in _stderr_text(slave)
                 assert (Path(p2p_slave_dir) / "keep_me.txt").exists(), (
                     "File was deleted on slave despite deletion protection"
                 )
