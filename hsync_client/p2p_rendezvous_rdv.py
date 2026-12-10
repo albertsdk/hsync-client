@@ -1253,7 +1253,7 @@ class RdvRendezvous(RendezvousPlanState):
         self._register(publish_endpoint=True)
 
     def _warn_upnp_unavailable(self, failure: UpnpFailure | None) -> None:
-        """Report a failed UPnP mapping to the structured channel.
+        """Report a failed UPnP mapping to the log and the structured channel.
 
         UPnP is opt-in, so this only fires when the user asked for automatic port
         opening: the run continues over the LAN/relay candidates. The cause
@@ -1262,6 +1262,12 @@ class RdvRendezvous(RendezvousPlanState):
         which a port could be forwarded, so it is reported as the path fact it
         is, while a gateway that refuses the mapping gets the manual-forward
         remedy and the port to open.
+
+        The refusal is also logged: a run with no front-end has no event channel
+        to read, and the port in the sentence is what the operator has to
+        forward. The no-gateway fact stays out of the log — nothing on this
+        device could change it, and the mapping attempt is already logged at
+        debug level by ``UpnpMapper.map_port``.
         """
         if failure is UpnpFailure.no_gateway:
             emit_warning(
@@ -1275,10 +1281,14 @@ class RdvRendezvous(RendezvousPlanState):
                 transient=True,
             )
             return
-        emit_warning(
+        message = (
             f"UPnP port mapping unavailable: the router did not accept the mapping of "
             f"TCP {self._port}; the p2p endpoint is not reachable from outside "
-            f"(forward that port manually)",
+            f"(forward that port manually)"
+        )
+        log.warning(message)
+        emit_warning(
+            message,
             source=_UPNP_WARNING_SOURCE,
             reason=WarningReason.upnp_refused,
             port=self._port,

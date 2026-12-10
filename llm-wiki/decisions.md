@@ -560,7 +560,10 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   whose `reason` separates `upnp_no_gateway` (the network has no IGD, so there is
   nothing to forward: a fact published as `transient`, which the front-end renders
   as a quiet notice) from `upnp_refused` (the IGD declined the mapping, and the
-  message names the port to forward); a confirmed mapping clears it
+  message names the port to forward); the refusal is logged at WARNING as well,
+  because a run without a front-end has no event channel and the port is what the
+  operator must forward, while the no-gateway fact stays at debug level
+  (`hsync_client/upnp.py::UpnpMapper.map_port`); a confirmed mapping clears it
   (`emit_warning_cleared`). While a master advertises
   an external endpoint the lease loop re-checks the mapping every
   `UPNP_VERIFY_INTERVAL_S`

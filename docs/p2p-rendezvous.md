@@ -198,7 +198,9 @@ prints a warning naming the port to forward. While the device
 serves as primary the mapping is re-checked periodically, so a router reboot
 (which drops every mapping) is repaired automatically; a lost mapping withdraws
 the dead public candidate and the warning returns until the router accepts a
-mapping again.
+mapping again. A gateway that keeps refusing has its own section, with the
+host-versus-router diagnosis and the forward-by-hand steps:
+[Troubleshooting → The router refused the automatic port mapping](troubleshooting.md#the-router-refused-the-automatic-port-mapping-upnp_refused).
 
 ## Behind carrier-grade NAT (mobile, hotspot, guest network)
 

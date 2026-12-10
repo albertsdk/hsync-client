@@ -83,4 +83,4 @@ cross-network rendezvous on top of it.
 ## Associated Ecosystem Components
 
 > The other HSYNC ecosystem components are listed in the
-> [project README](../README.md#associated-ecosystem-components).
+> [project README](../README.md#part-of-the-hsync-ecosystem).
