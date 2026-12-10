@@ -84,7 +84,7 @@ Cross-project mirrors that make a new backend expensive (see §8):
   `hsync-android/app/src/main/java/com/hsync/android/data/api/RendezvousProtocol.kt`
   with parity tests and shared fixtures.
 * The desktop app exposes the rendezvous endpoint and trust policy in its settings
-  UI (`hsync_desktop/engine/endpoints.py::normalize_rendezvous_endpoint`) and in
+  UI (`hsync_desktop/engine/endpoints.py::normalize_rendezvous_server_endpoints`) and in
   **12 locales**.
 * `hsync-wd-os5` (`packaging/Apkg`) and the Debian man page must follow any new
   CLI flag or `HSYNC_*` variable (project rule).
@@ -394,10 +394,10 @@ happen once regardless of which option wins.
 | A2 | `hsync-common/tests/test_protocol_rendezvous.py` + `protocol/fixtures/rendezvous-*.json` | Golden fixtures; tampered signature, stale `seq`, expired `ttl`, foreign namespace |
 | A3 | `hsync-client/hsync_client/stun.py` | RFC 5389 binding client (replaces the ack-only path **for this backend**); keep `observed_address` for the rendezvous; `HSYNC_STUN_SERVERS` override |
 | A4 | `hsync-client/hsync_client/p2p_rendezvous_relay.py` | New `RendezvousPlan`: publish/refresh on the relay, subscribe/long-poll (or MQTT), verify → map via §8.1.2 → `PeerManager` |
-| A5 | `hsync-client/hsync_client/config.py`, `cli.py` | Endpoint schema (`ntfy://…`, `mqtts://…`) or a dedicated `HSYNC_RENDEZVOUS_RELAY`; reject `--rendezvous-fingerprint/-tofu/-trust`; validate next to `_build_rendezvous` without changing its rendezvous semantics |
+| A5 | `hsync-client/hsync_client/config.py`, `cli.py` | Endpoint schema (`ntfy://…`, `mqtts://…`) or a dedicated `HSYNC_RENDEZVOUS_RELAY`; reject `--rendezvous-fingerprint/-tofu/-trust`; validate next to `_build_rendezvous_servers` without changing its rendezvous semantics |
 | A6 | Events | The `rendezvous` event `plan` value becomes `"mdns+relay"`; verify the events schema in `hsync-common` and the desktop consumer |
 | A7 | Tests | `tests/test_p2p_rendezvous_relay.py` with a fake local relay (deterministic), signature/replay/namespace cases; `test_bb_*` only against the local fake relay — never against `ntfy.sh` in CI |
-| A8 | Desktop | `hsync_desktop/engine/endpoints.py::normalize_rendezvous_endpoint` + settings/wizard + **12 locales** |
+| A8 | Desktop | `hsync_desktop/engine/endpoints.py::normalize_rendezvous_server_endpoints` + settings/wizard + **12 locales** |
 | A9 | Android | Only if the backend must be reachable from the app: a mirror in the style of `data/api/RendezvousProtocol.kt` + parity test + shared fixtures. Otherwise document the asymmetry explicitly |
 | A10 | Packaging/docs | Man page `packaging/deb/usr/share/man/man1/hsync.1`; `hsync-wd-os5` (`packaging/Apkg/start.sh`, `config_get.php`, `config_set.php`, `app.js`, `index.html`, every i18n dictionary); `docs/p2p-rendezvous.md` (or a new `docs/p2p-relay.md`), `docs/configuration-p2p.md`, `docs/faq-p2p.md`, `docs/troubleshooting.md`, ADR |
 

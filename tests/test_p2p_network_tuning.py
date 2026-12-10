@@ -527,7 +527,7 @@ class TestSelectMasterEndpoint:
     def test_single_rendezvous_candidate_unreachable_returns_none_for_the_relay(self):
         """A rendezvous peer that advertised only an unreachable private IP must
         fall back to the data relay instead of being returned as-is (the slave
-        would then dial the private IP forever and never try ``--relay``)."""
+        would then dial the private IP forever and never try the relay)."""
         from hsync_client.p2p_handler import _select_master_endpoint
 
         master = _master_with_endpoints([("192.168.1.1", 9000)])

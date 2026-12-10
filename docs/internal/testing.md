@@ -623,7 +623,7 @@ the p2p master serves 200–600 req/s, so the burst ceiling was client-side:
 - *An inventory ACK timeout used to kill the WSS channel.* The publisher now
   stops publishing on that connection without closing the socket, so the
   event flow survives a backlogged master receiver.
-  Regression: `tests/test_p2p_inventory.py::test_ack_timeout_stops_publisher_without_closing_channel`.
+  Regression: `tests/test_p2p_inventory.py::test_ack_timeout_retries_without_closing_channel`.
 - *Synchronous log sinks throttled the master's watcher thread.* Each
   `[LOCAL CREATE]`-style line paid format + write + flush on the emitting
   thread (measured ~2.5× slower event drain in an in-process replica).

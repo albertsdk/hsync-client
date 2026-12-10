@@ -217,38 +217,48 @@ one ranked source and adopts it only while it outranks the one in force:
 
 - **Server mode** — the sync server's `/api/v1/time`; its reply names itself
   (`reference: "server"`).
-- **p2p mode** — the elected **master's** `/api/v1/time`. A slave adopts it only
-  when the master names the anchor behind *its own* clock (`"ntp"` or
-  `"rendezvous"`); the reply also carries that measurement's error and age, which
-  the slave adds to its own round trip. A master cannot chain another master's
-  clock, so a node that is itself unanchored answers `reference: null`.
-- **Explicit SNTP** — `HSYNC_NTP_HOSTS` is an opt-in override, used when no
-  authority is reachable and by a serving node with no rendezvous. Public SNTP is
-  never probed by default and a malformed value yields no probe.
+- **p2p mode** — the elected **master's** `/api/v1/time`. It names the anchor
+  behind *its own* clock: `"local"` when its own clock is the group basis, or a
+  measured `"ntp"`/`"rendezvous"` anchor with that measurement's error and age. A
+  slave adopts a measured anchor, and a `local` basis only when its own round
+  trip places the two clocks within `CORRECTED_MTIME_TIE_BREAK_BOUND_SECONDS`. A
+  master cannot chain another master's clock, so a node with no basis at all
+  answers `reference: null`.
+- **Explicit SNTP** — `HSYNC_NTP_HOSTS` is an opt-in external anchor, probed by
+  the serving node to upgrade its local basis and used as a fallback when no
+  authority answers. Public SNTP is never probed by default and a malformed value
+  yields no probe.
 - **Rendezvous echo** — a host that reaches a rendezvous node also gets a coarse
   one-second reference from its `ack.server_time`, which only establishes an
   anchor where none exists.
 
-**Configure the source on the serving device.** A group has one clock basis: the
-client on the elected master. Point `HSYNC_NTP_HOSTS` at the device that serves
-the group — or at every device that may be elected, or pin the serving one with
-`--prefer-master`; a slave's own SNTP source is a local fallback used only while
-the master cannot vouch for its clock, and it is replaced as soon as the master
-answers with an anchor.
+**The serving device is the group clock basis.** In p2p the elected master has
+no authority above it, so with no external anchor it declares its own clock the
+basis (`reference: local`). A slave measures the master's clock over the same
+round trip it uses for `/api/v1/time` and adopts it only when the two clocks
+agree within `CORRECTED_MTIME_TIE_BREAK_BOUND_SECONDS`; a wider gap is a real
+mismatch, and the slave publishes no corrected mtime instead of mixing a second
+clock into the group. Point `HSYNC_NTP_HOSTS` at the device that serves the group
+— or at every device that may be elected, or pin the serving one with
+`--prefer-master` — to replace the local basis with a measured anchor.
 
 Each sync cycle freezes the offset it already knows; the probe is re-run when the
-measurement expires (`CLOCK_OFFSET_MAX_AGE_SECONDS`), when the clock steps, and
-— throttled — when a better-ranked anchor becomes reachable (a p2p slave at the
-start of each cycle, the serving master from its maintenance tick). A host that
-loses its anchor records offset 0, publishes no corrected mtime, logs
-`[CLOCK DEGRADED]` once per unanchored episode and raises a `clock` warning the
-UI retracts as soon as a reference answers again; conflicts then resolve by
-content.
+measurement expires (`CLOCK_OFFSET_MAX_AGE_SECONDS`), when the clock steps, when
+the serving device's clock changes (a p2p slave re-verifies the master at every
+cycle), and — throttled — when a better-ranked anchor becomes reachable (the
+serving master from its maintenance tick). A host that loses its basis records
+offset 0, publishes no corrected mtime, logs `[CLOCK DEGRADED]` once per
+unanchored episode and raises a `clock` warning the UI retracts as soon as a
+reference answers again; a host that cannot align with the serving device's
+local basis logs `[CLOCK MISMATCH]` and raises the more specific `clock`
+warning. In both cases conflicts resolve by content.
 
-Android p2p has no rendezvous echo and is LAN-only: without an explicit SNTP
-source (`hsync.ntp.hosts` system property or `HSYNC_NTP_HOSTS`) its mesh has no
-trusted reference and resolves conflicts by content. Set the source on the
-serving device to restore chronological ordering.
+Android p2p follows the same model: as master it declares its local clock the
+group basis; as slave it adopts that basis only within the tie-break resolution.
+Without an explicit SNTP source (`hsync.ntp.hosts` system property or
+`HSYNC_NTP_HOSTS`) the group still orders timestamps as long as the devices'
+clocks agree; set the source on the serving device for an externally measured
+anchor.
 
 | Variable | Description | Default |
 |---|---|---|

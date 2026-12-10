@@ -524,9 +524,9 @@ def _warn_direct_unavailable(master: Any, log) -> None:
     _direct_warning_cid = master.cid
     message = (
         f"{_DIRECT_LABEL} master {master.cid} has no punched udp path, so this "
-        "session goes through the data relay. Enable '--relay' on the discovery "
-        "node to keep that path available, or pass '--no-p2p-quic' to stop "
-        "trying the direct tier."
+        "session goes through the data relay. The discovery node's relay is on by "
+        "default; keep it enabled (do not pass '--no-relay') to keep that path "
+        "available, or pass '--no-p2p-quic' to stop trying the direct tier."
     )
     log.info(message)
     emit_warning(
@@ -685,8 +685,8 @@ def _warn_relay_unavailable(master: Any, dialer: Any, log) -> None:
 
     Two peers behind carrier-grade NAT have no dialable address, so the relay
     through the rendezvous is their only path. When the node answers every relay
-    frame with ``relay_unavailable`` (the common case: it was started without
-    ``--relay``), the user only sees the generic "No reachable endpoint" warning
+    frame with ``relay_unavailable`` (the common case: it was started with
+    ``--no-relay``), the user only sees the generic "No reachable endpoint" warning
     and cannot act on it. This logs and publishes — through the structured
     warning channel the desktop surfaces as a banner — one actionable message per
     master, naming the node-side fix. Emitted at most once per master (the
@@ -702,8 +702,8 @@ def _warn_relay_unavailable(master: Any, dialer: Any, log) -> None:
     message = (
         f"{ActionLabel.RELAY} master {master.cid} is unreachable directly and the "
         "rendezvous node could not relay the data plane. If both devices are "
-        "behind carrier-grade NAT (mobile data, hotspot, CGNAT), start the node "
-        "with 'hsync-rendezvous run --relay'."
+        "behind carrier-grade NAT (mobile data, hotspot, CGNAT), enable the relay "
+        "on the node (it is on by default; remove '--no-relay')."
     )
     log.warning(message)
     emit_warning(

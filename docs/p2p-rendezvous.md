@@ -30,7 +30,7 @@ network without a round trip through the node.
   output. An open node with no protected buckets needs no key to discover peers.
   Using the desktop GUI? Set the same shared password on every device in
   *Settings → p2p Mode → Shared password* — the app sends the group key for you
-  (see the [desktop guide](https://github.com/albertsdk/hsync-desktop/blob/main/docs/secrets.md#the-discovery-server-uses-the-same-password)).
+  (see the [desktop guide](https://github.com/albertsdk/hsync-desktop/blob/main/docs/secrets.md#the-search-server-uses-the-same-password)).
   Node side: the operator stores one `bucket=<key>` line per bucket in the
   rendezvous's group-keys file and repeats `--protected-bucket` once per bucket —
   see the [rendezvous usage → Group keys](https://github.com/albertsdk/hsync-rendezvous/blob/main/docs/usage.md#group-keys---keys-fd----keys-file).
@@ -217,18 +217,14 @@ for these two lines:
 The node forwards the peers' TLS **verbatim**: it never terminates it, so it sees
 no file name and no content, and the master's certificate pin is still what
 authenticates it. What the node does see is which devices are paired and how much
-they exchanged. The relay is opt-in on the **node** side (`hsync-rendezvous run
---relay`): with a node that has not enabled it the clients keep the direct-only
-behaviour and the slave keeps retrying rendezvous. In that case the client no
-longer stays silent — instead of only `No reachable endpoint for master <cid>`, it
-logs and publishes an actionable warning that names the fix (a front-end such as
-the desktop app surfaces it as a banner/notification):
-
-```text
-[RELAY] master <cid> is unreachable directly and the rendezvous node could not relay
-the data plane. If both devices are behind carrier-grade NAT (mobile data, hotspot,
-CGNAT), start the node with 'hsync-rendezvous run --relay'.
-```
+they exchanged. On the **node** side the relay is **on by default**; disable it
+with `--no-relay` (`HSYNC_RENDEZVOUS_RELAY=0` also disables it, `=1` forces it).
+With the relay disabled the clients keep the direct-only behaviour and the slave
+keeps retrying rendezvous. In that case the client no longer stays silent —
+instead of only `No reachable endpoint for master <cid>`, it logs and publishes
+an actionable warning that names the fix: enable the relay on the node (it is on
+by default; remove `--no-relay` or set `HSYNC_RENDEZVOUS_RELAY=1`). A front-end
+such as the desktop app surfaces the warning as a banner/notification.
 
 Two consequences worth knowing:
 
@@ -289,7 +285,7 @@ limit is negotiated on the authenticated session.
 | Peer listed but connection fails | The advertised TCP endpoint is not reachable (UPnP disabled/failed and no public port): see "Let the node be reachable". The client retries the other candidates, then rendezvous. A refused UPnP mapping is reported as a warning naming the port to forward; a network without any gateway is reported as such instead. |
 | The master was restarted and the other device stays on "Waiting…" | A restarted master comes back on a new data-plane port. The client pulls a fresh rendezvous sample and re-dials it within `RECONNECT_DELAY` (5 s by default), logging one `No reachable endpoint for master …; retrying rendezvous` per attempt. Nothing to do unless it persists: then the port change is not reaching the client, so check that the node answers queries (`hsync trust rendezvous-server fingerprint HOST:PORT`). |
 | Two peers on the same network (or same host) never connect | mDNS already runs alongside the rendezvous, so same-network peers are normally found directly; this symptom is for peers behind the **same NAT on different networks**, where some routers block NAT loopback (hairpinning) and the public endpoint is unreachable from inside. The client prefers the host/LAN candidate and falls back to the public one. |
-| Two peers on different networks never connect, and no `[RELAY]` line appears | The node has not enabled the data relay, so only directly reachable peers can connect. The slave logs a `[RELAY] … start the node with 'hsync-rendezvous run --relay'` warning naming this: enable it (`--relay`, or `HSYNC_RENDEZVOUS_SERVER_ENDPOINTS_RELAY=1`), or give at least the elected master a routable public endpoint (UPnP/public port). |
+| Two peers on different networks never connect, and no `[RELAY]` line appears | The node's data relay is disabled (`--no-relay`, or `HSYNC_RENDEZVOUS_RELAY=0`), so only directly reachable peers can connect. The slave logs a `[RELAY] …` warning naming this: enable the relay (it is on by default; remove `--no-relay` or set `HSYNC_RENDEZVOUS_RELAY=1`), or give at least the elected master a routable public endpoint (UPnP/public port). |
 | Cross-network sync not needed | Go back to the [mDNS plan](p2p-lan.md) by unsetting `HSYNC_RENDEZVOUS_SERVER_ENDPOINTS`. |
 
 More: [Troubleshooting](troubleshooting.md) and [FAQ — p2p Mode](faq-p2p.md).

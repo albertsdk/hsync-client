@@ -275,34 +275,42 @@ finishes.
 
 **Symptom.** Two devices edit the same file while apart; after they reconnect the
 version that keeps the original name is not the one edited later, and the log
-contains `[CLOCK DEGRADED]`.
+contains `[CLOCK MISMATCH]` or `[CLOCK DEGRADED]`.
 
 **Cause.** The chronological tie-break runs only when the host can trust its
-clock, that is when a time reference measured it recently. Without a reference,
-or when the two edits are closer together than the measurement error (half the
-probe round-trip, doubled for the peer), the deterministic content tie-break
+clock. In p2p mode the elected **master** declares its own clock the group basis
+(`reference: local`) when it has no external anchor; a slave measures the round
+trip and adopts that basis only when the two clocks agree within
+`CORRECTED_MTIME_TIE_BREAK_BOUND_SECONDS`. A wider gap is a real mismatch, so the
+slave publishes no correction and logs `[CLOCK MISMATCH]`; with no reachable
+authority at all it logs `[CLOCK DEGRADED]`. When either side carries an unknown
+timestamp, or the two edits are closer together than the measurement error (half
+the probe round-trip, doubled for the peer), the deterministic content tie-break
 decides instead. The losing version is still preserved as a `_conflicted_copy_`,
 so nothing is lost.
 
 **Remedy.**
 
-- Let the group reach a time source. In server mode the server answers
-  `/api/v1/time` and names itself the reference. In p2p mode the elected
-  **master** is the reference: a slave adopts it only when the master names the
-  anchor behind its own clock (`"ntp"`/`"rendezvous"`), so configure
-  `HSYNC_NTP_HOSTS` on the device that serves the group (or on every device that
-  may be elected, or pin the serving one with `--prefer-master`). A device that
-  can reach a rendezvous node also recovers a coarse reference from it: the node
-  echoes its own clock in every registration answer.
+- If the devices' clocks agree, no time source is required: the serving device's
+  local basis is enough and the slave adopts it. Verify the clocks on both devices
+  are set automatically; a slave outside the tie-break resolution reports the
+  problem instead of mixing a second clock into the group.
+- For an externally measured basis, configure `HSYNC_NTP_HOSTS` on the device
+  that serves the group (or on every device that may be elected, or pin the
+  serving one with `--prefer-master`). In server mode the server answers
+  `/api/v1/time` and names itself the reference. A device that can reach a
+  rendezvous node also recovers a coarse reference from it: the node echoes its
+  own clock in every registration answer.
 - A measurement expires after an hour and is re-taken at the start of each sync
   cycle (server mode and a p2p slave) or by the serving node's maintenance tick.
-  `[CLOCK SYNC]` reports the anchor, the offset and the error right after a
-  successful probe.
+  A p2p slave re-verifies the master's basis at every cycle; `[CLOCK SYNC]`
+  reports the anchor, the offset and the error right after a successful probe.
 - A clock step (a manual change, a suspended VM, a late time-daemon correction)
-  revokes trust immediately; the next `[CLOCK SYNC]` re-establishes it.
-- A `clock` warning in the UI means exactly the same as the log line: no
-  reference vouched for this group's clock. It disappears by itself when one
-  answers again.
+  revokes trust immediately; the next `[CLOCK SYNC]` re-establishes it. On the
+  serving device it re-establishes the local basis; every slave re-verifies it.
+- A `clock` warning in the UI means exactly the same as the log line: no usable
+  basis (`clock_unanchored`) or a measured mismatch (`clock_mismatch`). It
+  disappears by itself when the basis is adopted again.
 - While the clock is untrusted the device publishes no modification time at all
   (peers record it as unknown), so a wrong clock cannot leave a lasting bias in
   the shared history once it recovers.

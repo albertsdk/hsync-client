@@ -20,7 +20,7 @@ p2p configuration for peer-to-peer synchronization without a central server.
 | `--rendezvous-transport` | Transport used to reach every rendezvous server: `auto` (default) races QUIC/UDP (preferred) and TLS/TCP on each endpoint's port(s) (RFC 8305), `quic` or `tcp` uses one transport only | `auto` |
 | `--group` | p2p group name (only peers in the same group see each other) | — (all peers visible) |
 | `--listen-port` | Port when acting as p2p master; `0` = pick a free port | `0` (auto) |
-| *(data relay)* | No client option: when no advertised candidate is reachable (both peers behind carrier-grade NAT) the client relays the data plane through the rendezvous automatically, if the node runs with `--relay` | — (last resort; see [Sync across networks](p2p-rendezvous.md#behind-carrier-grade-nat-mobile-hotspot-guest-network)) |
+| *(data relay)* | No client option: when no advertised candidate is reachable (both peers behind carrier-grade NAT) the client relays the data plane through the rendezvous automatically, if the node's relay is enabled (the default; `--no-relay` disables it) | — (last resort; see [Sync across networks](p2p-rendezvous.md#behind-carrier-grade-nat-mobile-hotspot-guest-network)) |
 | `--prefer-master` | Prefer this device as the master | `false` (CLI only) |
 | `--never-master` | Prevent this device from ever becoming master | `false` |
 | `--p2p-trust` | P2P master trust policy: `auto` (stored pin, else pin the first sighting), `ask` (confirm an unknown master on a terminal, fail closed without one), `accept-new` (pin the first sighting silently) or `strict` (require an explicit pin) | `ask` |
@@ -101,7 +101,7 @@ Both must be explicit: a TTY or `--allow-deletions` never grants them.
 
 | Variable | Description | Default |
 |---|---|---|
-| `HSYNC_P2P_GROUP` | p2p group name (alternative to `--group`) | — |
+| `HSYNC_P2P_GROUP` | p2p group name (alternative to `--group`); letters, digits, `.`, `_` and `-`, starting with a letter or digit (same rule as the desktop settings field) | — |
 | `HSYNC_P2P_PASSPHRASE` | Shared password (**at least 12 characters**); derived to the 64-hex group key with scrypt. The usual choice for end users. Mutually exclusive with `HSYNC_P2P_KEY` | — |
 | `HSYNC_P2P_KEY` | Full raw group key (**at least 32 characters**), used as-is; with a rendezvous, also the key the `bucket_token` is derived from (must match the rendezvous's key for protected/private buckets) | — (reads only unless explicitly opted into unauthenticated writes) |
 | `HSYNC_P2P_SERVE_BLOCKS` | Serve file blocks to other devices: the device becomes a source candidates can download from | `true` |

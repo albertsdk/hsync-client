@@ -1,7 +1,7 @@
 .\" Man page for HSYNC - file synchronization client
 .\" =====================================================================
 
-.TH HSYNC 1 "2026-12-07" "hsync 1.2.1" "User Commands"
+.TH HSYNC 1 "2026-12-09" "hsync 1.2.1" "User Commands"
 .
 .\" ---------------------------------------------------------------------
 .SH NAME
@@ -884,15 +884,16 @@ Mutually exclusive with
 .BR HSYNC_P2P_PASSPHRASE .
 .TP
 .B HSYNC_NTP_HOSTS
-Comma-separated list of SNTP servers, tried in order, used in p2p mode
-(no server at startup) to measure the clock offset for chronological
-conflict resolution with
+Comma-separated list of SNTP servers, tried in order, used to measure the
+clock offset for chronological conflict resolution with
 .IR corrected_mtime .
 Unset by default: public SNTP is never probed automatically, and the group
-reference is the sync server (server mode) or the elected master (p2p mode),
-which names the anchor behind its own clock. Configure this source on the
-device that serves the group, or on every device that may be elected, or pin
-the serving one with
+basis is the sync server (server mode) or the elected master's own clock
+(p2p mode, which names it as
+.IR local ).
+A slave adopts a local basis only when the two clocks agree within the
+tie-break resolution. Configure this source on the device that serves the
+group, or on every device that may be elected, or pin the serving one with
 .BR \\-\\-prefer\\-master .
 Entries may carry a port override (
 .IR host:port ).

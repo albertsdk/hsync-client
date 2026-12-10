@@ -461,3 +461,38 @@ class TestGetResync:
             else:
                 os.environ.pop("HSYNC_RESYNC", None)
             get_env_settings.cache_clear()
+
+
+class TestP2PGroup:
+    """HSYNC_P2P_GROUP follows the shared group-name rule (desktop parity)."""
+
+    def test_a_valid_group_is_accepted(self, monkeypatch):
+        from hsync_client.config import get_p2p_group
+
+        monkeypatch.setenv("HSYNC_P2P_GROUP", "home-1.eu")
+        get_env_settings.cache_clear()
+        try:
+            assert get_p2p_group() == "home-1.eu"
+        finally:
+            get_env_settings.cache_clear()
+
+    def test_an_invalid_group_fails_at_startup(self, monkeypatch):
+        from pydantic import ValidationError
+
+        monkeypatch.setenv("HSYNC_P2P_GROUP", "bad group/1")
+        get_env_settings.cache_clear()
+        try:
+            with pytest.raises(ValidationError):
+                get_env_settings()
+        finally:
+            get_env_settings.cache_clear()
+
+    def test_an_empty_group_means_no_filter(self, monkeypatch):
+        from hsync_client.config import get_p2p_group
+
+        monkeypatch.setenv("HSYNC_P2P_GROUP", "  ")
+        get_env_settings.cache_clear()
+        try:
+            assert get_p2p_group() is None
+        finally:
+            get_env_settings.cache_clear()

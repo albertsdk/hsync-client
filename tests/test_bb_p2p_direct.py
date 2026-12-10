@@ -3,7 +3,7 @@
 
 """Black-box end-to-end: the slave reaches the master over the punched udp path.
 
-The sibling ``hsync-rendezvous`` runs on loopback **without ``--relay``** and both
+The sibling ``hsync-rendezvous`` runs on loopback **with ``--no-relay``** and both
 clients point at it (``--no-mdns``): the only path that can carry the data plane
 is therefore the direct tier. The master is made to advertise *only* its udp data
 socket (the test seam ``HSYNC_P2P_TEST_ADVERTISED_ENDPOINTS_FILE`` with the
@@ -94,7 +94,7 @@ class TestDirectTier:
                 rendezvous_port,
                 ready_file,
                 relay=False,
-                extra_args=("--no-rate-limit", "--no-relay"),
+                extra_args=("--no-rate-limit",),
             )
         except FileNotFoundError:
             pytest.skip("hsync-rendezvous is not built (sibling repo venv missing)")

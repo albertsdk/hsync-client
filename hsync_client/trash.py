@@ -34,7 +34,7 @@ import stat
 import time
 import uuid
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from hsync_common.constants import (
@@ -70,6 +70,7 @@ from hsync_common.models.trash import (
     trash_root_inside_folder,
 )
 from hsync_common.path_validation import is_internal_name
+from hsync_common.protocol.cli_report import EmptyReport, RestoreAllReport, RestoreReport
 from loguru import logger as log
 
 from hsync_client.config import CONFIG
@@ -306,72 +307,6 @@ class MoveResult:
     trashed: bool = False
     entry_id: str = ""
     reason: str = ""
-
-
-@dataclass(frozen=True)
-class RestoreReport:
-    """Outcome of one restore attempt.
-
-    ``status`` is the machine-readable verdict a front-end branches on:
-    ``restored``, ``no-entry``, ``destination-exists``, ``download-only``,
-    ``payload-missing`` or ``payload-corrupt``. ``replaced`` says the path
-    already existed and its copy was parked as its own entry first, so the
-    forced restore lost nothing.
-    """
-
-    folder: str
-    relpath: str
-    status: str
-    entry_id: str = ""
-    size: int = 0
-    destination: str = ""
-    detail: str = ""
-    replaced: bool = False
-
-    @property
-    def restored(self) -> bool:
-        return self.status == "restored"
-
-
-@dataclass(frozen=True)
-class RestoreAllReport:
-    """Outcome of restoring a folder's entries in one call.
-
-    ``status`` is ``ok`` or ``disabled`` (the store is off, so nothing was
-    attempted). The counters split the rest: ``restored`` entries written back,
-    ``skipped`` left in the store for a reason the user can fix (the path
-    already exists, or the folder is download-only) and ``failed`` entries whose
-    stored copy is unusable. ``problems`` maps each of those paths to its
-    refusal, so a front-end shows *which* files were left and why. Only the
-    newest entry of each path is attempted (see :meth:`restore_all`), so a path
-    appears at most once and the counters match ``problems``.
-    """
-
-    folder: str
-    status: str = "ok"
-    restored: int = 0
-    skipped: int = 0
-    failed: int = 0
-    bytes: int = 0
-    dry_run: bool = False
-    problems: dict[str, str] = field(default_factory=dict)
-
-    @property
-    def attempted(self) -> int:
-        return self.restored + self.skipped + self.failed
-
-
-@dataclass(frozen=True)
-class EmptyReport:
-    """Outcome of emptying the store (or one folder's part of it).
-
-    ``dry_run`` says nothing was removed: the counts describe what a real run
-    would have done.
-    """
-
-    removed: int = 0
-    freed: int = 0
-    dry_run: bool = False
 
 
 @dataclass(frozen=True)

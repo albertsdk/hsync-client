@@ -116,7 +116,7 @@ def rendezvous_node(tmp_path: Path):
         proc = _rendezvous_start(
             port,
             ready_file,
-            extra_args=("--ephemeral", "--no-relay", "--no-rate-limit"),
+            extra_args=("--ephemeral", "--no-rate-limit"),
         )
     except FileNotFoundError:
         pytest.skip("hsync-rendezvous is not built (sibling repo venv missing)")

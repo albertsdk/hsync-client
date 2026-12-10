@@ -59,6 +59,7 @@ from hsync_common.constants import (
     CONTENT_TYPE_OCTET_STREAM,
     HEADER_CHECKSUM_SHA256,
     HEADER_CLIENT_ID,
+    HEADER_UNCOMPRESSED_SIZE,
     MTIME_PROPAGATION_TOLERANCE_SECONDS,
     PARTIAL_DOWNLOAD_SUFFIX,
 )
@@ -67,10 +68,12 @@ from hsync_common.disk import check_free_space
 from hsync_common.fs import rmtree_converging
 from hsync_common.fs_identity import OpenFileIdentity, open_file_identity
 from hsync_common.hashing import compute_sha256, is_sha256_hex
+from hsync_common.http_range import parse_range_header
 from hsync_common.ids import is_valid_cid
 from hsync_common.listing import file_entry, iter_dir_entries, symlink_entry
 from hsync_common.models.file import File
 from hsync_common.models.tombstone import TOMBSTONE_MAX_ENTRIES
+from hsync_common.net import normalize_peer_ip
 from hsync_common.path_validation import open_within, resolve_within, validate_remote_relpath
 from hsync_common.protocol.p2p import P2P_FILES_SOURCES_SUFFIX, P2P_WS_EVENTS_PATH
 from hsync_common.protocol.peer_download import (
@@ -111,7 +114,6 @@ from hsync_client.multipart import (
     _CappedBytesWriter,
     _StreamingMultipartParser,
 )
-from hsync_client.net_utils import normalize_peer_ip
 from hsync_client.p2p_link import note_master_datapath_activity
 from hsync_client.progress import (
     ProgressReporter,
@@ -1851,12 +1853,13 @@ class P2PEndpointMixin(_HTTPTransportBase):
         self._send_json_response(HTTP_OK, {"status": "ok", "mode": "p2p_master"})
 
     def _handle_time(self) -> None:
-        """Serve this master's clock anchor to its slaves.
+        """Serve this master's clock basis to its slaves.
 
         The body is the shared ``hsync_common.models.time.TimeSyncReply`` form
         every authority answers: a slave measures the round trip itself and
-        adopts the offset only when ``reference`` names an anchor this node
-        measured (``ntp``/``rendezvous``). An unanchored master reports
+        adopts the offset when ``reference`` names a measured anchor
+        (``ntp``/``rendezvous``) or a ``local`` basis it can align with within
+        the tie-break resolution. A master with no basis reports
         ``reference: null``, so it never propagates a clock the group cannot
         order by (ADR-0055).
         """
@@ -2019,51 +2022,6 @@ class P2PEndpointMixin(_HTTPTransportBase):
         merged = merge_payload(payload)
         self._send_json_response(HTTP_OK, {"merged": merged})
 
-    def _parse_range_header(self, range_header: str, file_size: int) -> tuple[int, int] | None:
-        """
-        Parse HTTP Range header.
-
-        Args:
-            range_header: The Range header value (e.g., "bytes=1000-" or "bytes=1000-2000").
-            file_size: Total size of the file.
-
-        Returns:
-            Tuple of (start, end) byte positions, or None if invalid.
-        """
-        if not range_header or not range_header.startswith("bytes="):
-            return None
-
-        try:
-            range_spec = range_header[6:]  # Remove "bytes="
-            if "-" not in range_spec:
-                return None
-
-            start_str, end_str = range_spec.split("-", 1)
-
-            if start_str == "":
-                # Suffix range: "-500" means last 500 bytes
-                suffix_length = int(end_str)
-                start = max(0, file_size - suffix_length)
-                end = file_size
-            elif end_str == "":
-                # Range from start to end: "1000-"
-                start = int(start_str)
-                end = file_size
-            else:
-                # Explicit range: "1000-2000"
-                start = int(start_str)
-                end = int(end_str) + 1  # HTTP ranges are inclusive
-
-            if start < 0 or start >= file_size:
-                return None
-            end = min(end, file_size)
-            if start >= end:
-                return None
-
-            return (start, end)
-        except (ValueError, IndexError):
-            return None
-
     def _serve_range_download(
         self,
         stream: Any,
@@ -2132,6 +2090,9 @@ class P2PEndpointMixin(_HTTPTransportBase):
         self.send_header("Content-Encoding", CONTENT_ENCODING_ZSTD)
         self.send_header("Transfer-Encoding", "chunked")
         self.send_header(HEADER_CHECKSUM_SHA256, checksum)
+        # The body is chunked, so this is the only length the receiver can bound
+        # the decoded bytes (and its progress) with.
+        self.send_header(HEADER_UNCOMPRESSED_SIZE, str(file_size))
         self.send_header("X-Permissions", permissions)
         self.end_headers()
         started[0] = True
@@ -2254,9 +2215,7 @@ class P2PEndpointMixin(_HTTPTransportBase):
                     return
 
                 range_header = self.headers.get("Range")
-                range_tuple = (
-                    self._parse_range_header(range_header, file_size) if range_header else None
-                )
+                range_tuple = parse_range_header(range_header, file_size)
                 if range_header and range_tuple is None:
                     self.send_response(HTTP_RANGE_NOT_SATISFIABLE)
                     self.send_header("Content-Range", f"*/{file_size}")

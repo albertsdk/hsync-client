@@ -32,6 +32,7 @@ from hsync_common.constants import (
     CHUNK_SIZE_SMALL,
     CONTENT_TYPE_OCTET_STREAM,
     HEADER_CHECKSUM_SHA256,
+    HEADER_UNCOMPRESSED_SIZE,
     PARTIAL_DELTA_LIT_SUFFIX,
     PARTIAL_DELTA_SUFFIX,
 )
@@ -702,12 +703,20 @@ def _peer_only_failure(
 
 @dataclass(frozen=True, slots=True)
 class _DownloadPlan:
-    """Validated response headers for one download attempt."""
+    """Validated response headers for one download attempt.
+
+    ``stored_length`` is the length of the *stored* body this response
+    describes: ``Content-Length`` for an identity body, ``X-Uncompressed-Size``
+    for a zstd one. It is authoritative over the listing's declared size (the
+    response speaks for the version it is sending) and is ``None`` when the
+    response does not frame its body.
+    """
 
     content_length: int | None
     expected_sha: str
     server_sha256: str | None
     is_compressed: bool
+    stored_length: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1104,12 +1113,84 @@ def _validate_download_headers(
         log.error(f'Compressed range response downloading "{file.filepath}"')
         return None
 
+    stored_length, ok = _stored_body_length(response, file, content_length, is_compressed, source)
+    if not ok:
+        return None
+
+    # The response says which version it is about to send. When that version is
+    # not the one the listing describes, streaming the body could only end in a
+    # digest mismatch: report the deferral now instead of transferring it.
+    if (
+        source is None
+        and is_sha256_hex(server_sha256)
+        and not hmac.compare_digest(cast(str, server_sha256).lower(), expected_sha)
+    ):
+        raise DeclaredSizeMismatchError(
+            f'"{file.filepath}" is no longer the version the listing declares; '
+            "the remote copy changed since it was listed"
+        )
+
     return _DownloadPlan(
         content_length=content_length,
         expected_sha=expected_sha,
         server_sha256=cast(str | None, server_sha256),
         is_compressed=is_compressed,
+        stored_length=stored_length,
     )
+
+
+def _stored_body_length(
+    response,
+    file: File,
+    content_length: int | None,
+    is_compressed: bool,
+    source: P2PPeerSource | None,
+) -> tuple[int | None, bool]:
+    """Length of the stored body the response streams, and whether to proceed.
+
+    An identity body is framed by ``Content-Length``; a zstd body carries none,
+    so ``X-Uncompressed-Size`` (when the sender provides it) is its stored
+    length. Both come from the response itself, which is what makes them
+    authoritative; a malformed value ends the attempt, exactly like a malformed
+    ``Content-Length``.
+    """
+    if not is_compressed:
+        return content_length, True
+    raw_length = response.headers.get(HEADER_UNCOMPRESSED_SIZE)
+    if raw_length is None:
+        return None, True
+    if not (isinstance(raw_length, str) and raw_length.isascii() and raw_length.isdigit()):
+        _peer_only_failure(
+            source,
+            PeerFailureKind.malformed,
+            "Invalid X-Uncompressed-Size",
+            discard_partial=True,
+        )
+        log.error(f'Invalid X-Uncompressed-Size downloading "{file.filepath}"')
+        return None, False
+    return int(raw_length), True
+
+
+def _incoming_write_cap(file: File, stored_length: int | None) -> int:
+    """Bytes this attempt may write: the response framing, else the listing size.
+
+    The response speaks for the version it is sending, so its own length wins
+    over the listing's declared size; the listing stays the fallback for a
+    response that frames nothing (e.g. a peer that omits
+    ``X-Uncompressed-Size``). ``MAX_INBOUND_SIZE`` remains the policy ceiling
+    for both, because a framing header is remote input and must never raise the
+    bound it is meant to describe.
+
+    Raises:
+        PermanentDownloadError: The authoritative length exceeds the ceiling.
+    """
+    cap = stored_length if stored_length is not None else file.size
+    max_inbound_size = CONFIG.get("MAX_INBOUND_SIZE", 0)
+    if max_inbound_size and cap > max_inbound_size:
+        raise PermanentDownloadError(
+            f'"{file.filepath}" exceeds the maximum download size ({max_inbound_size} bytes)'
+        )
+    return cap
 
 
 def _prepare_download_target(file: File) -> _DownloadTarget | None:
@@ -1293,6 +1374,7 @@ def _verify_download_digests(
     written: int,
     wire_bytes: int,
     content_length: int | None,
+    stored_length: int | None,
     sha256,
     server_sha256,
     expected_sha: str,
@@ -1313,25 +1395,54 @@ def _verify_download_digests(
         )
         log.error(f'Content-Length mismatch downloading "{file.filepath}"')
         return False
-    if written != file.size:
-        if written < file.size:
-            _peer_only_failure(
-                source,
-                PeerFailureKind.malformed,
-                f"Complete body has wrong size ({written}/{file.size} bytes)",
-                discard_partial=True,
+    if stored_length is not None and written != stored_length:
+        # The response framed its own body, so contradicting that framing is a
+        # malformed source — not a listing whose size drifted.
+        _peer_only_failure(
+            source,
+            PeerFailureKind.malformed,
+            f"Complete body has wrong size ({written}/{stored_length} bytes)",
+            discard_partial=True,
+        )
+        log.error(f'Body does not match the response framing downloading "{file.filepath}"')
+        return False
+    sha256sum = sha256.hexdigest()
+    if hmac.compare_digest(sha256sum, expected_sha):
+        # The digest proves this body *is* the version the listing names, so its
+        # real length wins over a listing size that no longer described it (an
+        # entry produced before the metadata snapshot was coherent). Reconcile it
+        # so the commit, the progress total and the local record stay truthful.
+        if written != file.size:
+            log.debug(
+                f'Reconciled the listing size of "{file.filepath}" ({file.size} -> {written} bytes)'
             )
-            log.error(f'Incomplete body downloading "{file.filepath}"')
-            return False
+            file.size = written
+        return True
+    # Not the listed version: classify by how its length compares with the
+    # listing. A peer raises its source failure first, so the deferral below is
+    # the canonical master's path.
+    if written < file.size:
+        _peer_only_failure(
+            source,
+            PeerFailureKind.malformed,
+            f"Complete body has wrong size ({written}/{file.size} bytes)",
+            discard_partial=True,
+        )
+        log.error(f'Incomplete body downloading "{file.filepath}"')
+        return False
+    if written > file.size:
         _peer_only_failure(
             source,
             PeerFailureKind.malformed,
             "Body exceeds listing size",
             discard_partial=True,
         )
-        log.error(f'Body exceeds listing size downloading "{file.filepath}"')
-        return False
-    sha256sum = sha256.hexdigest()
+        # The remote copy outgrew its listing, i.e. it is still being written:
+        # defer it instead of skipping the path for the whole cycle.
+        raise DeclaredSizeMismatchError(
+            f'"{file.filepath}" received more bytes than the listing declares '
+            f"({file.size} bytes); the remote copy changed since it was listed"
+        )
     if is_sha256_hex(server_sha256):
         normalized_server_sha = cast(str, server_sha256).lower()
         if not hmac.compare_digest(sha256sum, normalized_server_sha):
@@ -1345,18 +1456,16 @@ def _verify_download_digests(
                 raise _RestartMasterDownload
             log.error(f'Server checksum mismatch downloading "{file.filepath}"')
             return False
-    if not hmac.compare_digest(sha256sum, expected_sha):
-        _peer_only_failure(
-            source,
-            PeerFailureKind.hash_mismatch,
-            "Listing checksum mismatch",
-            discard_partial=True,
-        )
-        if resume_offset:
-            raise _RestartMasterDownload
-        log.error(f'Invalid checksum downloading "{file.filepath}"')
-        return False
-    return True
+    _peer_only_failure(
+        source,
+        PeerFailureKind.hash_mismatch,
+        "Listing checksum mismatch",
+        discard_partial=True,
+    )
+    if resume_offset:
+        raise _RestartMasterDownload
+    log.error(f'Invalid checksum downloading "{file.filepath}"')
+    return False
 
 
 def _wire_bytes(counter: _CountingReader | None, fallback: int) -> int:
@@ -1381,6 +1490,7 @@ def _validate_and_commit_download(
     written: int,
     wire_bytes: int,
     content_length: int | None,
+    stored_length: int | None,
     sha256,
     server_sha256,
     expected_sha: str,
@@ -1402,6 +1512,7 @@ def _validate_and_commit_download(
         written=written,
         wire_bytes=wire_bytes,
         content_length=content_length,
+        stored_length=stored_length,
         sha256=sha256,
         server_sha256=server_sha256,
         expected_sha=expected_sha,
@@ -1479,10 +1590,14 @@ def _stream_download_body(
         is_compressed = plan.is_compressed
 
         body_started = monotonic()
-        # The remote listing is authoritative for downloads, including an exact
-        # zero-byte file. MAX_INBOUND_SIZE is enforced above as a policy ceiling;
-        # it must never turn size=0 into an "unknown" multi-GB cap.
-        write_cap = file.size
+        # A 206 body carries only the remaining slice, so the stored body is the
+        # prefix already on disk plus what this response streams.
+        stored_length = (
+            plan.stored_length + resume_offset
+            if plan.stored_length is not None and resume_offset > 0
+            else plan.stored_length
+        )
+        write_cap = _incoming_write_cap(file, stored_length)
         # The serving master shows the bytes *this* node stored, not the wire bytes
         # it handed to its transport: forward the delivery progress up the session.
         reporter = ProgressReporter(
@@ -1521,6 +1636,7 @@ def _stream_download_body(
             written=written_holder[0],
             wire_bytes=wire_bytes_holder[0],
             content_length=content_length,
+            stored_length=stored_length,
             sha256=sha256,
             server_sha256=server_sha256,
             expected_sha=expected_sha,

@@ -429,22 +429,24 @@ def _is_permanently_failed(file: File) -> bool:
 
 
 def _record_permanent_download_failure(file: File, e: PermanentDownloadError) -> None:
-    """Record a download failure: skip-set entry + log + UI event.
+    """Record a download failure: skip-set entry or deferral window + UI event.
 
-    A :class:`DeclaredSizeMismatchError` is deliberately **not** added to the
-    skip-set: the remote copy outgrew the size its listing declared, which
-    means it is still being written. As soon as the writer finishes the peer
-    emits a ``modified`` event and the download is re-queued immediately —
-    marking the file failed for the whole cycle would only delay it until the
-    next resync for no reason (the file will change again). Every other
-    permanent failure keeps the skip-set behaviour so it is not retried on
-    every resync tick; the UI event is emitted in both cases, so the retry is
-    visible instead of silent.
+    A :class:`DeclaredSizeMismatchError` is a **deferral, not a skip**: the body
+    it received is a different version than the listing described (the remote
+    copy is still being written, or the listing was taken before the last
+    change). Writing the path into the per-cycle skip-set would hide it until the
+    next resync, while re-attempting on every ``modified`` event would fail again
+    on each append: the path is parked for a bounded, exponentially growing
+    window instead (:func:`_defer_download`), so a writer that keeps appending
+    costs one attempt per window rather than one per event. Every other
+    permanent failure keeps the skip-set behaviour; the UI event is emitted in
+    both cases, so the retry is visible instead of silent.
     """
     if isinstance(e, DeclaredSizeMismatchError):
+        _defer_download(file)
         log.info(
             f'Download of "{file.filepath}" deferred: the remote copy changed while '
-            "transferring; it will be retried as soon as it stabilises"
+            "transferring; it will be retried once it stabilises"
         )
     else:
         _permanent_download_failures.add(_permanent_skip_key(file))
@@ -452,6 +454,69 @@ def _record_permanent_download_failure(file: File, e: PermanentDownloadError) ->
             f'Permanent download failure for "{file.filepath}" (skipped for this cycle): {e}'
         )
     emit_event(UiEventName.transfer_failed, op="download", file=file.filepath, message=str(e))
+
+
+# =============================================================================
+# Deferred downloads (the remote copy is still being written)
+# =============================================================================
+
+# A deferral means "try again later", so the retry is *scheduled* rather than
+# driven by event arrival: a continuously appended file emits a ``modified``
+# event per write, and each attempt against it fails again. The window doubles
+# per consecutive deferral (1s, 2s, 4s … capped) and a successful download
+# forgets the path. Keyed by path — not path+hash — because a growing file
+# changes its hash on every append and the wait is about the writer settling.
+_DEFER_BASE_S = 1.0
+_DEFER_MAX_S = 60.0
+# Bounded like the other per-path sets: a hostile listing cannot grow it without
+# limit. Expired entries are pruned on insert before evicting the oldest.
+_DEFERRED_PATHS_CAP = 4096
+
+# filepath -> (monotonic deadline, consecutive deferrals)
+_deferred_downloads: dict[str, tuple[float, int]] = {}
+
+
+def _reset_download_deferrals() -> None:
+    """Drop every deferral window (an explicit state reset, and tests)."""
+    _deferred_downloads.clear()
+
+
+def _defer_download(file: File) -> None:
+    """Park *file*'s path for the next exponentially growing window."""
+    if not file.filepath:
+        return
+    now = monotonic()
+    deadline, failures = _deferred_downloads.get(file.filepath, (0.0, 0))
+    if deadline <= now:
+        # The previous window lapsed without a failure, so the streak is over:
+        # the next one starts again from the base delay instead of doubling a
+        # backoff nobody was waiting on.
+        failures = 0
+    failures += 1
+    delay = min(_DEFER_MAX_S, _DEFER_BASE_S * (2 ** min(failures - 1, 6)))
+    if file.filepath not in _deferred_downloads and len(_deferred_downloads) >= _DEFERRED_PATHS_CAP:
+        for path in [p for p, (until, _) in _deferred_downloads.items() if until <= now]:
+            del _deferred_downloads[path]
+        if len(_deferred_downloads) >= _DEFERRED_PATHS_CAP:
+            del _deferred_downloads[next(iter(_deferred_downloads))]
+    _deferred_downloads[file.filepath] = (now + delay, failures)
+
+
+def _download_deferred(file: File) -> bool:
+    """True while *file*'s path is inside its deferral window."""
+    entry = _deferred_downloads.get(file.filepath or "")
+    if entry is None:
+        return False
+    if entry[0] <= monotonic():
+        del _deferred_downloads[file.filepath]
+        return False
+    return True
+
+
+def _clear_download_deferral(file: File) -> None:
+    """Forget a path's window: the download that follows it succeeded."""
+    if file.filepath:
+        _deferred_downloads.pop(file.filepath, None)
 
 
 # =============================================================================
@@ -1293,7 +1358,9 @@ def _partition_sync_actions(sync_actions: list[SyncAction]) -> _SyncPartition:
     # Drop downloads that already failed permanently earlier in this same
     # cycle (e.g. two sync_actions entries for the same file, or a real-time
     # event re-queuing it while the full sync is running).
-    downloads = [f for f in downloads if not _is_permanently_failed(f)]
+    downloads = [
+        f for f in downloads if not _is_permanently_failed(f) and not _download_deferred(f)
+    ]
     return _SyncPartition(
         downloads=downloads,
         uploads=uploads,
@@ -2015,10 +2082,11 @@ async def _execute_parallel_transfers(
     ) -> None:
         """Execute a transfer function with semaphore limiting."""
         async with semaphore:
-            # Skip downloads that already failed permanently in this
-            # cycle (the skip-set is consulted here too because a realtime
-            # event can enqueue a file after the full-sync pre-filter ran).
-            if is_download and _is_permanently_failed(file):
+            # Skip downloads that already failed permanently in this cycle or
+            # that are inside a deferral window (the skip-set is consulted here
+            # too because a realtime event can enqueue a file after the
+            # full-sync pre-filter ran).
+            if is_download and (_is_permanently_failed(file) or _download_deferred(file)):
                 return
             t0 = monotonic()
             try:
@@ -2042,6 +2110,9 @@ async def _execute_parallel_transfers(
                     return
                 counters_key = "downloaded" if is_download else "uploaded"
                 stats[counters_key] = stats.get(counters_key, 0) + 1
+                if is_download:
+                    # The path converged: a later deferral must start over.
+                    _clear_download_deferral(file)
                 file_size = file.size or 0
                 if file_size > 0:
                     elapsed = monotonic() - t0
@@ -2205,7 +2276,9 @@ def _get_single_file_metadata(file_path: str) -> dict | None:
             file_obj = File.get(file_path)
             if file_obj:
                 return file_obj.to_dict()
-            # File doesn't exist (File.get returned None) - no retry needed
+            # No coherent snapshot: gone, unreadable, or still being written
+            # (``File.get`` never publishes a torn size/digest pair). The next
+            # cycle or watcher event retries, so there is nothing to retry here.
             return None
         except OSError as e:
             if e.errno in retry_errors and attempt < max_retries - 1:
@@ -4014,6 +4087,9 @@ def _download_remote_version(
     if _is_permanently_failed(file_data):
         log.debug('Skipping permanently-failed download: "{}"', file_data.filepath)
         return False
+    if _download_deferred(file_data):
+        log.debug('Skipping deferred download: "{}"', file_data.filepath)
+        return False
     # Import here to avoid circular import
     from hsync_client.transfer import download_file
 
@@ -4027,6 +4103,7 @@ def _download_remote_version(
     except PermanentDownloadError as e:
         _record_permanent_download_failure(file_data, e)
         return False
+    _clear_download_deferral(file_data)
     return True
 
 

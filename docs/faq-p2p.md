@@ -180,7 +180,8 @@ Not for local-network (mDNS) sync — discovery stays within the subnet and need
 no router configuration. Cross-network groups that use a rendezvous must expose
 the master's sync port: the client can map it with UPnP when you opt in
 (`--map-data-port` / `HSYNC_MAP_DATA_PORT=true`), otherwise forward it on the router. When
-the node runs with `--relay`, the master does not need to be reachable at all:
+the node's relay is enabled (the default; `--no-relay` disables it), the master
+does not need to be reachable at all:
 the rendezvous relays the data plane (see [Sync across networks](p2p-rendezvous.md)).
 
 **Q: What happens when the network has no UPnP gateway, or the router refuses the mapping?**
@@ -195,7 +196,8 @@ periodically, so a router reboot is repaired automatically and a mapping that
 cannot be restored keeps the warning visible.
 
 **Q: Can two devices on mobile data (hotspot, data SIM) sync with each other?**
-Yes, through a discovery server started with `--relay`: a carrier-grade NAT accepts no
+Yes, through a discovery server whose relay is enabled (the default; `--no-relay`
+disables it): a carrier-grade NAT accepts no
 inbound connection, so the node carries the data plane and forwards the peers'
 TLS verbatim. The client logs `[RELAY]` when that path is in use; it costs an
 extra network leg and the node's uplink, so it is the last resort after every

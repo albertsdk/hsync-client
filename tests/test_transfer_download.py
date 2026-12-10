@@ -1466,3 +1466,141 @@ class TestFullLengthNames:
             download_file(file)
 
         mock_get.assert_called_once()
+
+
+class TestFramedDownloadBounds:
+    """The response framing bounds the body; the listing size is only a fallback.
+
+    A downloader used to reject any body longer than the size the listing
+    declared, so an entry whose size no longer matched the stored version (a
+    torn listing produced before metadata snapshots were coherent) failed every
+    transfer with ``DeclaredSizeMismatchError``. The response speaks for the
+    version it sends, so its own framing is the bound — always capped by the
+    absolute ``MAX_INBOUND_SIZE`` — and the digest decides identity.
+    """
+
+    def _config(self, tmp_path, max_inbound_size=10_000_000):
+        return {
+            "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
+            "REMOTE_BUCKET": "test",
+            "REQUEST_HEADERS": {"X-API-Key": "test"},
+            "LOCAL_BUCKET": str(tmp_path),
+            "TRANSFER_RETRY_ATTEMPTS": 1,
+            "MAX_INBOUND_SIZE": max_inbound_size,
+        }
+
+    def test_a_body_matching_its_framing_is_accepted_over_a_stale_size(self, tmp_path):
+        """Framed 22 bytes, listed 5: the digest proves it and the size is fixed."""
+        import hashlib
+
+        content = b"the real stored bytes"
+        file = File(
+            filepath="stale.txt",
+            sha256sum=hashlib.sha256(content).hexdigest(),
+            size=5,
+        )
+        response = MagicMock()
+        response.status_code = 200
+        response.headers = {"Content-Length": str(len(content))}
+        response.iter_content.return_value = [content]
+
+        with (
+            patch("hsync_client.transfer.CONFIG", self._config(tmp_path)),
+            patch("hsync_client.transfer.get", return_value=response),
+            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+        ):
+            download_file(file)
+
+        assert (tmp_path / "stale.txt").read_bytes() == content
+        assert file.size == len(content)
+
+    def test_a_response_advertising_another_version_is_refused_before_the_body(self, tmp_path):
+        """A header digest that differs from the listing defers without a download."""
+        import hashlib
+
+        listed = b"listed content"
+        other = b"another version of it"
+        file = File(
+            filepath="moved.txt",
+            sha256sum=hashlib.sha256(listed).hexdigest(),
+            size=len(listed),
+        )
+        response = MagicMock()
+        response.status_code = 200
+        response.headers = {
+            "Content-Length": str(len(other)),
+            "X-Checksum-SHA256": hashlib.sha256(other).hexdigest(),
+        }
+        response.iter_content.return_value = [other]
+
+        with (
+            patch("hsync_client.transfer.CONFIG", self._config(tmp_path)),
+            patch("hsync_client.transfer.get", return_value=response),
+            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+        ):
+            with pytest.raises(
+                DeclaredSizeMismatchError,
+                match="no longer the version the listing declares",
+            ):
+                download_file(file)
+
+        response.iter_content.assert_not_called()
+        assert not (tmp_path / "moved.txt").exists()
+        assert not (tmp_path / "moved.txt.part").exists()
+
+    def test_a_framed_length_beyond_the_ceiling_is_permanent(self, tmp_path):
+        """A framing header is remote input: it can never raise the write bound."""
+        import hashlib
+
+        content = b"payload"
+        file = File(
+            filepath="huge.txt",
+            sha256sum=hashlib.sha256(content).hexdigest(),
+            size=len(content),
+        )
+        response = MagicMock()
+        response.status_code = 200
+        response.headers = {"Content-Length": "1000000000"}
+        response.iter_content.return_value = [content]
+
+        with (
+            patch("hsync_client.transfer.CONFIG", self._config(tmp_path, 1024)),
+            patch("hsync_client.transfer.get", return_value=response),
+            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+        ):
+            with pytest.raises(PermanentDownloadError, match="exceeds the maximum download size"):
+                download_file(file)
+
+        assert not (tmp_path / "huge.txt").exists()
+
+    def test_a_compressed_body_beyond_its_framing_is_rejected(self, tmp_path):
+        """``X-Uncompressed-Size`` bounds the decoded bytes of a chunked frame."""
+        import hashlib
+
+        import zstandard as zstd
+
+        content = b"A" * 5000
+        compressed = zstd.ZstdCompressor().compress(content)
+        file = File(
+            filepath="small.txt",
+            sha256sum=hashlib.sha256(content).hexdigest(),
+            size=len(content),
+        )
+        response = MagicMock()
+        response.status_code = 200
+        response.headers = {"Content-Encoding": "zstd", "X-Uncompressed-Size": "100"}
+        response.raw = io.BytesIO(compressed)
+
+        with (
+            patch("hsync_client.transfer.CONFIG", self._config(tmp_path)),
+            patch("hsync_client.transfer.get", return_value=response),
+            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+        ):
+            assert download_file(file) is False
+
+        assert not (tmp_path / "small.txt").exists()
+        partial = tmp_path / "small.txt.part"
+        if partial.exists():
+            # A retryable attempt keeps the decoded prefix so the next attempt can
+            # resume; the framing bound held either way.
+            assert partial.stat().st_size <= 100

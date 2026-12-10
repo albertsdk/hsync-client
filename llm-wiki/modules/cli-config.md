@@ -92,6 +92,16 @@ across topologies. Continuous is the default and `--once` is the only run-mode k
 | `set_debug` / `is_debug` | `hsync_client/config.py::set_debug` / `hsync_client/config.py::is_debug` | debug flag |
 | `load_env_file` | `hsync_client/config.py::load_env_file` | dotenv loader |
 | typed getters | `hsync_client/config.py::get_server_url`–`hsync_client/config.py::get_connectivity_retry_max_wait` | `get_server_url`, `get_api_key`, p2p getters (`get_p2p_key`/`get_p2p_group`/`get_p2p_listen_port`), the rendezvous-server getters (`get_rendezvous_server_endpoints`/`_extra_ports`/`_fingerprints`/`_tofu`/`_trust`/`_refresh_interval`), `get_map_data_port`, `get_peer_rendezvous_timeout`, guard getters, delta getters, etc. |
+| group-name rule | `hsync_client/config.py::EnvSettings._validate_p2p_group` | `HSYNC_P2P_GROUP` (and `--group` in `cli.py`) are validated with the shared `hsync_common/path_validation.py::is_valid_group_name`, the same rule the desktop settings field applies — an invalid value fails at startup instead of selecting the wrong peer group. |
+
+The CLI reports a front-end consumes (`--json`) are built from the shared
+`hsync_common/protocol/cli_report.py` models: `ResetReport`
+(`hsync-common/hsync_common/protocol/cli_report.py::ResetReport`, imported by
+`hsync_client/state_reset.py`), the trash list row and add report
+(`hsync_client/cli.py::trash_list`), and `RestoreReport`/`RestoreAllReport`/
+`EmptyReport` (`hsync-common/hsync_common/protocol/cli_report.py::RestoreReport`,
+imported by `hsync_client/trash.py`), so the desktop parses the same classes
+instead of re-declaring them.
 
 The `p2p` subcommand takes a repeatable `--rendezvous-server ENDPOINT`
 (`HOST[:PORT]`, QUIC/UDP, no scheme; each value may itself carry a comma list)

@@ -6,8 +6,11 @@ community feedback and contributor availability.
 
 ## In Progress
 
-- **Desktop GUI** — [hsync-desktop](https://github.com/albertsdk/hsync-desktop), a cross-platform graphical front-end
 - **Android app** — [hsync-android](https://github.com/albertsdk/hsync-android), native file sync for Android
+
+## Shipped
+
+- **Desktop GUI** — [hsync-desktop](https://github.com/albertsdk/hsync-desktop), a cross-platform graphical front-end
 
 ## Planned
 

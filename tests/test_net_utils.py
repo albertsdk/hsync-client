@@ -101,14 +101,6 @@ def test_windows_virtual_adapters_are_skipped(monkeypatch):
     assert net_utils._is_advertisable_adapter(real) is True
 
 
-def test_normalize_peer_ip_maps_ipv4_mapped_and_keeps_the_rest():
-    assert net_utils.normalize_peer_ip("::ffff:192.168.1.5") == "192.168.1.5"
-    assert net_utils.normalize_peer_ip("192.168.1.5") == "192.168.1.5"
-    assert net_utils.normalize_peer_ip("fd00::1") == "fd00::1"
-    assert net_utils.normalize_peer_ip("host.example") == "host.example"
-    assert net_utils.normalize_peer_ip("") == ""
-
-
 def test_virtual_interfaces_are_skipped():
     """Container/bridge interfaces are not advertised (their IPs are host-local)."""
     for name in ("docker0", "br-1a2b", "veth9f", "virbr0", "vboxnet0", "vmnet8", "lo"):

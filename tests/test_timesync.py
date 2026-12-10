@@ -192,8 +192,9 @@ def _patch_authority(
 
 @pytest.fixture(autouse=True)
 def _fresh_degradation_episode(monkeypatch):
-    """The standing-gap flag is process state: every test starts unanchored."""
-    monkeypatch.setattr(timesync, "_degraded_reported", False)
+    """The standing-clock state is process state: every test starts clean."""
+    monkeypatch.setattr(timesync, "_clock_problem", None)
+    monkeypatch.setattr(timesync, "_authority_basis_mismatch", False)
 
 
 def _past_the_floor() -> float:
@@ -416,7 +417,7 @@ class TestDegradedReportOnce:
         def info(self, message):
             self.infos.append(message)
 
-    def test_the_same_gap_is_reported_once(self, monkeypatch):
+    def test_the_serving_node_installs_its_local_basis_without_warning(self, monkeypatch):
         monkeypatch.delenv("HSYNC_NTP_HOSTS", raising=False)
         monkeypatch.setattr(timesync, "_last_probe_monotonic", timesync._NEVER_PROBED)
         offset_store.clear()
@@ -427,44 +428,26 @@ class TestDegradedReportOnce:
         log = self._Log()
 
         timesync.maybe_refresh_clock_offset(log)
-        assert len(emitted) == 1
-        message = emitted[0][0]
-        assert message == (
-            "The group clock is not anchored: corrected mtimes are unknown and "
-            "conflicts resolve by content."
-        )
 
-        # The floor elapses, the condition is unchanged: no second warning and no
-        # second structured event (the detail stays in the debug line).
-        monkeypatch.setattr(timesync, "_last_probe_monotonic", _past_the_floor())
-        timesync.maybe_refresh_clock_offset(log)
+        assert emitted == []
+        assert log.warnings == []
+        assert offset_store.source() is ClockSource.LOCAL
+        assert offset_store.is_trusted() is True
+        assert any("anchor via local" in message for message in log.infos)
 
-        assert len(emitted) == 1
-        assert len(log.warnings) == 1
-        assert len(log.debugs) == 1
-        assert "still unanchored" in log.debugs[0]
-
-    def test_adopting_an_anchor_rearms_the_report(self, monkeypatch):
+    def test_an_external_anchor_is_not_replaced_by_the_local_basis(self, monkeypatch):
         monkeypatch.delenv("HSYNC_NTP_HOSTS", raising=False)
         monkeypatch.setattr(timesync, "_last_probe_monotonic", timesync._NEVER_PROBED)
         offset_store.clear()
-        emitted: list[object] = []
-        monkeypatch.setattr(
-            timesync, "_emit_warning", lambda message, reason: emitted.append(reason)
+        timesync._adopt_measurement(
+            offset=0.0, rtt=0.01, source=ClockSource.NTP, logger=self._Log()
         )
         log = self._Log()
 
         timesync.maybe_refresh_clock_offset(log)
-        assert len(emitted) == 1
 
-        # An NTP measurement anchors the host: the next gap is a new episode.
-        timesync._adopt_measurement(offset=0.0, rtt=0.01, source=ClockSource.NTP, logger=log)
-        offset_store.revoke(ClockSource.NTP)
-        offset_store.record_untrusted()
-        monkeypatch.setattr(timesync, "_last_probe_monotonic", _past_the_floor())
-        timesync.maybe_refresh_clock_offset(log)
-
-        assert len(emitted) == 2
+        assert offset_store.source() is ClockSource.NTP
+        assert log.infos == []
 
 
 class TestRefreshAuthorityClockOffset:
@@ -629,6 +612,64 @@ class TestMasterSourceHandling:
         assert offset_store.source() is ClockSource.NTP
 
 
+class TestLocalBasis:
+    """A p2p master's own clock is the group basis; the slave verifies it."""
+
+    def test_an_aligned_local_basis_is_adopted(self, monkeypatch):
+        _patch_authority(
+            monkeypatch,
+            master=True,
+            payload={"timestamp": time.time(), "reference": "local"},
+        )
+        offset_store.clear()
+        assert timesync.probe_authority_clock_offset(server_url="https://master") is True
+        assert offset_store.source() is ClockSource.MASTER
+        assert offset_store.is_trusted() is True
+        assert timesync._authority_basis_mismatch is False
+
+    def test_a_basis_outside_the_tie_break_resolution_is_rejected(self, monkeypatch):
+        calls: list[tuple[str, dict]] = []
+        monkeypatch.setattr(
+            "hsync_client.timesync.emit_warning",
+            lambda message, **kwargs: calls.append((message, kwargs)),
+        )
+        _patch_authority(
+            monkeypatch,
+            master=True,
+            payload={"timestamp": time.time() + 10.0, "reference": "local"},
+        )
+        offset_store.clear()
+        assert timesync.probe_authority_clock_offset(server_url="https://master") is False
+        assert offset_store.is_trusted() is False
+        assert offset_store.source() is None
+        assert timesync._authority_basis_mismatch is True
+        assert calls
+        assert calls[0][1]["source"] == "clock"
+        assert calls[0][1]["reason"] == "clock_mismatch"
+
+    def test_a_mismatch_is_not_followed_by_a_local_ntp_fallback(self, monkeypatch):
+        from hsync_client.config import CONFIG
+
+        monkeypatch.setitem(CONFIG, "MASTER_CERT_FINGERPRINT", "f" * 64)
+        monkeypatch.setenv("HSYNC_NTP_HOSTS", "ntp.local")
+        calls: list[str] = []
+        monkeypatch.setattr(
+            timesync, "start_ntp_clock_offset_probe", lambda *a, **k: calls.append("ntp")
+        )
+        monkeypatch.setattr(timesync, "_authority_basis_mismatch", False)
+        monkeypatch.setattr(timesync, "_last_probe_monotonic", _past_the_floor())
+        monkeypatch.setattr(timesync, "_last_authority_probe_monotonic", timesync._NEVER_PROBED)
+        offset_store.clear()
+
+        def _reject(*args, **kwargs):
+            timesync._authority_basis_mismatch = True
+            return False
+
+        monkeypatch.setattr(timesync, "probe_authority_clock_offset", _reject)
+        timesync.refresh_authority_clock_offset()
+        assert calls == []
+
+
 class TestAuthorityProbeConcurrency:
     def test_a_request_during_an_inflight_probe_is_coalesced(self, monkeypatch):
         calls: list[int | None] = []
@@ -713,6 +754,22 @@ class TestServedTimeReply:
         assert body["uncertainty_s"] == pytest.approx(0.01)
         assert body["age_s"] is not None
 
+    def test_the_served_timestamp_is_corrected_by_the_anchor(self):
+        offset_store.clear()
+        offset_store.record_measured(10.0, source=ClockSource.NTP, rtt=0.01)
+        before = time.time()
+        timestamp = timesync.serving_time_reply()["timestamp"]
+        after = time.time()
+        assert before + 10.0 <= timestamp <= after + 10.0
+
+    def test_a_local_basis_is_reported_without_a_measurement(self):
+        offset_store.clear()
+        offset_store.record_local_basis()
+        body = timesync.serving_time_reply()
+        assert body["reference"] == "local"
+        assert body["uncertainty_s"] is None
+        assert body["age_s"] is None
+
     def test_a_slave_never_relays_the_master_anchor(self):
         """Chaining references would order the group by an unmeasured clock."""
         offset_store.clear()
@@ -767,6 +824,22 @@ class TestClockAnchorRanking:
             is False
         )
         assert offset_store.get() == 1.0
+
+    def test_the_rendezvous_echo_upgrades_the_local_basis(self):
+        from datetime import UTC, datetime
+
+        offset_store.clear()
+        offset_store.record_local_basis()
+        now = datetime.now(UTC)
+        assert (
+            timesync.record_rendezvous_clock_offset(
+                now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                sent_at=now.timestamp(),
+                received_at=now.timestamp() + 0.1,
+            )
+            is True
+        )
+        assert offset_store.source() is ClockSource.RENDEZVOUS
 
 
 class TestStructuredClockWarning:

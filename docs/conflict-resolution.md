@@ -11,16 +11,20 @@ the false conflicts that arise when files propagate through intermediate nodes.
 On a true divergence (concurrent clocks) a **chronological tie-break**
 (ADR-0023) picks the winner: the version with the most recent
 *clock-offset-corrected* modification time (`corrected_mtime`) keeps the
-original path. The offset is measured against the group's clock anchor — the
-server in server mode, the elected **master** in p2p mode (a slave adopts it when
-the master names the anchor behind its own clock), or an **opt-in** SNTP source
-(`HSYNC_NTP_HOSTS`, never probed by default) when no authority is reachable —
-so raw device-clock skew never decides the outcome. The tie-break requires that
-measured reference: a device that could
-not reach any time source (offline, air-gapped, filtered UDP/123) treats both
-timestamps as unknown. When either side does not carry the field, the clock
-is untrusted, or the two values tie, a **deterministic SHA-256 fallback**
-decides, so every peer still converges.
+original path. The offset is measured against the group's clock basis — the
+server in server mode, the elected **master** in p2p mode (it names the anchor
+behind its own clock, or declares its own clock the group basis with
+`reference: local` when it has none), or an **opt-in** SNTP source
+(`HSYNC_NTP_HOSTS`, never probed by default) when no authority is reachable.
+A slave adopts a `local` basis only when its round trip places the two clocks
+within the tie-break resolution; otherwise it reports `[CLOCK MISMATCH]` and
+publishes no corrected timestamp rather than mixing a second clock into the
+group. Raw device-clock skew therefore never decides the outcome. The tie-break
+requires that both sides carry the field: a device that cannot vouch for its
+clock (offline, air-gapped, filtered UDP/123, or out of alignment) treats both
+timestamps as unknown. When either side does not carry the field, the clock is
+untrusted, or the two values tie, a **deterministic SHA-256 fallback** decides,
+so every peer still converges.
 The losing content is preserved as a `_conflicted_copy_` (extrema ratio).
 **No node is authoritative**: the server and the elected p2p master are
 transport hubs only; every node applies the same algorithm, and uploads
@@ -312,17 +316,19 @@ losing copy — no conflict copy is made on the client side.
 HSYNC uses a **chronological tie-break with preservation**: when both sides
 diverge concurrently, the version whose offset-corrected modification time is
 the most recent keeps the original path, provided the two differ by more than one
-second. The offset is measured against the group's clock anchor — the server's
+second. The offset is measured against the group's clock basis — the server's
 `/api/v1/time` endpoint in server mode (which names itself the reference), the
-elected **master** in p2p mode (which names the anchor behind its own clock, so
-a slave adopts it only when it is itself anchored), or an opt-in SNTP source
-(`HSYNC_NTP_HOSTS`, not probed by default) — so a skewed device clock cannot
-decide the winner. When either side lacks the field (0, a degraded offline
-measurement) or the two differ by at most one second, the higher SHA-256 hash
-(lexicographic) wins instead, so every peer still converges. The loser is
-preserved as a conflicted copy. This is the same "keep both" approach as
-Dropbox/OneDrive; old copies can be reclaimed with `hsync-server admin
-maintenance prune-conflicts --older-than-days N` (opt-in, never automatic).
+elected **master** in p2p mode (which names the anchor behind its own clock, or
+declares its own clock the group basis when it has none), or an opt-in SNTP
+source (`HSYNC_NTP_HOSTS`, not probed by default). A slave adopts a `local` basis
+only within the tie-break resolution; otherwise it publishes `0` (unknown) rather
+than mixing a second clock into the group. When either side lacks the field (0,
+a degraded offline or mismatched measurement) or the two differ by at most one
+second, the higher SHA-256 hash (lexicographic) wins instead, so every peer still
+converges. The loser is preserved as a conflicted copy. This is the same "keep
+both" approach as Dropbox/OneDrive; old copies can be reclaimed with
+`hsync-server admin maintenance prune-conflicts --older-than-days N` (opt-in,
+never automatic).
 
 **HSYNC does not perform automatic content merging.** Rationale:
 

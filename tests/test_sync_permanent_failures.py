@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2025 Alberto Basso
 
-"""Tests for H8 — permanent download failure skip-set (retry amplification).
+"""Tests for H8 — permanent download failure skip-set and deferral windows.
 
 A download that fails permanently (e.g. declared size exceeds the configured
-cap) must not be retried on every resync cycle within the same sync run.
+cap) must not be retried on every resync cycle within the same sync run; one
+that is only *deferred* (the remote copy is still being written) must not be
+re-attempted on every ``modified`` event either.
 """
 
 from unittest.mock import MagicMock, patch
@@ -15,8 +17,10 @@ from hsync_common.models.file import File
 from hsync_client.events import UiEventName
 from hsync_client.exceptions import PermanentDownloadError
 from hsync_client.sync import (
+    _download_deferred,
     _is_permanently_failed,
     _permanent_skip_key,
+    _reset_download_deferrals,
     _reset_permanent_failures,
     update_file,
 )
@@ -24,10 +28,12 @@ from hsync_client.sync import (
 
 @pytest.fixture(autouse=True)
 def _clean_skip_set():
-    """Ensure a clean skip-set before and after each test."""
+    """Ensure a clean skip-set and deferral map before and after each test."""
     _reset_permanent_failures()
+    _reset_download_deferrals()
     yield
     _reset_permanent_failures()
+    _reset_download_deferrals()
 
 
 class TestPermanentSkipSet:
@@ -52,13 +58,27 @@ class TestPermanentSkipSet:
 
 
 class TestDeclaredSizeMismatchIsDeferred:
-    """A declared-size mismatch is a deferral, not a permanent skip.
+    """A declared-size mismatch is scheduled, never skipped and never hammered.
 
-    The remote copy outgrew the size its listing declared (still being
-    written): the next ``modified`` event must be able to re-queue the
-    download immediately, so the path is never written into the per-cycle
-    skip-set. Every other permanent failure keeps the skip-set behaviour.
+    The body the attempt received is a different version than the listing
+    described (the remote copy is still being written, or the listing predates
+    the last change). The path never enters the per-cycle skip-set, so it is not
+    hidden until the next resync — but the retry is *scheduled*: a ``modified``
+    event per append would otherwise fail again on every write. Each deferral
+    parks the path for a doubling window and the ``modified`` burst inside it is
+    coalesced. Every other permanent failure keeps the skip-set behaviour.
     """
+
+    DATA = {
+        "filepath": "big.dat",
+        "name": "big.dat",
+        "path": "",
+        "mtime": 1000,
+        "ctime": 1000,
+        "size": 100,
+        "sha256sum": "deadbeef",
+        "permissions": "644",
+    }
 
     def test_a_declared_size_mismatch_is_not_added_to_the_skip_set(self, tmp_path):
         from hsync_client.exceptions import DeclaredSizeMismatchError
@@ -76,6 +96,8 @@ class TestDeclaredSizeMismatchIsDeferred:
 
         assert _permanent_download_failures == set()
         assert not _is_permanently_failed(f)
+        # Parked instead of skipped: the next attempts collapse into one.
+        assert _download_deferred(f)
 
     def test_an_absolute_cap_failure_still_lands_in_the_skip_set(self, tmp_path):
         from hsync_client.sync import (
@@ -88,21 +110,11 @@ class TestDeclaredSizeMismatchIsDeferred:
             _record_permanent_download_failure(f, PermanentDownloadError("over the cap"))
 
         assert _permanent_skip_key(f) in _permanent_download_failures
+        assert not _download_deferred(f)
 
-    def test_second_event_is_not_blocked_after_a_mismatch(self, tmp_path):
-        """update_file retries immediately once the peer re-emits the file."""
+    def test_a_second_event_inside_the_window_is_coalesced(self, tmp_path):
+        """The ``modified`` burst an appending writer emits costs one attempt."""
         from hsync_client.exceptions import DeclaredSizeMismatchError
-
-        data = {
-            "filepath": "big.dat",
-            "name": "big.dat",
-            "path": "",
-            "mtime": 1000,
-            "ctime": 1000,
-            "size": 100,
-            "sha256sum": "deadbeef",
-            "permissions": "644",
-        }
 
         def _boom(_file, **kwargs):
             raise DeclaredSizeMismatchError("received more bytes than declared")
@@ -112,13 +124,96 @@ class TestDeclaredSizeMismatchIsDeferred:
             patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
             patch("hsync_client.transfer.download_file", mock_download),
         ):
-            # First event: fails with the mismatch → not in the skip-set.
-            update_file(data)
-            # Second event (the peer re-emitted the file once it stabilised):
-            # must reach download_file again — no "Skipping permanently-failed".
-            update_file(data)
+            update_file(dict(self.DATA))
+            update_file(dict(self.DATA))
 
-        assert mock_download.call_count == 2
+        assert mock_download.call_count == 1
+
+    def test_the_download_retries_once_the_window_expires(self, tmp_path):
+        from hsync_client.exceptions import DeclaredSizeMismatchError
+
+        clock = [1000.0]
+
+        def _boom(_file, **kwargs):
+            raise DeclaredSizeMismatchError("received more bytes than declared")
+
+        mock_download = MagicMock(side_effect=_boom)
+        with (
+            patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch("hsync_client.sync.monotonic", lambda: clock[0]),
+            patch("hsync_client.transfer.download_file", mock_download),
+        ):
+            update_file(dict(self.DATA))
+            assert mock_download.call_count == 1
+            # A new hash on every append must not defeat the window.
+            clock[0] += 0.5
+            update_file({**self.DATA, "sha256sum": "cafebabe"})
+            assert mock_download.call_count == 1
+            clock[0] += 1.0
+            update_file({**self.DATA, "sha256sum": "cafebabe"})
+            assert mock_download.call_count == 2
+
+    def test_consecutive_deferrals_double_the_window_up_to_the_cap(self):
+        from hsync_client.sync import _DEFER_MAX_S, _deferred_downloads
+
+        clock = [1000.0]
+        f = File(filepath="grew.bin", sha256sum="deadbeef", size=1)
+        from hsync_client.sync import _defer_download
+
+        with patch("hsync_client.sync.monotonic", lambda: clock[0]):
+            for expected in (1.0, 2.0, 4.0, 8.0):
+                _defer_download(f)
+                deadline, _ = _deferred_downloads[f.filepath]
+                assert deadline - clock[0] == expected
+            for _ in range(20):
+                _defer_download(f)
+            deadline, _ = _deferred_downloads[f.filepath]
+            assert deadline - clock[0] == _DEFER_MAX_S
+
+    def test_a_lapsed_window_restarts_the_delay(self):
+        """A path that stops failing must not resume from a doubled window."""
+        from hsync_client.sync import _defer_download, _deferred_downloads
+
+        clock = [1000.0]
+        f = File(filepath="grew.bin", sha256sum="deadbeef", size=1)
+
+        with patch("hsync_client.sync.monotonic", lambda: clock[0]):
+            _defer_download(f)
+            _defer_download(f)
+            deadline, _ = _deferred_downloads[f.filepath]
+            assert deadline - clock[0] == 2.0
+
+            # Nobody failed during the window: it lapses.
+            clock[0] += 10.0
+            _defer_download(f)
+            deadline, _ = _deferred_downloads[f.filepath]
+            assert deadline - clock[0] == 1.0
+
+    def test_a_successful_download_clears_the_window(self, tmp_path):
+        """A path that converges starts over instead of keeping its backoff."""
+        from hsync_client.exceptions import DeclaredSizeMismatchError
+
+        clock = [1000.0]
+        attempts = {"count": 0}
+
+        def _download(_file, **kwargs):
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise DeclaredSizeMismatchError("received more bytes than declared")
+            return None
+
+        with (
+            patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch("hsync_client.sync.monotonic", lambda: clock[0]),
+            patch("hsync_client.transfer.download_file", side_effect=_download),
+        ):
+            update_file(dict(self.DATA))
+            clock[0] += 2.0
+            update_file(dict(self.DATA))
+
+        assert attempts["count"] == 2
+        f = File(filepath=self.DATA["filepath"], sha256sum=self.DATA["sha256sum"], size=1)
+        assert not _download_deferred(f)
 
 
 class TestUpdateFilePermanentFailure:

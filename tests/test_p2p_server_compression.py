@@ -97,6 +97,9 @@ class TestCompressedDownload:
         assert "accept-ranges" not in headers
         assert decompress_data(body) == _CONTENT
         assert headers.get("x-checksum-sha256")
+        # The decoded length is the only bound the receiver can apply to a
+        # chunked body (progress and anti-bomb), so it travels with the frame.
+        assert headers.get("x-uncompressed-size") == str(len(_CONTENT))
 
     def test_a_large_file_is_still_compressed(self, server, tmp_path):
         """No size cap: the branch streams whatever the file's size is."""

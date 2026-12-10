@@ -23,6 +23,7 @@ import typer.main
 from hsync_common.endpoint import (
     format_authority,
 )
+from hsync_common.path_validation import is_valid_group_name
 from hsync_common.protocol.pairing import (
     parse_fingerprint,
 )
@@ -479,6 +480,13 @@ def p2p(
             resolve_self_signed_policy(p2p_trust)
         except ValueError as exc:
             raise typer.BadParameter(f"invalid --p2p-trust value: {exc}") from exc
+
+    if p2p_group is not None and not is_valid_group_name(p2p_group.strip()):
+        raise typer.BadParameter(
+            "invalid --group value: use letters, digits, '.', '_' and '-', "
+            "starting with a letter or digit"
+        )
+    p2p_group = p2p_group.strip() if p2p_group else p2p_group
 
     from hsync_client.main_logic import run_sync
 
@@ -1139,22 +1147,19 @@ def trash_list(
     target = _require_folder(folder)
     items = _trash_store(str(target), trash_dir).entries()
     if as_json:
+        from hsync_common.protocol.cli_report import TrashListRow
+
         typer.echo(
             json.dumps(
                 [
-                    {
-                        "entry_id": item.entry_id,
-                        "path": item.entry["relpath"],
-                        "size": item.entry["size"],
-                        "deleted_at": item.entry["deleted_at"],
-                        "origin": item.entry["origin"],
-                        "cid": item.entry["cid"],
-                        "bucket": item.entry["bucket"],
-                        # A record whose payload is gone is not restorable: the
-                        # sweep discards it, and the front-end says so instead of
-                        # offering a restore that can only refuse.
-                        "payload_present": item.payload.is_file(),
-                    }
+                    # A record whose payload is gone is not restorable: the sweep
+                    # discards it, and the front-end says so instead of offering a
+                    # restore that can only refuse.
+                    TrashListRow.from_record(
+                        entry_id=item.entry_id,
+                        record=item.entry,
+                        payload_present=item.payload.is_file(),
+                    ).to_payload()
                     for item in items
                 ],
                 indent=2,
@@ -1231,17 +1236,25 @@ def trash_add(
         raise typer.Exit(code=int(ExitCode.FATAL))
     store = _trash_store(str(target_folder), trash_dir)
     added: list[str] = []
-    failed: list[dict[str, str]] = []
+    failed: list[tuple[str, str]] = []
     for raw in paths:
         ok, message = _park_into_trash(store, target_folder, raw)
         if ok:
             added.append(raw)
         else:
-            failed.append({"path": raw, "message": message})
+            failed.append((raw, message))
         if not as_json:
             typer.echo(message, err=not ok)
     if as_json:
-        typer.echo(json.dumps({"added": added, "failed": failed}, indent=2, sort_keys=True))
+        from hsync_common.protocol.cli_report import TrashAddReport
+
+        typer.echo(
+            json.dumps(
+                TrashAddReport(added=tuple(added), failed=tuple(failed)).to_payload(),
+                indent=2,
+                sort_keys=True,
+            )
+        )
     if failed:
         raise typer.Exit(code=int(ExitCode.FATAL))
 

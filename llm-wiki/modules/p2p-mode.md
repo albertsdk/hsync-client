@@ -14,7 +14,7 @@ SSOT in `hsync-common`.
 
 | Symbol | Line | Role |
 | ------ | ---- | ---- |
-| `run_p2p_mode` | `hsync_client/p2p_handler.py::run_p2p_mode` | start rendezvous, elect, branch to role; kicks off the background SNTP clock-offset probe (`timesync.start_ntp_clock_offset_probe`) so rendezvous never waits on an external time source |
+| `run_p2p_mode` | `hsync_client/p2p_handler.py::run_p2p_mode` | start rendezvous, elect, branch to role; the clock basis is installed with the role (master local basis, slave authority probe), never before the election, so an optional SNTP failure cannot alarm while the group is about to get a usable basis |
 | `_run_as_master` | `hsync_client/p2p_handler.py::_run_as_master` | start the `P2PServer` (HTTPS REST + WSS on **one** port, with `P2PWebSocketServer` attached as the canonical `/api/v1/buckets/{bucket}/events/{cid}` route) + watcher; **readiness threshold**: after the listener is bound, the watcher is running and `update_server_ready()` ran, it logs `[READY] Master ready — serving …`. It re-checks `peer_manager.is_master()` first and yields instead of advertising readiness when a peer won during the startup window (a loser that advertised `server_ready` would out-rank the winner and re-serve the same bucket — see [decisions.md](../decisions.md)). On `WatcherStartError` (the watcher could not start even on the polling fallback, see [modules/sync-core.md](sync-core.md) "Watcher lifecycle") it does NOT advertise `server_ready` and backs off `WATCHER_START_RETRY_DELAY_S` before the rendezvous loop retries |
 | `_run_as_slave` | `hsync_client/p2p_handler.py::_run_as_slave` | TOFU-pin master, select the reachable data-plane endpoint (`_select_master_endpoint`: a multi-candidate rendezvous peer is probed host/LAN-first in **parallel rounds** — `_probe_round`, a short `MASTER_PROBE_FAST_TIMEOUT_S` round first and the full `MASTER_CANDIDATE_PROBE_TIMEOUT_S` only for the candidates that stayed silent — with the candidate order deciding the *preference*, so a LAN path wins in milliseconds while a silent candidate costs one round instead of one timeout each; a single-candidate peer keeps its endpoint), refresh tuning, then connect + sync; on `WatcherStartError` it backs off `WATCHER_START_RETRY_DELAY_S` before re-entering the rendezvous loop (a kernel limit never clears at the normal cadence) |
 | `_evaluate_master_pin` | `hsync_client/p2p_master_connect.py::_evaluate_master_pin` | apply pin decision before slave connect |
@@ -80,22 +80,28 @@ diagnosis. A host with no SNTP answer takes a second-resolution reference from t
 rendezvous `ack` echo (`hsync_client/timesync.py::record_rendezvous_clock_offset`,
 ADR-0055), which is TLS-pinned and traverses the same path as the lease.
 
-**The master is the group's clock anchor.** `hsync_client/p2p_server.py::P2PServer._handle_time`
+**The master is the group's clock basis.** `hsync_client/p2p_server.py::P2PServer._handle_time`
 serves `timesync.serving_time_reply()` (`GET /api/v1/time`), which names what
-anchors *this node's* clock (`ntp`/`rendezvous`) with the measurement's root
-distance and age, or `null` when it holds none — never a reference it adopted
-from another master. A slave adopts the reply with source `MASTER` only when the
-named anchor is `ntp`/`rendezvous`, adding the reported `uncertainty_s` to its own
-half round trip; the store's rank rule
+anchors *this node's* clock (`local`/`ntp`/`rendezvous`) with the measurement's
+root distance and age, or `null` when it holds none — never a reference it
+adopted from another master. With no external anchor the master declares its own
+clock `local`; a slave computes the round trip and adopts the reply with source
+`MASTER` only when the two clocks agree within
+`CORRECTED_MTIME_TIE_BREAK_BOUND_SECONDS` (a measured `ntp`/`rendezvous` anchor is
+adopted as before). The store's rank rule
 (`hsync_common/clock.py::ClockOffsetStore.record_measured`) then keeps the group
-on one basis and never lets a late SNTP result demote it. Losing the anchor is a
-standing structured warning (`events.emit_warning`, `source="clock"`) retracted by
-`emit_warning_cleared("clock")` when a reference answers again; it is emitted once
-per episode (`timesync._report_degraded`, with a stable message so the front-end's
-dedupe can recognise it) and re-armed by `timesync._adopt_measurement`. A master
-with no explicit source records the retry floor in `timesync.maybe_refresh_clock_offset`
-instead of re-reporting every maintenance tick. Full contract:
-`hsync-common/docs/p2p-protocol.md`, *Time authority*.
+on one basis and never lets a late SNTP result demote it. A `local` basis outside
+the bound records no trust at all, so the slave publishes no timestamp instead of
+mixing a second clock into the group. Losing the basis is a standing structured
+warning (`events.emit_warning`, `source="clock"`, reason `clock_unanchored`) and a
+`local` mismatch is `clock_mismatch`; both are retracted by
+`emit_warning_cleared("clock")` when a usable basis is adopted again. They are
+emitted once per episode (`timesync._report_clock_problem`, with a stable message
+so the front-end's dedupe can recognise it) and re-armed by
+`timesync._note_anchor_adopted`. The master installs its local basis through
+`timesync.maybe_refresh_clock_offset`, called from every master activation and
+maintenance tick; a configured SNTP source is only an opt-in upgrade. Full
+contract: `hsync-common/docs/p2p-protocol.md`, *Time authority*.
 TXT records advertise `protocol`, `cert_fp`, `sync_direction`,
 `peer_download` and the election flags.
 
@@ -148,26 +154,26 @@ third of the node's QUIC idle, so a single lost ping — or its ACK, on lossy
 CGNAT/mobile UDP — cannot idle-terminate the tunnel) and one on the data stream,
 which also keeps the node's per-session idle pump from reaping it. The full chain
 is exercised end-to-end by `tests/test_bb_p2p_rendezvous_relay.py` (gated
-`HSYNC_BB_P2P=1`, sibling rendezvous with `--relay`): the test-only seam
+`HSYNC_BB_P2P=1`, sibling rendezvous with its relay on): the test-only seam
 `hsync_client/p2p_rendezvous_rdv.py::_TEST_ADVERTISED_ENDPOINTS_ENV` makes the real master
 publish only undialable candidates on a single host, so the slave's probes fail
 and the file exchange must ride the relay — no real NAT isolation needed.
 
 The seam accepts a ``[proto:]host:port`` form (``proto`` = ``tcp`` default or
 ``udp``), which is how `tests/test_bb_p2p_direct.py` forces the direct tier: the
-node runs **without** ``--relay``, the master advertises only its udp data socket
+node runs with ``--no-relay``, the master advertises only its udp data socket
 (``udp:`` entry, port taken from the ``[P2P QUIC] publishing udp candidate`` line),
 and the slave must punch, attach and sync through the tunnel with no ``[RELAY]``
 line at all. Its second case pins the kill-switch (``HSYNC_P2P_QUIC=0``: no udp
 candidate, no probe, TCP only).
 
 When the node **refuses** to pair — `relay_unavailable`, the usual case for a node
-started without `--relay` — the refusal code reaches the handler
+started with `--no-relay` — the refusal code reaches the handler
 (`hsync_client/rdv_relay.py::RelayDialer.refusal`, aggregated by
 `hsync_client/rdv_relay.py::FailoverRelayDialer.refusal`) and
 `hsync_client/p2p_master_connect.py::_warn_relay_unavailable` logs and publishes one actionable
 warning per master (`source="relay"`, `reason="relay_unavailable"`, message names
-`--relay`) instead of leaving only the generic `No reachable endpoint for master`
+the node-side relay fix) instead of leaving only the generic `No reachable endpoint for master`
 line; it fires only after every direct candidate failed and is deduped per master
 so the rendezvous loop's retries do not repeat it. The structured counterpart goes
 through `hsync_client/events.py::emit_warning`, which the desktop surfaces as a banner.
@@ -1068,7 +1074,7 @@ peer state:
 | `P2pUdpSocket` / STUN client | `hsync_client/p2p_udp.py` / `hsync_client/stun.py::binding_request` / `hsync_client/stun.py::parse_xor_mapped_address` | the direct data plane's process-wide UDP socket (`P_udp`): bound lazily dual-stack (IPv4 fallback), one per process shared by every rendezvous source, opened before the first publication and re-probed after a network change (`reset_observation`). `observe` learns the socket's public endpoint with an RFC 5389 binding exchange to the node (bounded by `STUN_TIMEOUT_S` × `STUN_RETRIES`), verifying the echoed transaction id; a silent node leaves the tier unpublished instead of blocking. The socket stays bound for the punch that will dial from it |
 | `UpnpMapper` / `discover_igd` | `hsync_client/upnp.py` / `hsync-common/hsync_common/upnp.py` | best-effort TCP port mapping for the master (opt-in, off by default); the SSDP/SOAP core (SSRF-hardened) is the shared `hsync_common.upnp` SSOT, the client adds only the lifecycle; every failure degrades to "no UPnP" (node stays slave-only). `UpnpMapper.verify` re-adds the mapping (`AddPortMapping` is idempotent) and falls back to rediscovery when the cached IGD no longer answers or a previous check dropped it — the mapper keeps the requested internal port, exposes the live one (`UpnpMapper.external_port`) and clears both on `unmap`, so a teardown is never resurrected — which repairs a router reboot in one step; `SharedUpnpMapping.verify` wraps it under the shared lock and reports the external port or `None` |
 | `get_local_ip` / `get_local_addresses` | `hsync_client/net_utils.py::get_local_ip` / `hsync_client/net_utils.py::get_local_addresses` | shared local-address probe (mDNS advertiser, rendezvous candidates, p2p handler). `get_local_addresses` returns `LocalAddresses(ipv4, ipv6)` from `ifaddr.get_adapters()` (`_get_adapters` seam): every active non-loopback IPv4 (default-route first, LAN before global) and IPv6 (ULA/global; loopback/link-local/multicast/unspecified dropped), skipping loopback/tunnel/virtual adapters (`name`/`nice_name` markers on Windows, `docker*`/`br-*`/`veth*`/… elsewhere). Falls back to the hostname IPv4 list and never fails startup. `get_local_ip` is the IPv4 default-route UDP probe used for route detection |
-| `normalize_peer_ip` / `address_family` | `hsync_client/net_utils.py::normalize_peer_ip` / `hsync_client/net_utils.py::address_family` | map an IPv4-mapped source (`::ffff:a.b.c.d`) back to IPv4 at the request ingress (peer records, leave/ownership, duplicate identity) and classify an address literal's family (4 for a non-literal) |
+| `normalize_peer_ip` / `address_family` | `hsync-common/hsync_common/net.py::normalize_peer_ip` / `hsync_client/net_utils.py::address_family` | map an IPv4-mapped source (`::ffff:a.b.c.d`) back to IPv4 at the request ingress (peer records, leave/ownership, duplicate identity) and classify an address literal's family (4 for a non-literal) |
 | `same_subnet` | `hsync_client/net_utils.py::same_subnet` | LAN-adjacency test (IPv4 `/24`, IPv6 `/64`) shared by the peer-source ranking and `dial_candidates` |
 | `dial_candidates` / `CandidateEndpoint` | `hsync_client/p2p_peers.py::dial_candidates` / `hsync_client/nat_traversal.py::CandidateEndpoint` | order a peer's dial candidates host/LAN-first (loopback + any-local-interface same-subnet before the advertised ones), degrading to a synthesized `tcp` candidate for the primary endpoint when no candidate list is known. Candidates are the typed `(proto, host, port)` records of the model, so a dial path is never confused across protocols; `Peer.endpoints` / `PeerSnapshot.endpoints` are `tuple[CandidateEndpoint, ...]` and the per-source union de-duplicates on `(proto, host, port)` (`hsync_client/p2p_peer_models.py::_endpoints_union`) |
 | `_probe_master_endpoint` / `_select_master_endpoint` | `hsync_client/p2p_master_connect.py::_probe_master_endpoint` / `hsync_client/p2p_master_connect.py::_select_master_endpoint` | pick the first reachable candidate by a fingerprint-pinned TLS handshake with a bounded per-candidate timeout (`MASTER_CANDIDATE_PROBE_TIMEOUT_S`, 3 s); single-candidate peers skip the probe |
