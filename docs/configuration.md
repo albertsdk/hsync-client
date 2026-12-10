@@ -58,7 +58,8 @@ disappears on the other:
   switch: it pauses an incoming batch and the next cycle retries it, and it is
   never consulted when the policy keeps deletions. A cycle whose folder lost
   **every** tracked file (a mount point left behind by an unmounted drive) is
-  always stopped before anything changes, whatever its limits say.
+  always stopped before anything changes, whatever its limits say — a confirmed
+  removal is the only way past it (see [Mass-Deletion Guard](#mass-deletion-guard)).
 
 When deletions do apply, they are decided causally, not by timestamp: a
 matching deletion marker proves the local copy is a stale ancestor. A directory
@@ -79,6 +80,26 @@ cycle** (absolute count or percentage of local files).
 
 Environment equivalents: `HSYNC_MASS_DELETE_GUARD`,
 `HSYNC_MASS_DELETE_THRESHOLD`, `HSYNC_MASS_DELETE_PERCENT`.
+
+The limits govern an **incoming** batch: a cycle that would delete more than they
+allow pauses the deletions (uploads and downloads still run) and retries them
+next cycle.
+
+A folder that lost **every** file it tracks is the other case, and no limit
+unlocks it: an unmounted drive and an intentional wipe look identical on disk, so
+the cycle stops before changing anything and repeats until the condition is gone.
+Only you can tell them apart:
+
+- if the content was removed on purpose, **confirm it** — the hsync-desktop
+  window offers the confirmation in its ⚠ problems badge, and a CLI run passes
+  `--no-mass-delete-guard` (the only way to bypass this rule, and it turns the
+  whole guard off for that run);
+- if the drive is simply not mounted, reconnect it: the cycle resumes with the
+  merges intact and nothing is deleted.
+
+Nothing is unrecoverable either way: every deletion a device applies moves the
+file into that device's trash first (see [Trash](trash.md)), and a paused cycle
+keeps the sync state, so a restored file is not treated as new.
 
 ## File Stability & Safety Limits
 

@@ -1235,6 +1235,7 @@ class TestStdinCommands:
                 "SYNC",
                 "SET_SYNC_DIRECTION",
                 "SET_BANDWIDTH",
+                "ALLOW_EMPTY_FOLDER_DELETION",
             }
 
             # PREVIEW delegates to _run_preview.
@@ -1246,6 +1247,13 @@ class TestStdinCommands:
             mock_sync.assert_awaited_with(
                 p2p_mode=True, inventory_observer=None, source_resolver=None
             )
+
+            # The operator's confirmation arms the one-shot guard override and
+            # syncs immediately instead of waiting for the resync interval.
+            with patch("hsync_client.preview.allow_empty_folder_deletion_once") as arm:
+                asyncio.run(registered["ALLOW_EMPTY_FOLDER_DELETION"]())
+            arm.assert_called_once()
+            assert mock_sync.await_count == 2
 
             # Valid direction change resyncs; invalid and no-op paths short-circuit.
             asyncio.run(registered["SET_SYNC_DIRECTION"](direction="upload-only"))

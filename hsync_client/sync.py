@@ -589,6 +589,39 @@ def _cleanup_partial_files() -> int:
     return removed_count
 
 
+# One-shot lift of the outgoing emptied-folder rule (ADR-0015). The guard cannot
+# derive the one fact it needs — an unmounted drive and an intentional wipe look
+# identical on disk — so the operator supplies it: `--no-mass-delete-guard`
+# disables the whole guard for the run, this lifts the always-suspect rule once.
+# Armed by the desktop confirmation (stdin ``ALLOW_EMPTY_FOLDER_DELETION``) and
+# consumed by the pass that would otherwise be blocked, so a second incident asks
+# again instead of inheriting the first answer.
+_emptied_deletion_override_lock = threading.Lock()
+_emptied_deletion_override_armed = False
+
+
+def allow_empty_folder_deletion_once() -> None:
+    """Lift the outgoing emptied-folder guard for the next pass that trips it.
+
+    Consumers: the stdin command handler in
+    ``hsync_client.preview._with_stdin_commands`` (the desktop's explicit
+    confirmation) and the tests of :func:`mint_missing_base_deletions`. A CLI
+    run without a command channel uses ``--no-mass-delete-guard`` instead.
+    """
+    global _emptied_deletion_override_armed
+    with _emptied_deletion_override_lock:
+        _emptied_deletion_override_armed = True
+
+
+def _consume_emptied_deletion_override() -> bool:
+    """Take the armed override: True exactly once per confirmation."""
+    global _emptied_deletion_override_armed
+    with _emptied_deletion_override_lock:
+        armed = _emptied_deletion_override_armed
+        _emptied_deletion_override_armed = False
+    return armed
+
+
 def _mass_deletion_blocked(
     delete_count: int,
     population: int,
@@ -886,7 +919,9 @@ def mint_missing_base_deletions(
 
     The outgoing side of the mass-deletion guard (ADR-0015) stops a folder that
     emptied itself. A trip aborts the caller's cycle and keeps the merge bases, so
-    the next one re-evaluates instead of downloading the copies back.
+    the next one re-evaluates instead of downloading the copies back. The one
+    signal the disk cannot provide — "I removed this content on purpose" — arrives
+    as the one-shot override armed by :func:`allow_empty_folder_deletion_once`.
 
     Returns:
         ``(existing_paths, minted, guard_tripped)``: the ignore-agnostic on-disk
@@ -915,10 +950,22 @@ def mint_missing_base_deletions(
     blocked, reason = _mass_deletion_blocked(
         len(plan.entries), plan.tracked, plan.present, side="remote", emptied_only=True
     )
+    if blocked and _consume_emptied_deletion_override():
+        # The operator confirmed the wipe. The rule exists to catch a folder that
+        # emptied itself, and this is exactly that case — the markers now travel
+        # as the deletion that was asked for, once.
+        log.warning(
+            f"{ActionLabel.GUARD} Applying {len(plan.entries)} offline deletion(s) "
+            f"despite the emptied-folder guard ({reason}): confirmed by the operator"
+        )
+        blocked = False
     if blocked:
         log.warning(
             f"{ActionLabel.GUARD} Mass-deletion guard tripped ({reason}); "
-            f"not sending {len(plan.entries)} offline deletion(s) to the other devices"
+            f"not sending {len(plan.entries)} offline deletion(s) to the other devices. "
+            "Nothing was changed: restore the folder (remount the drive) or, if the "
+            "removal was intentional, confirm it in the hsync-desktop window (problems "
+            "badge) or rerun with --no-mass-delete-guard"
         )
         emit_event(
             UiEventName.sync_paused,
@@ -1817,7 +1864,11 @@ async def sync(
             # The cycle still closes like any other: the remote/lan loops and the
             # harness wait for its end signal (readiness, completion event), and a
             # run that never ends would look like a stall.
-            log.warning("Sync stopped: the outgoing deletion guard tripped; nothing was changed")
+            log.warning(
+                "Sync stopped: the outgoing deletion guard tripped; nothing was changed. "
+                "Restore the folder, or confirm the removal in the hsync-desktop window "
+                "(problems badge) or rerun with --no-mass-delete-guard"
+            )
             return _finalize_cycle(
                 {"downloaded": 0, "uploaded": 0, "failed": 0},
                 deleted=0,

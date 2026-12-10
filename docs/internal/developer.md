@@ -260,6 +260,7 @@ single JSON line:
 | `SYNC` | (none) | Trigger an immediate full resync |
 | `PREVIEW` | (none) | Run a dry-run preview of pending sync actions |
 | `SET_BANDWIDTH` | `{"upload": 1048576}` / `{"download": 500000}` | Update upload/download bandwidth limits at runtime |
+| `ALLOW_EMPTY_FOLDER_DELETION` | (none) | The operator confirmed the removal of a folder's whole content: lift the emptied-folder rule once and sync now (ADR-0015). Nothing is lifted for the cycles that follow |
 | `STOP` | (none) | Shut the client down cleanly, like `SIGTERM` (the graceful stop the desktop uses on Windows); accepted by every command reader |
 
 Commands are processed asynchronously by `stdin_commands.py`. The direction

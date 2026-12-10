@@ -79,7 +79,7 @@ across topologies. Continuous is the default and `--once` is the only run-mode k
 | `_start_hsyncignore_watcher` | `hsync_client/main_logic.py::_start_hsyncignore_watcher` | hot-reload `.hsyncignore` matcher |
 | `_safe_config_for_log` | `hsync_client/main_logic.py::_safe_config_for_log` | builds the redacted verbose `Local configuration` dump: masks `API_KEY`/`P2P_KEY`/`Authorization` and appends a `PATHS` section (`ENV_FILE`, `DEVICE_DIR`, `STATE_DIR`, `STATE_DB`, `LOCKS_DIR`) resolved from `identity.default_device_dir`/`default_locks_dir` + `folder.default_state_dir`/`default_syncstate_db_path` |
 | `_run_preview` | `hsync_client/preview.py::_run_preview` | dry-run action preview |
-| stdin runtime control | `hsync_client/main_logic.py::_run_with_stdin_commands` / `hsync_client/stdin_commands.py::StdinCommandHandler` | live commands (e.g. change direction) via `stdin_commands.StdinCommandHandler` (`hsync_client/stdin_commands.py::StdinCommandHandler`); the built-in `STOP` (`hsync_client/stdin_commands.py::STOP_COMMAND`) interrupts the main thread like `SIGTERM` — the desktop's graceful stop on Windows |
+| stdin runtime control | `hsync_client/main_logic.py::_run_with_stdin_commands` / `hsync_client/stdin_commands.py::StdinCommandHandler` | live commands (e.g. change direction) via `stdin_commands.StdinCommandHandler` (`hsync_client/stdin_commands.py::StdinCommandHandler`); the built-in `STOP` (`hsync_client/stdin_commands.py::STOP_COMMAND`) interrupts the main thread like `SIGTERM` — the desktop's graceful stop on Windows. The desktop also confirms an emptied-folder deletion with `ALLOW_EMPTY_FOLDER_DELETION` (`hsync_client/preview.py::_with_stdin_commands` → `hsync_client/sync.py::allow_empty_folder_deletion_once`) |
 
 ## Config (`config.py`)
 
