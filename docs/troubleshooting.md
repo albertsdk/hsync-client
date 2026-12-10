@@ -48,6 +48,87 @@ a rendezvous banner), but the peer list stays empty and no sync happens.
   `hsync trust rendezvous-server fingerprint HOST:PORT` and whether the network
   blocks UDP (see [Sync across networks](p2p-rendezvous.md)).
 
+## The router refused the automatic port mapping (`upnp_refused`)
+
+**Symptom.** With `--map-data-port` (or `HSYNC_MAP_DATA_PORT=true`) and a
+rendezvous configured, the log shows:
+
+```console
+UPnP port mapping unavailable: the router did not accept the mapping of TCP PORT; the p2p endpoint is not reachable from outside (forward that port manually)
+```
+
+**What happens.** The network's internet gateway answered the UPnP discovery and
+then declined `AddPortMapping` — or it dropped the mapping of an earlier run (a
+router reboot drops every one) and would not take it back; that second case also
+logs `UPnP mapping lost; withdrawing the advertised external endpoint`. The run
+continues: the node publishes its LAN candidates and, when nothing else is
+dialable, the rendezvous data relay carries the sync. Only peers on *another*
+network lose the direct path. While the device serves as master the client
+re-checks the mapping every few minutes, so a mapping the gateway starts
+accepting again is restored and the warning goes with it.
+
+A network with **no** gateway at all (a phone hotspot, a guest network, UPnP
+switched off) is a different cause: no router would forward the port, so the
+attempt is logged at debug level only and nothing else changes — see
+[Sync across networks](p2p-rendezvous.md).
+
+**Which side refuses.** The gateway is the one that answered, but the request can
+also die on this host. The router's admin page decides: look at its port-mapping
+table (port forwarding / virtual server / NAT, and its UPnP section) for an
+entry with this host's LAN address and `PORT`.
+
+- **No entry, or the router reports the request as rejected → the block is on
+  the router.** Enable **UPnP / IGD** (some firmwares call it *Universal Plug and
+  Play*, *NAT-PMP* or *UPnP IGD*) and turn off its *secure mode* / ACL, which
+  restricts who may create a mapping. If the firmware keeps refusing, the manual
+  forward below is the way.
+- **The entry is there and peers still cannot connect → the block is on this
+  host.** The port is mapped, so the inbound traffic dies locally: a firewall
+  drops it, or the client was never allowed to reach the gateway. A VPN client or
+  a virtual adapter (Docker, VirtualBox) can also make a multi-homed host
+  discover the gateway on an interface the router does not know.
+
+**Remedy — forward the port on the router.** Use a port that does not move:
+
+1. Pin the listening port with `--listen-port` (`HSYNC_P2P_LISTEN_PORT`). The
+   default `0` picks a free port at every start, so a forward would stop
+   matching it.
+2. Create the forward `TCP PORT → this host's LAN IP`, and reserve that address
+   on the DHCP server so the forward keeps pointing here.
+3. Drop `--map-data-port` (or set `HSYNC_MAP_DATA_PORT=false`): the manual
+   forward carries the traffic, and the client stops reporting a mapping the
+   router will not create.
+
+**Remedy — unblock this host.** Check the listener and the firewall:
+
+```bash
+ss -ltnp | grep PORT    # → one listener on PORT
+sudo ufw status         # → the rule for PORT is listed
+```
+
+Allow the client and `PORT` for inbound traffic (and keep its outbound traffic
+allowed) in whatever enforces the policy: `ufw`, `firewalld`
+(`sudo firewall-cmd --add-port PORT/tcp`), a cloud security group, the Defender
+Firewall prompt on Windows (grant it for the **private** network) plus an
+inbound rule for the binary, or the application firewall on macOS
+(*System Settings → Network → Firewall → Options*). With a VPN up, disconnect it
+(or keep the LAN interface as the default route) while you test: the UPnP
+external port is only ever paired with the default-route interface.
+
+**Verification.** From a device on another network (or from outside your LAN),
+dial the forwarded port:
+
+```bash
+nc -vz YOUR_PUBLIC_IP PORT    # → succeeded!
+```
+
+**If the router is behind another NAT (CGNAT).** A private WAN address (`10.…`,
+`172.16.…`–`172.31.…`, `192.168.…`, `100.64.…`–`100.127.…`) means the public
+address belongs to the carrier, which forwards nothing: neither a mapping nor a
+forward on this router is reachable from the Internet. The sync still works
+through the rendezvous data relay, which the node must keep enabled (the default;
+`--no-relay` turns it off).
+
 ## A file or folder deleted while the link was down came back
 
 **Symptom.** A file, or the folder that held it, was deleted while the other
@@ -363,6 +444,7 @@ expires, the group still believes the old primary is there.
   `Network link restored: local address …` — the host itself had no network, so no
   device could be reached. The client recovers on its own.
 
+## A folder keeps re-syncing or reports phantom conflicts
 
 **Symptom.** The same files keep flipping between devices, deletions come back,
 or the client reports conflicts on files nobody edited. The log may show a

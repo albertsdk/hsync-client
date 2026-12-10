@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Callable
 
 import pytest
 from hsync_common.protocol.rendezvous import (
@@ -184,6 +185,19 @@ class FakeUpnp:
         self.unmapped = True
         self.external_port = None
         self.failure = None
+
+
+class LogSpy:
+    """Records the module's log calls, whatever the level."""
+
+    def __init__(self) -> None:
+        self.lines: list[tuple[str, str]] = []
+
+    def __getattr__(self, level: str) -> Callable[..., None]:
+        def record(message: str, *_args: object, **_kwargs: object) -> None:
+            self.lines.append((level, message))
+
+        return record
 
 
 @pytest.fixture(autouse=True)
@@ -1329,6 +1343,24 @@ class TestUpnpLifecycle:
         assert warnings[0]["reason"] == "upnp_refused"
         assert "TCP 8443" in warnings[0]["message"]
         assert plan._shared_upnp.failure is UpnpFailure.refused
+
+    def test_a_refused_mapping_is_logged_for_a_run_without_a_front_end(self, monkeypatch):
+        """The event channel needs a reader: a CLI-only run reads the log.
+
+        The refusal is actionable, and the sentence carries the port to forward,
+        so it must reach the log at default verbosity.
+        """
+        spy = LogSpy()
+        monkeypatch.setattr("hsync_client.p2p_rendezvous_rdv.log", spy)
+        plan, _ = make_plan(upnp_enabled=True, fake_upnp=FakeUpnp(reachable=False))
+        plan.update_endpoint_ready(True)
+
+        plan._publish_endpoint()
+
+        refusals = [line for level, line in spy.lines if level == "warning"]
+        assert len(refusals) == 1
+        assert refusals[0].startswith("UPnP port mapping unavailable:")
+        assert "TCP 8443" in refusals[0]
 
     def test_a_confirmed_mapping_clears_the_warning(self, monkeypatch):
         cleared: list[str] = []

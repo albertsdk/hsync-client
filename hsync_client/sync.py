@@ -103,14 +103,15 @@ from hsync_client.events import (
 from hsync_client.exceptions import (
     AuthenticationError,
     BucketMissingError,
-    DeclaredSizeMismatchError,
     NetworkError,
     PermanentDownloadError,
+    RemoteVersionChangedError,
     ServerError,
 )
 from hsync_client.p2p_inventory import NOOP_INVENTORY_OBSERVER, InventoryObserver
 from hsync_client.p2p_sources import P2PCandidateMap, P2PSourceResolver
 from hsync_client.plan_events import emit_sync_plan
+from hsync_client.progress import emit_deferred_transfer
 from hsync_client.retry import retry_on_network_error
 from hsync_client.state_backend import FolderAvailability, folder_availability, local_cid
 from hsync_client.trash import TrashStore, delete_local_file, store_for_folder
@@ -429,31 +430,54 @@ def _is_permanently_failed(file: File) -> bool:
 
 
 def _record_permanent_download_failure(file: File, e: PermanentDownloadError) -> None:
-    """Record a download failure: skip-set entry or deferral window + UI event.
+    """Record a download failure that retrying within this cycle cannot fix.
 
-    A :class:`DeclaredSizeMismatchError` is a **deferral, not a skip**: the body
-    it received is a different version than the listing described (the remote
-    copy is still being written, or the listing was taken before the last
-    change). Writing the path into the per-cycle skip-set would hide it until the
-    next resync, while re-attempting on every ``modified`` event would fail again
-    on each append: the path is parked for a bounded, exponentially growing
-    window instead (:func:`_defer_download`), so a writer that keeps appending
-    costs one attempt per window rather than one per event. Every other
-    permanent failure keeps the skip-set behaviour; the UI event is emitted in
-    both cases, so the retry is visible instead of silent.
+    The path enters the per-cycle skip-set, so neither the rest of the cycle nor
+    a realtime event re-attempts it, and the outcome reaches the UI as a
+    ``transfer_failed`` event — the one an operator has to see.
     """
-    if isinstance(e, DeclaredSizeMismatchError):
-        _defer_download(file)
-        log.info(
-            f'Download of "{file.filepath}" deferred: the remote copy changed while '
-            "transferring; it will be retried once it stabilises"
-        )
-    else:
+    _permanent_download_failures.add(_permanent_skip_key(file))
+    log.warning(f'Permanent download failure for "{file.filepath}" (skipped for this cycle): {e}')
+    emit_event(UiEventName.transfer_failed, op="download", file=file.filepath, message=str(e))
+
+
+def _record_download_deferral(file: File, e: RemoteVersionChangedError) -> bool:
+    """Park a path whose remote copy is not the version its listing described.
+
+    The condition heals itself once the writer settles, so the path never enters
+    the skip-set: it is parked for a doubling window (:func:`_defer_download`),
+    which coalesces the ``modified`` burst an appending writer emits instead of
+    failing once per write. The UI is told what happened — the row is closed and
+    the wait published — without being turned into an error.
+
+    A streak that has spent the whole retry budget is escalated instead: the
+    window can no longer grow, so waiting further would only hide a remote copy
+    that never settles (a stale listing, a writer that keeps appending). The
+    path then takes the failure path for the rest of the cycle.
+
+    Returns:
+        True when this deferral escalated to a failure.
+    """
+    attempts, delay = _defer_download(file)
+    if delay >= _DEFER_MAX_S:
         _permanent_download_failures.add(_permanent_skip_key(file))
         log.warning(
-            f'Permanent download failure for "{file.filepath}" (skipped for this cycle): {e}'
+            f'Download of "{file.filepath}" is still not settling after {attempts} '
+            f"attempts (skipped for this cycle): {e}"
         )
-    emit_event(UiEventName.transfer_failed, op="download", file=file.filepath, message=str(e))
+        emit_event(
+            UiEventName.transfer_failed,
+            op="download",
+            file=file.filepath,
+            message=f"{e} (still not settling after {attempts} attempts)",
+        )
+        return True
+    log.info(
+        f'Download of "{file.filepath}" deferred (attempt {attempts}, retry in '
+        f"{delay:g}s): the remote copy changed while transferring"
+    )
+    emit_deferred_transfer("download", file.filepath, attempts=attempts, retry_in=delay)
+    return False
 
 
 # =============================================================================
@@ -481,10 +505,17 @@ def _reset_download_deferrals() -> None:
     _deferred_downloads.clear()
 
 
-def _defer_download(file: File) -> None:
-    """Park *file*'s path for the next exponentially growing window."""
+def _defer_download(file: File) -> tuple[int, float]:
+    """Park *file*'s path for the next exponentially growing window.
+
+    Returns:
+        The streak this deferral belongs to and the window (seconds) it was
+        parked for. A window that stopped growing is a spent retry budget: the
+        caller escalates instead of waiting for a delay that can no longer
+        increase.
+    """
     if not file.filepath:
-        return
+        return 0, 0.0
     now = monotonic()
     deadline, failures = _deferred_downloads.get(file.filepath, (0.0, 0))
     if deadline <= now:
@@ -500,6 +531,7 @@ def _defer_download(file: File) -> None:
         if len(_deferred_downloads) >= _DEFERRED_PATHS_CAP:
             del _deferred_downloads[next(iter(_deferred_downloads))]
     _deferred_downloads[file.filepath] = (now + delay, failures)
+    return failures, delay
 
 
 def _download_deferred(file: File) -> bool:
@@ -2143,6 +2175,13 @@ async def _execute_parallel_transfers(
             try:
                 # Run synchronous function in thread pool
                 transferred = await loop.run_in_executor(executor, func, file)
+            except RemoteVersionChangedError as e:
+                # Not a failure while the source is still writing the file: the
+                # path is parked and the cycle keeps its counters clean. Only a
+                # deferral that spent the whole retry budget escalates, and it
+                # counts as a failure then.
+                if _record_download_deferral(file, e):
+                    _count_transfer_failure(counters)
             except PermanentDownloadError as e:
                 # Permanent failure (e.g. over the size cap): record it so
                 # the file is not retried on every resync tick, and notify
@@ -4151,6 +4190,9 @@ def _download_remote_version(
             source_resolver=source_resolver,
             refresh_peer_sources=source_resolver is not None,
         )
+    except RemoteVersionChangedError as e:
+        _record_download_deferral(file_data, e)
+        return False
     except PermanentDownloadError as e:
         _record_permanent_download_failure(file_data, e)
         return False

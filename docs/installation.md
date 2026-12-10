@@ -1,7 +1,8 @@
 # Installation
 
-There are two ways to get the HSYNC client: download a **prebuilt binary** from a
-GitHub Release (recommended for most users) or **build it from source**.
+There are three ways to get the HSYNC client: download a **prebuilt binary** from
+a GitHub Release (recommended for most users), install the **PyPI package** on a
+Python 3.12–3.14 host, or **build it from source**.
 
 This page is the **asset reference** — which file to download for your platform
 and how to verify it. Step-by-step install procedures live in the
@@ -33,6 +34,9 @@ procedure.
 
 > **Note**: the assets in this table share the `hsync-client` prefix; the WD OS5
 > `.bin` installers live on the [hsync-wd-os5 releases](https://github.com/albertsdk/hsync-wd-os5/releases/latest) instead.
+>
+> The [PyPI package](getting-started-pypi.md) is not a release asset, so it has
+> no row here: it is published for Python 3.12–3.14 hosts.
 >
 > Binary archives use
 > hyphens (`hsync-client-<version>-<target>.tar.gz`) while Debian packages

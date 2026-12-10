@@ -1113,7 +1113,10 @@ off — no router to forward on, so it is published `transient=True` and the
 front-end renders it as a quiet notice via
 `hsync_desktop/warnings.py::warning_text`), and `WarningReason.upnp_refused` when
 an IGD answered and declined `AddPortMapping` (actionable, and the message names
-the port to open).
+the port to open). The refusal is also written to the log at WARNING level: a run
+with no front-end has no event channel to read, and the port is what the operator
+has to forward, while the no-gateway fact stays a debug line from
+`hsync_client/upnp.py::UpnpMapper.map_port`.
 The warning is cleared once a mapping exists (`emit_warning_cleared`); the node
 keeps the LAN candidate and stays slave-only. While a master advertises an
 external endpoint the lease loop re-checks the mapping every

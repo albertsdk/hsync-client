@@ -18,6 +18,7 @@ and most immediate to the most involved.
 | 5 | **RPM package** (`.rpm`) | <img src="assets/os/redhat.svg" alt="Red Hat" width="16" height="16"> <img src="assets/os/fedora.svg" alt="Fedora" width="16" height="16"> | A RHEL/Rocky/Alma/Fedora host managed by systemd | [RPM package](getting-started-rpm.md) |
 | 6 | **WD My Cloud OS5** (`.bin`) | <img src="assets/os/mycloud.svg" alt="WD My Cloud" width="16" height="16"> | A supported WD My Cloud OS5 NAS | [hsync-wd-os5](https://github.com/albertsdk/hsync-wd-os5) |
 | 7 | **From source** (clone and build) |  | Development, or a platform with no prebuilt asset | [Build from source](getting-started-source.md) |
+| 8 | **PyPI package** (`hsync-client`) | <img src="assets/os/linux.svg" alt="Linux" width="16" height="16"> <img src="assets/os/apple.svg" alt="macOS" width="16" height="16"> <img src="assets/os/windows.svg" alt="Windows" width="16" height="16"> | You already run Python 3.12–3.14 and prefer `pipx`/`uv` | [PyPI package](getting-started-pypi.md) |
 
 All methods produce the same `hsync` executable; only the toolchain differs. The
 asset names for every platform and the checksum file are in
@@ -25,7 +26,9 @@ asset names for every platform and the checksum file are in
 
 ## Requirements (all methods)
 
-- To **run** HSYNC you only need the compiled binary — no Python runtime.
+- **Except for the PyPI package**, you only need the compiled binary — no Python
+  runtime.
+- The **PyPI package** needs Python 3.12–3.14 and `pipx` or `uv`.
 - To **build from source** you need Python, Poetry and a sibling `hsync-common`
   clone (and Docker for the cross-arch targets) — see
   [Build from source](getting-started-source.md).
