@@ -162,6 +162,7 @@ def _p2p_start(
     extra_args: tuple[str, ...] = (),
     extra_env: dict[str, str | None] | None = None,
     events_path: str | None = None,
+    command_stdin: bool = False,
 ) -> subprocess.Popen:
     """Start a P2P-mode client subprocess with isolated identity and state.
 
@@ -174,7 +175,9 @@ def _p2p_start(
     merged into the scrubbed environment (see :func:`_p2p_env`).
     ``events_path`` attaches the structured UI-event channel
     (``--events-json-fd``) to a regular file, so a test can assert what a GUI
-    consumer would receive.
+    consumer would receive. ``command_stdin`` gives the child a pipe to its
+    stdin command reader (see :func:`_p2p_send_command`); the default inherits
+    the test runner's stdin, which the reader cannot command.
     """
     env = _p2p_env(local_path, extra_env)
     args = [
@@ -227,12 +230,26 @@ def _p2p_start(
         env=env,
         stdout=log_fh,
         stderr=subprocess.STDOUT,
+        stdin=subprocess.PIPE if command_stdin else None,
         pass_fds=pass_fds,
     )
     proc._hsync_log_path = log_path  # type: ignore[attr-defined]
     proc._hsync_log_fh = log_fh  # type: ignore[attr-defined]
     proc._hsync_events_fh = events_fh  # type: ignore[attr-defined]
     return proc
+
+
+def _p2p_send_command(proc: subprocess.Popen, command: dict) -> None:
+    """Send one JSON command to a peer started with ``command_stdin=True``.
+
+    The client reads one JSON object per line from stdin and dispatches it to the
+    matching handler (``hsync_client.stdin_commands``), which is the channel the
+    desktop uses for its controls.
+    """
+    if proc.stdin is None:
+        raise AssertionError("this peer was started without command_stdin=True")
+    proc.stdin.write((json.dumps(command) + "\n").encode("utf-8"))
+    proc.stdin.flush()
 
 
 def _terminate(proc: subprocess.Popen) -> None:
@@ -255,6 +272,9 @@ def _terminate(proc: subprocess.Popen) -> None:
     # Fallback for a PIPE-backed Popen (or an external one): drain and close.
     if proc.stdout:
         proc.stdout.close()
+    if proc.stdin:
+        with contextlib.suppress(OSError, ValueError):
+            proc.stdin.close()
 
 
 def _stderr_text(proc: subprocess.Popen) -> str:

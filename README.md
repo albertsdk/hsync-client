@@ -17,10 +17,12 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/albertsdk/hsync-client/releases"><img src="https://img.shields.io/github/v/release/albertsdk/hsync-client" alt="Latest release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-BSD--3--Clause-brightgreen.svg" alt="BSD 3-Clause License"></a>
-  <a href="https://github.com/albertsdk/hsync-client/actions/workflows/ci.yml"><img src="https://github.com/albertsdk/hsync-client/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="docs/installation.md"><img src="https://img.shields.io/badge/Platform-Linux_|_macOS_|_Windows_|_NAS-lightgrey.svg" alt="Platform"></a>
+  <a href="https://github.com/albertsdk/hsync-client/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/albertsdk/hsync-client/ci.yml?branch=main&amp;label=CI&amp;logo=github" alt="CI build status"></a>
+  <a href="https://codecov.io/gh/albertsdk/hsync-client"><img src="https://codecov.io/gh/albertsdk/hsync-client/graph/badge.svg?branch=main" alt="Test coverage"></a>
+  <a href="https://github.com/albertsdk/hsync-client/releases/latest"><img src="https://img.shields.io/github/v/release/albertsdk/hsync-client?sort=semver&amp;label=release" alt="Latest release"></a>
+  <a href="https://github.com/albertsdk/hsync-client/releases/latest"><img src="https://img.shields.io/badge/packages-deb_|_rpm_|_.exe_|_.tar.gz-informational" alt="Package formats: deb, rpm, Windows installer, tarball"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/albertsdk/hsync-client?label=license" alt="License: BSD-3-Clause"></a>
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/stack-Python_3-3776AB?logo=python&amp;logoColor=white" alt="Technology stack: Python 3"></a>
 </p>
 
 ---

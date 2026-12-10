@@ -566,9 +566,9 @@ class TestWithStdinCommands:
 
             # Handler was instantiated and commands registered
             MockHandler.assert_called_once_with(mock_log)
-            assert (
-                handler_inst.register.call_count == 5
-            )  # PREVIEW, PEERS, SYNC, SET_SYNC_DIRECTION, SET_BANDWIDTH
+            # PREVIEW, PEERS, SYNC, SET_SYNC_DIRECTION, SET_BANDWIDTH,
+            # ALLOW_EMPTY_FOLDER_DELETION.
+            assert handler_inst.register.call_count == 6
 
     @pytest.mark.asyncio
     async def test_cancels_stdin_task_when_coro_raises(self):
@@ -656,6 +656,22 @@ class TestStdinCommandHandlers:
             # Invalid direction is rejected.
             await registered["SET_SYNC_DIRECTION"](direction="sideways")
         assert cfg["SYNC_DIRECTION"] == "upload-only"
+        mock_sync.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_allow_empty_folder_deletion_arms_the_override(self):
+        """ALLOW_EMPTY_FOLDER_DELETION arms the one-shot override and resyncs."""
+        registered = await self._register_and_capture()
+        with (
+            patch(
+                "hsync_client.preview.CONFIG",
+                {"P2P_MODE": False, "P2P_KEY": "shared-key", "SYNC_DIRECTION": "bidirectional"},
+            ),
+            patch("hsync_client.preview.allow_empty_folder_deletion_once") as mock_arm,
+            patch("hsync_client.preview.sync", new=AsyncMock()) as mock_sync,
+        ):
+            await registered["ALLOW_EMPTY_FOLDER_DELETION"]()
+        mock_arm.assert_called_once()
         mock_sync.assert_awaited_once()
 
     @pytest.mark.asyncio

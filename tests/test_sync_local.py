@@ -7,7 +7,7 @@ import hashlib
 import os
 import time
 from contextlib import ExitStack
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from hsync_common.models.file import File, clear_sha256_cache
@@ -15,14 +15,18 @@ from hsync_common.models.sync_action import SyncActionName
 from hsync_common.models.tombstone import tombstone_key
 from hsync_common.models.version import VClockOrder, compare_vclocks, merge_vclocks
 
+from hsync_client import sync as sync_module
 from hsync_client import sync_state as ss_mod
 from hsync_client import tombstones as ts_mod
 from hsync_client.sync import (
+    OfflineDeletionPlan,
     _mass_deletion_blocked,
     _save_conflict_copy,
     _tombstone_deletes_local,
+    allow_empty_folder_deletion_once,
     get_files_local,
     get_sync_actions,
+    mint_missing_base_deletions,
     push_tombstones_remote,
 )
 
@@ -1135,6 +1139,77 @@ class TestMassDeletionGuard:
         with patch("hsync_client.sync.CONFIG", config):
             blocked, _ = _mass_deletion_blocked(100, population=100, observed=0, side="local")
         assert blocked is False
+
+
+class TestEmptiedFolderDeletionOverride:
+    """The operator's confirmation is the one fact the outgoing guard cannot derive.
+
+    A folder whose every tracked file vanished is refused unconditionally
+    (ADR-0015): an unmounted drive looks exactly like an intentional wipe, and no
+    threshold can tell them apart. The desktop asks the question and arms this
+    override, which must lift the rule for exactly one pass.
+    """
+
+    _CONFIG = {
+        "MASS_DELETE_GUARD": True,
+        "MASS_DELETE_THRESHOLD": 50,
+        "MASS_DELETE_PERCENT": 50,
+        "DELETION_POLICY": "propagate",
+        "LOCAL_BUCKET": "/srv/share",
+        "CID": "self-cid",
+    }
+
+    @pytest.fixture(autouse=True)
+    def _clean_override(self):
+        """Never inherit a confirmation armed by another test."""
+        sync_module._consume_emptied_deletion_override()
+        yield
+        sync_module._consume_emptied_deletion_override()
+
+    @staticmethod
+    def _plan(entries: int = 1) -> OfflineDeletionPlan:
+        """An offline-deletion plan for a folder that still tracks *entries* files."""
+        return OfflineDeletionPlan(
+            existing_paths=[],
+            tracked=entries,
+            present=0,
+            entries=[("key", "hash", {})] * entries,
+        )
+
+    def _mint(self, plan: OfflineDeletionPlan, recorder):
+        """Run the mint with the plan and the recorders patched out."""
+        with (
+            patch.object(sync_module, "CONFIG", self._CONFIG),
+            patch.object(sync_module, "plan_offline_deletions", return_value=plan),
+            patch("hsync_client.tombstones.record_deletions_by_key", recorder),
+            patch("hsync_client.tombstones.flush"),
+        ):
+            return mint_missing_base_deletions()
+
+    def test_the_emptied_folder_is_refused_without_a_confirmation(self):
+        """Nothing is minted: the drive may be gone, not the files."""
+        recorder = MagicMock()
+        assert self._mint(self._plan(), recorder) == ([], False, True)
+        recorder.assert_not_called()
+
+    def test_the_confirmation_applies_the_deletion_once(self):
+        """The armed override mints the markers, then a second pass is refused."""
+        recorder = MagicMock()
+        allow_empty_folder_deletion_once()
+
+        assert self._mint(self._plan(), recorder) == ([], True, False)
+        # Consumed: the next incident must be confirmed again.
+        assert self._mint(self._plan(), recorder) == ([], False, True)
+        assert recorder.call_count == 1
+
+    def test_a_quiet_pass_keeps_the_confirmation_armed(self):
+        """A pass with nothing to mint does not spend the operator's answer."""
+        recorder = MagicMock()
+        allow_empty_folder_deletion_once()
+
+        assert self._mint(self._plan(entries=0), recorder) == ([], False, False)
+        assert self._mint(self._plan(), recorder) == ([], True, False)
+        assert recorder.call_count == 1
 
 
 class TestHsyncignoreDoesNotDelete:

@@ -35,6 +35,7 @@ from hsync_client.state_backend import FolderAvailability
 from hsync_client.stdin_commands import StdinCommandHandler
 from hsync_client.sync import (
     _mass_deletion_blocked,
+    allow_empty_folder_deletion_once,
     bucket_availability,
     emit_folder_size,
     ensure_hsynckeep_files,
@@ -479,7 +480,9 @@ async def _with_stdin_commands(
 
     The reader listens for JSON commands on stdin (one per line) and
     dispatches them to the appropriate handler.  ``PREVIEW`` triggers
-    a dry-run preview and ``SYNC`` runs a full synchronisation.
+    a dry-run preview, ``SYNC`` runs a full synchronisation and
+    ``ALLOW_EMPTY_FOLDER_DELETION`` lifts the emptied-folder guard for the
+    cycle it then runs (ADR-0015).
 
     When *coro* finishes (or raises), the reader is cancelled.
     """
@@ -522,6 +525,23 @@ async def _with_stdin_commands(
         )
 
     handler.register("SET_SYNC_DIRECTION", _handle_set_sync_direction)
+
+    async def _handle_allow_empty_folder_deletion(**_kw: object) -> None:
+        """``ALLOW_EMPTY_FOLDER_DELETION``: the operator confirmed the wipe.
+
+        The confirmation is the one fact the guard cannot derive from the disk —
+        an unmounted drive and an intentional wipe look identical (ADR-0015) — so
+        it lifts that rule for one pass. The pass runs immediately: the user just
+        answered a question about the folder in front of them, and waiting for the
+        next resync interval would leave the confirmation looking ignored.
+        """
+        allow_empty_folder_deletion_once()
+        log.info(
+            "Empty-folder deletion confirmed by the operator: applying the offline deletion(s) now"
+        )
+        await _handle_sync()
+
+    handler.register("ALLOW_EMPTY_FOLDER_DELETION", _handle_allow_empty_folder_deletion)
 
     stdin_task = asyncio.create_task(handler.run())
 

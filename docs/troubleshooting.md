@@ -64,17 +64,23 @@ not versioned like files: a folder follows its content, so when its last file is
 deleted on a peer it is removed there too — keeping it around as an "empty
 folder" is what brings it back. A remote copy that changed in the
 meantime is kept (the newer content wins), and a deletion covering a large share
-of the share (for example every file in it) can still be refused by the
-mass-deletion guard.
+of the share (for example every file in it) is stopped by the mass-deletion guard
+until you confirm it — see the remedy below.
 
 **Remedy.** Nothing to do: a pending deletion is applied as soon as the peer is
 reachable again, and it survives a restart of either device. An empty folder you
 *create on purpose* is kept on every device (it carries an internal `.hsynckeep`
-marker), so only folders emptied by a deletion disappear. If content still comes
-back, raise the mass-deletion guard in *Settings → Sync* (or
-`--mass-delete-threshold`) and attach both logs to a report —
-`tests/test_bb_p2p_tombstone_restart.py` covers this sequence for every
-supported case.
+marker), so only folders emptied by a deletion disappear.
+
+If the log says **deletion protection stopped the cycle** and nothing changes at
+all, the folder lost *every* file it tracks: that is either an unmounted drive or
+a wipe, and no threshold tells them apart. Reconnect the drive — or, if you did
+remove everything, confirm the deletion from the ⚠ problems badge in
+hsync-desktop (a CLI run reruns with `--no-mass-delete-guard`); each device then
+moves the files into its own trash. If content still comes back *after* that,
+raise `--mass-delete-threshold` and attach both logs to a report —
+`tests/test_bb_p2p_tombstone_restart.py` covers this sequence for every supported
+case.
 
 ## After a network change a device shows "Waiting…"
 

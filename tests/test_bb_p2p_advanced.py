@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from .p2p_helpers import (
+    _p2p_send_command,
     _p2p_start,
     _reserve_port,
     _stderr_text,
@@ -103,21 +104,32 @@ class TestP2PTombstone:
         identity — AAA and its file previously reappeared on C. The deletion
         must survive locally (causal tombstone, ADR-0003) and the stale remote
         copy must be deleted, never downloaded back.
+
+        The share keeps a file outside AAA: the outgoing side of the
+        mass-deletion guard (ADR-0015) always refuses a folder whose every
+        tracked file vanished while the link was down (an unmounted drive looks
+        exactly the same), so the deletion under test must stay a minority of
+        the folder.
         """
         import shutil
 
-        # Given a nested file synced to the slave
+        # Given a nested file, and a keeper outside it, synced to the slave
         aaa = Path(p2p_master_dir) / "AAA"
         aaa.mkdir(parents=True)
         (aaa / "test.txt").write_bytes(b"delete-me\n")
+        (Path(p2p_master_dir) / "keep.txt").write_bytes(b"stay\n")
 
         master = _p2p_start(p2p_master_dir, p2p_bucket, prefer_master=True)
         try:
             slave = _p2p_start(p2p_slave_dir, p2p_bucket, never_master=True)
             try:
-                # Phase 1: the file syncs to the slave (its merge base is recorded).
+                # Phase 1: both files sync to the slave (their merge bases are
+                # recorded).
                 assert _wait_for_file(str(Path(p2p_slave_dir) / "AAA" / "test.txt"), timeout=60), (
                     "File did not sync from master to slave during initial sync"
+                )
+                assert _wait_for_file(str(Path(p2p_slave_dir) / "keep.txt"), timeout=60), (
+                    "Keeper file did not sync from master to slave during initial sync"
                 )
                 assert _wait_for_text_in_stderr(slave, "Initial sync complete", timeout=60), (
                     "Slave did not complete the initial sync"
@@ -141,6 +153,10 @@ class TestP2PTombstone:
                         "Slave did not reconcile the deletion via tombstone\n"
                         f"--- slave log tail ---\n{_stderr_text(slave)[-3000:]}"
                     )
+                    assert "Mass-deletion guard tripped" not in _stderr_text(slave), (
+                        "The outgoing deletion guard tripped: the fixture must keep a "
+                        f"file outside the deleted tree\n{_stderr_text(slave)[-3000:]}"
+                    )
                     assert _wait_for_file_gone(
                         str(Path(p2p_master_dir) / "AAA" / "test.txt"), timeout=60
                     ), "Deleted file still present on master after reconnect (delete_remote missed)"
@@ -148,6 +164,129 @@ class TestP2PTombstone:
                     time.sleep(3)
                     assert not (Path(p2p_slave_dir) / "AAA" / "test.txt").exists(), (
                         "Deleted file resurrected on the slave after reconnect"
+                    )
+                finally:
+                    _terminate(master2)
+            finally:
+                _terminate(slave)
+        finally:
+            _terminate(master)
+
+    def test_emptied_folder_is_refused_instead_of_resurrecting(
+        self, p2p_master_dir, p2p_slave_dir, p2p_bucket
+    ):
+        """A slave whose every tracked file vanished does not sync that away.
+
+        The boundary of the case above: with nothing left on disk, an unmounted
+        drive and an intentional wipe are indistinguishable, so the outgoing
+        side of the mass-deletion guard aborts the cycle (ADR-0015). The remote
+        copy is neither deleted nor downloaded back, and the next cycle
+        re-evaluates the same condition instead of propagating it.
+        """
+        import shutil
+
+        aaa = Path(p2p_master_dir) / "AAA"
+        aaa.mkdir(parents=True)
+        (aaa / "test.txt").write_bytes(b"delete-me\n")
+
+        master = _p2p_start(p2p_master_dir, p2p_bucket, prefer_master=True)
+        try:
+            slave = _p2p_start(p2p_slave_dir, p2p_bucket, never_master=True)
+            try:
+                assert _wait_for_file(str(Path(p2p_slave_dir) / "AAA" / "test.txt"), timeout=60), (
+                    "File did not sync from master to slave during initial sync"
+                )
+                assert _wait_for_text_in_stderr(slave, "Initial sync complete", timeout=60), (
+                    "Slave did not complete the initial sync"
+                )
+
+                # When the master dies and the slave's whole tracked content is
+                # removed, leaving the folder empty while it still tracks it
+                _terminate(master)
+                assert _wait_for_text_in_stderr(slave, "Client file watcher stopped", timeout=30), (
+                    "Slave watcher did not stop after the master went down"
+                )
+                shutil.rmtree(Path(p2p_slave_dir) / "AAA")
+
+                # And the master restarts with the same identity
+                master2 = _p2p_start(p2p_master_dir, p2p_bucket, prefer_master=True)
+                try:
+                    # Then the outgoing guard stops the cycle
+                    assert _wait_for_text_in_stderr(
+                        slave, "Mass-deletion guard tripped", timeout=90
+                    ), (
+                        "Slave did not refuse the deletion of its whole tracked content\n"
+                        f"--- slave log tail ---\n{_stderr_text(slave)[-3000:]}"
+                    )
+                    # And the remote copy is neither deleted nor downloaded back
+                    time.sleep(3)
+                    assert (Path(p2p_master_dir) / "AAA" / "test.txt").exists(), (
+                        "The refused deletion was applied on the master anyway"
+                    )
+                    assert not (Path(p2p_slave_dir) / "AAA" / "test.txt").exists(), (
+                        "The refused file was downloaded back to the slave"
+                    )
+                finally:
+                    _terminate(master2)
+            finally:
+                _terminate(slave)
+        finally:
+            _terminate(master)
+
+    def test_the_operator_confirmation_applies_the_emptied_folder_deletion(
+        self, p2p_master_dir, p2p_slave_dir, p2p_bucket
+    ):
+        """The one fact the guard cannot derive: the operator says the wipe was intended.
+
+        Same sequence as the case above (the whole tracked content removed while
+        the master is down), then the confirmation the desktop sends from its
+        problems badge: the client lifts the emptied-folder rule for that pass, so
+        the deletion propagates instead of being refused again.
+        """
+        import shutil
+
+        aaa = Path(p2p_master_dir) / "AAA"
+        aaa.mkdir(parents=True)
+        (aaa / "test.txt").write_bytes(b"delete-me\n")
+
+        master = _p2p_start(p2p_master_dir, p2p_bucket, prefer_master=True)
+        try:
+            slave = _p2p_start(p2p_slave_dir, p2p_bucket, never_master=True, command_stdin=True)
+            try:
+                assert _wait_for_file(str(Path(p2p_slave_dir) / "AAA" / "test.txt"), timeout=60), (
+                    "File did not sync from master to slave during initial sync"
+                )
+                assert _wait_for_text_in_stderr(slave, "Initial sync complete", timeout=60), (
+                    "Slave did not complete the initial sync"
+                )
+
+                # When the master dies and the slave's whole tracked content is
+                # removed, so the guard refuses to propagate it
+                _terminate(master)
+                assert _wait_for_text_in_stderr(slave, "Client file watcher stopped", timeout=30), (
+                    "Slave watcher did not stop after the master went down"
+                )
+                shutil.rmtree(Path(p2p_slave_dir) / "AAA")
+                master2 = _p2p_start(p2p_master_dir, p2p_bucket, prefer_master=True)
+                try:
+                    assert _wait_for_text_in_stderr(
+                        slave, "Mass-deletion guard tripped", timeout=90
+                    ), "Slave did not refuse the deletion of its whole tracked content"
+
+                    # Then the operator confirms it, as the desktop does
+                    _p2p_send_command(slave, {"cmd": "ALLOW_EMPTY_FOLDER_DELETION"})
+
+                    # And the deletion propagates instead of being refused again
+                    assert _wait_for_text_in_stderr(slave, "[TOMBSTONE]", timeout=90), (
+                        "The confirmed deletion did not propagate\n"
+                        f"--- slave log tail ---\n{_stderr_text(slave)[-3000:]}"
+                    )
+                    assert _wait_for_file_gone(
+                        str(Path(p2p_master_dir) / "AAA" / "test.txt"), timeout=60
+                    ), "Deleted file still present on master after the confirmation"
+                    time.sleep(3)
+                    assert not (Path(p2p_slave_dir) / "AAA" / "test.txt").exists(), (
+                        "The confirmed deletion was downloaded back to the slave"
                     )
                 finally:
                     _terminate(master2)
