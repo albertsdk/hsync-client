@@ -25,18 +25,19 @@ import pytest
 class TestP2PWebsocketClientReadiness:
     """The [READY] line marks "watcher active + event channel established"."""
 
-    def _make_socket(self, greeting: str, *, yield_rounds: int = 0):
-        """Build a minimal WebSocket double serving one greeting frame.
+    def _make_socket(self, greeting: str, *, yield_rounds: int = 0, messages=()):
+        """Build a minimal WebSocket double serving the greeting plus messages.
 
-        After the handshake, the async iteration ends cleanly
-        (StopAsyncIteration) so the client teardown path runs normally.
-        ``yield_rounds`` hands control back to the loop that many times before
-        ending, so a task the client started after the handshake gets to run.
+        After the handshake, the queued messages are served one per iteration
+        and then the async iteration ends cleanly, so the teardown path runs
+        normally. ``yield_rounds`` hands control back to the loop that many
+        times before ending, so a task started after the handshake gets to run.
         """
 
         class _Socket:
             def __init__(self):
                 self.sent: list[str] = []
+                self._frames = [greeting, *messages]
 
             async def recv(self) -> str:
                 return greeting
@@ -56,6 +57,8 @@ class TestP2PWebsocketClientReadiness:
             async def __anext__(self):
                 for _ in range(yield_rounds):
                     await asyncio.sleep(0)
+                if self._frames:
+                    return self._frames.pop(0)
                 raise StopAsyncIteration
 
         return _Socket()
@@ -199,3 +202,64 @@ class TestP2PWebsocketClientReadiness:
             await ws.p2p_websocket_client("master.local", 9000)
 
         assert cycles == []
+
+    @pytest.mark.asyncio
+    async def test_invalid_json_from_the_master_is_logged(self, tmp_path):
+        """A malformed control frame must not kill the event reader."""
+        import hsync_client.p2p_websocket as ws
+
+        socket = self._make_socket(json.dumps({"type": "hello"}), messages=("not-json",))
+        mock_log = MagicMock()
+
+        with self._client_patches(tmp_path, mock_log, socket):
+            await ws.p2p_websocket_client("master.local", 9000)
+
+        assert any(
+            "Invalid JSON from master" in str(c.args[0]) for c in mock_log.warning.call_args_list
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_non_object_event_is_logged(self, tmp_path):
+        import hsync_client.p2p_websocket as ws
+
+        socket = self._make_socket(json.dumps({"type": "hello"}), messages=("[]",))
+        mock_log = MagicMock()
+
+        with self._client_patches(tmp_path, mock_log, socket):
+            await ws.p2p_websocket_client("master.local", 9000)
+
+        assert any(
+            "Invalid non-object event" in str(c.args[0]) for c in mock_log.warning.call_args_list
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_pin_mismatch_never_reports_the_link_connected(self, tmp_path):
+        import hsync_client.p2p_websocket as ws
+
+        socket = self._make_socket(json.dumps({"type": "hello"}))
+        statuses: list[str] = []
+
+        with (
+            self._client_patches(tmp_path, MagicMock(), socket),
+            patch.object(ws, "_ws_ssl_context", return_value=object()),
+            patch.object(ws, "_pin_peer_certificate", return_value=False),
+            patch.object(ws, "set_link_status", statuses.append),
+        ):
+            await ws.p2p_websocket_client("master.local", 9000, use_https=True)
+
+        assert statuses == []
+
+    @pytest.mark.asyncio
+    async def test_a_missing_watch_path_is_created(self, tmp_path):
+        import hsync_client.p2p_websocket as ws
+
+        socket = self._make_socket(json.dumps({"type": "hello"}))
+        missing = tmp_path / "missing" / "bucket"
+
+        with (
+            self._client_patches(tmp_path, MagicMock(), socket),
+            patch.dict(ws.CONFIG, {"LOCAL_BUCKET": str(missing)}, clear=False),
+        ):
+            await ws.p2p_websocket_client("master.local", 9000)
+
+        assert missing.is_dir()

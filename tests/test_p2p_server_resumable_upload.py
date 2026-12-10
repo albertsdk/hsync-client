@@ -506,3 +506,96 @@ class TestLANResumableUpload:
         lock.release()
         assert finished.wait(5.0)
         thread.join()
+
+
+class TestUploadStatusEdgeCases:
+    """Upload-status boundaries: missing name, traversal, partial reuse/removal."""
+
+    @pytest.fixture
+    def server(self):
+        port = get_free_port()
+        srv = P2PServer(port=port)
+        srv.start()
+        yield srv, port
+        srv.stop()
+
+    @pytest.fixture
+    def config(self, tmp_path):
+        return unauth_write_config(tmp_path)
+
+    def test_missing_filename_is_rejected(self, server, config):
+        import requests
+
+        _, port = server
+        with patch("hsync_client.p2p_server.CONFIG", config):
+            response = requests.get(
+                f"http://localhost:{port}/api/v1/buckets/test/files/upload-status",
+                timeout=5,
+            )
+        assert response.status_code == 400
+
+    def test_a_partial_file_reports_the_resume_offset(self, server, tmp_path, config):
+        import requests
+
+        _, port = server
+        (tmp_path / "resume.bin.part").write_bytes(b"0123456789")
+
+        with patch("hsync_client.p2p_server.CONFIG", config):
+            response = requests.get(
+                f"http://localhost:{port}/api/v1/buckets/test/files/upload-status",
+                params={"filename": "resume.bin", "size": 100},
+                timeout=5,
+            )
+
+        assert response.status_code == 200
+        assert response.json() == {
+            "status": "resumable",
+            "offset": 10,
+            "message": "Can resume from byte 10",
+        }
+
+    def test_a_partial_at_or_past_the_declared_size_is_removed(self, server, tmp_path, config):
+        import requests
+
+        _, port = server
+        part = tmp_path / "too-big.bin.part"
+        part.write_bytes(b"x" * 200)
+
+        with patch("hsync_client.p2p_server.CONFIG", config):
+            response = requests.get(
+                f"http://localhost:{port}/api/v1/buckets/test/files/upload-status",
+                params={"filename": "too-big.bin", "size": 100},
+                timeout=5,
+            )
+
+        assert response.status_code == 200
+        assert response.json()["status"] == "new"
+        assert not part.exists()
+
+    def test_a_traversing_filename_is_forbidden(self, server, config):
+        import requests
+
+        _, port = server
+        with patch("hsync_client.p2p_server.CONFIG", config):
+            response = requests.get(
+                f"http://localhost:{port}/api/v1/buckets/test/files/upload-status",
+                params={"filename": "../escape.bin"},
+                timeout=5,
+            )
+        assert response.status_code == 403
+
+    def test_an_invalid_size_is_treated_as_zero(self, server, tmp_path, config):
+        import requests
+
+        _, port = server
+        (tmp_path / "resume.bin.part").write_bytes(b"0123456789")
+
+        with patch("hsync_client.p2p_server.CONFIG", config):
+            response = requests.get(
+                f"http://localhost:{port}/api/v1/buckets/test/files/upload-status",
+                params={"filename": "resume.bin", "size": "not-a-number"},
+                timeout=5,
+            )
+
+        assert response.status_code == 200
+        assert response.json()["status"] == "resumable"

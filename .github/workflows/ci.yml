@@ -25,7 +25,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.12", "3.13", "3.14"]
+        include:
+          - python-version: "3.12"
+            cov-fail-under: "0"
+          - python-version: "3.13"
+            cov-fail-under: "85"
+          - python-version: "3.14"
+            cov-fail-under: "0"
     steps:
       - name: Checkout hsync-client
         uses: actions/checkout@v7.0.1
@@ -76,7 +82,11 @@ jobs:
       # receives a single report per commit; the other entries just run the suite.
       - name: Tests
         working-directory: hsync-client
-        run: poetry run pytest -q --ignore-glob='*test_bb*' --cov=hsync_client --cov-report=xml
+        run: >-
+          poetry run pytest -q --ignore-glob='*test_bb*'
+          --cov=hsync_client --cov-branch
+          --cov-report=xml --cov-report=term-missing:skip-covered
+          --cov-fail-under=${{ matrix.cov-fail-under }}
 
       - name: Upload coverage to Codecov
         if: matrix.python-version == '3.13'

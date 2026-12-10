@@ -438,3 +438,102 @@ class TestLANRequestHandlerSymlink:
             assert response.status_code == 201
             assert link.is_symlink()
             assert os.readlink(link) == "new-target.txt"
+
+    def test_symlink_requires_path_and_target(self, server, tmp_path):
+        import requests
+
+        srv, port = server
+
+        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+            url = f"http://localhost:{port}/api/v1/buckets/test/symlinks"
+            response = requests.post(url, params={"path": "link.txt"}, timeout=5)
+
+        assert response.status_code == 400
+
+    def test_symlink_target_escaping_the_bucket_is_refused(self, server, tmp_path):
+        import requests
+
+        srv, port = server
+
+        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+            url = f"http://localhost:{port}/api/v1/buckets/test/symlinks"
+            response = requests.post(
+                url, params={"path": "link.txt", "target": "../outside.txt"}, timeout=5
+            )
+
+        assert response.status_code == 403
+        assert not (tmp_path / "link.txt").exists()
+
+    def test_symlink_creates_missing_parent_directories(self, server, tmp_path):
+        import os
+
+        import requests
+
+        srv, port = server
+        (tmp_path / "target.txt").write_text("content")
+
+        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+            url = f"http://localhost:{port}/api/v1/buckets/test/symlinks"
+            response = requests.post(
+                url,
+                params={"path": "nested/deeper/link.txt", "target": "../../target.txt"},
+                timeout=5,
+            )
+
+        link = tmp_path / "nested" / "deeper" / "link.txt"
+        assert response.status_code == 201
+        assert link.is_symlink()
+        assert os.readlink(link) == "../../target.txt"
+
+    def test_symlink_refuses_a_non_empty_directory(self, server, tmp_path):
+        import requests
+
+        srv, port = server
+        directory = tmp_path / "occupied"
+        directory.mkdir()
+        (directory / "keep.txt").write_text("keep")
+
+        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+            url = f"http://localhost:{port}/api/v1/buckets/test/symlinks"
+            response = requests.post(
+                url, params={"path": "occupied", "target": "target.txt"}, timeout=5
+            )
+
+        assert response.status_code == 400
+        assert (directory / "keep.txt").read_text() == "keep"
+
+    def test_symlink_skip_is_reported_when_the_host_cannot_create_links(self, server, tmp_path):
+        import requests
+
+        srv, port = server
+
+        with (
+            patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))),
+            patch("hsync_client.p2p_server.create_symlink_or_skip", return_value=False),
+        ):
+            url = f"http://localhost:{port}/api/v1/buckets/test/symlinks"
+            response = requests.post(
+                url, params={"path": "link.txt", "target": "target.txt"}, timeout=5
+            )
+
+        assert response.status_code == 200
+        assert response.json()["status"] == "skipped"
+
+    def test_symlink_failure_returns_500(self, server, tmp_path):
+        import requests
+
+        srv, port = server
+
+        with (
+            patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))),
+            patch(
+                "hsync_client.p2p_server.create_symlink_or_skip",
+                side_effect=OSError("cannot link"),
+            ),
+        ):
+            url = f"http://localhost:{port}/api/v1/buckets/test/symlinks"
+            response = requests.post(
+                url, params={"path": "link.txt", "target": "target.txt"}, timeout=5
+            )
+
+        assert response.status_code == 500

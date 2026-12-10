@@ -144,18 +144,18 @@ class TestSyncStateCoverageGaps:
     def test_record_base_empty_hash(self, tmp_path):
         """record_base is a no-op when base_hash is empty."""
         CONFIG["LOCAL_BUCKET"] = str(tmp_path)
-        from hsync_client.sync_state import record_base
+        from hsync_client.sync_state import get_base_hash, record_base
 
         record_base(str(tmp_path / "file.txt"), "")
-        # Must not raise
+        assert get_base_hash("file.txt") is None
 
     def test_clear_base_empty_bucket(self):
         """clear_base is a no-op when LOCAL_BUCKET is empty."""
         CONFIG["LOCAL_BUCKET"] = ""
-        from hsync_client.sync_state import clear_base
+        from hsync_client.sync_state import clear_base, get_base_hash
 
         clear_base("/some/path")
-        # Must not raise
+        assert get_base_hash("/some/path") is None
 
     def test_retain_drops_missing(self, tmp_path):
         """retain drops entries for paths not in the provided list."""
@@ -431,9 +431,13 @@ class TestEventsCoverageGaps:
 
     def test_emit_event_no_emitter(self):
         """emit_event is a no-op when no emitter is installed."""
+        from hsync_client.events import get_emitter
+
         init_emitter(None)
         emit_event("test", data="value")
-        # Must not raise
+        emitter = get_emitter()
+        assert emitter is not None
+        assert not emitter.active
 
     def test_event_emitter_close_idempotent(self):
         """Closing an already-closed emitter is safe."""

@@ -9,7 +9,8 @@ handshake the peers use instead of a mock socket.
 
 import asyncio
 import json
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from aiohttp import WSMsgType
@@ -263,6 +264,149 @@ class TestHandshake:
                 assert server.websocket_server.connected_clients == 0
         finally:
             server.stop()
+
+    async def test_auth_capacity_without_peer_download_is_rejected(self):
+        server, _ws = _start(key="secret")
+        try:
+            with (
+                patch("hsync_client.p2p_websocket.CONFIG", _config("secret")),
+                patch("hsync_client.p2p_server.CONFIG", _config("secret")),
+            ):
+                import aiohttp
+
+                async with aiohttp.ClientSession() as session:
+                    async with session.ws_connect(_url(server)) as ws:
+                        assert (await _recv_json(ws))["type"] == "auth_required"
+                        await ws.send_str(
+                            json.dumps(
+                                build_p2p_auth(
+                                    token="secret",
+                                    cid=SLAVE_CID,
+                                    capabilities=[],
+                                    serve_slots=5,
+                                )
+                            )
+                        )
+                        reply = await _recv_json(ws)
+                        assert reply["reason"] == "serve_slots_without_peer_download"
+        finally:
+            server.stop()
+
+    async def test_hello_invalid_cid_is_closed(self):
+        server, _ws = _start(key=None)
+        try:
+            with (
+                patch("hsync_client.p2p_websocket.CONFIG", _config(None)),
+                patch("hsync_client.p2p_server.CONFIG", _config(None)),
+            ):
+                import aiohttp
+
+                async with aiohttp.ClientSession() as session:
+                    async with session.ws_connect(_url(server)) as ws:
+                        assert (await _recv_json(ws))["type"] == "hello"
+                        await ws.send_str(json.dumps(build_p2p_hello(capabilities=[], cid="nope")))
+                        msg = await asyncio.wait_for(ws.receive(), timeout=5)
+                        assert msg.type in (WSMsgType.CLOSE, WSMsgType.CLOSED, WSMsgType.CLOSING)
+        finally:
+            server.stop()
+
+    async def test_hello_protocol_mismatch_is_closed(self):
+        server, _ws = _start(key=None)
+        try:
+            with (
+                patch("hsync_client.p2p_websocket.CONFIG", _config(None)),
+                patch("hsync_client.p2p_server.CONFIG", _config(None)),
+            ):
+                import aiohttp
+
+                async with aiohttp.ClientSession() as session:
+                    async with session.ws_connect(_url(server)) as ws:
+                        assert (await _recv_json(ws))["type"] == "hello"
+                        frame = build_p2p_hello(capabilities=[], cid=SLAVE_CID)
+                        frame["protocol_version"] = "lan/999"
+                        await ws.send_str(json.dumps(frame))
+                        msg = await asyncio.wait_for(ws.receive(), timeout=5)
+                        assert msg.type in (WSMsgType.CLOSE, WSMsgType.CLOSED, WSMsgType.CLOSING)
+        finally:
+            server.stop()
+
+    async def test_hello_with_the_master_cid_is_closed(self):
+        server, _ws = _start(key=None)
+        try:
+            with (
+                patch("hsync_client.p2p_websocket.CONFIG", _config(None)),
+                patch("hsync_client.p2p_server.CONFIG", _config(None)),
+            ):
+                import aiohttp
+
+                async with aiohttp.ClientSession() as session:
+                    async with session.ws_connect(_url(server)) as ws:
+                        assert (await _recv_json(ws))["type"] == "hello"
+                        await ws.send_str(
+                            json.dumps(build_p2p_hello(capabilities=[], cid=MASTER_CID))
+                        )
+                        msg = await asyncio.wait_for(ws.receive(), timeout=5)
+                        assert msg.type in (WSMsgType.CLOSE, WSMsgType.CLOSED, WSMsgType.CLOSING)
+        finally:
+            server.stop()
+
+
+@pytest.mark.asyncio
+class TestHandshakeTimeouts:
+    """The timeout/exception paths must close and release the reservation."""
+
+    @staticmethod
+    def _ws():
+        return SimpleNamespace(
+            send_str=AsyncMock(),
+            close=AsyncMock(),
+        )
+
+    async def test_auth_timeout_sends_failure_and_closes(self):
+        server = P2PWebSocketServer(port=0)
+        ws = self._ws()
+        with patch.object(server, "_recv_text", AsyncMock(side_effect=TimeoutError)):
+            admitted, cid, token, rejection = await server._authenticate_websocket(
+                ws, "peer", set(), "secret"
+            )
+
+        assert (admitted, cid, token, rejection) == (False, "unknown", None, None)
+        assert ws.send_str.await_count == 2
+        failure = json.loads(ws.send_str.await_args_list[1].args[0])
+        assert failure["status"] == "failed"
+        assert failure["reason"] == "timeout"
+        ws.close.assert_awaited_once()
+
+    async def test_auth_malformed_frame_closes(self):
+        server = P2PWebSocketServer(port=0)
+        ws = self._ws()
+        with patch.object(server, "_recv_text", AsyncMock(return_value="not-json")):
+            admitted, cid, token, rejection = await server._authenticate_websocket(
+                ws, "peer", set(), "secret"
+            )
+
+        assert (admitted, cid, token, rejection) == (False, "unknown", None, None)
+        assert ws.send_str.await_count == 1
+        ws.close.assert_awaited_once()
+
+    async def test_hello_timeout_closes(self):
+        server = P2PWebSocketServer(port=0)
+        ws = self._ws()
+        with patch.object(server, "_recv_text", AsyncMock(side_effect=TimeoutError)):
+            admitted, cid, token, rejection = await server._hello_websocket(ws, "peer", set())
+
+        assert (admitted, cid, token, rejection) == (False, "unknown", None, None)
+        assert ws.send_str.await_count == 1
+        ws.close.assert_awaited_once()
+
+    async def test_hello_malformed_frame_closes(self):
+        server = P2PWebSocketServer(port=0)
+        ws = self._ws()
+        with patch.object(server, "_recv_text", AsyncMock(return_value="not-json")):
+            admitted, cid, token, rejection = await server._hello_websocket(ws, "peer", set())
+
+        assert (admitted, cid, token, rejection) == (False, "unknown", None, None)
+        ws.close.assert_awaited_once()
 
 
 @pytest.mark.asyncio

@@ -113,3 +113,45 @@ class TestRawMtime:
         response = _patch_permissions(server, filename="raw.bin", permissions="", raw_mtime=raw)
 
         assert response.status_code == 400
+
+
+class TestPatchValidation:
+    """Malformed metadata requests are rejected before any filesystem change."""
+
+    def test_missing_filename_and_metadata_is_rejected(self, server):
+        response = _patch_permissions(server)
+
+        assert response.status_code == 400
+
+    @pytest.mark.parametrize("permissions", ["999", "rwx", "12345"])
+    def test_invalid_permissions_are_rejected(self, server, tmp_path, permissions):
+        (tmp_path / "doc.bin").write_bytes(b"bytes")
+
+        response = _patch_permissions(server, filename="doc.bin", permissions=permissions)
+
+        assert response.status_code == 400
+
+    @pytest.mark.parametrize("mtime", ["not-int", "-1"])
+    def test_invalid_corrected_mtime_is_rejected(self, server, tmp_path, mtime):
+        (tmp_path / "doc.bin").write_bytes(b"bytes")
+
+        response = _patch_permissions(server, filename="doc.bin", permissions="", mtime=mtime)
+
+        assert response.status_code == 400
+
+    def test_a_directory_is_not_a_metadata_target(self, server, tmp_path):
+        (tmp_path / "dir").mkdir()
+
+        response = _patch_permissions(server, filename="dir", permissions="600")
+
+        assert response.status_code == 404
+
+    def test_a_symlink_is_not_a_metadata_target(self, server, tmp_path):
+        target = tmp_path / "target.bin"
+        target.write_bytes(b"bytes")
+        (tmp_path / "link.bin").symlink_to("target.bin")
+
+        response = _patch_permissions(server, filename="link.bin", permissions="600")
+
+        assert response.status_code == 404
+        assert oct(target.stat().st_mode & 0o777) != "0o600"

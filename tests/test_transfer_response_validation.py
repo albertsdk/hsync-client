@@ -1,0 +1,193 @@
+"""Response status, header and framing validation before a body is written."""
+
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+from hsync_common.models.file import File
+
+from hsync_client.exceptions import DeclaredSizeMismatchError
+from hsync_client.transfer import (
+    HEADER_CHECKSUM_SHA256,
+    HEADER_UNCOMPRESSED_SIZE,
+    _accept_download_response,
+    _RestartMasterDownload,
+    _validate_download_headers,
+)
+
+_VALID = "a" * 64
+_OTHER = "b" * 64
+
+
+class _Response:
+    def __init__(self, status: int = 200, headers: dict | None = None) -> None:
+        self.status_code = status
+        self.headers = headers or {}
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _file(size: int = 10, sha: str = _VALID) -> File:
+    return File(filepath="file.bin", size=size, sha256sum=sha)
+
+
+def _accept(response, *, resume: int = 0, discard: bool = True):
+    with (
+        patch("hsync_client.transfer._discard_partial", return_value=discard) as discard_mock,
+        patch("hsync_client.transfer._valid_content_range", return_value=False),
+        patch("hsync_client.transfer._peer_only_failure") as peer_failure,
+        patch("hsync_client.transfer._emit_auth_error"),
+    ):
+        result = _accept_download_response(response, _file(), None, resume, "file.bin.part")
+    return result, discard_mock, peer_failure
+
+
+def test_416_without_a_resume_is_an_unexpected_range():
+    response = _Response(416)
+
+    result, _discard, _peer = _accept(response, resume=0)
+
+    assert result is None
+    assert response.closed is True
+
+
+def test_416_with_a_resume_restarts_when_the_partial_is_discarded():
+    with pytest.raises(_RestartMasterDownload):
+        _accept(_Response(416), resume=10)
+
+
+def test_416_with_a_resume_skips_when_the_partial_cannot_be_discarded():
+    result, discard, _peer = _accept(_Response(416), resume=10, discard=False)
+
+    assert result is None
+    discard.assert_called_once_with("file.bin.part")
+
+
+def test_an_unexpected_status_is_skipped():
+    response = _Response(418)
+
+    result, _discard, _peer = _accept(response)
+
+    assert result is None
+    assert response.closed is True
+
+
+def test_invalid_content_range_on_206_is_malformed():
+    response = _Response(206, {"Content-Range": "bytes 0-9/10"})
+
+    result, discard, peer = _accept(response, resume=5)
+
+    assert result is None
+    discard.assert_called_once_with("file.bin.part")
+    peer.assert_called_once()
+    assert peer.call_args.kwargs["discard_partial"] is True
+
+
+def test_a_200_for_a_ranged_request_restarts_from_zero():
+    result, discard, _peer = _accept(_Response(200), resume=5)
+
+    assert result == 0
+    discard.assert_called_once_with("file.bin.part")
+
+
+def test_a_200_for_a_ranged_request_skips_when_the_partial_cannot_be_removed():
+    result, discard, _peer = _accept(_Response(200), resume=5, discard=False)
+
+    assert result is None
+    discard.assert_called_once_with("file.bin.part")
+
+
+def _validate(response, *, source=None, accept_encoding="identity", file=None):
+    with patch("hsync_client.transfer._peer_only_failure") as peer_failure:
+        result = _validate_download_headers(
+            response,
+            file or _file(),
+            source,
+            {"Accept-Encoding": accept_encoding},
+        )
+    return result, peer_failure
+
+
+def test_invalid_content_length_is_malformed():
+    result, peer = _validate(_Response(headers={"Content-Length": "12x"}))
+
+    assert result is None
+    peer.assert_called_once()
+    assert peer.call_args.args[2] == "Invalid Content-Length"
+
+
+def test_unsupported_content_encoding_is_malformed():
+    result, peer = _validate(_Response(headers={"Content-Length": "10", "Content-Encoding": "br"}))
+
+    assert result is None
+    assert peer.call_args.args[2].startswith("Unsupported Content-Encoding")
+
+
+def test_compressed_range_is_not_negotiated():
+    source = SimpleNamespace()
+    response = _Response(
+        206,
+        {"Content-Length": "10", "Content-Encoding": "zstd", HEADER_CHECKSUM_SHA256: _VALID},
+    )
+
+    result, peer = _validate(response, source=source, accept_encoding="zstd")
+
+    assert result is None
+    assert peer.call_args.args[2] == "Compressed response was not negotiated"
+
+
+def test_unnegotiated_compressed_body_is_malformed():
+    source = SimpleNamespace()
+    response = _Response(
+        200,
+        {"Content-Length": "10", "Content-Encoding": "zstd", HEADER_CHECKSUM_SHA256: _VALID},
+    )
+
+    result, peer = _validate(response, source=source, accept_encoding="identity")
+
+    assert result is None
+    assert peer.call_args.args[2] == "Compressed response was not negotiated"
+
+
+def test_invalid_uncompressed_size_is_malformed():
+    response = _Response(
+        200,
+        {
+            "Content-Encoding": "zstd",
+            HEADER_UNCOMPRESSED_SIZE: "nope",
+        },
+    )
+
+    result, peer = _validate(response, accept_encoding="zstd")
+
+    assert result is None
+    assert peer.call_args.args[2] == "Invalid X-Uncompressed-Size"
+
+
+def test_a_peer_checksum_that_is_not_the_listing_records_a_source_failure():
+    source = SimpleNamespace()
+    response = _Response(200, {"Content-Length": "10", HEADER_CHECKSUM_SHA256: "zz"})
+
+    result, peer = _validate(response, source=source)
+
+    assert result is not None
+    assert peer.call_count >= 1
+
+
+def test_a_peer_checksum_in_uppercase_records_a_source_failure():
+    source = SimpleNamespace()
+    response = _Response(200, {"Content-Length": "10", HEADER_CHECKSUM_SHA256: _VALID.upper()})
+
+    result, peer = _validate(response, source=source)
+
+    assert result is not None
+    assert peer.call_count == 1
+
+
+def test_a_master_body_that_changed_since_the_listing_is_deferred():
+    response = _Response(200, {"Content-Length": "10", HEADER_CHECKSUM_SHA256: _OTHER})
+
+    with pytest.raises(DeclaredSizeMismatchError, match="no longer the version"):
+        _validate(response)

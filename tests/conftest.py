@@ -24,6 +24,28 @@ from .p2p_helpers import (  # noqa: F401
 
 
 @pytest.fixture(autouse=True)
+def _restore_config_after_test() -> Generator[None]:
+    """Snapshot the process-wide ``CONFIG`` and ``DEBUG`` around every test.
+
+    Tests patch ``CONFIG`` in place (``LOCAL_BUCKET``, directions, limits) far
+    more often than through ``monkeypatch``.  The cache resets below clear the
+    stores but not the configuration dict itself, so a temp path or a mode flag
+    would otherwise leak into whichever test runs next.  Restore the same dict
+    object in place: every module holds a reference to it.
+    """
+    import copy
+
+    from hsync_client import config as cfg_mod
+
+    saved_config = copy.deepcopy(dict(cfg_mod.CONFIG))
+    saved_debug = cfg_mod.DEBUG
+    yield
+    cfg_mod.CONFIG.clear()
+    cfg_mod.CONFIG.update(saved_config)
+    cfg_mod.DEBUG = saved_debug
+
+
+@pytest.fixture(autouse=True)
 def _reset_p2p_link_activity():
     """Give every test a fresh serving-master link stamp (test isolation).
 

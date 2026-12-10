@@ -26,8 +26,8 @@ tests, how to write new tests, and cross-project testing with `hsync-common`.
 ## Running tests
 
 ```bash
-# Install dev dependencies (already set up via committed virtualenv)
-# If needed: poetry install
+# The project uses a local, gitignored .venv; `make setup` creates it.
+# CI uses Poetry with the committed lock file.
 
 # Run the full suite
 .venv/bin/python -m pytest
@@ -38,8 +38,10 @@ tests, how to write new tests, and cross-project testing with `hsync-common`.
 # Run with verbose output
 .venv/bin/python -m pytest -v
 
-# Run with coverage
-.venv/bin/python -m pytest --cov=hsync_client --cov-report=term-missing
+# Run with branch coverage (same gate as CI)
+.venv/bin/python -m pytest --ignore-glob='*test_bb*' \
+  --cov=hsync_client --cov-branch --cov-report=term-missing:skip-covered \
+  --cov-fail-under=85
 
 # Run only tests matching a pattern
 .venv/bin/python -m pytest -k "conflict"
@@ -51,6 +53,23 @@ tests, how to write new tests, and cross-project testing with `hsync-common`.
 > For p2p black-box tests, prefer `--maxfail=N` over `-x`: a single mDNS
 > election timeout is expected intermittently and should not abort the other
 > independent p2p files. See [p2p‑mode Black‑Box tests](#p2p-mode-black-box-tests).
+
+## CI: fast PR gate, scheduled black-box
+
+The pull-request workflow runs only the unit/integration suite
+(`--ignore-glob='*test_bb*'`) with branch coverage and an **85% line
+floor on the primary Python 3.13 entry**; it must stay fast. The live server and p2p contracts are in
+`.github/workflows/bb.yml`:
+
+- **Nightly** — the server black-box suite and the mDNS-only p2p core
+  (`test_bb_p2p_core.py`, `test_bb_p2p_files.py`, `test_bb_p2p_features.py`).
+- **Weekly** — the full p2p suite, including the sibling rendezvous.
+- **Manual** — `workflow_dispatch` runs all of them.
+
+The p2p jobs are `continue-on-error: true`: loopback mDNS/election timing is
+environment-sensitive, so they collect signal without making a single retry
+block the project. Add a new black-box file to the nightly/weekly lists rather
+than to the PR gate.
 
 ## Test structure
 
@@ -153,6 +172,7 @@ tests/
 | Fixture | Scope | Purpose |
 |---------|-------|---------|
 | `reset_sync_state_stores` | function | Clears the in‑memory `sync_state._stores` before each test so a previous test's `LOCAL_BUCKET` does not leak into the current one. |
+| `_restore_config_after_test` | function | Snapshots `CONFIG` and `DEBUG` and restores them in place after every test, so a direct `CONFIG[...] = ...` cannot leak into the next one. |
 | `deterministic_cli_output` | function | Forces plain (uncoloured) CLI output so assertions on `result.output` are stable across CI and local runs. |
 
 ### Black‑Box harness fixtures (server‑mode)
@@ -176,21 +196,24 @@ Used by `test_bb_server_remote_sync.py`, `test_bb_server_continuous_sync.py`,
 | Fixture | Purpose |
 |---------|---------|
 | `tmp_path` (pytest built‑in) | Temporary directory for isolated test data. |
-| `sample_files` | Pre‑built file tree with known content and hashes. |
-| `mock_server` | Mock HTTP server (responses library) for API tests. |
-| `mock_websocket` | Mock WebSocket connection for event tests. |
-| `test_config` | Minimal configuration for test isolation. |
+| `mock_inventory_store` | In-memory P2P inventory store for unit tests that never reach the real serving shutdown path. |
+
+`mock_websocket` is defined by the test classes that need it (see
+`test_event_queue.py`); it is not a global conftest fixture. There is no
+`sample_files`, `mock_server` or `test_config` fixture: build the tree on
+`tmp_path` and patch `CONFIG`/`CONFIG`-backed modules per test.
 
 ### Using fixtures
 
 ```python
-def test_file_comparison(tmp_path, sample_files):
-    """Compare local and remote file lists."""
-    local = scan_directory(tmp_path)
-    remote = create_remote_list(sample_files)
-    actions = get_sync_actions(local, remote)
-    assert len(actions) == expected_count
+def test_a_downloaded_file_is_isolated(tmp_path):
+    target = tmp_path / "file.txt"
+    target.write_text("content\n")
+    assert target.read_text() == "content\n"
 ```
+
+For the comparison engine, follow `test_sync_local.py`: it builds the known
+file sets on `tmp_path` and asserts the generated `SyncAction`s.
 
 ### `_ClientGlobalsGuard`
 
@@ -355,7 +378,7 @@ HSYNC_BB_SERVER=1 .venv/bin/python -m pytest tests/test_bb_server_*
 
 Tests the p2p peer‑to‑peer sync use case: two real client instances that
 discover each other via mDNS/zeroconf, elect a master, and sync over
-HTTPS/WSS with TOFU certificate pinning. The suite is split across twenty‑seven
+HTTPS/WSS with TOFU certificate pinning. The suite is split across twenty‑eight
 files:
 
 | File | What it covers |

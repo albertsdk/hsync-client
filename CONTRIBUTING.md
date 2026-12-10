@@ -60,8 +60,10 @@ git commit -m "type(scope): message"
 # Run a specific test file
 .venv/bin/python -m pytest tests/test_sync_local.py
 
-# Run with coverage report
-.venv/bin/python -m pytest --cov=hsync_client --cov-report=term-missing
+# Run with branch coverage (same gate as CI)
+.venv/bin/python -m pytest --ignore-glob='*test_bb*' \
+  --cov=hsync_client --cov-branch --cov-report=term-missing:skip-covered \
+  --cov-fail-under=85
 
 # Run a test matching a keyword
 .venv/bin/python -m pytest -k "conflict"
@@ -81,7 +83,7 @@ area; each file name starts with `test_` and groups related functionality.
 | Area | Key files | What they cover |
 |------|-----------|-----------------|
 | **Sync engine** | `test_sync_local.py`, `test_sync_remote.py`, `test_sync_update.py`, `test_sync_workers.py`, `test_sync_permanent_failures.py` | File comparison, action generation, parallel transfers, permanent-failure skip-set |
-| **Transfer** | `test_transfer_download.py`, `test_transfer_upload.py`, `test_transfer_status.py` | Upload/download, resumable transfers, status tracking |
+| **Transfer** | `test_transfer_download.py`, `test_transfer_upload_base.py`, `test_transfer_upload_advanced.py`, `test_transfer_upload_lifecycle.py`, `test_transfer_status.py` | Upload/download, resumable transfers, status tracking |
 | **WebSocket / events** | `test_websocket_events.py`, `test_events.py`, `test_event_queue.py`, `test_event_dispatch_*.py` | WS event processing, event queue, inbound dispatch (delete/rename/symlink) |
 | **p2p mode** | `test_p2p_peer.py`, `test_p2p_peer_manager.py`, `test_p2p_handler_advanced.py`, `test_p2p_sync.py`, `test_p2p_server_*.py`, `test_p2p_websocket_*.py`, `test_p2p_utils.py` | Rendezvous, election, master server, slave client, WSS, security, thread cap |
 | **Security** | `test_security_inbound.py`, `test_pinning.py`, `test_ssl_utils.py` | Inbound path validation, TOFU pinning, SSL utils |
