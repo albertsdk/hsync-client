@@ -14,10 +14,11 @@ you are.
 ### 1. Install
 
 Pick a method in the [Getting Started](getting-started.md) chooser (installer
-script, standalone binary, `.deb`, WD My Cloud OS5, or from source); the asset
-names and checksums are in [Installation](installation.md).
+script, standalone binary, `.deb`, WD My Cloud OS5, the PyPI package, or from
+source); the asset names and checksums are in [Installation](installation.md).
 
 - [`.deb` package guide](debian-package.md) — systemd service, custom paths, ACLs.
+- [PyPI package guide](getting-started-pypi.md) — `pipx`/`uv` on a Python 3.12–3.14 host.
 - [Migration Guide](migration.md) — coming from rsync, Syncthing, or manual copies.
 
 ### 2. Choose a mode and run your first sync
