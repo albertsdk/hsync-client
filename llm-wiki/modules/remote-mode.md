@@ -114,7 +114,8 @@ the WSS event stream pins the live connection via
 - Per-file transfers also use exponential backoff (`retry.py`);
   outbound WS events use `EventQueue` (see [sync-core.md](sync-core.md)).
 - Transfers retry on transient errors (`hsync_client/retry.py::retry_on_transient_transfer_error`) and emit `transfer_failed`
-  on exhaustion.
+  on exhaustion; a download that stopped because the source holds another version
+  than the listing emits `transfer_deferred` and is retried in a scheduled window.
 - Periodic `resync` (`hsync_client/remote_websocket.py::resync`) and inotify-overflow handling force a full
   reconcile while already connected (§13).
 - The reconnect `sync()` reconciles local changes made while the WS was down

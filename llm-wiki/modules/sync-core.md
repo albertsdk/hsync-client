@@ -346,6 +346,15 @@ the file and its bytes only from that event, so a progress stream without it
 would leave the row open. Engine sentinels (`.hsynckeep`) are skipped at the
 source (`hsync_client/progress.py::progress_reporter`).
 
+An attempt that ends because the source no longer holds the version its listing
+described ends with exactly one `UiEventName.transfer_deferred`
+(`hsync_client/progress.py::emit_deferred_transfer`, published by
+`hsync_client/sync.py::_record_download_deferral` with the streak and the
+window): the path is parked and retried once the writer settles, so the row
+closes as a wait and never as a failure. Only a streak whose window can no
+longer grow budgets out (`hsync_client/sync.py::_defer_download` reaching
+`_DEFER_MAX_S`) escalates to `transfer_failed`.
+
 An **aborted** transfer ends with exactly one `UiEventName.transfer_failed`
 instead (`hsync_client/progress.py::emit_failed_transfer`, `hsync_client/transfer.py::_emit_transfer_failed`).
 Every path that started moving bytes and then gave up must publish a terminal
@@ -561,6 +570,7 @@ caller falls back to a full transfer.
 | `_handle_upload_conflict_response` | `transfer.py` | handle 409 upload responses: `superseded`/`conflict_lost` → download needed (next cycle); `409 File already present` → record base as in-sync |
 | `resolve_upload_version_fields` (`hsync_client/sync_state.py::resolve_upload_version_fields`) / `_resolve_local_version_pair` (`hsync_client/transfer.py::_resolve_local_version_pair`) | `transfer.py` | resolve the effective local `vclock`/`version_id` for the upload form and merge-base recording. Both the full-upload and the delta channel call the `sync_state` SSOT directly; `_resolve_local_version_pair` resolves `(vclock, corrected_mtime)` once for the merge-base record instead of twice |
 | `_emit_transfer_failed` | `hsync_client/transfer.py::_emit_transfer_failed` | emit `transfer_failed` UI event on exhaustion |
+| `_record_download_deferral` / `_record_permanent_download_failure` | `hsync_client/sync.py::_record_download_deferral` / `hsync_client/sync.py::_record_permanent_download_failure` | classify a download outcome by the exception caught: a `RemoteVersionChangedError` is parked for a doubling window and published as `transfer_deferred`, escalating to `transfer_failed` plus the per-cycle skip-set once the window stops growing; every `PermanentDownloadError` goes straight to the skip-set and `transfer_failed` |
 | `_local_dest_path` | `hsync_client/transfer.py::_local_dest_path` | confine remote path to `LOCAL_BUCKET` via `resolve_within` (returns `None` on unsafe input) |
 | `open_partial_no_follow` | `hsync_client/utils/paths.py::open_partial_no_follow` | `.part` writes with `O_NOFOLLOW` where supported (anti-TOCTOU) |
 | `register_inflight_partial` / `unregister_inflight_partial` / `is_inflight_partial` | `hsync_client/utils/paths.py::register_inflight_partial` | lock-guarded set of artifacts a live transfer is writing (`<final>.part`, `<final>.delta.part`, `<final>.delta.part.lit`); the read side is `sync._cleanup_partial_files`, so the per-cycle leftover sweep never deletes an in-flight stream. **Every writer registers**: the serving role's local pass runs the same sweep (`hsync_client/master_maintenance.py::local_reconcile`), so the master's inbound-upload `.part` announces itself in `hsync_client/p2p_server.py::P2PEndpointMixin._open_upload_destination` and is released by `P2PEndpointMixin._release_inflight_partial` in the request's `finally` (which also frees the artifact a resumable `202` keeps, and the path lock is still held at that point), and the delta rebuild does the same around `hsync_client/p2p_delta.py::handle_delta_apply`. A writer that skips the registration loses its stream to the next sweep |
@@ -622,19 +632,25 @@ reconciled to the bytes actually received (`transfer.py::_verify_download_digest
 framing is a malformed source, and a canonical-server response whose
 `X-Checksum-SHA256` already names another version is refused **before the body**
 (`transfer.py::_validate_download_headers`): the header proves the GET would end
-in a digest mismatch. Both conditions surface as
-`DeclaredSizeMismatchError` (`hsync_client/exceptions.py::DeclaredSizeMismatchError`).
+in a digest mismatch. Both conditions raise
+`RemoteVersionChangedError` (`hsync_client/exceptions.py::RemoteVersionChangedError`),
+a sibling of `PermanentDownloadError` rather than a subclass: nothing about them
+is permanent, and the caller classifies them by the exception it catches.
 
-That error is under `PermanentDownloadError`, so the retry policy never re-attempts
-it in the same instant, and `sync._record_permanent_download_failure` treats it as
-a **deferral with a scheduled retry**: the path never enters the per-cycle
-skip-set, and instead of being re-attempted on every `modified` event (an
-appending writer emits one per write, and each attempt against it fails again) it
-is parked for a doubling, capped window (`sync._defer_download`: 1 s, 2 s, … up to
-`sync._DEFER_MAX_S`, bounded to `sync._DEFERRED_PATHS_CAP` paths). The window is
-keyed by *path* — a growing file changes its hash on every append — and a
-successful download clears it (`sync._clear_download_deferral`). Every other
-permanent failure (e.g. the absolute cap) keeps the per-cycle skip-set.
+`sync._record_download_deferral` treats that error as a **deferral with a
+scheduled retry**: the path never enters the per-cycle skip-set, and instead of
+being re-attempted on every `modified` event (an appending writer emits one per
+write, and each attempt against it fails again) it is parked for a doubling,
+capped window (`sync._defer_download`: 1 s, 2 s, … up to `sync._DEFER_MAX_S`,
+bounded to `sync._DEFERRED_PATHS_CAP` paths) and published as
+`UiEventName.transfer_deferred` with the streak and the window it was parked for.
+The window is keyed by *path* — a growing file changes its hash on every append —
+and a successful download clears it (`sync._clear_download_deferral`). A streak
+whose window stopped growing has spent the whole retry budget (1+2+4+8+16+32 s
+before the cap): it escalates to `transfer_failed` and enters the skip-set for
+the rest of the cycle, so a remote copy that never settles still reaches the
+operator. Every permanent failure (e.g. the absolute cap) keeps the skip-set
+behaviour outright.
 Wire-supplied permissions go through
 `utils.set_permissions` (`hsync_client/utils/permissions.py::set_permissions`) which strips setuid/setgid/sticky bits
 (`sanitize_remote_permissions`).

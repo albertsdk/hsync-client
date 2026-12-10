@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2025 Alberto Basso
 
-"""Tests for H8 — permanent download failure skip-set and deferral windows.
+"""Download failure classification: the per-cycle skip-set and the deferral windows.
 
-A download that fails permanently (e.g. declared size exceeds the configured
+A download that fails permanently (e.g. the declared size exceeds the configured
 cap) must not be retried on every resync cycle within the same sync run; one
-that is only *deferred* (the remote copy is still being written) must not be
-re-attempted on every ``modified`` event either.
+that is only *deferred* (the remote copy is not the version the listing
+described) must not be re-attempted on every ``modified`` event either, and must
+not be reported as a failure until its retry budget is spent.
 """
 
 from unittest.mock import MagicMock, patch
@@ -57,16 +58,18 @@ class TestPermanentSkipSet:
         assert not _is_permanently_failed(f)
 
 
-class TestDeclaredSizeMismatchIsDeferred:
-    """A declared-size mismatch is scheduled, never skipped and never hammered.
+class TestRemoteVersionChangedIsDeferred:
+    """A remote copy that is not the listed version is scheduled, never skipped.
 
     The body the attempt received is a different version than the listing
     described (the remote copy is still being written, or the listing predates
     the last change). The path never enters the per-cycle skip-set, so it is not
     hidden until the next resync — but the retry is *scheduled*: a ``modified``
     event per append would otherwise fail again on every write. Each deferral
-    parks the path for a doubling window and the ``modified`` burst inside it is
-    coalesced. Every other permanent failure keeps the skip-set behaviour.
+    parks the path for a doubling window, publishes ``transfer_deferred`` (a
+    deferral is not a failure) and coalesces the ``modified`` burst inside it.
+    Only a streak that spends the whole retry budget escalates. Every other
+    permanent failure keeps the skip-set behaviour.
     """
 
     DATA = {
@@ -80,24 +83,56 @@ class TestDeclaredSizeMismatchIsDeferred:
         "permissions": "644",
     }
 
-    def test_a_declared_size_mismatch_is_not_added_to_the_skip_set(self, tmp_path):
-        from hsync_client.exceptions import DeclaredSizeMismatchError
-        from hsync_client.sync import (
-            _permanent_download_failures,
-            _record_permanent_download_failure,
-        )
+    def test_a_remote_version_change_is_not_added_to_the_skip_set(self, tmp_path):
+        from hsync_client.exceptions import RemoteVersionChangedError
+        from hsync_client.sync import _permanent_download_failures, _record_download_deferral
 
         f = File(filepath="grew.bin", sha256sum="deadbeef", size=1)
-        with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
-            _record_permanent_download_failure(
-                f,
-                DeclaredSizeMismatchError("received more bytes than declared"),
+        with (
+            patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch("hsync_client.sync.emit_event") as emit,
+            patch("hsync_client.sync.emit_deferred_transfer") as deferred,
+        ):
+            escalated = _record_download_deferral(
+                f, RemoteVersionChangedError("received more bytes than declared")
             )
 
+        assert escalated is False
         assert _permanent_download_failures == set()
         assert not _is_permanently_failed(f)
         # Parked instead of skipped: the next attempts collapse into one.
         assert _download_deferred(f)
+        # The row is closed as a deferral, never as a failure.
+        emit.assert_not_called()
+        deferred.assert_called_once()
+        assert deferred.call_args.kwargs == {"attempts": 1, "retry_in": 1.0}
+
+    def test_a_streak_that_spends_the_retry_budget_escalates(self):
+        """The window stops growing once the whole ladder is spent: escalate."""
+        from hsync_client.exceptions import RemoteVersionChangedError
+        from hsync_client.sync import _record_download_deferral
+
+        clock = [1000.0]
+        f = File(filepath="stuck.bin", sha256sum="deadbeef", size=1)
+        escalated = False
+        with (
+            patch("hsync_client.sync.monotonic", lambda: clock[0]),
+            patch("hsync_client.sync.emit_event") as emit,
+            patch("hsync_client.sync.emit_deferred_transfer") as deferred,
+        ):
+            for _ in range(20):
+                escalated = _record_download_deferral(
+                    f, RemoteVersionChangedError("received more bytes than declared")
+                )
+                if escalated:
+                    break
+
+        assert escalated is True
+        assert _is_permanently_failed(f)
+        assert deferred.call_count == 6
+        assert [call.args[0] for call in emit.call_args_list] == [UiEventName.transfer_failed]
+        message = emit.call_args.kwargs["message"]
+        assert "still not settling after 7 attempts" in message
 
     def test_an_absolute_cap_failure_still_lands_in_the_skip_set(self, tmp_path):
         from hsync_client.sync import (
@@ -114,10 +149,10 @@ class TestDeclaredSizeMismatchIsDeferred:
 
     def test_a_second_event_inside_the_window_is_coalesced(self, tmp_path):
         """The ``modified`` burst an appending writer emits costs one attempt."""
-        from hsync_client.exceptions import DeclaredSizeMismatchError
+        from hsync_client.exceptions import RemoteVersionChangedError
 
         def _boom(_file, **kwargs):
-            raise DeclaredSizeMismatchError("received more bytes than declared")
+            raise RemoteVersionChangedError("received more bytes than declared")
 
         mock_download = MagicMock(side_effect=_boom)
         with (
@@ -130,12 +165,12 @@ class TestDeclaredSizeMismatchIsDeferred:
         assert mock_download.call_count == 1
 
     def test_the_download_retries_once_the_window_expires(self, tmp_path):
-        from hsync_client.exceptions import DeclaredSizeMismatchError
+        from hsync_client.exceptions import RemoteVersionChangedError
 
         clock = [1000.0]
 
         def _boom(_file, **kwargs):
-            raise DeclaredSizeMismatchError("received more bytes than declared")
+            raise RemoteVersionChangedError("received more bytes than declared")
 
         mock_download = MagicMock(side_effect=_boom)
         with (
@@ -191,7 +226,7 @@ class TestDeclaredSizeMismatchIsDeferred:
 
     def test_a_successful_download_clears_the_window(self, tmp_path):
         """A path that converges starts over instead of keeping its backoff."""
-        from hsync_client.exceptions import DeclaredSizeMismatchError
+        from hsync_client.exceptions import RemoteVersionChangedError
 
         clock = [1000.0]
         attempts = {"count": 0}
@@ -199,7 +234,7 @@ class TestDeclaredSizeMismatchIsDeferred:
         def _download(_file, **kwargs):
             attempts["count"] += 1
             if attempts["count"] == 1:
-                raise DeclaredSizeMismatchError("received more bytes than declared")
+                raise RemoteVersionChangedError("received more bytes than declared")
             return None
 
         with (
