@@ -16,7 +16,7 @@ from hsync_common.path_validation import is_internal_name
 from requests import RequestException
 
 from hsync_client.events import UiEventName
-from hsync_client.exceptions import DeclaredSizeMismatchError, PermanentDownloadError
+from hsync_client.exceptions import PermanentDownloadError, RemoteVersionChangedError
 from hsync_client.p2p_sources import P2PPeerSource, PeerFailureKind
 from hsync_client.transfer import _parse_retry_after, _prepare_download_target, download_file
 
@@ -866,7 +866,7 @@ class TestDownloadSizeCap:
             patch("hsync_client.transfer.get_ssl_verify", return_value=False),
         ):
             with pytest.raises(
-                DeclaredSizeMismatchError,
+                RemoteVersionChangedError,
                 match="received more bytes than the size declared by the remote",
             ):
                 download_file(file)
@@ -1471,12 +1471,12 @@ class TestFullLengthNames:
 class TestFramedDownloadBounds:
     """The response framing bounds the body; the listing size is only a fallback.
 
-    A downloader used to reject any body longer than the size the listing
-    declared, so an entry whose size no longer matched the stored version (a
-    torn listing produced before metadata snapshots were coherent) failed every
-    transfer with ``DeclaredSizeMismatchError``. The response speaks for the
-    version it sends, so its own framing is the bound — always capped by the
-    absolute ``MAX_INBOUND_SIZE`` — and the digest decides identity.
+    A downloader that bound the body at the size its listing declared would
+    reject an entry whose size no longer describes the stored version, and a
+    torn listing would fail every transfer of it with
+    ``RemoteVersionChangedError``. The response speaks for the version it sends,
+    so its own framing is the bound — always capped by the absolute
+    ``MAX_INBOUND_SIZE`` — and the digest decides identity.
     """
 
     def _config(self, tmp_path, max_inbound_size=10_000_000):
@@ -1539,7 +1539,7 @@ class TestFramedDownloadBounds:
             patch("hsync_client.transfer.get_ssl_verify", return_value=False),
         ):
             with pytest.raises(
-                DeclaredSizeMismatchError,
+                RemoteVersionChangedError,
                 match="no longer the version the listing declares",
             ):
                 download_file(file)

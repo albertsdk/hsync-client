@@ -139,22 +139,25 @@ class PermanentDownloadError(DownloadError):
     default_message = "Download permanently failed"
 
 
-class DeclaredSizeMismatchError(PermanentDownloadError):
-    """The remote copy outgrew the size its listing declared mid-transfer.
+class RemoteVersionChangedError(DownloadError):
+    """The copy a response carries is not the version the listing described.
 
-    Unlike the absolute ``MAX_INBOUND_SIZE`` cap (a genuinely permanent
-    condition: no retry helps), this is *transient*: the file is still being
-    written on the source, so the size the listing declared no longer matches
-    the bytes it streams. Callers treat it as a deferral — the next
-    ``modified`` event from the peer re-queues the download once the writer
-    stabilises — instead of writing the path into the per-cycle skip-set. It
-    stays under ``PermanentDownloadError`` so the download retry policy (which
-    never retries permanent errors) still applies: a retry in the same moment
-    would only hit the same growing file again.
+    A listing is a snapshot: between the moment it was taken and the GET that
+    follows, the source may still be writing the file. The response says so
+    itself — an ``X-Checksum-SHA256`` naming another digest, or a body that
+    contradicts its own framing — so the attempt ends instead of committing a
+    version nobody listed.
+
+    Callers treat it as a **deferral**: the path is parked for a doubling window
+    and retried once the writer settles, and only a streak that outlives the
+    whole retry budget becomes a user-visible failure
+    (`hsync_client/sync.py::_record_download_deferral`). Nothing about it is
+    permanent, so it is a sibling of ``PermanentDownloadError`` rather than a
+    subclass: the caller classifies it by the exception it catches.
     """
 
     error_code = "HSYNC-C3006"
-    default_message = "The remote copy changed while downloading"
+    default_message = "The remote copy is not the version the listing describes"
 
 
 class UploadError(SyncError):

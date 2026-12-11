@@ -215,6 +215,15 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   `deb-all`/`rpm-all` packages, and publishes them with
   `SHA256SUMS` to the GitHub Release. macOS
   binaries are unsigned (documented `xattr` workaround in `docs/getting-started-binary.md`).
+- **PyPI package** (`.github/workflows/publish-pypi.yml`): a workflow separate
+  from the binary pipeline runs `poetry build`, verifies in a clean virtualenv
+  that the wheel installs from PyPI and answers `hsync --version` (the published
+  metadata pins the released `hsync-common==X`; the
+  `[tool.poetry.dependencies]` path override never reaches it), then publishes
+  with Trusted Publishing (OIDC, `environment: pypi`, no stored token).
+  `workflow_dispatch` offers a `testpypi` dry run, and a tag/version mismatch
+  aborts before building. Keeping the two pipelines separate means a PyPI
+  problem cannot block the binary release, and vice versa.
 - **Fixed-name `latest` aliases**: the `release` job copies each versioned asset
   to a stable name (`hsync-client-linux-amd64.tar.gz`, `hsync-client-amd64.deb`,
   `hsync-client-x86_64.rpm`, `hsync-client-windows-amd64-setup.exe`, …) so the
@@ -551,7 +560,10 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   whose `reason` separates `upnp_no_gateway` (the network has no IGD, so there is
   nothing to forward: a fact published as `transient`, which the front-end renders
   as a quiet notice) from `upnp_refused` (the IGD declined the mapping, and the
-  message names the port to forward); a confirmed mapping clears it
+  message names the port to forward); the refusal is logged at WARNING as well,
+  because a run without a front-end has no event channel and the port is what the
+  operator must forward, while the no-gateway fact stays at debug level
+  (`hsync_client/upnp.py::UpnpMapper.map_port`); a confirmed mapping clears it
   (`emit_warning_cleared`). While a master advertises
   an external endpoint the lease loop re-checks the mapping every
   `UPNP_VERIFY_INTERVAL_S`

@@ -193,7 +193,9 @@ and refuses the mapping, the client prints a warning naming the port to forward:
 the port must be forwarded by hand for devices on other networks to reach the
 master. While the device serves as primary the mapping is re-checked
 periodically, so a router reboot is repaired automatically and a mapping that
-cannot be restored keeps the warning visible.
+cannot be restored keeps the warning visible. See
+[Troubleshooting → The router refused the automatic port mapping](troubleshooting.md#the-router-refused-the-automatic-port-mapping-upnp_refused)
+for the diagnosis (router vs. local firewall) and the manual-forward steps.
 
 **Q: Can two devices on mobile data (hotspot, data SIM) sync with each other?**
 Yes, through a discovery server whose relay is enabled (the default; `--no-relay`

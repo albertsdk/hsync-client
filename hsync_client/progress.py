@@ -21,8 +21,11 @@ Every committed transfer ends with exactly one ``transfer`` event
 (:func:`emit_completed_transfer`) carrying the **file** size: the Desktop closes
 the row and counts the file and its bytes only from that event, so every path
 that moves bytes must publish it — progress samples alone never finalize a row.
-An aborted transfer ends with exactly one ``transfer_failed`` event instead
-(:func:`emit_failed_transfer`), for the same reason: without a terminal event the
+An attempt that ends without committing publishes exactly one terminal event
+too, and which one states the outcome: ``transfer_failed``
+(:func:`emit_failed_transfer`) when the path gave up, ``transfer_deferred``
+(:func:`emit_deferred_transfer`) when the source stopped short of the version
+its listing described and the path will be retried. Without a terminal event the
 row keeps its last progress sample forever.
 """
 
@@ -302,7 +305,7 @@ def emit_failed_transfer(op: str, path: str, message: str) -> None:
     """Publish the terminal ``transfer_failed`` event of an aborted transfer.
 
     The counterpart of :func:`emit_completed_transfer`: a path that started
-    moving bytes and then gave up must publish exactly one of the two. An
+    moving bytes and then gave up must publish exactly one terminal event. An
     in-flight row is ended by a terminal event only — a lost one leaves the bar
     at its last sample, so the Desktop asks the engine for a status refresh when
     a row stops reporting (`hsync-desktop` file panel).
@@ -311,3 +314,31 @@ def emit_failed_transfer(op: str, path: str, message: str) -> None:
         return
     forget_delivery_progress(path)
     emit_event(UiEventName.transfer_failed, op=op, file=path, message=message)
+
+
+def emit_deferred_transfer(op: str, path: str, *, attempts: int, retry_in: float) -> None:
+    """Publish the terminal ``transfer_deferred`` event of a postponed transfer.
+
+    The third terminal outcome, beside :func:`emit_completed_transfer` and
+    :func:`emit_failed_transfer`: the attempt ended because the copy the source
+    carries is not the version its listing described (the file is still being
+    written there), so the path is retried once the writer settles. It must
+    close the row all the same, or the bar would sit at its last sample for the
+    whole wait.
+
+    ``attempts`` and ``retry_in`` are published rather than inferred: the streak
+    says how much of the retry budget this deferral has spent, and the window
+    says how long the row waits. They are the event's only text-free facts — a
+    front-end words the outcome itself, so nothing here can drift from its
+    wording.
+    """
+    if not path or is_sentinel_file(path):
+        return
+    forget_delivery_progress(path)
+    emit_event(
+        UiEventName.transfer_deferred,
+        op=op,
+        file=path,
+        attempts=attempts,
+        retry_in=retry_in,
+    )

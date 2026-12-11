@@ -91,10 +91,10 @@ from hsync_client.events import (
     emit_warning,
 )
 from hsync_client.exceptions import (
-    DeclaredSizeMismatchError,
     PermanentDownloadError,
     PermanentUploadError,
     RateLimitedError,
+    RemoteVersionChangedError,
     ServerError,
 )
 from hsync_client.p2p_inventory import NOOP_INVENTORY_OBSERVER, InventoryObserver
@@ -1125,7 +1125,7 @@ def _validate_download_headers(
         and is_sha256_hex(server_sha256)
         and not hmac.compare_digest(cast(str, server_sha256).lower(), expected_sha)
     ):
-        raise DeclaredSizeMismatchError(
+        raise RemoteVersionChangedError(
             f'"{file.filepath}" is no longer the version the listing declares; '
             "the remote copy changed since it was listed"
         )
@@ -1351,9 +1351,9 @@ def _write_download_body(
                         discard_partial=True,
                     )
                     # Distinct from the absolute-cap check above ("maximum download
-                    # size"): here the body outgrew the size the remote listing
-                    # declared, i.e. the remote copy changed while transferring.
-                    raise DeclaredSizeMismatchError(
+                    # size"): here the body outgrew the length the response itself
+                    # announced, i.e. the remote copy changed while transferring.
+                    raise RemoteVersionChangedError(
                         f'"{file.filepath}" received more bytes than the size '
                         f"declared by the remote ({write_cap} bytes); "
                         "the remote copy changed while transferring"
@@ -1439,7 +1439,7 @@ def _verify_download_digests(
         )
         # The remote copy outgrew its listing, i.e. it is still being written:
         # defer it instead of skipping the path for the whole cycle.
-        raise DeclaredSizeMismatchError(
+        raise RemoteVersionChangedError(
             f'"{file.filepath}" received more bytes than the listing declares '
             f"({file.size} bytes); the remote copy changed since it was listed"
         )
@@ -1654,7 +1654,7 @@ def _stream_download_body(
         raise
     except _RestartMasterDownload:
         raise
-    except PermanentDownloadError:
+    except (PermanentDownloadError, RemoteVersionChangedError):
         raise
     except RequestException as exc:
         cleanup_partial = False
