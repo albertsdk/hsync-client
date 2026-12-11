@@ -88,7 +88,9 @@ class InventoryObserver(Protocol):
 
     def rename_prefix(self, src_directory: str, dst_directory: str) -> None: ...
 
-    def report_received(self, rel_path: str, transferred: int, total: int) -> None:
+    def report_received(
+        self, rel_path: str, transferred: int, total: int, *, transfer_id: str = ""
+    ) -> None:
         """Publish the bytes stored for a peer-served file (delivery progress).
 
         The sender's own counter measures what it handed to its transport; only
@@ -119,7 +121,9 @@ class _NoopInventoryObserver:
     def rename_prefix(self, src_directory: str, dst_directory: str) -> None:
         return
 
-    def report_received(self, rel_path: str, transferred: int, total: int) -> None:
+    def report_received(
+        self, rel_path: str, transferred: int, total: int, *, transfer_id: str = ""
+    ) -> None:
         return
 
 
@@ -198,6 +202,7 @@ class P2PInventoryStore:
         # The hook's failure episode: the first raise is reported, the repeats
         # (one per frame) stay at DEBUG (see ``_notify_changed``).
         self._change_callback_failed = False
+        self._commit_epoch = 0
 
         self._path.parent.mkdir(parents=True, exist_ok=True)
         with contextlib.suppress(OSError):
@@ -739,6 +744,7 @@ class P2PInventoryStore:
             """,
             (gen, min(seq + 1, P2P_WIRE_INT_MAX), seq, gen, seq, terminal_digest, cid, token),
         )
+        self._commit_epoch += 1
         return build_p2p_inventory_ack(gen=gen, seq=seq, status="ok")
 
     def _apply_delta_locked(
@@ -836,7 +842,17 @@ class P2PInventoryStore:
             """,
             (min(seq + 1, P2P_WIRE_INT_MAX), seq, cid, token),
         )
+        self._commit_epoch += 1
         return build_p2p_inventory_ack(gen=gen, seq=seq, status="ok")
+
+    def commit_epoch(self) -> int:
+        """Monotonic count of committed inventory snapshots/deltas.
+
+        Incremented only when a peer actually commits new inventory content, so
+        the roster can invalidate an in-flight comparison once per commit rather
+        than once per accepted frame.
+        """
+        return self._commit_epoch
 
     def live_session_cids(self) -> tuple[str, ...]:
         """CIDs with a live inventory session, sorted.

@@ -92,6 +92,8 @@ from hsync_client.cli_options import (
     StabilityDelayOpt,
     SubdirOpt,
     SyncDirectionOpt,
+    TemporaryCreatorCidOpt,
+    TemporaryHostOpt,
     TrashDirOpt,
     TrashMaxSizeOpt,
     TrashOpt,
@@ -285,7 +287,7 @@ def main(
 
 
 @app.command()
-def p2p(
+def p2p(  # noqa: C901
     bucket: BucketOpt,
     rendezvous_server: RendezvousArg = None,
     http_timeout: HttpTimeoutOpt = None,
@@ -294,6 +296,8 @@ def p2p(
     p2p_group: GroupOpt = None,
     prefer_master: PreferMasterOpt = False,
     never_master: NeverMasterOpt = False,
+    temporary_host: TemporaryHostOpt = False,
+    temporary_creator_cid: TemporaryCreatorCidOpt = None,
     p2p_trust: P2PTrustOpt = None,
     allow_unauthenticated_writes: AllowUnauthenticatedWritesOpt = False,
     allow_unauthenticated_p2p: AllowUnauthenticatedP2POpt = False,
@@ -406,6 +410,34 @@ def p2p(
             "cannot both prefer the master role and be forbidden from it."
         )
 
+    # Temporary sharing: the creator hosts, a joiner follows exactly one creator.
+    if temporary_host and temporary_creator_cid is not None:
+        raise typer.BadParameter(
+            "--temporary-host and --temporary-creator-cid are mutually exclusive: "
+            "a run is either the creator or a participant of a temporary share."
+        )
+    if temporary_creator_cid is not None:
+        from hsync_common.ids import is_valid_cid
+
+        if not is_valid_cid(temporary_creator_cid):
+            raise typer.BadParameter(
+                "invalid --temporary-creator-cid value: expected the creator's "
+                "device identifier from the invite."
+            )
+        if prefer_master:
+            raise typer.BadParameter(
+                "--temporary-creator-cid is incompatible with --prefer-master: a "
+                "participant never coordinates a temporary share."
+            )
+        # A participant that could win an election would become a second
+        # coordinator; the invite names the only eligible one.
+        never_master = True
+    if temporary_host and never_master:
+        raise typer.BadParameter(
+            "--temporary-host is incompatible with --never-master: the creator is "
+            "the only eligible coordinator of its temporary share."
+        )
+
     # Resolve the rendezvous-server endpoints from the CLI option, then the env
     # (loaded here so an --env-file value is visible before run_sync loads it
     # again later). One grammar on both surfaces.
@@ -438,6 +470,40 @@ def p2p(
             "--no-mdns requires at least one --rendezvous-server endpoint: without "
             "a discovery server there would be no way to find peers."
         )
+
+    # A temporary share is a LAN-only, mDNS-discovered, continuously running
+    # session: a discovery server, a one-shot run or a disabled inventory would
+    # contradict the fixed-host contract the desktop advertises in its invite.
+    temporary_mode = temporary_host or temporary_creator_cid is not None
+    if temporary_mode:
+        if once:
+            raise typer.BadParameter(
+                "temporary sharing is continuous: --once is incompatible with "
+                "--temporary-host/--temporary-creator-cid."
+            )
+        if rendezvous_endpoints or rendezvous_server_fingerprint or rendezvous_server_tofu:
+            raise typer.BadParameter(
+                "temporary sharing is discovered over mDNS only; rendezvous-server "
+                "options are incompatible with --temporary-host/"
+                "--temporary-creator-cid."
+            )
+        if rendezvous_transport is not None or rendezvous_server_trust is not None:
+            raise typer.BadParameter(
+                "temporary sharing is discovered over mDNS only; rendezvous transport "
+                "and trust options are incompatible with --temporary-host/"
+                "--temporary-creator-cid."
+            )
+        if not effective_mdns or no_mdns:
+            raise typer.BadParameter(
+                "temporary sharing requires mDNS discovery; --no-mdns (or "
+                "HSYNC_MDNS=0) cannot be used with --temporary-host/"
+                "--temporary-creator-cid."
+            )
+        if no_publish_inventory:
+            raise typer.BadParameter(
+                "temporary sharing requires inventory publication for its completion "
+                "detection; --no-publish-inventory is incompatible with it."
+            )
 
     # Rendezvous-server TLS trust (ADR-0034): --ca-cert is a server-mode knob, not
     # a rendezvous-channel knob, so refuse it rather than silently ignore it.
@@ -510,6 +576,8 @@ def p2p(
             p2p_group=p2p_group,
             prefer_master=prefer_master,
             never_master=never_master,
+            temporary_host=temporary_host,
+            temporary_creator_cid=temporary_creator_cid,
             p2p_trust=p2p_trust,
             peer_role=peer_role,
             serve_blocks=not no_serve_peer_blocks,

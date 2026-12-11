@@ -825,6 +825,20 @@ def _run_as_master(  # noqa: C901
 
         _signal_ready()
 
+        if config.get("TEMPORARY_ACTIVE") and config.get("TEMPORARY_HOST"):
+            # The invite may only be published once the actual serving identity is
+            # live (listener, watcher and discovery are up at this point). The CID
+            # and certificate fingerprint come from the identity that serves, not
+            # from configuration, so a rebuilt identity can never be advertised.
+            from hsync_client.identity import load_or_create_device_identity
+
+            host_identity = load_or_create_device_identity()
+            emit_event(
+                UiEventName.temporary_host_ready,
+                cid=str(config.get("CID") or ""),
+                fingerprint=host_identity.cert_info.fingerprint,
+            )
+
         # Readiness threshold: HTTP + WebSocket servers are up and the master
         # watcher is running (started inside P2PWebSocketServer.start) — the
         # master serves peers in real time.
@@ -894,14 +908,42 @@ def _presence_bootstrap_url() -> str | None:
     return buckets[: -len("/buckets")] + "/presence"
 
 
-def _start_presence_bootstrap(log) -> tuple[threading.Event, threading.Thread | None]:
+_presence_bootstrap_lock = threading.Lock()
+_presence_bootstrap_active: tuple[threading.Event, threading.Thread, str | None] | None = None
+
+
+def stop_presence_bootstrap(authority_cid: str | None = None) -> None:
+    """Stop the HTTPS roster poll once the admitted WSS owns presence.
+
+    Called on the first WSS presence frame, when the slave role ends, or when a
+    new bootstrap replaces the previous one. ``authority_cid`` scopes the stop to
+    the stint it belongs to.
+    """
+    global _presence_bootstrap_active
+    entry = None
+    with _presence_bootstrap_lock:
+        current = _presence_bootstrap_active
+        if current is None:
+            return
+        if authority_cid and current[2] not in (None, authority_cid):
+            return
+        entry = current
+        _presence_bootstrap_active = None
+    entry[0].set()
+    entry[1].join(timeout=2.0)
+
+
+def _start_presence_bootstrap(
+    log, *, publishes_index: bool, authority_cid: str | None = None
+) -> tuple[threading.Event, threading.Thread | None]:
     """Poll the authoritative roster over HTTPS until the WSS takes over.
 
     C's initial sync runs before the WebSocket exists, so a WSS-only roster would
-    leave the newcomer invisible for the whole first transfer. The poll uses the
-    same authenticated endpoint and session token as the steady-state bootstrap;
-    the WSS pushes the current snapshot at admission, so stopping the poll never
-    rewinds state.
+    leave the newcomer invisible for the whole first transfer. The poll presents
+    the mandatory protocol version and the declared inventory capability; the
+    WSS pushes the current snapshot at admission, so stopping the poll never
+    rewinds state. A token rejected after a serving restart is replaced by a
+    fresh admission, which is the only path allowed to adopt a new stint.
     """
     stop = threading.Event()
     url = _presence_bootstrap_url()
@@ -921,7 +963,14 @@ def _start_presence_bootstrap(log) -> tuple[threading.Event, threading.Thread | 
         timeout = http_connect_timeout()
         while not stop.is_set():
             try:
-                params = {"cid": cid}
+                from hsync_common.protocol.handshake import PROTOCOL_VERSION_P2P
+
+                fresh_admission = token is None
+                params = {
+                    "cid": cid,
+                    "protocol_version": PROTOCOL_VERSION_P2P,
+                    "publishes_index": "1" if publishes_index else "0",
+                }
                 if token is not None:
                     params["token"] = token
                 response = session.get(
@@ -930,21 +979,30 @@ def _start_presence_bootstrap(log) -> tuple[threading.Event, threading.Thread | 
                     headers=request_headers(),
                     timeout=timeout,
                 )
-                if response.status_code != 200:
-                    continue
-                body = response.json()
-                if not isinstance(body, dict):
-                    continue
-                from hsync_common.protocol.handshake import PROTOCOL_VERSION_P2P
-
-                if body.get("protocol_version") != PROTOCOL_VERSION_P2P:
-                    continue
-                issued = body.get("session_token")
-                if isinstance(issued, str):
-                    token = issued
-                presence = body.get("presence")
-                if isinstance(presence, dict):
-                    coordinator.apply_snapshot(presence)
+                if response.status_code == 403:
+                    # The serving stint changed (or the token expired): the next
+                    # poll is a fresh admission and may adopt the new snapshot.
+                    token = None
+                elif response.status_code == 200:
+                    body = response.json()
+                    if (
+                        isinstance(body, dict)
+                        and body.get("protocol_version") == PROTOCOL_VERSION_P2P
+                    ):
+                        issued = body.get("session_token")
+                        if isinstance(issued, str):
+                            token = issued
+                        presence = body.get("presence")
+                        if isinstance(presence, dict):
+                            expected = authority_cid
+                            if expected is None:
+                                candidate = presence.get("authority_cid")
+                                expected = candidate if isinstance(candidate, str) else None
+                            coordinator.apply_snapshot(
+                                presence,
+                                expected_authority_cid=expected,
+                                accept_stint=fresh_admission,
+                            )
             except Exception:
                 # Presence is diagnostic: a transient failure must never block
                 # or fail the sync itself.
@@ -953,6 +1011,12 @@ def _start_presence_bootstrap(log) -> tuple[threading.Event, threading.Thread | 
 
     thread = threading.Thread(target=_poll, name="hsync-presence-bootstrap", daemon=True)
     thread.start()
+    global _presence_bootstrap_active
+    with _presence_bootstrap_lock:
+        previous = _presence_bootstrap_active
+        _presence_bootstrap_active = (stop, thread, authority_cid)
+    if previous is not None and previous[1] is not thread:
+        previous[0].set()
     return stop, thread
 
 
@@ -996,7 +1060,12 @@ def _run_slave_initial_sync(
             if peer.cid not in (master.cid, CONFIG.get("CID"))
         ]
 
-    presence_stop, presence_thread = _start_presence_bootstrap(log)
+    presence_stop, presence_thread = _start_presence_bootstrap(
+        log,
+        publishes_index=inventory_publisher is not None,
+        authority_cid=str(getattr(master, "cid", "") or "") or None,
+    )
+    keep_presence = False
     try:
         log_initial_sync_start()
         if inventory_publisher is None:
@@ -1018,6 +1087,7 @@ def _run_slave_initial_sync(
                     peer_direction_provider=_peer_directions,
                 )
             )
+        keep_presence = not one_shot
     except (AuthenticationError, NetworkError, ServerError):
         # sync() already reported the failure: as an event, except for a gone
         # primary, which the front-end reports from its own link-loss and
@@ -1036,9 +1106,11 @@ def _run_slave_initial_sync(
         set_link_status("connecting")
         return False, int(ExitCode.FATAL)
     finally:
-        presence_stop.set()
-        if presence_thread is not None:
-            presence_thread.join(timeout=2.0)
+        if not keep_presence:
+            presence_stop.set()
+            if presence_thread is not None:
+                presence_thread.join(timeout=2.0)
+            stop_presence_bootstrap()
     if isinstance(result, SyncCycleResult):
         return exit_code_for_result(
             failed_transfers=result.failed,
@@ -1446,6 +1518,7 @@ def _run_as_slave(
         finally:
             if endpoint_guard is not None:
                 endpoint_guard.close()
+            stop_presence_bootstrap(master.cid)
         # The WebSocket is down: clear the liveness mark so a master that died
         # mid-session is demoted by the sweep below, then re-enter rendezvous.
         peer_manager.mark_peer_disconnected(master.cid)

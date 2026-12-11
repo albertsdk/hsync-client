@@ -94,6 +94,8 @@ P2P_ONLY_OPTIONS = frozenset(
         "p2p_trust",
         "map_data_port",
         "p2p_quic",
+        "temporary_host",
+        "temporary_creator_cid",
     }
 )
 

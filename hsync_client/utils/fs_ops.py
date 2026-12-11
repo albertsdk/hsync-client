@@ -21,6 +21,7 @@ from loguru import logger as log
 __all__ = [
     "clear_read_only",
     "create_symlink_or_skip",
+    "publish_without_replace",
     "remove_with_retry",
     "replace_with_retry",
 ]
@@ -71,3 +72,21 @@ def create_symlink_or_skip(target: str, link_path: str) -> bool:
                 f'"{link_path}" ({exc}); enable Windows Developer Mode to sync symlinks'
             )
         return False
+
+
+def publish_without_replace(src: str, dst: str) -> None:
+    """Publish *src* as *dst* atomically, refusing to replace an existing entry.
+
+    ``os.replace`` would silently overwrite; a receive-only temporary share must
+    keep the first committed version. ``os.link`` is the atomic no-replace
+    primitive on the same filesystem, so a case-insensitive collision and a
+    concurrent second submission both surface as ``FileExistsError`` at the
+    commit boundary instead of a lost write. The staging inode is unlinked after
+    a successful link; a filesystem without hard-link support fails closed with
+    the original ``OSError`` (the caller refuses the upload).
+    """
+    os.link(src, dst)
+    try:
+        os.unlink(src)
+    except OSError as exc:
+        log.warning(f'Published "{dst}" but could not remove staging "{src}": {exc}')

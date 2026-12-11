@@ -197,7 +197,13 @@ def _emit_blocked_transfers(blocked: list[SyncAction], log) -> None:
         else:
             state, label = "to_upload_blocked", "not applied (download-only)"
         log.info(f'{ActionLabel.NOT_APPLIED} "{action.file.filepath}" {label}')
-        emit_event(UiEventName.file_status, state=state, file=action.file.filepath, size=size)
+        emit_event(
+            UiEventName.file_status,
+            state=state,
+            file=action.file.filepath,
+            size=size,
+            comparison_id=_ACTIVE_PREVIEW_COMPARISON_ID,
+        )
 
 
 def _plan_preview_tombstones(
@@ -310,6 +316,7 @@ def _run_preview(log) -> bool:
         producer="preview",
     )
     available = True
+    succeeded = True
     try:
         # The availability probe reports the condition once; the preview must not
         # write the empty-directory sentinels below into an unavailable folder
@@ -359,7 +366,12 @@ def _run_preview(log) -> bool:
         bucket_dir = str(CONFIG.get("LOCAL_BUCKET") or "")
         held = file_identities(remote_files, bucket_dir)
         for dir_state, directory in empty_dir_states(held, local_files, bucket_dir):
-            emit_event(UiEventName.dir_status, path=directory, state=dir_state)
+            emit_event(
+                UiEventName.dir_status,
+                path=directory,
+                state=dir_state,
+                comparison_id=_ACTIVE_PREVIEW_COMPARISON_ID,
+            )
 
         # Detect renames in both directions through the helper the run itself
         # uses, so the plan a confirmation shows and the plan that executes
@@ -453,11 +465,16 @@ def _run_preview(log) -> bool:
         )
         _note_preview_success()
     except Exception as e:
+        succeeded = False
         _log_preview_failure(log, e)
         if isinstance(e, AuthenticationError):
             # An authentication failure is not a generic preview error: surface
             # it as ``auth_error`` so the GUI can prompt for the shared password.
-            emit_event(UiEventName.auth_error, message=f"Preview failed: {e}")
+            emit_event(
+                UiEventName.auth_error,
+                message=f"Preview failed: {e}",
+                comparison_id=_ACTIVE_PREVIEW_COMPARISON_ID,
+            )
         else:
             # A connection-level failure (not a server 5xx, not auth) is tagged
             # so the GUI can say "could not reach the server" instead of a
@@ -473,13 +490,18 @@ def _run_preview(log) -> bool:
                 reason = "connection"
             else:
                 reason = ""
-            emit_event(UiEventName.error, message=f"Preview failed: {e}", reason=reason)
+            emit_event(
+                UiEventName.error,
+                message=f"Preview failed: {e}",
+                reason=reason,
+                comparison_id=_ACTIVE_PREVIEW_COMPARISON_ID,
+            )
     log.info("--- End Preview ---")
     emit_event(
         UiEventName.comparison_end,
         comparison_id=_ACTIVE_PREVIEW_COMPARISON_ID,
         producer="preview",
-        outcome="complete" if available else "failed",
+        outcome="complete" if succeeded else "failed",
     )
     _ACTIVE_PREVIEW_COMPARISON_ID = None
     return available

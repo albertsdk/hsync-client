@@ -319,6 +319,8 @@ def _build_run_options(values: Mapping[str, Any], **overrides: Any) -> RunOption
             p2p_group=overrides.get("p2p_group"),
             prefer_master=overrides.get("prefer_master", False),
             never_master=overrides.get("never_master", False),
+            temporary_host=overrides.get("temporary_host", False),
+            temporary_creator_cid=overrides.get("temporary_creator_cid"),
             p2p_trust=overrides.get("p2p_trust"),
             p2p_allow_unauthenticated=overrides.get("p2p_allow_unauthenticated", False),
             p2p_allow_unauthenticated_writes=overrides.get(
@@ -1237,6 +1239,31 @@ NeverMasterOpt = Annotated[
     typer.Option(
         "--never-master",
         help="Never become master in P2P mode (always remain a client/slave).",
+        rich_help_panel="P2P Mode",
+    ),
+]
+TemporaryHostOpt = Annotated[
+    bool,
+    typer.Option(
+        "--temporary-host",
+        help=(
+            "Act as the creator of a temporary share: this run is the only "
+            "eligible coordinator and enforces its --sync-direction on every "
+            "connecting client (mesh, delta and symlink operations are off)."
+        ),
+        rich_help_panel="P2P Mode",
+    ),
+]
+TemporaryCreatorCidOpt = Annotated[
+    str | None,
+    typer.Option(
+        "--temporary-creator-cid",
+        help=(
+            "Join a temporary share: only the given creator CID may coordinate "
+            "this run (implies --never-master and waits for the creator)."
+        ),
+        metavar="CID",
+        show_default=False,
         rich_help_panel="P2P Mode",
     ),
 ]

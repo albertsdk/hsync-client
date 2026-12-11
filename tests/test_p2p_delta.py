@@ -862,7 +862,9 @@ class TestDeltaServingReports:
         assert progress[-1]["transferred"] == len(b"literal-payload")
         assert progress[-1]["total"] == len(b"literal-payload")
         transfers = [e for e in events if e["event"] == "transfer"]
-        assert transfers == [
+        assert [
+            {k: v for k, v in payload.items() if k != "transfer_id"} for payload in transfers
+        ] == [
             {
                 "event": "transfer",
                 "op": "upload",
@@ -870,6 +872,7 @@ class TestDeltaServingReports:
                 "size": len(b"master-content"),
             }
         ]
+        assert transfers[0]["transfer_id"]
 
 
 class TestDeltaApplyReports:
@@ -894,7 +897,9 @@ class TestDeltaApplyReports:
 
         assert apply_handler.sent[0][0] == 200
         transfers = [e for e in events if e["event"] == "transfer"]
-        assert transfers == [
+        assert [
+            {k: v for k, v in payload.items() if k != "transfer_id"} for payload in transfers
+        ] == [
             {
                 "event": "transfer",
                 "op": "download",
@@ -902,6 +907,7 @@ class TestDeltaApplyReports:
                 "size": len(new),
             }
         ]
+        assert transfers[0]["transfer_id"]
 
 
 class TestApplyDestinationMutation:

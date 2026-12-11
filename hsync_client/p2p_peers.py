@@ -130,6 +130,7 @@ class PeerManager:
         prefer_master: bool = False,
         never_master: bool = False,
         sync_direction: str = "bidirectional",
+        eligible_master_cid: str | None = None,
         local_cert_fingerprint: str | None = None,
         local_address: str | None = None,
         local_addresses: Iterable[str] | None = None,
@@ -147,6 +148,9 @@ class PeerManager:
                 and always remains a client/slave.
             sync_direction: This client's sync direction
                 ("bidirectional", "upload-only", "download-only").
+            eligible_master_cid: Restrict the election to one CID (temporary
+                sharing: the creator). ``None`` keeps the normal open election;
+                other peers still contribute presence and liveness.
             local_cert_fingerprint: This node's own certificate fingerprint
                 (SHA-256), used to tell a duplicated device identity (same CID,
                 different cert) apart from a legitimate self-rendezvous.
@@ -164,6 +168,7 @@ class PeerManager:
         self._prefer_master = prefer_master
         self._never_master = never_master
         self._sync_direction = sync_direction
+        self._eligible_master_cid = eligible_master_cid
         self._local_cert_fingerprint = local_cert_fingerprint
         # Every address this node announces (one per interface on a multi-homed
         # host). ``_is_foreign_duplicate`` treats a peer presenting our CID from
@@ -950,6 +955,9 @@ class PeerManager:
             if self._is_peer_alive_at(peer, now, sources, live_cids)
         )
 
+        eligible = self._eligible_master_cid
+        if eligible is not None:
+            candidates = [candidate for candidate in candidates if candidate.cid == eligible]
         ranked = rank_election_candidates(candidates)
         new_master_cid = ranked[0].cid if ranked else None
 

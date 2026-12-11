@@ -105,7 +105,11 @@ class TestRemoteVersionChangedIsDeferred:
         # The row is closed as a deferral, never as a failure.
         emit.assert_not_called()
         deferred.assert_called_once()
-        assert deferred.call_args.kwargs == {"attempts": 1, "retry_in": 1.0}
+        assert deferred.call_args.kwargs == {
+            "attempts": 1,
+            "retry_in": 1.0,
+            "transfer_id": None,
+        }
 
     def test_a_streak_that_spends_the_retry_budget_escalates(self):
         """The window stops growing once the whole ladder is spent: escalate."""

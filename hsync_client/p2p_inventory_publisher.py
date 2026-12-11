@@ -108,11 +108,11 @@ class P2PInventoryPublisher:
         self._task: asyncio.Task[None] | None = None
         self._websocket: _PublisherWebSocket | None = None
         self._disabled = False
-        # Delivery-progress uplink: the latest sample per file plus a set of
-        # files with a send in flight, so a stalled socket coalesces superseded
-        # samples instead of piling one coroutine per tick.
-        self._progress_pending: dict[str, P2PFileProgressFrame] = {}
-        self._progress_inflight: set[str] = set()
+        # Delivery-progress uplink: the latest sample per (file, attempt) plus a
+        # set of keys with a send in flight, so a stalled socket coalesces
+        # superseded samples instead of piling one coroutine per tick.
+        self._progress_pending: dict[tuple[str, str], P2PFileProgressFrame] = {}
+        self._progress_inflight: set[tuple[str, str]] = set()
         self._progress_lock = threading.Lock()
 
     def _normalize_path(self, value: object) -> str | None:
@@ -268,7 +268,9 @@ class P2PInventoryPublisher:
         self._wake = None
         self._loop = None
 
-    def report_received(self, rel_path: str, transferred: int, total: int) -> None:
+    def report_received(
+        self, rel_path: str, transferred: int, total: int, *, transfer_id: str = ""
+    ) -> None:
         """Publish the bytes stored for a peer-served file (best-effort).
 
         Driven from the download thread that moves the bytes, so the send is
@@ -283,37 +285,43 @@ class P2PInventoryPublisher:
         if loop is None or not loop.is_running():
             return
         try:
-            frame = build_p2p_file_progress(file=rel_path, transferred=transferred, total=total)
+            frame = build_p2p_file_progress(
+                file=rel_path,
+                transferred=transferred,
+                total=total,
+                transfer_id=transfer_id or None,
+            )
         except ValueError:
             # An out-of-range sample (e.g. a body that outgrew its declared size)
             # must never break the download that carries it.
             return
+        key = (rel_path, transfer_id)
         with self._progress_lock:
-            self._progress_pending[rel_path] = frame
-            if rel_path in self._progress_inflight:
+            self._progress_pending[key] = frame
+            if key in self._progress_inflight:
                 return  # the in-flight drain will pick up the latest sample
-            self._progress_inflight.add(rel_path)
+            self._progress_inflight.add(key)
         try:
-            asyncio.run_coroutine_threadsafe(self._drain_progress(rel_path), loop)
+            asyncio.run_coroutine_threadsafe(self._drain_progress(key), loop)
         except RuntimeError:
             # The loop is already shutting down: nothing left to send.
             with self._progress_lock:
-                self._progress_inflight.discard(rel_path)
+                self._progress_inflight.discard(key)
 
-    async def _drain_progress(self, rel_path: str) -> None:
-        """Send the newest pending sample for *rel_path* until none remains."""
+    async def _drain_progress(self, key: tuple[str, str]) -> None:
+        """Send the newest pending sample for *key* until none remains."""
         while True:
             with self._progress_lock:
-                frame = self._progress_pending.pop(rel_path, None)
+                frame = self._progress_pending.pop(key, None)
                 if frame is None:
-                    self._progress_inflight.discard(rel_path)
+                    self._progress_inflight.discard(key)
                     return
             websocket = self._websocket
             if websocket is None:
                 # Session gone: drop the pending sample and clear the flag.
                 with self._progress_lock:
-                    self._progress_pending.pop(rel_path, None)
-                    self._progress_inflight.discard(rel_path)
+                    self._progress_pending.pop(key, None)
+                    self._progress_inflight.discard(key)
                 return
             try:
                 await websocket.send(self._serialize(frame))

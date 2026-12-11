@@ -259,7 +259,11 @@ class TestPresenceBootstrap:
             base = f"https://127.0.0.1:{port}/api/v1/presence"
             first = requests.get(
                 base,
-                params={"cid": requester},
+                params={
+                    "cid": requester,
+                    "protocol_version": "p2p/2",
+                    "publishes_index": "1",
+                },
                 headers=_p2p_auth_headers(),
                 timeout=30,
                 verify=False,
@@ -271,27 +275,55 @@ class TestPresenceBootstrap:
             assert isinstance(token, str) and token
             devices = body["presence"]["devices"]
             assert any(
-                device["cid"] == requester and device["connection"] == "connected"
+                device["cid"] == requester
+                and device["connection"] == "connected"
+                and device["inventory"] == "pending"
                 for device in devices
             ), devices
 
             resumed = requests.get(
                 base,
-                params={"cid": requester, "token": token},
+                params={
+                    "cid": requester,
+                    "protocol_version": "p2p/2",
+                    "publishes_index": "1",
+                    "token": token,
+                },
                 headers=_p2p_auth_headers(),
                 timeout=30,
                 verify=False,
             )
             assert resumed.status_code == 200, resumed.text
 
+            intruder = _p2p_cid("intruder")
             rejected = requests.get(
                 base,
-                params={"cid": requester, "token": "not-a-token"},
+                params={
+                    "cid": intruder,
+                    "protocol_version": "p2p/2",
+                    "publishes_index": "1",
+                    "token": "not-a-token",
+                },
                 headers=_p2p_auth_headers(),
                 timeout=30,
                 verify=False,
             )
             assert rejected.status_code == 403, rejected.text
+            # A rejected request must not add the claimed CID to the roster.
+            after = requests.get(
+                base,
+                params={
+                    "cid": requester,
+                    "protocol_version": "p2p/2",
+                    "publishes_index": "1",
+                    "token": token,
+                },
+                headers=_p2p_auth_headers(),
+                timeout=30,
+                verify=False,
+            )
+            assert after.status_code == 200, after.text
+            assert all(device["cid"] != intruder for device in after.json()["presence"]["devices"])
         finally:
             if idle is not None:
                 _terminate(idle)

@@ -76,7 +76,10 @@ from hsync_common.models.file import File
 from hsync_common.models.tombstone import TOMBSTONE_MAX_ENTRIES
 from hsync_common.net import normalize_peer_ip
 from hsync_common.path_validation import open_within, resolve_within, validate_remote_relpath
-from hsync_common.protocol.handshake import PROTOCOL_VERSION_P2P
+from hsync_common.protocol.handshake import (
+    PROTOCOL_VERSION_P2P,
+    build_p2p_presence_bootstrap,
+)
 from hsync_common.protocol.p2p import P2P_FILES_SOURCES_SUFFIX, P2P_WS_EVENTS_PATH
 from hsync_common.protocol.peer_download import (
     P2P_SOURCES_MAX_BODY_BYTES,
@@ -96,7 +99,10 @@ from hsync_common.protocol.rest import (
     REST_SYMLINKS_SUFFIX,
     REST_TOMBSTONES_SUFFIX,
 )
-from hsync_common.protocol.transfer_progress import build_p2p_file_progress
+from hsync_common.protocol.transfer_progress import (
+    P2P_TRANSFER_ID_HEADER,
+    build_p2p_file_progress,
+)
 from hsync_common.ratelimit import TokenBucketLimiter
 from hsync_common.text import compact_json_bytes
 from hsync_common.time_utils import utc_now_epoch
@@ -120,11 +126,28 @@ from hsync_client.p2p_link import note_master_datapath_activity
 from hsync_client.progress import (
     ProgressReporter,
     ProgressWriter,
+    current_transfer_id,
     emit_completed_transfer,
     emit_failed_transfer,
     note_serving,
     progress_reporter,
     stop_serving,
+    transfer_attempt,
+)
+from hsync_client.temporary import (
+    OPERATION_CREATE_DIR,
+    OPERATION_DELETE,
+    OPERATION_DELTA,
+    OPERATION_DOWNLOAD,
+    OPERATION_PERMISSIONS,
+    OPERATION_RENAME,
+    OPERATION_SOURCES,
+    OPERATION_SYMLINK,
+    OPERATION_TOMBSTONES_GET,
+    OPERATION_TOMBSTONES_MERGE,
+    OPERATION_UPLOAD,
+    temporary_host_direction,
+    temporary_operation_allowed,
 )
 from hsync_client.timesync import serving_time_reply
 from hsync_client.utils import (
@@ -441,22 +464,12 @@ ENDPOINT_TIME = f"{API_PREFIX}/time"
 ENDPOINT_PRESENCE = f"{API_PREFIX}/presence"
 
 # The presence bootstrap is a short-lived authenticated handle: it binds the
-# claiming CID to the caller address for a bounded window. The WSS admission is
-# the steady-state identity check; this handle only correlates the HTTPS phase.
+# claiming CID to the caller address, the serving stint and a bounded window. It
+# only admits the HTTPS bootstrap; the WSS admission remains the steady-state
+# identity check.
 _PRESENCE_SESSION_TTL_S = 120.0
-_presence_sessions: dict[str, tuple[str, str, float]] = {}
+_presence_sessions: dict[str, tuple[str, str, float, str]] = {}
 _presence_sessions_lock = threading.Lock()
-
-
-def _note_authenticated_peer(cid: str | None) -> None:
-    """Credit an authenticated data-plane request to the p2p roster."""
-    if not cid:
-        return
-    from hsync_client.group_presence import get_active
-
-    coordinator = get_active()
-    if coordinator is not None:
-        coordinator.note_data_activity(cid)
 
 
 def _note_peer_transfer(cid: str | None, *, active: bool) -> None:
@@ -519,6 +532,19 @@ def _first(query: dict[str, list[str]], key: str, default: str | None = None) ->
     """
     values = query.get(key)
     return values[0] if values else default
+
+
+def _presence_bool(query: dict[str, list[str]], key: str) -> bool | None:
+    """Parse an optional presence capability flag; absent/invalid means unknown."""
+    value = _first(query, key)
+    if value is None:
+        return None
+    normalized = value.strip().lower()
+    if normalized in ("1", "true", "yes"):
+        return True
+    if normalized in ("0", "false", "no"):
+        return False
+    return None
 
 
 # HTTP Status Codes
@@ -764,6 +790,7 @@ class P2PEndpointMixin(_HTTPTransportBase):
         p2p_key = CONFIG.get("P2P_KEY")
         if not p2p_key:
             # No authentication required
+            self._touch_presence_session()
             return True
 
         # Check Authorization header. Use a constant-time comparison so the
@@ -772,6 +799,7 @@ class P2PEndpointMixin(_HTTPTransportBase):
         if auth_header.startswith("Bearer "):
             token = auth_header[7:]
             if hmac.compare_digest(token, str(p2p_key)):
+                self._touch_presence_session()
                 return True
 
         if self.headers.get("Content-Length") or self.headers.get("Transfer-Encoding"):
@@ -779,6 +807,18 @@ class P2PEndpointMixin(_HTTPTransportBase):
         else:
             self._send_error_response(HTTP_UNAUTHORIZED, "Unauthorized")
         return False
+
+    def _touch_presence_session(self) -> None:
+        """Renew liveness for an admitted CID on an authenticated request."""
+        from hsync_client.group_presence import get_active
+
+        cid = self._valid_origin(_parse_request_query(self.path))
+        if cid is None:
+            return
+        coordinator = get_active()
+        if coordinator is None or coordinator.role != "master":
+            return
+        coordinator.touch_session(cid, client_ip=self._presence_client_ip())
 
     def _check_mutation_auth(self) -> bool:
         """Authorize a mutating endpoint under the explicit P2P write policy."""
@@ -810,6 +850,97 @@ class P2PEndpointMixin(_HTTPTransportBase):
         self.end_headers()
         self.wfile.write(body)
 
+    def _reject_temporary_bucket(self, path: str, *, body: bool = False) -> bool:
+        """A temporary host serves only the bucket it was started for.
+
+        The ordinary dispatcher ignores the bucket segment and serves the
+        configured local bucket, so a peer could name any bucket and still reach
+        the active share. Temporary sessions close that gap: the URL bucket must
+        equal the serving bucket, checked before the operation is routed.
+        """
+        direction = temporary_host_direction()
+        if direction is None:
+            return False
+        marker = "/api/v1/buckets/"
+        if marker not in path:
+            return False
+        bucket = path.split(marker, 1)[1].split("/", 1)[0]
+        expected = str(getattr(self, "_bucket", "") or CONFIG.get("REMOTE_BUCKET") or "")
+        if not expected or bucket == expected:
+            return False
+        log.info(
+            f"{ActionLabel.SECURITY} Refused a temporary-share request for bucket "
+            f"{bucket!r} (serving {expected!r})"
+        )
+        message = "Bucket not found"
+        if body and (self.headers.get("Content-Length") or self.headers.get("Transfer-Encoding")):
+            self._reject_unread_body(HTTP_NOT_FOUND, message)
+        else:
+            self._send_error_response(HTTP_NOT_FOUND, message)
+        return True
+
+    def _temporary_route_known(self, path: str, method: str) -> bool:
+        """Closed route vocabulary for a temporary host.
+
+        A bucket-scoped path that is not one of the APIs below is refused before
+        routing, so a future route cannot become reachable in a temporary share
+        merely by being added to the dispatcher.
+        """
+        if temporary_host_direction() is None:
+            return True
+        if "/api/v1/buckets/" not in path:
+            return True
+        suffixes = {
+            "GET": (
+                ENDPOINT_DIRS_SUFFIX,
+                ENDPOINT_FILES_SUFFIX,
+                ENDPOINT_FILES_DOWNLOAD_SUFFIX,
+                ENDPOINT_FILES_UPLOAD_STATUS_SUFFIX,
+                ENDPOINT_TOMBSTONES_SUFFIX,
+                ENDPOINT_DELTA_SIGNATURES_SUFFIX,
+            ),
+            "POST": (
+                ENDPOINT_FILES_SUFFIX,
+                ENDPOINT_DIRS_SUFFIX,
+                ENDPOINT_SYMLINKS_SUFFIX,
+                ENDPOINT_TOMBSTONES_SUFFIX,
+                ENDPOINT_DELTA_SIGNATURES_SUFFIX,
+                ENDPOINT_DELTA_APPLY_SUFFIX,
+            ),
+            "DELETE": (ENDPOINT_FILES_SUFFIX,),
+            "PATCH": (ENDPOINT_FILES_SUFFIX, ENDPOINT_FILES_PERMISSIONS_SUFFIX),
+        }
+        if method == "GET" and ENDPOINT_DELTA_DATA_MARKER in path:
+            return True
+        return any(path.endswith(suffix) for suffix in suffixes.get(method, ()))
+
+    def _reject_unknown_temporary_route(self, path: str, method: str) -> bool:
+        if self._temporary_route_known(path, method):
+            return False
+        self._send_error_response(HTTP_NOT_FOUND, "Not found")
+        return True
+
+    def _reject_temporary_operation(self, operation: str, *, body: bool = False) -> bool:
+        """Refuse a peer operation the temporary host's direction forbids.
+
+        The check runs after credentials, so an unauthenticated caller learns
+        nothing about the policy. Unknown operations are denied by the shared
+        vocabulary in :mod:`hsync_client.temporary`.
+        """
+        direction = temporary_host_direction()
+        if direction is None or temporary_operation_allowed(direction, operation):
+            return False
+        log.info(
+            f"{ActionLabel.SECURITY} Refused {operation!r} on a temporary share "
+            f"serving direction={direction}"
+        )
+        message = "Operation not allowed in this temporary share"
+        if body and (self.headers.get("Content-Length") or self.headers.get("Transfer-Encoding")):
+            self._reject_unread_body(HTTP_FORBIDDEN, message)
+        else:
+            self._send_error_response(HTTP_FORBIDDEN, message)
+        return True
+
     def _begin_mutation(self) -> tuple[str, dict] | None:
         """Shared prologue of the mutating verbs.
 
@@ -825,6 +956,11 @@ class P2PEndpointMixin(_HTTPTransportBase):
         return urlparse(self.path).path, _parse_request_query(self.path)
 
     def do_GET(self) -> None:
+        """Serve one request; a data-plane serve is one reported attempt."""
+        with transfer_attempt():
+            self._do_get()
+
+    def _do_get(self) -> None:
         """Handle GET requests."""
         if not self._check_auth():
             return
@@ -839,7 +975,6 @@ class P2PEndpointMixin(_HTTPTransportBase):
         parsed = urlparse(self.path)
         path = parsed.path
         query = _parse_request_query(self.path)
-        _note_authenticated_peer(self._valid_origin(query))
 
         # Health and clock are role-independent: serving them before the seeder
         # split keeps one implementation instead of one per role.
@@ -859,8 +994,13 @@ class P2PEndpointMixin(_HTTPTransportBase):
 
         # Bucket-scoped REST routes, most specific suffix first. The prefix is
         # tested once: every one of them lives under /api/v1/buckets/{bucket}.
-        if ENDPOINT_BUCKETS_PREFIX in path and self._dispatch_bucket_get(path, query):
-            return
+        if ENDPOINT_BUCKETS_PREFIX in path:
+            if self._reject_temporary_bucket(path):
+                return
+            if self._reject_unknown_temporary_route(path, "GET"):
+                return
+            if self._dispatch_bucket_get(path, query):
+                return
 
         self._send_error_response(HTTP_NOT_FOUND, "Not found")
 
@@ -914,6 +1054,8 @@ class P2PEndpointMixin(_HTTPTransportBase):
             return True
         # Download file: /api/v1/buckets/{bucket}/files/download
         if path.endswith(ENDPOINT_FILES_DOWNLOAD_SUFFIX):
+            if self._reject_temporary_operation(OPERATION_DOWNLOAD):
+                return True
             self._handle_download(query)
             return True
         # Upload status: /api/v1/buckets/{bucket}/files/upload-status
@@ -922,12 +1064,16 @@ class P2PEndpointMixin(_HTTPTransportBase):
             return True
         # Delta signatures: /api/v1/buckets/{bucket}/files/delta/signatures
         if path.endswith(ENDPOINT_DELTA_SIGNATURES_SUFFIX):
+            if self._reject_temporary_operation(OPERATION_DELTA):
+                return True
             from hsync_client.p2p_delta import handle_delta_signatures_get
 
             handle_delta_signatures_get(self, query)
             return True
         # Delta literal payload: /api/v1/buckets/{bucket}/files/delta/data/{token}
         if ENDPOINT_DELTA_DATA_MARKER in path:
+            if self._reject_temporary_operation(OPERATION_DELTA):
+                return True
             from hsync_client.p2p_delta import handle_delta_data
 
             bucket = path.split(f"{ENDPOINT_BUCKETS_PREFIX}/", 1)[-1].split("/", 1)[0]
@@ -936,11 +1082,18 @@ class P2PEndpointMixin(_HTTPTransportBase):
             return True
         # Tombstones: /api/v1/buckets/{bucket}/tombstones
         if path.endswith(ENDPOINT_TOMBSTONES_SUFFIX):
+            if self._reject_temporary_operation(OPERATION_TOMBSTONES_GET):
+                return True
             self._handle_tombstones()
             return True
         return False
 
     def do_POST(self) -> None:
+        """Serve one request; a data-plane upload is one reported attempt."""
+        with transfer_attempt():
+            self._do_post()
+
+    def _do_post(self) -> None:  # noqa: C901
         """Handle POST requests."""
         if self._is_seeder():
             self._send_method_not_allowed()
@@ -950,7 +1103,6 @@ class P2PEndpointMixin(_HTTPTransportBase):
         note_master_datapath_activity()
         parsed = urlparse(self.path)
         path = parsed.path
-        _note_authenticated_peer(self._valid_origin(_parse_request_query(self.path)))
 
         source_service = self.server.source_service
         if path.endswith(ENDPOINT_FILES_SOURCES_SUFFIX):
@@ -965,6 +1117,10 @@ class P2PEndpointMixin(_HTTPTransportBase):
                 return
             if not self._check_auth():
                 return
+            if self._reject_temporary_bucket(path, body=True):
+                return
+            if self._reject_temporary_operation(OPERATION_SOURCES, body=True):
+                return
             self._handle_sources(source_service)
             return
 
@@ -973,6 +1129,10 @@ class P2PEndpointMixin(_HTTPTransportBase):
         # no-key download-only group.
         if path.endswith(ENDPOINT_DELTA_SIGNATURES_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
             if not self._check_auth():
+                return
+            if self._reject_temporary_bucket(path, body=True):
+                return
+            if self._reject_temporary_operation(OPERATION_DELTA, body=True):
                 return
             from hsync_client.p2p_delta import handle_delta_signatures_post
 
@@ -984,27 +1144,37 @@ class P2PEndpointMixin(_HTTPTransportBase):
 
         # Tombstone gossip (slave -> master): /api/v1/buckets/{bucket}/tombstones
         if path.endswith(ENDPOINT_TOMBSTONES_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
+            if self._reject_temporary_operation(OPERATION_TOMBSTONES_MERGE, body=True):
+                return
             self._handle_tombstones_merge()
             return
 
         # Symlink creation (slave -> master): /api/v1/buckets/{bucket}/symlinks
         if path.endswith(ENDPOINT_SYMLINKS_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
+            if self._reject_temporary_operation(OPERATION_SYMLINK, body=True):
+                return
             self._handle_symlink(_parse_request_query(self.path))
             return
 
         # Delta apply (upload delta): /api/v1/buckets/{bucket}/files/delta/apply
         if path.endswith(ENDPOINT_DELTA_APPLY_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
+            if self._reject_temporary_operation(OPERATION_DELTA, body=True):
+                return
             self._handle_delta_apply()
             return
 
         # Create directory: /api/v1/buckets/{bucket}/dirs
         if path.endswith(ENDPOINT_DIRS_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
+            if self._reject_temporary_operation(OPERATION_CREATE_DIR, body=True):
+                return
             query = _parse_request_query(self.path)
             self._handle_create_dir(query)
             return
 
         # Upload file: /api/v1/buckets/{bucket}/files
         if path.endswith(ENDPOINT_FILES_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
+            if self._reject_temporary_operation(OPERATION_UPLOAD, body=True):
+                return
             self._handle_upload()
             return
 
@@ -1109,8 +1279,14 @@ class P2PEndpointMixin(_HTTPTransportBase):
             return
         path, query = request
 
+        if self._reject_temporary_bucket(path, body=True):
+            return
+        if self._reject_unknown_temporary_route(path, "DELETE"):
+            return
         # Delete file: /api/v1/buckets/{bucket}/files?path=...
         if path.endswith(ENDPOINT_FILES_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
+            if self._reject_temporary_operation(OPERATION_DELETE, body=True):
+                return
             # A device that keeps deletions never removes its own files, so it
             # refuses a peer's delete too: the policy is about this device's
             # content, not about who asked. 409 is a definitive refusal — the
@@ -1136,11 +1312,15 @@ class P2PEndpointMixin(_HTTPTransportBase):
 
         # Permission-only change: /api/v1/buckets/{bucket}/files/permissions
         if path.endswith(ENDPOINT_FILES_PERMISSIONS_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
+            if self._reject_temporary_operation(OPERATION_PERMISSIONS, body=True):
+                return
             self._handle_patch_permissions(query)
             return
 
         # Rename file/dir: /api/v1/buckets/{bucket}/files?src=...&dst=...
         if path.endswith(ENDPOINT_FILES_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
+            if self._reject_temporary_operation(OPERATION_RENAME, body=True):
+                return
             self._handle_rename(query)
             return
 
@@ -1904,34 +2084,57 @@ class P2PEndpointMixin(_HTTPTransportBase):
     def _handle_presence(self, query: dict) -> None:
         """Return the authoritative roster to an admitted HTTPS peer.
 
-        The first request with a valid CID issues a bounded session token; later
-        polls must present it. The token correlates requests with this bootstrap
-        only: it does not grant writes or bypass the normal bucket/role checks.
+        The request must name the p2p protocol version. The first request for a
+        CID issues a bounded session token bound to the caller address and the
+        current serving stint; later polls must present it. A rejected request
+        never mutates the roster, and the endpoint only credits an admitted
+        session, never arbitrary authenticated data-plane traffic.
         """
+        from hsync_client.group_presence import get_active
+
+        if _first(query, "protocol_version") != PROTOCOL_VERSION_P2P:
+            self._send_error_response(HTTP_BAD_REQUEST, "Unsupported presence protocol")
+            return
         cid = self._valid_origin(query)
         if cid is None:
             self._send_error_response(HTTP_BAD_REQUEST, "Invalid presence query")
             return
-        token = _first(query, "token")
-        if token is not None and not self._presence_token_valid(token, cid):
-            self._send_error_response(HTTP_FORBIDDEN, "Invalid presence session")
-            return
-        if token is None:
-            token = self._issue_presence_token(cid)
-        from hsync_client.group_presence import get_active
-
         coordinator = get_active()
-        if coordinator is None:
+        if coordinator is None or coordinator.role != "master":
             self._send_error_response(HTTP_SERVICE_UNAVAILABLE, "Presence is unavailable")
             return
-        coordinator.note_data_activity(cid)
+        if cid == coordinator.self_cid:
+            self._send_error_response(HTTP_FORBIDDEN, "Invalid presence identity")
+            return
+        token = _first(query, "token")
+        if token is not None and not self._presence_token_valid(
+            token, cid, coordinator.authority_instance
+        ):
+            self._send_error_response(HTTP_FORBIDDEN, "Invalid presence session")
+            return
+        client_ip = self._presence_client_ip()
+        guard = getattr(self.server, "cid_guard", None)
+        if guard is not None and guard.request_conflict(cid, client_ip):
+            self._send_error_response(HTTP_FORBIDDEN, "Presence identity is in use")
+            return
+        publishes_index = _presence_bool(query, "publishes_index")
+        if not coordinator.note_data_activity(
+            cid, publishes_index=publishes_index, client_ip=client_ip
+        ):
+            self._send_error_response(HTTP_FORBIDDEN, "Presence identity is in use")
+            return
+        if token is None:
+            # A new admission replaces any token the same CID presented before.
+            self._invalidate_presence_tokens(cid)
+            token = self._issue_presence_token(cid, coordinator.authority_instance)
         self._send_json_response(
             HTTP_OK,
-            {
-                "protocol_version": PROTOCOL_VERSION_P2P,
-                "session_token": token,
-                "presence": coordinator.snapshot().to_payload(),
-            },
+            dict(
+                build_p2p_presence_bootstrap(
+                    session_token=token,
+                    presence=coordinator.snapshot().to_payload(),
+                )
+            ),
         )
 
     def _presence_client_ip(self) -> str:
@@ -1941,7 +2144,13 @@ class P2PEndpointMixin(_HTTPTransportBase):
             else str(self.client_address)
         )
 
-    def _issue_presence_token(self, cid: str) -> str:
+    def _invalidate_presence_tokens(self, cid: str) -> None:
+        with _presence_sessions_lock:
+            for key, entry in list(_presence_sessions.items()):
+                if entry[0] == cid:
+                    _presence_sessions.pop(key, None)
+
+    def _issue_presence_token(self, cid: str, authority_instance: str) -> str:
         token = uuid.uuid4().hex
         expires = time.monotonic() + _PRESENCE_SESSION_TTL_S
         with _presence_sessions_lock:
@@ -1949,16 +2158,25 @@ class P2PEndpointMixin(_HTTPTransportBase):
             expired = [key for key, value in _presence_sessions.items() if value[2] <= now]
             for key in expired:
                 _presence_sessions.pop(key, None)
-            _presence_sessions[token] = (cid, self._presence_client_ip(), expires)
+            _presence_sessions[token] = (
+                cid,
+                self._presence_client_ip(),
+                expires,
+                authority_instance,
+            )
         return token
 
-    def _presence_token_valid(self, token: str, cid: str) -> bool:
+    def _presence_token_valid(self, token: str, cid: str, authority_instance: str) -> bool:
         with _presence_sessions_lock:
             entry = _presence_sessions.get(token)
             if entry is None:
                 return False
-            bound_cid, bound_ip, expires = entry
-            if expires <= time.monotonic() or bound_cid != cid:
+            bound_cid, bound_ip, expires, bound_instance = entry
+            if (
+                expires <= time.monotonic()
+                or bound_cid != cid
+                or bound_instance != authority_instance
+            ):
                 _presence_sessions.pop(token, None)
                 return False
             if bound_ip != self._presence_client_ip():
@@ -1967,6 +2185,7 @@ class P2PEndpointMixin(_HTTPTransportBase):
                 bound_cid,
                 bound_ip,
                 time.monotonic() + _PRESENCE_SESSION_TTL_S,
+                bound_instance,
             )
             return True
 
@@ -2163,6 +2382,7 @@ class P2PEndpointMixin(_HTTPTransportBase):
         self.send_header("Accept-Ranges", "bytes")
         self.send_header(HEADER_CHECKSUM_SHA256, checksum)
         self.send_header("X-Permissions", permissions)
+        self.send_header(P2P_TRANSFER_ID_HEADER, current_transfer_id() or "")
         self.end_headers()
         started[0] = True
         remaining = range_len
@@ -2212,6 +2432,7 @@ class P2PEndpointMixin(_HTTPTransportBase):
         # the decoded bytes (and its progress) with.
         self.send_header(HEADER_UNCOMPRESSED_SIZE, str(file_size))
         self.send_header("X-Permissions", permissions)
+        self.send_header(P2P_TRANSFER_ID_HEADER, current_transfer_id() or "")
         self.end_headers()
         started[0] = True
         # The bar follows the *file*: the source bytes read so far, the same
@@ -2264,6 +2485,7 @@ class P2PEndpointMixin(_HTTPTransportBase):
         self.send_header("Accept-Ranges", "bytes")
         self.send_header(HEADER_CHECKSUM_SHA256, checksum)
         self.send_header("X-Permissions", permissions)
+        self.send_header(P2P_TRANSFER_ID_HEADER, current_transfer_id() or "")
         self.end_headers()
         started[0] = True
         identity_reporter = progress_reporter(display_path, file_size, "upload")
@@ -2452,6 +2674,15 @@ class P2PEndpointMixin(_HTTPTransportBase):
                 )
                 return
 
+        if temporary_host_direction() == "download-only":
+            # A receive-only share never resumes a partial body: report a fresh
+            # submission so the sender starts from offset 0.
+            self._send_json_response(
+                HTTP_OK,
+                {"status": "new", "offset": 0, "message": "Resume disabled for this share"},
+            )
+            return
+
         if Path(partial_path).exists():
             partial_size = Path(partial_path).stat().st_size
             if size > 0 and partial_size >= size:
@@ -2551,8 +2782,9 @@ class P2PEndpointMixin(_HTTPTransportBase):
         # destination path is native.
         rel = rel_dest.replace("\\", "/")
         total = max(0, declared_size)
+        transfer_id = form_fields.get("transfer_id") or None
         try:
-            build_p2p_file_progress(file=rel, transferred=0, total=total)
+            build_p2p_file_progress(file=rel, transferred=0, total=total, transfer_id=transfer_id)
         except ValueError as exc:
             # The echo is an optimisation of what the sender displays: an
             # unaddressable path must never break the upload that carries it.
@@ -2561,7 +2793,9 @@ class P2PEndpointMixin(_HTTPTransportBase):
 
         def report(transferred: int) -> None:
             try:
-                frame = build_p2p_file_progress(file=rel, transferred=transferred, total=total)
+                frame = build_p2p_file_progress(
+                    file=rel, transferred=transferred, total=total, transfer_id=transfer_id
+                )
             except ValueError:
                 return
             echo(cid, dict(frame))
@@ -2596,7 +2830,14 @@ class P2PEndpointMixin(_HTTPTransportBase):
         Path(dest_path_local).parent.mkdir(parents=True, exist_ok=True)
 
         ctx.dest_path = dest_path_local
-        ctx.tmp_path = transfer_sidecar(dest_path_local, PARTIAL_DOWNLOAD_SUFFIX)
+        temporary_receive_only = temporary_host_direction() == "download-only"
+        if temporary_receive_only:
+            # Each submission gets its own staging file (never a shared .part),
+            # and resume is disabled: a receive-only share publishes a whole new
+            # entry or nothing, so a second writer cannot append to the first.
+            ctx.tmp_path = f"{dest_path_local}.{uuid.uuid4().hex}{PARTIAL_DOWNLOAD_SUFFIX}"
+        else:
+            ctx.tmp_path = transfer_sidecar(dest_path_local, PARTIAL_DOWNLOAD_SUFFIX)
         # Announced as in flight: the serving role's local pass sweeps abandoned
         # ``.part`` artifacts on the resync interval, and this stream's bytes must
         # survive until it finalizes (a resume keeps them for the peer's next
@@ -2625,6 +2866,8 @@ class P2PEndpointMixin(_HTTPTransportBase):
         try:
             offset_val = int(form_fields.get("offset", "0") or "0")
         except (TypeError, ValueError):
+            offset_val = 0
+        if temporary_receive_only:
             offset_val = 0
         is_resumable = offset_val > 0
         if is_resumable and is_compressed_local:
@@ -2670,6 +2913,17 @@ class P2PEndpointMixin(_HTTPTransportBase):
         # being discarded, so it reports nothing (the 202 resync answer tells
         # the peer where the file stands).
         resync = ctx.resync is not None
+        upload_cid = form_fields.get("cid", "")
+        if upload_cid:
+            from hsync_client.group_presence import get_active
+
+            coordinator = get_active()
+            if coordinator is not None and coordinator.role == "master":
+                coordinator.touch_session(
+                    upload_cid,
+                    lease_s=120.0,
+                    client_ip=self._presence_client_ip(),
+                )
         reporter = (
             None
             if resync
@@ -2743,6 +2997,17 @@ class P2PEndpointMixin(_HTTPTransportBase):
         if declared_size > 0:
             written_bytes = Path(tmp_path).stat().st_size
             if written_bytes < declared_size:
+                if temporary_host_direction() == "download-only":
+                    # Receive-only never resumes: discard the staging file before
+                    # answering, so the peer cannot observe a torn artifact.
+                    self._discard_temp_artifact(ctx.tmp_path, ctx.out_file, ctx.raw_file)
+                    ctx.tmp_path = None
+                    ctx.out_file = None
+                    ctx.raw_file = None
+                    self._send_error_response(HTTP_BAD_REQUEST, "Incomplete upload")
+                    ctx.response_sent = True
+                    ctx.fail_reason = "incomplete upload (resume is disabled)"
+                    return True
                 self._send_json_response(
                     HTTP_ACCEPTED,
                     {
@@ -2899,9 +3164,6 @@ class P2PEndpointMixin(_HTTPTransportBase):
         if self._reject_duplicate_cid(cid):
             ctx.fail_reason = "duplicate device identity"
             return
-        mtime = form_fields.get("mtime", "")
-        ctime = form_fields.get("ctime", "")
-        permissions = form_fields.get("permissions", "664")
 
         dest_path = ctx.dest_path
         tmp_path = ctx.tmp_path
@@ -2926,6 +3188,18 @@ class P2PEndpointMixin(_HTTPTransportBase):
             authenticated = bool(CONFIG.get("P2P_KEY"))
             mark_inbound_origin(dest_path, cid, authenticated=authenticated)
 
+        if temporary_host_direction() == "download-only":
+            # Receive only decides at the commit boundary, before any causal
+            # arbitration: the destination may be a directory, and it must be
+            # compared as an entry type, never hashed as a file.
+            self._finalize_temporary_receive_only(
+                ctx=ctx,
+                form_fields=form_fields,
+                expected_sha=expected_sha,
+                cid=cid,
+            )
+            return
+
         # Causal arbitration (ADR-0022): the master is a transport hub,
         # not an authority. Compare the incoming version against the stored
         # version for this path and decide accept / supersede / conflict.
@@ -2944,7 +3218,145 @@ class P2PEndpointMixin(_HTTPTransportBase):
                 dest_path, dest_path, arb.loser_cid, side="local", ensure_parent=True
             )
 
-        replace_with_retry(tmp_path, dest_path)
+        self._commit_upload_result(
+            ctx=ctx,
+            form_fields=form_fields,
+            expected_sha=expected_sha,
+            cid=cid,
+            arb=arb,
+            incoming_version_id=incoming_version_id,
+            commit=lambda: replace_with_retry(tmp_path, dest_path),
+        )
+
+    def _finalize_temporary_receive_only(
+        self,
+        *,
+        ctx: _UploadContext,
+        form_fields: dict[str, str],
+        expected_sha: str,
+        cid: str,
+    ) -> None:
+        """Commit a submission to a receive-only host without replacing anything.
+
+        Receive only admits new regular files and directories. An existing
+        regular file with identical bytes is an idempotent success (no metadata,
+        mode or causal-state change); different bytes or a different entry type
+        are a non-retryable conflict that keeps the existing entry. The commit
+        boundary is :func:`publish_without_replace`, so a concurrent submission
+        for the same name surfaces as ``FileExistsError`` and is evaluated again
+        instead of being overwritten.
+        """
+        from hsync_client.utils.fs_ops import publish_without_replace
+
+        dest_path = ctx.dest_path
+        tmp_path = ctx.tmp_path
+        assert dest_path is not None
+        assert tmp_path is not None
+
+        for _attempt in range(2):
+            existing = self._temporary_existing_entry_response(dest_path, expected_sha, ctx)
+            if existing is not None:
+                return
+            try:
+                arb, _disk_hash, incoming_version_id = self._arbitrate_incoming_upload(
+                    dest_path=dest_path,
+                    expected_sha=expected_sha,
+                    cid=cid,
+                    form_fields=form_fields,
+                )
+                self._commit_upload_result(
+                    ctx=ctx,
+                    form_fields=form_fields,
+                    expected_sha=expected_sha,
+                    cid=cid,
+                    arb=arb,
+                    incoming_version_id=incoming_version_id,
+                    commit=lambda: publish_without_replace(tmp_path, dest_path),
+                )
+                return
+            except FileExistsError:
+                # A concurrent submission won the name between the existence
+                # check and the link: evaluate the committed entry, never retry
+                # a replace.
+                continue
+            except OSError as exc:
+                log.error(f'Receive-only publish of "{dest_path}" failed: {exc}')
+                self._send_error_response_safe(
+                    HTTP_INTERNAL_ERROR, "The share cannot publish without replacing an entry"
+                )
+                ctx.response_sent = True
+                ctx.fail_reason = f"cannot publish without replacement: {exc}"
+                return
+
+        self._send_error_response_safe(HTTP_CONFLICT, "conflict_lost")
+        ctx.response_sent = True
+        ctx.fail_reason = "conflict: the destination changed during the upload"
+
+    def _temporary_existing_entry_response(
+        self, dest_path: str, expected_sha: str, ctx: _UploadContext
+    ) -> bool | None:
+        """Answer an existing receive-only destination; ``None`` when it is free.
+
+        ``True`` means a response was sent (idempotent success or conflict);
+        ``None`` means the path does not exist and the caller may publish.
+        """
+        import stat as stat_module
+
+        try:
+            st = os.lstat(dest_path)
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            log.error(f'Cannot inspect receive-only destination "{dest_path}": {exc}')
+            self._send_error_response_safe(HTTP_INTERNAL_ERROR, "Cannot inspect the destination")
+            ctx.response_sent = True
+            ctx.fail_reason = f"cannot inspect the destination: {exc}"
+            return True
+        if stat_module.S_ISREG(st.st_mode):
+            existing_sha = compute_sha256(dest_path)
+            if hmac.compare_digest(existing_sha, expected_sha):
+                # Idempotent success: the identical bytes are already present.
+                # Nothing on disk or in the causal state changes; the terminal
+                # event only closes a row the progress echo may have opened.
+                emit_completed_transfer("download", dest_path, st.st_size)
+                ctx.terminal = True
+                self._send_json_response(
+                    HTTP_OK,
+                    {
+                        "info": "File already present with identical content",
+                        "file": dest_path,
+                    },
+                )
+                ctx.response_sent = True
+                return True
+        log.info(
+            f"{ActionLabel.CONFLICT} Receive-only share kept the existing entry at "
+            f'"{dest_path}"; the submitted version was not applied'
+        )
+        self._send_error_response(HTTP_CONFLICT, "conflict_lost")
+        ctx.response_sent = True
+        ctx.fail_reason = "conflict: an existing entry with different content was kept"
+        return True
+
+    def _commit_upload_result(
+        self,
+        *,
+        ctx: _UploadContext,
+        form_fields: dict[str, str],
+        expected_sha: str,
+        cid: str,
+        arb: Any,
+        incoming_version_id: str,
+        commit: Callable[[], None],
+    ) -> None:
+        """Publish verified bytes via *commit* and record the committed outcome."""
+        dest_path = ctx.dest_path
+        assert dest_path is not None
+        mtime = form_fields.get("mtime", "")
+        ctime = form_fields.get("ctime", "")
+        permissions = form_fields.get("permissions", "664")
+
+        commit()
         ctx.tmp_path = None
 
         # Record the agreed version with the merged clock (ADR-0022 §5).

@@ -24,9 +24,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from hsync_common.filelock import lock_blocking, unlock
 from hsync_common.fs import atomic_write_text
-
-from hsync_client._filelock import lock_blocking, unlock
 
 __all__ = ["TRUST_FILE_MODE", "JsonStore", "StoreError"]
 

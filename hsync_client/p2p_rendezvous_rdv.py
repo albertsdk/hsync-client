@@ -308,6 +308,7 @@ class RdvRendezvous(RendezvousPlanState):
         upnp_factory: Callable[[], UpnpMapper] = UpnpMapper,
         local_ip: str | None = None,
         rendezvous_transport: str = RDV_TRANSPORT_DEFAULT,
+        eligible_master_cid: str | None = None,
     ) -> None:
         self._rendezvous_host = rendezvous_host
         self._rendezvous_port = rendezvous_port
@@ -324,6 +325,7 @@ class RdvRendezvous(RendezvousPlanState):
             never_master=never_master,
             sync_direction=sync_direction,
             peer_timeout=peer_timeout,
+            eligible_master_cid=eligible_master_cid,
         )
         self._refresh_interval = max(float(RENDEZVOUS_REFRESH_INTERVAL_MIN), refresh_interval)
         # Earliest monotonic time the next ``query`` may run: it honours a

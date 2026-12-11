@@ -164,8 +164,11 @@ class _MasterChannel:
         coordinator = get_active()
         if store is not None and coordinator is not None:
             published = set(store.published_session_cids())
-            for cid in store.live_session_cids():
-                coordinator.note_inventory(cid, published=cid in published)
+            coordinator.note_inventory_batch(
+                store.live_session_cids(),
+                published,
+                commit_epoch=store.commit_epoch(),
+            )
         self._status.request()
 
     def local_change(self) -> None:

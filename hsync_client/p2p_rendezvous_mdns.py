@@ -128,6 +128,7 @@ class MdnsRendezvous(RendezvousPlanState):
         never_master: bool = False,
         sync_direction: str = "bidirectional",
         peer_timeout: float = PEER_TIMEOUT,
+        eligible_master_cid: str | None = None,
         heartbeat_interval: float = HEARTBEAT_INTERVAL,
     ) -> None:
         """
@@ -161,6 +162,7 @@ class MdnsRendezvous(RendezvousPlanState):
             never_master=never_master,
             sync_direction=sync_direction,
             peer_timeout=peer_timeout,
+            eligible_master_cid=eligible_master_cid,
         )
         self._heartbeat_interval = heartbeat_interval
         # Announces left in the start-up burst (see ``_heartbeat_loop``).
@@ -440,10 +442,10 @@ class MdnsRendezvous(RendezvousPlanState):
     def set_connected_clients(self, count: int) -> None:
         """Record how many WebSocket clients are connected to this master.
 
-        The count feeds two consumers: the ``connected`` value advertised in
-        the mDNS TXT record (so slaves can display group presence without a
-        server round-trip) and the rendezvous status log line. A serving master
-        re-registers its record so peers observe the new value on their next
+        The count feeds the rendezvous status log line only: the retired
+        ``connected`` TXT value is no longer advertised (presence comes from the
+        authoritative group snapshot). A serving master re-registers its record
+        so peers observe the new election state on their next
         mDNS heartbeat.
         """
         count = max(count, 0)

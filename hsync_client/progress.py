@@ -33,7 +33,9 @@ from __future__ import annotations
 
 import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from time import monotonic
 from typing import Any
 
@@ -177,6 +179,28 @@ def stop_serving(rel: str, cid: str) -> None:
             _delivery_paths.pop(rel, None)
 
 
+# One transfer attempt spans a retry's inner function: the terminal event and
+# every progress reporter created inside it read the same id from this context,
+# so two concurrent attempts of the same path never collapse into one row.
+_CURRENT_TRANSFER_ID: ContextVar[str | None] = ContextVar("hsync_transfer_id", default=None)
+
+
+def current_transfer_id() -> str | None:
+    """The transfer id of the attempt being served in this context, if any."""
+    return _CURRENT_TRANSFER_ID.get()
+
+
+@contextmanager
+def transfer_attempt(transfer_id: str | None = None) -> Iterator[str]:
+    """Run one reported attempt under a stable ``transfer_id``."""
+    active = transfer_id or current_transfer_id() or uuid.uuid4().hex
+    token = _CURRENT_TRANSFER_ID.set(active)
+    try:
+        yield active
+    finally:
+        _CURRENT_TRANSFER_ID.reset(token)
+
+
 class ProgressReporter:
     """Emit throttled ``progress`` events for a single in-flight transfer."""
 
@@ -196,7 +220,7 @@ class ProgressReporter:
         self._total = total
         self._op = op
         self._peer_cid = peer_cid or _default_peer_cid
-        self._transfer_id = transfer_id or uuid.uuid4().hex
+        self._transfer_id = transfer_id or current_transfer_id() or uuid.uuid4().hex
         self._last_ts = 0.0
         # Receiver-side report of the same sample: the master publishing the
         # bytes it stored for a peer's upload, so the sender's row shows the
@@ -284,7 +308,9 @@ def progress_reporter(
     )
 
 
-def emit_completed_transfer(op: str, path: str, size: int) -> None:
+def emit_completed_transfer(
+    op: str, path: str, size: int, *, transfer_id: str | None = None
+) -> None:
     """Publish the terminal ``transfer`` event of a committed transfer.
 
     ``size`` is the **file** size, not the wire size: the Desktop uses it to
@@ -298,10 +324,18 @@ def emit_completed_transfer(op: str, path: str, size: int) -> None:
     if not path or is_sentinel_file(path):
         return
     forget_delivery_progress(path)
-    emit_event(UiEventName.transfer, op=op, file=path, size=size)
+    emit_event(
+        UiEventName.transfer,
+        op=op,
+        file=path,
+        size=size,
+        transfer_id=transfer_id or current_transfer_id(),
+    )
 
 
-def emit_failed_transfer(op: str, path: str, message: str) -> None:
+def emit_failed_transfer(
+    op: str, path: str, message: str, *, transfer_id: str | None = None
+) -> None:
     """Publish the terminal ``transfer_failed`` event of an aborted transfer.
 
     The counterpart of :func:`emit_completed_transfer`: a path that started
@@ -313,10 +347,23 @@ def emit_failed_transfer(op: str, path: str, message: str) -> None:
     if not path or is_sentinel_file(path):
         return
     forget_delivery_progress(path)
-    emit_event(UiEventName.transfer_failed, op=op, file=path, message=message)
+    emit_event(
+        UiEventName.transfer_failed,
+        op=op,
+        file=path,
+        message=message,
+        transfer_id=transfer_id or current_transfer_id(),
+    )
 
 
-def emit_deferred_transfer(op: str, path: str, *, attempts: int, retry_in: float) -> None:
+def emit_deferred_transfer(
+    op: str,
+    path: str,
+    *,
+    attempts: int,
+    retry_in: float,
+    transfer_id: str | None = None,
+) -> None:
     """Publish the terminal ``transfer_deferred`` event of a postponed transfer.
 
     The third terminal outcome, beside :func:`emit_completed_transfer` and
@@ -341,4 +388,5 @@ def emit_deferred_transfer(op: str, path: str, *, attempts: int, retry_in: float
         file=path,
         attempts=attempts,
         retry_in=retry_in,
+        transfer_id=transfer_id or current_transfer_id(),
     )

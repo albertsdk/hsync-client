@@ -234,8 +234,9 @@ class MasterSyncStatus:
     def request(self) -> None:
         """Schedule a classification (coalesced, never blocks the caller).
 
-        A pass never emits ``preview_start``/``preview_end``, not even when the
-        front-end asked for it: that pair is the *preview cycle* a front-end
+        A pass never emits ``comparison_start``/``comparison_end`` with
+        ``producer="preview"``, not even when the front-end asked for it: that
+        pair is the *preview cycle* a front-end
         requests and confirms, and a serving device answering it would consume the
         confirmation of the window's own preview (which would then show a summary
         with the classification's counters and never send the ``SYNC`` that ends
@@ -274,9 +275,9 @@ class MasterSyncStatus:
         Returns ``True`` only when the worker is gone, so no later pass can emit
         a ``status_pass_*`` burst; ``False`` when it is still alive after
         *timeout* and the reference is kept for a later check. A role transition
-        must wait for the status burst to end before starting requester work: the
-        two event pairs share the front-end's comparison state and cannot be
-        attributed to their producer (ADR 0041's bracket has no id).
+        must wait for the status burst to end before starting requester work so
+        the retired engine cannot emit a late comparison after the new one has
+        started; the rows themselves are attributed by their ``comparison_id``.
 
         Idempotent: a second call re-checks the same worker and can still report
         ``True`` once it exits.
@@ -365,6 +366,15 @@ class MasterSyncStatus:
             except Exception:
                 self._log.exception("master status classification failed")
             finally:
+                if self._presence_context_provider is not None:
+                    after = self._presence_context_provider()
+                    if (after != (authority_instance, generation)) and outcome == "complete":
+                        # The roster scope changed while the pass was walking the
+                        # share: the verdict is stale. Do not certify it; schedule
+                        # one coalesced pass for the new scope.
+                        outcome = "cancelled"
+                        missing = []
+                        self._pending.set()
                 emit_event(
                     UiEventName.comparison_end,
                     comparison_id=comparison_id,

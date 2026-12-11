@@ -97,6 +97,11 @@ class P2POptions:
     prefer_master: bool
     never_master: bool
     p2p_trust: str | None = None
+    # Temporary sharing (desktop): this run is the creator (host) and only
+    # eligible coordinator, or a joiner restricted to the creator CID. The
+    # two are mutually exclusive and are opt-in; a normal P2P run leaves both off.
+    temporary_host: bool = False
+    temporary_creator_cid: str | None = None
     p2p_allow_unauthenticated: bool = False
     p2p_allow_unauthenticated_writes: bool = False
     peer_role: str | None = None

@@ -17,7 +17,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from hsync_client import _filelock
+from hsync_common import filelock as _filelock
 
 
 def _open(path: Path) -> int:

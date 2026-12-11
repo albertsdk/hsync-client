@@ -338,6 +338,20 @@ def _build_config(
     if p2p_mode and cid:
         request_headers[HEADER_CLIENT_ID] = cid
 
+    # Temporary sharing (desktop, opt-in): one fixed coordinator, no peer mesh
+    # and no delta. The joiner is always a slave and the host is the only
+    # candidate in the election; every other peer stays discovery/presence only.
+    temporary_creator_cid = options.p2p.temporary_creator_cid
+    temporary_mode = bool(options.p2p.p2p_mode) and (
+        options.p2p.temporary_host or temporary_creator_cid is not None
+    )
+    temporary_host = temporary_mode and bool(options.p2p.temporary_host)
+    eligible_master_cid: str | None = None
+    if temporary_host:
+        eligible_master_cid = cid
+    elif temporary_mode:
+        eligible_master_cid = temporary_creator_cid
+
     config: HsyncConfig = {
         "API": {
             "buckets": f"{effective_server_url}/api/v1/buckets",
@@ -393,13 +407,25 @@ def _build_config(
         # and no env/flag knob for "persistence" exists.
         "ONE_SHOT": not continuous,
         "P2P_PREFER_MASTER": prefer_master,
-        "P2P_NEVER_MASTER": never_master or get_never_master(),
+        # A temporary host must be able to win its own election; a joiner must
+        # never win one.
+        "P2P_NEVER_MASTER": (False if temporary_host else never_master or get_never_master()),
+        "TEMPORARY_ACTIVE": temporary_mode,
+        "TEMPORARY_HOST": temporary_host,
+        "TEMPORARY_CREATOR_CID": temporary_creator_cid,
+        "P2P_ELIGIBLE_MASTER_CID": eligible_master_cid,
         "P2P_TRUST": resolve_self_signed_policy(p2p_trust, env_default=get_p2p_trust()),
         "P2P_SERVE_BLOCKS": (
-            role_serve_blocks and options.p2p.serve_blocks and get_p2p_serve_blocks()
+            not temporary_mode
+            and role_serve_blocks
+            and options.p2p.serve_blocks
+            and get_p2p_serve_blocks()
         ),
         "P2P_FETCH_FROM_PEERS": (
-            role_fetch_from_peers and options.p2p.fetch_from_peers and get_p2p_fetch_from_peers()
+            not temporary_mode
+            and role_fetch_from_peers
+            and options.p2p.fetch_from_peers
+            and get_p2p_fetch_from_peers()
         ),
         "P2P_PUBLISH_INVENTORY": (
             role_publish_inventory and options.p2p.publish_inventory and get_p2p_publish_inventory()
@@ -423,7 +449,7 @@ def _build_config(
         "DELETION_POLICY": resolve_deletion_policy(deletion_policy),
         "COMPRESSION_ENABLED": compression_enabled and get_compression_enabled(),
         "SERVER_COMPRESSION_ENABLED": False,  # Set during WebSocket handshake
-        "DELTA_ENABLED": delta_enabled and get_delta_enabled(),
+        "DELTA_ENABLED": (not temporary_mode) and delta_enabled and get_delta_enabled(),
         "SERVER_DELTA_ENABLED": False,  # Set during WebSocket handshake / master election
         "REMOTE_READONLY_PERMISSIONS": False,  # Set from the handshake / master election
         # CLI overrides for the delta size floor (None = use env settings)

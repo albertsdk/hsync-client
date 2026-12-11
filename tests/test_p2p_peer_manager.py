@@ -1735,3 +1735,45 @@ class TestLivenessSources:
         assert pm.get_alive_peers() == []
         assert "aaa111" not in pm._peers
         assert pm.get_master_cid() == "zzz999"
+
+
+class TestTemporaryEligibility:
+    """Temporary sharing restricts the election to the creator without hiding peers."""
+
+    def test_the_only_eligible_cid_wins(self):
+        pm = PeerManager(
+            local_cid="host0000000000000001",
+            bucket="photos",
+            eligible_master_cid="host0000000000000001",
+        )
+        pm.add_peer(Peer(cid="peer0000000000000002", bucket="photos", address="1.1.1.1", port=1))
+        pm.elect()
+        assert pm.get_master_cid() == "host0000000000000001"
+
+    def test_a_joiner_waits_for_the_creator(self):
+        pm = PeerManager(
+            local_cid="join0000000000000003",
+            bucket="photos",
+            never_master=True,
+            eligible_master_cid="host0000000000000001",
+        )
+        pm.add_peer(Peer(cid="peer0000000000000002", bucket="photos", address="1.1.1.1", port=1))
+        pm.elect()
+        assert pm.get_master_cid() is None
+
+        pm.add_peer(Peer(cid="host0000000000000001", bucket="photos", address="1.1.1.2", port=1))
+        pm.elect()
+        assert pm.get_master_cid() == "host0000000000000001"
+
+    def test_other_peers_stay_in_presence(self):
+        pm = PeerManager(
+            local_cid="join0000000000000003",
+            bucket="photos",
+            never_master=True,
+            eligible_master_cid="host0000000000000001",
+        )
+        other = Peer(cid="peer0000000000000002", bucket="photos", address="1.1.1.1", port=1)
+        pm.add_peer(other)
+        pm.elect()
+        assert pm.get_master_cid() is None
+        assert "peer0000000000000002" in {peer.cid for peer in pm.get_alive_peers()}

@@ -438,7 +438,13 @@ def _record_permanent_download_failure(file: File, e: PermanentDownloadError) ->
     """
     _permanent_download_failures.add(_permanent_skip_key(file))
     log.warning(f'Permanent download failure for "{file.filepath}" (skipped for this cycle): {e}')
-    emit_event(UiEventName.transfer_failed, op="download", file=file.filepath, message=str(e))
+    emit_event(
+        UiEventName.transfer_failed,
+        op="download",
+        file=file.filepath,
+        message=str(e),
+        transfer_id=getattr(e, "transfer_id", None),
+    )
 
 
 def _record_download_deferral(file: File, e: RemoteVersionChangedError) -> bool:
@@ -470,13 +476,20 @@ def _record_download_deferral(file: File, e: RemoteVersionChangedError) -> bool:
             op="download",
             file=file.filepath,
             message=f"{e} (still not settling after {attempts} attempts)",
+            transfer_id=getattr(e, "transfer_id", None),
         )
         return True
     log.info(
         f'Download of "{file.filepath}" deferred (attempt {attempts}, retry in '
         f"{delay:g}s): the remote copy changed while transferring"
     )
-    emit_deferred_transfer("download", file.filepath, attempts=attempts, retry_in=delay)
+    emit_deferred_transfer(
+        "download",
+        file.filepath,
+        attempts=attempts,
+        retry_in=delay,
+        transfer_id=getattr(e, "transfer_id", None),
+    )
     return False
 
 

@@ -1073,6 +1073,13 @@ class HsyncConfig(TypedDict):
     P2P_PREFER_MASTER: bool
     # Never let this client become master in P2P mode (always client/slave)
     P2P_NEVER_MASTER: bool
+    # Temporary sharing (desktop): the run is a temporary creator (host) or a
+    # joiner of one, with only TEMPORARY_CREATOR_CID/self eligible as coordinator
+    TEMPORARY_ACTIVE: bool
+    TEMPORARY_HOST: bool
+    TEMPORARY_CREATOR_CID: str | None
+    # The single CID allowed to win the P2P master election for this run
+    P2P_ELIGIBLE_MASTER_CID: str | None
     # P2P master trust policy (ADR-0040; default ask)
     P2P_TRUST: TrustPolicy
     # Peer-assisted download requester/seeder controls
