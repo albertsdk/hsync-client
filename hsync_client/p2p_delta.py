@@ -83,6 +83,7 @@ from hsync_client.progress import (
     emit_completed_transfer,
     emit_failed_transfer,
     progress_reporter,
+    transfer_attempt,
 )
 from hsync_client.utils.fs_ops import replace_with_retry
 from hsync_client.utils.paths import (
@@ -581,6 +582,12 @@ def _cleanup_delta_artifacts(
 
 
 def handle_delta_apply(handler, form_fields: dict, literal_path: str) -> None:
+    """Apply a peer delta as one reported transfer attempt."""
+    with transfer_attempt():
+        _handle_delta_apply_impl(handler, form_fields, literal_path)
+
+
+def _handle_delta_apply_impl(handler, form_fields: dict, literal_path: str) -> None:
     """Apply a slave-computed delta onto the master's base file.
 
     ``form_fields`` carries the multipart ``path`` and ``metadata`` (JSON)
@@ -670,6 +677,12 @@ def handle_delta_apply(handler, form_fields: dict, literal_path: str) -> None:
 
 
 def handle_delta_data(handler, bucket: str, token: str) -> None:
+    """Serve a delta payload as one reported transfer attempt."""
+    with transfer_attempt():
+        _handle_delta_data_impl(handler, bucket, token)
+
+
+def _handle_delta_data_impl(handler, bucket: str, token: str) -> None:
     """Stream the parked literal payload for a valid download token."""
     if _delta_disabled(handler):
         return

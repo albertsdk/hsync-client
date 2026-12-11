@@ -1577,6 +1577,7 @@ def _apply_master_progress(event_data: dict) -> bool:
         transferred=frame["transferred"],
         total=frame["total"],
         op="upload",
+        transfer_id=str(frame.get("transfer_id") or ""),
     )
     return True
 
@@ -1608,6 +1609,7 @@ def _apply_slave_progress(event_data: dict, cid: str) -> bool:
         transferred=frame["transferred"],
         total=frame["total"],
         op="upload",
+        transfer_id=str(frame.get("transfer_id") or ""),
     )
     return True
 
@@ -2093,6 +2095,8 @@ async def p2p_websocket_client(  # noqa: C901
             inbound = InboundEventQueue(ctx)
 
             # Process incoming events
+            authority_cid: str | None = None
+            accepted_first_presence = False
             async for message in websocket:
                 try:
                     event_data = json.loads(message)
@@ -2101,7 +2105,21 @@ async def p2p_websocket_client(  # noqa: C901
                         active = get_active()
                         if active is not None and isinstance(presence, dict):
                             try:
-                                active.apply_snapshot(presence)
+                                if authority_cid is None:
+                                    candidate = presence.get("authority_cid")
+                                    if isinstance(candidate, str):
+                                        authority_cid = candidate
+                                if active.apply_snapshot(
+                                    presence,
+                                    expected_authority_cid=authority_cid,
+                                    accept_stint=not accepted_first_presence,
+                                ):
+                                    accepted_first_presence = True
+                                    from hsync_client.p2p_handler import (
+                                        stop_presence_bootstrap,
+                                    )
+
+                                    stop_presence_bootstrap(authority_cid)
                             except ValueError:
                                 log.warning("Ignored malformed group presence snapshot")
                         continue

@@ -166,7 +166,10 @@ class TestLANRequestHandler:
 
         time.sleep(0.1)  # the handler emits right after the response body
         uploads = [payload for event, payload in events if event == "transfer"]
-        assert uploads == [{"op": "upload", "file": str(test_file), "size": len("served content")}]
+        assert [
+            {k: v for k, v in payload.items() if k != "transfer_id"} for payload in uploads
+        ] == [{"op": "upload", "file": str(test_file), "size": len("served content")}]
+        assert uploads[0]["transfer_id"]
 
     def test_download_file_not_found(self, server, tmp_path):
         """Test download of non-existent file."""

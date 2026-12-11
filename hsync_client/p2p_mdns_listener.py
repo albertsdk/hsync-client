@@ -168,16 +168,6 @@ class HsyncServiceListener(ServiceListener):
             sync_direction = (
                 sync_direction_bytes.decode("utf-8") if sync_direction_bytes else "bidirectional"
             )
-            # Connected-clients count advertised by a serving master.
-            # Diagnostic only: used for presence display, never by the
-            # election. A malformed/absent value degrades to 0 (unknown).
-            connected_bytes = properties.get(b"connected", b"")
-            try:
-                connected = int(connected_bytes.decode("utf-8")) if connected_bytes else 0
-            except ValueError:
-                connected = 0
-            connected = max(connected, 0)
-
             if not cid or not bucket:
                 log.debug(f"Incomplete service info: cid={cid}, bucket={bucket}")
                 return False
@@ -247,7 +237,6 @@ class HsyncServiceListener(ServiceListener):
                 capabilities_known=True,
                 server_ready=server_ready,
                 epoch=epoch,
-                connected=connected,
                 prefer_master=prefer_master,
                 never_master=never_master,
                 inbound=inbound,
@@ -256,6 +245,11 @@ class HsyncServiceListener(ServiceListener):
             )
             self._cancel_pending_goodbye(cid)
             self._peer_manager.add_peer(peer, source=HEARTBEAT_SOURCE)
+            from hsync_client.group_presence import get_active
+
+            coordinator = get_active()
+            if coordinator is not None and coordinator.role == "master":
+                coordinator.note_discovered(cid, label=getattr(peer, "label", None))
             return cid != self._peer_manager.local_cid
 
         except Exception as e:

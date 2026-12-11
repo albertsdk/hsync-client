@@ -38,6 +38,24 @@ def _static_folder():
 class TestRunPreview:
     """Tests for _run_preview function."""
 
+    def test_a_failure_after_the_probe_reports_a_failed_outcome(self):
+        events: list[tuple[str, dict]] = []
+
+        def capture(name, **payload):
+            events.append((name, payload))
+
+        with (
+            patch("hsync_client.preview.get_files_local", side_effect=RuntimeError("boom")),
+            patch("hsync_client.preview.clear_sha256_cache"),
+            patch("hsync_client.preview.ensure_hsynckeep_files"),
+            patch("hsync_client.preview.emit_event", side_effect=capture),
+        ):
+            assert _run_preview(MagicMock()) is True
+
+        end = next(payload for name, payload in events if name == "comparison_end")
+        assert end["outcome"] == "failed"
+        assert any(name == "error" for name, _payload in events)
+
     def test_preview_with_no_files(self):
         """Test preview with no files to sync."""
         mock_logger = MagicMock()
@@ -601,7 +619,10 @@ class TestEmptyDirectoryStatus:
         )
 
         dirs = [payload for name, payload in events if name == "dir_status"]
-        assert dirs == [{"path": "empty", "state": "synced"}]
+        assert [{k: v for k, v in payload.items() if k != "comparison_id"} for payload in dirs] == [
+            {"path": "empty", "state": "synced"}
+        ]
+        assert all(payload.get("comparison_id") for payload in dirs)
         # The sentinel never becomes a file row, so it never enters the counts.
         assert not any(name == "file_status" for name, _payload in events)
 
@@ -610,14 +631,20 @@ class TestEmptyDirectoryStatus:
         self._run(events, local=[self._sentinel("/share/empty/.hsynckeep")], remote=[])
 
         dirs = [payload for name, payload in events if name == "dir_status"]
-        assert dirs == [{"path": "empty", "state": "to_upload"}]
+        assert [{k: v for k, v in payload.items() if k != "comparison_id"} for payload in dirs] == [
+            {"path": "empty", "state": "to_upload"}
+        ]
+        assert all(payload.get("comparison_id") for payload in dirs)
 
     def test_a_peer_only_empty_directory_is_reported_to_download(self):
         events: list[tuple[str, dict]] = []
         self._run(events, local=[], remote=[self._sentinel("empty/.hsynckeep")])
 
         dirs = [payload for name, payload in events if name == "dir_status"]
-        assert dirs == [{"path": "empty", "state": "to_download"}]
+        assert [{k: v for k, v in payload.items() if k != "comparison_id"} for payload in dirs] == [
+            {"path": "empty", "state": "to_download"}
+        ]
+        assert all(payload.get("comparison_id") for payload in dirs)
 
     def test_a_plain_file_emits_no_directory_status(self):
         events: list[tuple[str, dict]] = []

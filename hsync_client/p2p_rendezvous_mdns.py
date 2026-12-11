@@ -440,10 +440,10 @@ class MdnsRendezvous(RendezvousPlanState):
     def set_connected_clients(self, count: int) -> None:
         """Record how many WebSocket clients are connected to this master.
 
-        The count feeds two consumers: the ``connected`` value advertised in
-        the mDNS TXT record (so slaves can display group presence without a
-        server round-trip) and the rendezvous status log line. A serving master
-        re-registers its record so peers observe the new value on their next
+        The count feeds the rendezvous status log line only: the retired
+        ``connected`` TXT value is no longer advertised (presence comes from the
+        authoritative group snapshot). A serving master re-registers its record
+        so peers observe the new election state on their next
         mDNS heartbeat.
         """
         count = max(count, 0)

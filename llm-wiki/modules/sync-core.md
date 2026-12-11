@@ -318,7 +318,14 @@ and the run boundary clears the registry.
 
 In-flight transfers emit throttled `UiEventName.progress` events
 (`hsync_client/progress.py::ProgressReporter`, coalesced to at most one per 0.25 s plus a
-final update at completion) from **every** data mover, in both transports:
+final update at completion) from **every** data mover, in both transports. Each
+logical transfer (including its retries) runs inside
+`hsync_client/progress.py::transfer_attempt`, so every reporter and the single
+terminal event share one `transfer_id`; retries reuse the outer id instead of
+leaving orphan rows, and two concurrent transfers of the same path never
+collapse into one Desktop row. Delivery-progress echoes do not carry the
+uploader's id; the Desktop closes them by path when the tagged terminal for the
+same path arrives.
 
 - the full-file download loops
   (`hsync_client/transfer.py::_download_from_source_attempt`), the delta download payload
@@ -390,8 +397,9 @@ WebSocket is established only *after* a peer's initial sync (so a first-cycle
 upload has none), a reconnect or a relay pause drops it, and a delta-apply has no
 echo at all. The echo is an accuracy upgrade, never a dependency:
 
-- a peer's **upload** is echoed by the master — the bytes it stored, unicast as
-  a ``file_progress`` frame on that peer's session
+- a peer's **upload** is echoed by the master — the bytes it stored, carrying
+  the uploader's ``transfer_id`` from the upload form, unicast as a
+  ``file_progress`` frame on that peer's session
   (``hsync_client/p2p_server.py::P2PServer._upload_progress_echo``, wired to
   ``hsync_client/p2p_websocket.py::P2PWebSocketServer.send_to_sync`` by the serving role) —
   and the uploading slave turns it into a local ``progress`` sample

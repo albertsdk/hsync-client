@@ -51,14 +51,26 @@ class TestMasterProgressEcho:
         from hsync_client import progress as progress_mod
 
         handled = ws._apply_master_progress(
-            {"type": "file_progress", "file": "sub/f.bin", "transferred": 40, "total": 100}
+            {
+                "type": "file_progress",
+                "file": "sub/f.bin",
+                "transferred": 40,
+                "total": 100,
+                "transfer_id": "attempt-1",
+            }
         )
 
         assert handled is True
         assert captured == [
             (
                 ws.UiEventName.progress,
-                {"file": "sub/f.bin", "transferred": 40, "total": 100, "op": "upload"},
+                {
+                    "file": "sub/f.bin",
+                    "transferred": 40,
+                    "total": 100,
+                    "op": "upload",
+                    "transfer_id": "attempt-1",
+                },
             )
         ]
         # Marked in both forms: the local counter knows the absolute path.
@@ -111,7 +123,13 @@ class TestServeProgressEcho:
         progress_mod.note_serving("sub/f.bin", "/share/sub/f.bin", "peer-a")
 
         handled = ws._apply_slave_progress(
-            {"type": "file_progress", "file": "sub/f.bin", "transferred": 40, "total": 100},
+            {
+                "type": "file_progress",
+                "file": "sub/f.bin",
+                "transferred": 40,
+                "total": 100,
+                "transfer_id": "attempt-1",
+            },
             "peer-a",
         )
 
@@ -119,7 +137,13 @@ class TestServeProgressEcho:
         assert captured == [
             (
                 ws.UiEventName.progress,
-                {"file": "sub/f.bin", "transferred": 40, "total": 100, "op": "upload"},
+                {
+                    "file": "sub/f.bin",
+                    "transferred": 40,
+                    "total": 100,
+                    "op": "upload",
+                    "transfer_id": "attempt-1",
+                },
             )
         ]
         # Marked in both forms so the serve reporter (absolute path) stands down.
@@ -132,7 +156,13 @@ class TestServeProgressEcho:
         from hsync_client import progress as progress_mod
 
         handled = ws._apply_slave_progress(
-            {"type": "file_progress", "file": "sub/f.bin", "transferred": 40, "total": 100},
+            {
+                "type": "file_progress",
+                "file": "sub/f.bin",
+                "transferred": 40,
+                "total": 100,
+                "transfer_id": "attempt-1",
+            },
             "peer-a",
         )
 
@@ -148,7 +178,13 @@ class TestServeProgressEcho:
         progress_mod.note_serving("sub/f.bin", "/share/sub/f.bin", "peer-a")
 
         handled = ws._apply_slave_progress(
-            {"type": "file_progress", "file": "sub/f.bin", "transferred": 40, "total": 100},
+            {
+                "type": "file_progress",
+                "file": "sub/f.bin",
+                "transferred": 40,
+                "total": 100,
+                "transfer_id": "attempt-1",
+            },
             "peer-b",
         )
 

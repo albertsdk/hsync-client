@@ -510,9 +510,13 @@ class TestUploadTerminalEvents:
 
         transfer_mod._handle_upload_response(file, response, 0.0)
 
-        assert emitted == [
+        assert [
+            (name, {k: v for k, v in payload.items() if k != "transfer_id"})
+            for name, payload in emitted
+        ] == [
             (transfer_mod.UiEventName.transfer, {"op": "upload", "file": file.filepath, "size": 8})
         ]
+        assert "transfer_id" in emitted[0][1]
 
     def test_an_already_present_upload_still_ends_the_row(self, tmp_path, monkeypatch):
         from hsync_client import progress as progress_mod
@@ -531,12 +535,16 @@ class TestUploadTerminalEvents:
 
         transfer_mod._upload_file_attempt(file)
 
-        assert emitted == [
+        assert [
+            (name, {k: v for k, v in payload.items() if k != "transfer_id"})
+            for name, payload in emitted
+        ] == [
             (
                 transfer_mod.UiEventName.transfer,
                 {"op": "upload", "file": file.filepath, "size": file.size},
             )
         ]
+        assert "transfer_id" in emitted[0][1]
 
     def test_a_duplicate_conflict_still_ends_the_row(self, tmp_path, monkeypatch):
         from hsync_client import progress as progress_mod
@@ -554,9 +562,13 @@ class TestUploadTerminalEvents:
         superseded = transfer_mod._handle_upload_conflict_response(file, response)
 
         assert superseded is False
-        assert emitted == [
+        assert [
+            (name, {k: v for k, v in payload.items() if k != "transfer_id"})
+            for name, payload in emitted
+        ] == [
             (transfer_mod.UiEventName.transfer, {"op": "upload", "file": file.filepath, "size": 8})
         ]
+        assert "transfer_id" in emitted[0][1]
 
     def test_a_conflict_log_line_is_brace_safe(self, tmp_path, monkeypatch):
         """A JSON error body must survive loguru's dynamic formatter.

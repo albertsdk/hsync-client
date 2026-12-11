@@ -511,9 +511,17 @@ both sources run against one `PeerManager` (built once via
 
 The **serving master is the single source of truth for group presence**
 (`hsync_client/group_presence.py::GroupPresenceCoordinator`). It records discovery
-hints, WebSocket admission/close (including `publishes_index`) and authenticated
-HTTPS activity, and derives a `GroupPresence` snapshot with independent
-connection/activity/inventory axes. The `activity` axis is fed by
+hints, WebSocket admission/close (including `publishes_index`) and admitted HTTPS
+bootstrap sessions (never arbitrary authenticated data-plane requests), and
+derives a `GroupPresence` snapshot with independent connection/activity/inventory
+axes. An HTTPS bootstrap lease keeps a socket-less newcomer online, an active
+served transfer keeps it online even if its control socket closes, and an
+expired lease with no transfer marks it offline before the bounded retention
+drops it (`touch_session`, `begin_transfer`/`end_transfer`). The roster is
+capped (`GroupPresenceCoordinator.MAX_DEVICES`) without evicting a connected
+publisher; discovery hints refresh their retention window on every announcement.
+`note_inventory_batch` mirrors a store change once and bumps the generation only
+on a real committed revision (`P2PInventoryStore.commit_epoch`), not per frame. The `activity` axis is fed by
 `GroupPresenceCoordinator.begin_transfer`/`end_transfer`, bracketed around each
 served download (`hsync_client/p2p_server.py::_note_peer_transfer`), and the
 `backlog` axis by the serving pass (`hsync_client/master_status.py::MasterSyncStatus`,
@@ -528,11 +536,17 @@ slave also
 fetches the same snapshot over the authenticated HTTPS bootstrap
 (`GET /api/v1/presence`) during the pre-WebSocket initial sync, so it is visible
 before the socket exists. The `PEERS` stdin command refreshes this typed snapshot
-(`_emit_current_presence`). The bootstrap issues a short-lived CID/address-bound
-token and returns the snapshot; the slave stops polling after the WSS snapshot.
-A slave applies only the selected authority's snapshot and overlays its own local
-activity; it never derives membership from mDNS, a scalar TXT count, or a local
-discovery set. The mDNS TXT does not carry `connected`; the rendezvous status
+(`_emit_current_presence`). The bootstrap requires `protocol_version=p2p/2` and
+`publishes_index`, issues a short-lived token bound to the caller address and
+serving stint, and returns the snapshot; the slave polls every ~2s during the
+initial sync and stops when that sync ends and the WSS takes over. A slave
+applies only snapshots from the selected authority CID and accepts a new
+`authority_instance` only on a fresh admission/connection; later frames with a
+different stint or a lower `(generation, revision)` are discarded. Address-bound
+tokens and the CID/address conflict check are host-address guarantees; over the
+rendezvous relay every peer appears as the tunnel's local address, so relayed
+groups rely on the group key and the WSS admission. It never
+derives membership from mDNS, a scalar TXT count, or a local discovery set. The mDNS TXT does not carry `connected`; the rendezvous status
 pair is diagnostic only and does not drive the UI. The master's link status still
 uses the data-plane hold (`hsync_client/p2p_link.py::MASTER_LINK_HOLD_SECONDS`) and
 the WS count as a transport-level fact, separate from the roster.
@@ -803,7 +817,9 @@ Y in sola invio non lo ricevono"*.
 counter as the fallback.** A sender knows only what it handed to its transport;
 the receiving side knows what it stored, so each direction publishes
 `file_progress` frames and the sender renders them, standing its local counter
-down *while the frames keep arriving*
+down *while the frames keep arriving*. The frame carries the attempt's
+`transfer_id` (uploader form field; served-download response header), so the
+front-end closes the exact row even for same-path concurrent attempts
 (`hsync_client/progress.py::note_delivery_progress`,
 `hsync_client/progress.py::DELIVERY_HOLD_SECONDS`):
 

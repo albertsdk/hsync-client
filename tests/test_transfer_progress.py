@@ -20,8 +20,10 @@ class _RecordingObserver:
     def __init__(self) -> None:
         self.calls: list[tuple[str, int, int]] = []
 
-    def report_received(self, rel_path: str, transferred: int, total: int) -> None:
-        self.calls.append((rel_path, transferred, total))
+    def report_received(
+        self, rel_path: str, transferred: int, total: int, *, transfer_id: str = ""
+    ) -> None:
+        self.calls.append((rel_path, transferred, total, transfer_id))
 
 
 class TestProgressReporter:
@@ -292,12 +294,17 @@ class TestDownloadDeliveryEcho:
         observer = _RecordingObserver()
 
         echo = transfer._download_delivery_echo(
-            observer, self._file("sub/f.bin", 100), "/share/sub/f.bin", 100, None
+            observer,
+            self._file("sub/f.bin", 100),
+            "/share/sub/f.bin",
+            100,
+            None,
+            transfer_id="serve-1",
         )
 
         assert echo is not None
         echo(40)
-        assert observer.calls == [("sub/f.bin", 40, 100)]
+        assert observer.calls == [("sub/f.bin", 40, 100, "serve-1")]
 
     def test_a_seeder_served_download_has_no_echo(self, monkeypatch):
         """Only a canonical-master download reports to the master."""
@@ -395,3 +402,45 @@ class TestSentinelTransfers:
         progress.emit_failed_transfer("upload", "docs/empty/.hsynckeep", "boom")
 
         assert events == []
+
+
+def test_one_attempt_shares_its_transfer_id_with_the_terminal_event(monkeypatch):
+    progress_events: list[dict] = []
+    terminal_events: list[dict] = []
+    monkeypatch.setattr(progress, "emit_progress", lambda _name, **kw: progress_events.append(kw))
+    monkeypatch.setattr(progress, "emit_event", lambda _name, **kw: terminal_events.append(kw))
+
+    with progress.transfer_attempt() as transfer_id:
+        reporter = progress.ProgressReporter("/bucket/f.bin", 10, "upload")
+        reporter.update(10)
+        progress.emit_completed_transfer("upload", "/bucket/f.bin", 10)
+
+    assert progress_events[0]["transfer_id"] == transfer_id
+    assert terminal_events[0]["transfer_id"] == transfer_id
+
+
+def test_nested_attempts_reuse_the_outer_transfer_id():
+    with progress.transfer_attempt() as outer:
+        with progress.transfer_attempt() as inner:
+            assert inner == outer
+
+
+def test_a_full_download_terminal_event_shares_the_attempt_id(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from hsync_client import transfer
+
+    events: list[dict] = []
+    monkeypatch.setattr(transfer, "emit_event", lambda _name, **kw: events.append(kw))
+    monkeypatch.setattr(transfer, "_apply_remote_metadata", lambda *_a: None)
+    monkeypatch.setattr(transfer, "_record_synced_base", lambda *_a, **_k: None)
+    monkeypatch.setattr(transfer, "_remote_vclock", lambda _f: None)
+    monkeypatch.setattr(transfer, "_remote_corrected_mtime", lambda _f: None)
+    file = MagicMock()
+    file.filepath = "f.bin"
+    file.size = 3
+
+    with progress.transfer_attempt() as transfer_id:
+        transfer._finalize_download(file, "/bucket/f.bin", 0.0)
+
+    assert events[-1]["transfer_id"] == transfer_id

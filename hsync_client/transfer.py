@@ -49,6 +49,7 @@ from hsync_common.path_validation import (
     resolve_within,
 )
 from hsync_common.permissions import mode_to_octal
+from hsync_common.protocol.transfer_progress import P2P_TRANSFER_ID_HEADER
 from hsync_common.text import escape_loguru_markup, safe_json_for_log
 from hsync_common.transfer_paths import transfer_sidecar
 from loguru import logger as log
@@ -104,7 +105,12 @@ from hsync_client.p2p_sources import (
     P2PSourceResolver,
     PeerFailureKind,
 )
-from hsync_client.progress import ProgressReporter, emit_completed_transfer
+from hsync_client.progress import (
+    ProgressReporter,
+    current_transfer_id,
+    emit_completed_transfer,
+    transfer_attempt,
+)
 from hsync_client.retry import retry_on_transient_transfer_error
 from hsync_client.sync_state import (
     abs_in_bucket,
@@ -156,9 +162,17 @@ def _transfer_retry_params() -> tuple[int, float, float]:
     )
 
 
-def _emit_transfer_failed(op: str, filepath: str, message: str) -> None:
+def _emit_transfer_failed(
+    op: str, filepath: str, message: str, *, transfer_id: str | None = None
+) -> None:
     """Surface a permanent/exhausted transfer failure as a structured event."""
-    emit_event(UiEventName.transfer_failed, op=op, file=filepath, message=message)
+    emit_event(
+        UiEventName.transfer_failed,
+        op=op,
+        file=filepath,
+        message=message,
+        transfer_id=transfer_id or current_transfer_id(),
+    )
 
 
 def _emit_auth_error(action: str, op: str, filepath: str) -> None:
@@ -505,6 +519,7 @@ def _download_delivery_echo(
     full_save_path: str,
     write_cap: int,
     source: P2PPeerSource | None,
+    transfer_id: str = "",
 ) -> Callable[[int], None] | None:
     """Delivery echo for a master-served download, or ``None``.
 
@@ -523,7 +538,7 @@ def _download_delivery_echo(
         return None
 
     def report(transferred: int) -> None:
-        inventory_observer.report_received(rel, transferred, write_cap)
+        inventory_observer.report_received(rel, transferred, write_cap, transfer_id=transfer_id)
 
     return report
 
@@ -632,7 +647,7 @@ def download_file(
         _download_file_attempt
     )
     try:
-        with path_lock(dest):
+        with transfer_attempt(), path_lock(dest):
             attempt(
                 file,
                 inventory_observer=inventory_observer,
@@ -642,7 +657,12 @@ def download_file(
             )
     except (RequestException, ServerError) as exc:
         log.error(f'Download failed after retries for "{file.filepath}": {exc}')
-        _emit_transfer_failed("download", file.filepath, str(exc))
+        _emit_transfer_failed(
+            "download",
+            file.filepath,
+            str(exc),
+            transfer_id=getattr(exc, "transfer_id", None),
+        )
         return False
     return True
 
@@ -807,6 +827,7 @@ def _finalize_download(
         op="download",
         file=full_save_path,
         size=file.size or 0,
+        transfer_id=current_transfer_id(),
         **extra,
     )
     if source is not None and source_resolver is not None:
@@ -915,6 +936,7 @@ def _has_download_space(file: File, full_save_path: str, resume_offset: int) -> 
             f"Insufficient disk space ({space.free_mb} MB available, "
             f"{space.required_mb} MB required)"
         ),
+        transfer_id=current_transfer_id(),
     )
     return False
 
@@ -1605,7 +1627,12 @@ def _stream_download_body(
             write_cap,
             "download",
             echo=_download_delivery_echo(
-                inventory_observer, file, full_save_path, write_cap, source
+                inventory_observer,
+                file,
+                full_save_path,
+                write_cap,
+                source,
+                transfer_id=response.headers.get(P2P_TRANSFER_ID_HEADER, ""),
             ),
         )
         ok = _write_download_body(
@@ -1784,6 +1811,31 @@ def _download_file_attempt(
     refresh_peer_sources: bool = False,
 ) -> None:
     """Try delta, ranked exact-hash peers, then the canonical master."""
+    with transfer_attempt() as transfer_id:
+        try:
+            _download_file_attempt_inner(
+                file,
+                inventory_observer,
+                candidates=candidates,
+                source_resolver=source_resolver,
+                refresh_peer_sources=refresh_peer_sources,
+            )
+        except Exception as exc:
+            # The caller publishes the terminal deferral/failure after the retry
+            # wrapper returns; carry the attempt id on the exception so it still
+            # closes the right row.
+            exc.transfer_id = transfer_id  # type: ignore[attr-defined]
+            raise
+
+
+def _download_file_attempt_inner(
+    file: File,
+    inventory_observer: InventoryObserver = NOOP_INVENTORY_OBSERVER,
+    *,
+    candidates: P2PCandidateMap | None = None,
+    source_resolver: P2PSourceResolver | None = None,
+    refresh_peer_sources: bool = False,
+) -> None:
     if _download_from_source_attempt(
         file,
         inventory_observer,
@@ -2354,15 +2406,20 @@ def _dispatch_upload(file: File, permissions_only: bool) -> bool:
         _upload_file_attempt
     )
     try:
-        # Serialize on the local path so the read does not race a
-        # concurrent download/delete of the same file.
-        with path_lock(file.filepath):
+        # One logical upload attempt for the activity row, not one per retry:
+        # every retry reuses the same transfer_id.
+        with transfer_attempt(), path_lock(file.filepath):
             attempt(file, permissions_only=permissions_only)
     except (RequestException, ServerError, PermanentUploadError) as exc:
         log.error(
             f'Upload failed after retries for "{file.filepath}": {escape_loguru_markup(str(exc))}'
         )
-        _emit_transfer_failed("upload", file.filepath, str(exc))
+        _emit_transfer_failed(
+            "upload",
+            file.filepath,
+            str(exc),
+            transfer_id=getattr(exc, "transfer_id", None),
+        )
         return False
     return True
 
@@ -2618,6 +2675,7 @@ def _handle_upload_conflict_response(file: File, response) -> bool:
             op="upload",
             file=file.filepath,
             message=f"rejected by the remote version: {body}",
+            transfer_id=current_transfer_id(),
         )
         return True
     # Legacy / duplicate "already present": the server already holds this
@@ -2856,6 +2914,16 @@ def _upload_standard(
 
 
 def _upload_file_attempt(file: File, permissions_only: bool = False) -> None:
+    """Run one upload attempt under its own transfer id."""
+    with transfer_attempt() as transfer_id:
+        try:
+            _upload_file_attempt_inner(file, permissions_only=permissions_only)
+        except Exception as exc:
+            exc.transfer_id = transfer_id  # type: ignore[attr-defined]
+            raise
+
+
+def _upload_file_attempt_inner(file: File, permissions_only: bool = False) -> None:
     """
     Perform a single upload attempt with resume support.
 
@@ -2932,6 +3000,7 @@ def _upload_file_attempt(file: File, permissions_only: bool = False) -> None:
             )
 
         vclock_json, version_id, corrected_mtime = resolve_upload_version_fields(file)
+        transfer_id = current_transfer_id() if CONFIG.get("P2P_MODE", False) else None
         data = {
             "cid": CONFIG["CID"],
             "path": path,
@@ -2945,6 +3014,8 @@ def _upload_file_attempt(file: File, permissions_only: bool = False) -> None:
             "version_id": version_id,
             "corrected_mtime": corrected_mtime,
         }
+        if transfer_id:
+            data["transfer_id"] = transfer_id
 
         log.debug(f"Upload file: {file.filepath}")
         log.debug(f"        URI: {uri}")

@@ -324,6 +324,25 @@ class TestMasterSyncStatus:
         assert recorder.names() == ["comparison_start", "device_status", "comparison_end"]
         assert recorder.events[2][1]["outcome"] == "awaiting_inventory"
 
+    def test_a_scope_change_during_the_pass_cancels_it(self, tmp_path, recorder, monkeypatch):
+        """A membership/inventory change mid-walk must not certify stale work."""
+        monkeypatch.setitem(CONFIG, "LOCAL_BUCKET", str(tmp_path))
+        store = _store(tmp_path, [{"path": "a.bin", "sha256": DIGEST_A, "size": 4}])
+        contexts = iter([("stint", 1), ("stint", 2)])
+        status = self._status(
+            store,
+            [_local(str(tmp_path / "a.bin"), DIGEST_A, 4)],
+            expected_publishers_provider=lambda: {CID_A},
+            presence_context_provider=lambda: next(contexts),
+        )
+
+        status.run_now()
+
+        status.stop()
+        store.close()
+        assert recorder.events[-1][1]["outcome"] == "cancelled"
+        assert status._pending.is_set()
+
     def test_an_awaiting_pass_drops_a_stale_backlog(self, tmp_path, recorder, monkeypatch):
         """A pending publisher invalidates the previous pass's up-to-date verdict."""
         monkeypatch.setitem(CONFIG, "LOCAL_BUCKET", str(tmp_path))
