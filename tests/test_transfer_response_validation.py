@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pytest
 from hsync_common.models.file import File
 
-from hsync_client.exceptions import DeclaredSizeMismatchError
+from hsync_client.exceptions import RemoteVersionChangedError
 from hsync_client.transfer import (
     HEADER_CHECKSUM_SHA256,
     HEADER_UNCOMPRESSED_SIZE,
@@ -189,5 +189,5 @@ def test_a_peer_checksum_in_uppercase_records_a_source_failure():
 def test_a_master_body_that_changed_since_the_listing_is_deferred():
     response = _Response(200, {"Content-Length": "10", HEADER_CHECKSUM_SHA256: _OTHER})
 
-    with pytest.raises(DeclaredSizeMismatchError, match="no longer the version"):
+    with pytest.raises(RemoteVersionChangedError, match="no longer the version"):
         _validate(response)

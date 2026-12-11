@@ -7,7 +7,7 @@ import pytest
 from hsync_common.models.file import File
 from requests import RequestException
 
-from hsync_client.exceptions import DeclaredSizeMismatchError
+from hsync_client.exceptions import RemoteVersionChangedError
 from hsync_client.transfer import _verify_download_digests
 
 _EXPECTED = hashlib.sha256(b"payload").hexdigest()
@@ -79,5 +79,5 @@ def test_digest_mismatch_short_of_the_listing_is_rejected():
 
 
 def test_digest_mismatch_longer_than_the_listing_defers_the_file():
-    with pytest.raises(DeclaredSizeMismatchError, match="more bytes than the listing"):
+    with pytest.raises(RemoteVersionChangedError, match="more bytes than the listing"):
         _call(_file(size=5), written=10, expected_sha=_OTHER)
