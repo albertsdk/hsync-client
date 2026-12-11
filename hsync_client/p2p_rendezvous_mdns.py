@@ -128,6 +128,7 @@ class MdnsRendezvous(RendezvousPlanState):
         never_master: bool = False,
         sync_direction: str = "bidirectional",
         peer_timeout: float = PEER_TIMEOUT,
+        eligible_master_cid: str | None = None,
         heartbeat_interval: float = HEARTBEAT_INTERVAL,
     ) -> None:
         """
@@ -161,6 +162,7 @@ class MdnsRendezvous(RendezvousPlanState):
             never_master=never_master,
             sync_direction=sync_direction,
             peer_timeout=peer_timeout,
+            eligible_master_cid=eligible_master_cid,
         )
         self._heartbeat_interval = heartbeat_interval
         # Announces left in the start-up burst (see ``_heartbeat_loop``).

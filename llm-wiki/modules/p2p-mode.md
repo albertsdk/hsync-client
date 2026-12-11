@@ -1275,3 +1275,49 @@ same key is the p2p data-plane credential (`Authorization: Bearer`): one key per
 client, which authenticates to any protected bucket whose group key equals it.
 Refusals stay uniform (`token_required` → `rate_limited`), so the client cannot
 detect which buckets exist.
+
+
+## Temporary sharing (desktop opt-in)
+
+Two session-only CLI flags configure an ephemeral share started by the Desktop:
+
+- `--temporary-host` (`hsync_client/cli.py::p2p`): this run is the creator and the
+  only eligible coordinator. The host's `--sync-direction` is the creator's
+  choice (`upload-only` = send only, `download-only` = receive only,
+  `bidirectional` = exchange).
+- `--temporary-creator-cid CID` (joiner): only that CID may coordinate; implies
+  `--never-master`, rejects `--prefer-master`, and waits for the creator rather
+  than promoting another device. The two flags are mutually exclusive.
+
+`hsync_client/config_build.py::_build_config` sets `TEMPORARY_ACTIVE`,
+`TEMPORARY_HOST`, `TEMPORARY_CREATOR_CID` and `P2P_ELIGIBLE_MASTER_CID` (the host's
+own CID, or the joiner's creator), forces mesh/delta off
+(`P2P_SERVE_BLOCKS`, `P2P_FETCH_FROM_PEERS`, `DELTA_ENABLED`) and overrides
+`P2P_NEVER_MASTER` for the host. `hsync_client/p2p_peers.py::PeerManager` filters
+election candidates to the eligible CID while keeping every peer in presence and
+liveness; with the creator absent there is no master.
+
+Temporary dispatch also requires the URL bucket to equal the serving bucket
+(`p2p_server.py::_reject_temporary_bucket`) and rejects any bucket-scoped path
+outside a closed route vocabulary (`::_reject_unknown_temporary_route`), so a
+route added later cannot become reachable by omission.
+
+The serving policy is a closed table in `hsync_client/temporary.py::temporary_operation_allowed`:
+send-only serves downloads + metadata; receive-only accepts new regular files and
+directories (and serves read-only tombstone metadata so an upload-only
+participant's initial pass can finish; it never applies a deletion); exchange
+keeps the guarded operations; symlinks, delta and peer sources are denied in
+every direction. `p2p_server.py` applies it after
+credentials on REST dispatch, receive-only uploads use a per-submission `.part`
+staging file with resume disabled and publish through
+`utils/fs_ops.py::publish_without_replace` (identical bytes are an idempotent
+success, different bytes/different entry type a `409 conflict_lost`, no state or
+metadata change), and `p2p_websocket.py` suppresses re-uploading a refused
+revision until its source changes.
+
+After the serving stack is live, `p2p_handler.py::_run_as_master` emits
+`temporary_host_ready` with the live CID and serving certificate fingerprint
+(`hsync-common/hsync_common/protocol/events.py::UiEventName`); the Desktop uses
+only that event to encode an invite. Startup acknowledgement uses the effective
+write permission (`startup_checks.py::_check_p2p_write_policy`): a keyless
+receive-only host still needs the writes opt-in.

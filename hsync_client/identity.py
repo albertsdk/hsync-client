@@ -40,12 +40,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
 
-from hsync_common.hashing import sha256_hex
+from hsync_common.filelock import lock_path_for, try_lock, unlock
 from hsync_common.ids import is_valid_cid
 from hsync_common.state_paths import state_path
 from loguru import logger as log
 
-from hsync_client._filelock import try_lock, unlock
 from hsync_client.ssl_utils import CertificateInfo, load_or_create_master_cert
 
 # Environment override for the device identity directory (tests and operators
@@ -201,8 +200,7 @@ class InstanceLock:
 
     def __init__(self, path: str) -> None:
         self._key = os.path.realpath(path)
-        digest = sha256_hex(self._key)[:32]
-        self._lock_path = default_locks_dir() / f"{digest}.lock"
+        self._lock_path = lock_path_for(default_locks_dir(), path)
         self._fd: int | None = None
 
     @property

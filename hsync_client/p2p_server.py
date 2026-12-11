@@ -134,6 +134,21 @@ from hsync_client.progress import (
     stop_serving,
     transfer_attempt,
 )
+from hsync_client.temporary import (
+    OPERATION_CREATE_DIR,
+    OPERATION_DELETE,
+    OPERATION_DELTA,
+    OPERATION_DOWNLOAD,
+    OPERATION_PERMISSIONS,
+    OPERATION_RENAME,
+    OPERATION_SOURCES,
+    OPERATION_SYMLINK,
+    OPERATION_TOMBSTONES_GET,
+    OPERATION_TOMBSTONES_MERGE,
+    OPERATION_UPLOAD,
+    temporary_host_direction,
+    temporary_operation_allowed,
+)
 from hsync_client.timesync import serving_time_reply
 from hsync_client.utils import (
     cid_suffix,
@@ -835,6 +850,97 @@ class P2PEndpointMixin(_HTTPTransportBase):
         self.end_headers()
         self.wfile.write(body)
 
+    def _reject_temporary_bucket(self, path: str, *, body: bool = False) -> bool:
+        """A temporary host serves only the bucket it was started for.
+
+        The ordinary dispatcher ignores the bucket segment and serves the
+        configured local bucket, so a peer could name any bucket and still reach
+        the active share. Temporary sessions close that gap: the URL bucket must
+        equal the serving bucket, checked before the operation is routed.
+        """
+        direction = temporary_host_direction()
+        if direction is None:
+            return False
+        marker = "/api/v1/buckets/"
+        if marker not in path:
+            return False
+        bucket = path.split(marker, 1)[1].split("/", 1)[0]
+        expected = str(getattr(self, "_bucket", "") or CONFIG.get("REMOTE_BUCKET") or "")
+        if not expected or bucket == expected:
+            return False
+        log.info(
+            f"{ActionLabel.SECURITY} Refused a temporary-share request for bucket "
+            f"{bucket!r} (serving {expected!r})"
+        )
+        message = "Bucket not found"
+        if body and (self.headers.get("Content-Length") or self.headers.get("Transfer-Encoding")):
+            self._reject_unread_body(HTTP_NOT_FOUND, message)
+        else:
+            self._send_error_response(HTTP_NOT_FOUND, message)
+        return True
+
+    def _temporary_route_known(self, path: str, method: str) -> bool:
+        """Closed route vocabulary for a temporary host.
+
+        A bucket-scoped path that is not one of the APIs below is refused before
+        routing, so a future route cannot become reachable in a temporary share
+        merely by being added to the dispatcher.
+        """
+        if temporary_host_direction() is None:
+            return True
+        if "/api/v1/buckets/" not in path:
+            return True
+        suffixes = {
+            "GET": (
+                ENDPOINT_DIRS_SUFFIX,
+                ENDPOINT_FILES_SUFFIX,
+                ENDPOINT_FILES_DOWNLOAD_SUFFIX,
+                ENDPOINT_FILES_UPLOAD_STATUS_SUFFIX,
+                ENDPOINT_TOMBSTONES_SUFFIX,
+                ENDPOINT_DELTA_SIGNATURES_SUFFIX,
+            ),
+            "POST": (
+                ENDPOINT_FILES_SUFFIX,
+                ENDPOINT_DIRS_SUFFIX,
+                ENDPOINT_SYMLINKS_SUFFIX,
+                ENDPOINT_TOMBSTONES_SUFFIX,
+                ENDPOINT_DELTA_SIGNATURES_SUFFIX,
+                ENDPOINT_DELTA_APPLY_SUFFIX,
+            ),
+            "DELETE": (ENDPOINT_FILES_SUFFIX,),
+            "PATCH": (ENDPOINT_FILES_SUFFIX, ENDPOINT_FILES_PERMISSIONS_SUFFIX),
+        }
+        if method == "GET" and ENDPOINT_DELTA_DATA_MARKER in path:
+            return True
+        return any(path.endswith(suffix) for suffix in suffixes.get(method, ()))
+
+    def _reject_unknown_temporary_route(self, path: str, method: str) -> bool:
+        if self._temporary_route_known(path, method):
+            return False
+        self._send_error_response(HTTP_NOT_FOUND, "Not found")
+        return True
+
+    def _reject_temporary_operation(self, operation: str, *, body: bool = False) -> bool:
+        """Refuse a peer operation the temporary host's direction forbids.
+
+        The check runs after credentials, so an unauthenticated caller learns
+        nothing about the policy. Unknown operations are denied by the shared
+        vocabulary in :mod:`hsync_client.temporary`.
+        """
+        direction = temporary_host_direction()
+        if direction is None or temporary_operation_allowed(direction, operation):
+            return False
+        log.info(
+            f"{ActionLabel.SECURITY} Refused {operation!r} on a temporary share "
+            f"serving direction={direction}"
+        )
+        message = "Operation not allowed in this temporary share"
+        if body and (self.headers.get("Content-Length") or self.headers.get("Transfer-Encoding")):
+            self._reject_unread_body(HTTP_FORBIDDEN, message)
+        else:
+            self._send_error_response(HTTP_FORBIDDEN, message)
+        return True
+
     def _begin_mutation(self) -> tuple[str, dict] | None:
         """Shared prologue of the mutating verbs.
 
@@ -888,8 +994,13 @@ class P2PEndpointMixin(_HTTPTransportBase):
 
         # Bucket-scoped REST routes, most specific suffix first. The prefix is
         # tested once: every one of them lives under /api/v1/buckets/{bucket}.
-        if ENDPOINT_BUCKETS_PREFIX in path and self._dispatch_bucket_get(path, query):
-            return
+        if ENDPOINT_BUCKETS_PREFIX in path:
+            if self._reject_temporary_bucket(path):
+                return
+            if self._reject_unknown_temporary_route(path, "GET"):
+                return
+            if self._dispatch_bucket_get(path, query):
+                return
 
         self._send_error_response(HTTP_NOT_FOUND, "Not found")
 
@@ -943,6 +1054,8 @@ class P2PEndpointMixin(_HTTPTransportBase):
             return True
         # Download file: /api/v1/buckets/{bucket}/files/download
         if path.endswith(ENDPOINT_FILES_DOWNLOAD_SUFFIX):
+            if self._reject_temporary_operation(OPERATION_DOWNLOAD):
+                return True
             self._handle_download(query)
             return True
         # Upload status: /api/v1/buckets/{bucket}/files/upload-status
@@ -951,12 +1064,16 @@ class P2PEndpointMixin(_HTTPTransportBase):
             return True
         # Delta signatures: /api/v1/buckets/{bucket}/files/delta/signatures
         if path.endswith(ENDPOINT_DELTA_SIGNATURES_SUFFIX):
+            if self._reject_temporary_operation(OPERATION_DELTA):
+                return True
             from hsync_client.p2p_delta import handle_delta_signatures_get
 
             handle_delta_signatures_get(self, query)
             return True
         # Delta literal payload: /api/v1/buckets/{bucket}/files/delta/data/{token}
         if ENDPOINT_DELTA_DATA_MARKER in path:
+            if self._reject_temporary_operation(OPERATION_DELTA):
+                return True
             from hsync_client.p2p_delta import handle_delta_data
 
             bucket = path.split(f"{ENDPOINT_BUCKETS_PREFIX}/", 1)[-1].split("/", 1)[0]
@@ -965,6 +1082,8 @@ class P2PEndpointMixin(_HTTPTransportBase):
             return True
         # Tombstones: /api/v1/buckets/{bucket}/tombstones
         if path.endswith(ENDPOINT_TOMBSTONES_SUFFIX):
+            if self._reject_temporary_operation(OPERATION_TOMBSTONES_GET):
+                return True
             self._handle_tombstones()
             return True
         return False
@@ -998,6 +1117,10 @@ class P2PEndpointMixin(_HTTPTransportBase):
                 return
             if not self._check_auth():
                 return
+            if self._reject_temporary_bucket(path, body=True):
+                return
+            if self._reject_temporary_operation(OPERATION_SOURCES, body=True):
+                return
             self._handle_sources(source_service)
             return
 
@@ -1006,6 +1129,10 @@ class P2PEndpointMixin(_HTTPTransportBase):
         # no-key download-only group.
         if path.endswith(ENDPOINT_DELTA_SIGNATURES_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
             if not self._check_auth():
+                return
+            if self._reject_temporary_bucket(path, body=True):
+                return
+            if self._reject_temporary_operation(OPERATION_DELTA, body=True):
                 return
             from hsync_client.p2p_delta import handle_delta_signatures_post
 
@@ -1017,27 +1144,37 @@ class P2PEndpointMixin(_HTTPTransportBase):
 
         # Tombstone gossip (slave -> master): /api/v1/buckets/{bucket}/tombstones
         if path.endswith(ENDPOINT_TOMBSTONES_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
+            if self._reject_temporary_operation(OPERATION_TOMBSTONES_MERGE, body=True):
+                return
             self._handle_tombstones_merge()
             return
 
         # Symlink creation (slave -> master): /api/v1/buckets/{bucket}/symlinks
         if path.endswith(ENDPOINT_SYMLINKS_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
+            if self._reject_temporary_operation(OPERATION_SYMLINK, body=True):
+                return
             self._handle_symlink(_parse_request_query(self.path))
             return
 
         # Delta apply (upload delta): /api/v1/buckets/{bucket}/files/delta/apply
         if path.endswith(ENDPOINT_DELTA_APPLY_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
+            if self._reject_temporary_operation(OPERATION_DELTA, body=True):
+                return
             self._handle_delta_apply()
             return
 
         # Create directory: /api/v1/buckets/{bucket}/dirs
         if path.endswith(ENDPOINT_DIRS_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
+            if self._reject_temporary_operation(OPERATION_CREATE_DIR, body=True):
+                return
             query = _parse_request_query(self.path)
             self._handle_create_dir(query)
             return
 
         # Upload file: /api/v1/buckets/{bucket}/files
         if path.endswith(ENDPOINT_FILES_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
+            if self._reject_temporary_operation(OPERATION_UPLOAD, body=True):
+                return
             self._handle_upload()
             return
 
@@ -1142,8 +1279,14 @@ class P2PEndpointMixin(_HTTPTransportBase):
             return
         path, query = request
 
+        if self._reject_temporary_bucket(path, body=True):
+            return
+        if self._reject_unknown_temporary_route(path, "DELETE"):
+            return
         # Delete file: /api/v1/buckets/{bucket}/files?path=...
         if path.endswith(ENDPOINT_FILES_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
+            if self._reject_temporary_operation(OPERATION_DELETE, body=True):
+                return
             # A device that keeps deletions never removes its own files, so it
             # refuses a peer's delete too: the policy is about this device's
             # content, not about who asked. 409 is a definitive refusal — the
@@ -1169,11 +1312,15 @@ class P2PEndpointMixin(_HTTPTransportBase):
 
         # Permission-only change: /api/v1/buckets/{bucket}/files/permissions
         if path.endswith(ENDPOINT_FILES_PERMISSIONS_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
+            if self._reject_temporary_operation(OPERATION_PERMISSIONS, body=True):
+                return
             self._handle_patch_permissions(query)
             return
 
         # Rename file/dir: /api/v1/buckets/{bucket}/files?src=...&dst=...
         if path.endswith(ENDPOINT_FILES_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
+            if self._reject_temporary_operation(OPERATION_RENAME, body=True):
+                return
             self._handle_rename(query)
             return
 
@@ -2527,6 +2674,15 @@ class P2PEndpointMixin(_HTTPTransportBase):
                 )
                 return
 
+        if temporary_host_direction() == "download-only":
+            # A receive-only share never resumes a partial body: report a fresh
+            # submission so the sender starts from offset 0.
+            self._send_json_response(
+                HTTP_OK,
+                {"status": "new", "offset": 0, "message": "Resume disabled for this share"},
+            )
+            return
+
         if Path(partial_path).exists():
             partial_size = Path(partial_path).stat().st_size
             if size > 0 and partial_size >= size:
@@ -2674,7 +2830,14 @@ class P2PEndpointMixin(_HTTPTransportBase):
         Path(dest_path_local).parent.mkdir(parents=True, exist_ok=True)
 
         ctx.dest_path = dest_path_local
-        ctx.tmp_path = transfer_sidecar(dest_path_local, PARTIAL_DOWNLOAD_SUFFIX)
+        temporary_receive_only = temporary_host_direction() == "download-only"
+        if temporary_receive_only:
+            # Each submission gets its own staging file (never a shared .part),
+            # and resume is disabled: a receive-only share publishes a whole new
+            # entry or nothing, so a second writer cannot append to the first.
+            ctx.tmp_path = f"{dest_path_local}.{uuid.uuid4().hex}{PARTIAL_DOWNLOAD_SUFFIX}"
+        else:
+            ctx.tmp_path = transfer_sidecar(dest_path_local, PARTIAL_DOWNLOAD_SUFFIX)
         # Announced as in flight: the serving role's local pass sweeps abandoned
         # ``.part`` artifacts on the resync interval, and this stream's bytes must
         # survive until it finalizes (a resume keeps them for the peer's next
@@ -2703,6 +2866,8 @@ class P2PEndpointMixin(_HTTPTransportBase):
         try:
             offset_val = int(form_fields.get("offset", "0") or "0")
         except (TypeError, ValueError):
+            offset_val = 0
+        if temporary_receive_only:
             offset_val = 0
         is_resumable = offset_val > 0
         if is_resumable and is_compressed_local:
@@ -2832,6 +2997,17 @@ class P2PEndpointMixin(_HTTPTransportBase):
         if declared_size > 0:
             written_bytes = Path(tmp_path).stat().st_size
             if written_bytes < declared_size:
+                if temporary_host_direction() == "download-only":
+                    # Receive-only never resumes: discard the staging file before
+                    # answering, so the peer cannot observe a torn artifact.
+                    self._discard_temp_artifact(ctx.tmp_path, ctx.out_file, ctx.raw_file)
+                    ctx.tmp_path = None
+                    ctx.out_file = None
+                    ctx.raw_file = None
+                    self._send_error_response(HTTP_BAD_REQUEST, "Incomplete upload")
+                    ctx.response_sent = True
+                    ctx.fail_reason = "incomplete upload (resume is disabled)"
+                    return True
                 self._send_json_response(
                     HTTP_ACCEPTED,
                     {
@@ -2988,9 +3164,6 @@ class P2PEndpointMixin(_HTTPTransportBase):
         if self._reject_duplicate_cid(cid):
             ctx.fail_reason = "duplicate device identity"
             return
-        mtime = form_fields.get("mtime", "")
-        ctime = form_fields.get("ctime", "")
-        permissions = form_fields.get("permissions", "664")
 
         dest_path = ctx.dest_path
         tmp_path = ctx.tmp_path
@@ -3015,6 +3188,18 @@ class P2PEndpointMixin(_HTTPTransportBase):
             authenticated = bool(CONFIG.get("P2P_KEY"))
             mark_inbound_origin(dest_path, cid, authenticated=authenticated)
 
+        if temporary_host_direction() == "download-only":
+            # Receive only decides at the commit boundary, before any causal
+            # arbitration: the destination may be a directory, and it must be
+            # compared as an entry type, never hashed as a file.
+            self._finalize_temporary_receive_only(
+                ctx=ctx,
+                form_fields=form_fields,
+                expected_sha=expected_sha,
+                cid=cid,
+            )
+            return
+
         # Causal arbitration (ADR-0022): the master is a transport hub,
         # not an authority. Compare the incoming version against the stored
         # version for this path and decide accept / supersede / conflict.
@@ -3033,7 +3218,145 @@ class P2PEndpointMixin(_HTTPTransportBase):
                 dest_path, dest_path, arb.loser_cid, side="local", ensure_parent=True
             )
 
-        replace_with_retry(tmp_path, dest_path)
+        self._commit_upload_result(
+            ctx=ctx,
+            form_fields=form_fields,
+            expected_sha=expected_sha,
+            cid=cid,
+            arb=arb,
+            incoming_version_id=incoming_version_id,
+            commit=lambda: replace_with_retry(tmp_path, dest_path),
+        )
+
+    def _finalize_temporary_receive_only(
+        self,
+        *,
+        ctx: _UploadContext,
+        form_fields: dict[str, str],
+        expected_sha: str,
+        cid: str,
+    ) -> None:
+        """Commit a submission to a receive-only host without replacing anything.
+
+        Receive only admits new regular files and directories. An existing
+        regular file with identical bytes is an idempotent success (no metadata,
+        mode or causal-state change); different bytes or a different entry type
+        are a non-retryable conflict that keeps the existing entry. The commit
+        boundary is :func:`publish_without_replace`, so a concurrent submission
+        for the same name surfaces as ``FileExistsError`` and is evaluated again
+        instead of being overwritten.
+        """
+        from hsync_client.utils.fs_ops import publish_without_replace
+
+        dest_path = ctx.dest_path
+        tmp_path = ctx.tmp_path
+        assert dest_path is not None
+        assert tmp_path is not None
+
+        for _attempt in range(2):
+            existing = self._temporary_existing_entry_response(dest_path, expected_sha, ctx)
+            if existing is not None:
+                return
+            try:
+                arb, _disk_hash, incoming_version_id = self._arbitrate_incoming_upload(
+                    dest_path=dest_path,
+                    expected_sha=expected_sha,
+                    cid=cid,
+                    form_fields=form_fields,
+                )
+                self._commit_upload_result(
+                    ctx=ctx,
+                    form_fields=form_fields,
+                    expected_sha=expected_sha,
+                    cid=cid,
+                    arb=arb,
+                    incoming_version_id=incoming_version_id,
+                    commit=lambda: publish_without_replace(tmp_path, dest_path),
+                )
+                return
+            except FileExistsError:
+                # A concurrent submission won the name between the existence
+                # check and the link: evaluate the committed entry, never retry
+                # a replace.
+                continue
+            except OSError as exc:
+                log.error(f'Receive-only publish of "{dest_path}" failed: {exc}')
+                self._send_error_response_safe(
+                    HTTP_INTERNAL_ERROR, "The share cannot publish without replacing an entry"
+                )
+                ctx.response_sent = True
+                ctx.fail_reason = f"cannot publish without replacement: {exc}"
+                return
+
+        self._send_error_response_safe(HTTP_CONFLICT, "conflict_lost")
+        ctx.response_sent = True
+        ctx.fail_reason = "conflict: the destination changed during the upload"
+
+    def _temporary_existing_entry_response(
+        self, dest_path: str, expected_sha: str, ctx: _UploadContext
+    ) -> bool | None:
+        """Answer an existing receive-only destination; ``None`` when it is free.
+
+        ``True`` means a response was sent (idempotent success or conflict);
+        ``None`` means the path does not exist and the caller may publish.
+        """
+        import stat as stat_module
+
+        try:
+            st = os.lstat(dest_path)
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            log.error(f'Cannot inspect receive-only destination "{dest_path}": {exc}')
+            self._send_error_response_safe(HTTP_INTERNAL_ERROR, "Cannot inspect the destination")
+            ctx.response_sent = True
+            ctx.fail_reason = f"cannot inspect the destination: {exc}"
+            return True
+        if stat_module.S_ISREG(st.st_mode):
+            existing_sha = compute_sha256(dest_path)
+            if hmac.compare_digest(existing_sha, expected_sha):
+                # Idempotent success: the identical bytes are already present.
+                # Nothing on disk or in the causal state changes; the terminal
+                # event only closes a row the progress echo may have opened.
+                emit_completed_transfer("download", dest_path, st.st_size)
+                ctx.terminal = True
+                self._send_json_response(
+                    HTTP_OK,
+                    {
+                        "info": "File already present with identical content",
+                        "file": dest_path,
+                    },
+                )
+                ctx.response_sent = True
+                return True
+        log.info(
+            f"{ActionLabel.CONFLICT} Receive-only share kept the existing entry at "
+            f'"{dest_path}"; the submitted version was not applied'
+        )
+        self._send_error_response(HTTP_CONFLICT, "conflict_lost")
+        ctx.response_sent = True
+        ctx.fail_reason = "conflict: an existing entry with different content was kept"
+        return True
+
+    def _commit_upload_result(
+        self,
+        *,
+        ctx: _UploadContext,
+        form_fields: dict[str, str],
+        expected_sha: str,
+        cid: str,
+        arb: Any,
+        incoming_version_id: str,
+        commit: Callable[[], None],
+    ) -> None:
+        """Publish verified bytes via *commit* and record the committed outcome."""
+        dest_path = ctx.dest_path
+        assert dest_path is not None
+        mtime = form_fields.get("mtime", "")
+        ctime = form_fields.get("ctime", "")
+        permissions = form_fields.get("permissions", "664")
+
+        commit()
         ctx.tmp_path = None
 
         # Record the agreed version with the merged clock (ADR-0022 §5).

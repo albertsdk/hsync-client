@@ -156,9 +156,17 @@ def _check_p2p_write_policy(
         return
 
     from hsync_client.preview import _p2p_write_blocked
+    from hsync_client.temporary import temporary_host, temporary_host_direction
+
+    # A receive-only temporary host accepts inbound uploads even though its own
+    # direction is download-only: the startup acknowledgement must use the
+    # effective write permission, not the generic direction alone.
+    effective_direction = sync_direction
+    if temporary_host() and temporary_host_direction() == "download-only":
+        effective_direction = "bidirectional"
 
     if _p2p_write_blocked(
-        sync_direction,
+        effective_direction,
         allow_unauthenticated_writes=allow_unauthenticated_writes,
         log=logger,
         hint=(

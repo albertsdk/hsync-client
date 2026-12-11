@@ -825,6 +825,20 @@ def _run_as_master(  # noqa: C901
 
         _signal_ready()
 
+        if config.get("TEMPORARY_ACTIVE") and config.get("TEMPORARY_HOST"):
+            # The invite may only be published once the actual serving identity is
+            # live (listener, watcher and discovery are up at this point). The CID
+            # and certificate fingerprint come from the identity that serves, not
+            # from configuration, so a rebuilt identity can never be advertised.
+            from hsync_client.identity import load_or_create_device_identity
+
+            host_identity = load_or_create_device_identity()
+            emit_event(
+                UiEventName.temporary_host_ready,
+                cid=str(config.get("CID") or ""),
+                fingerprint=host_identity.cert_info.fingerprint,
+            )
+
         # Readiness threshold: HTTP + WebSocket servers are up and the master
         # watcher is running (started inside P2PWebSocketServer.start) — the
         # master serves peers in real time.

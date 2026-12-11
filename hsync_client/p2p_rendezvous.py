@@ -311,6 +311,7 @@ class RendezvousPlanState:
     _configured_prefer_master: bool
     _configured_never_master: bool
     _sync_direction: str
+    _eligible_master_cid: str | None
     _cert_fingerprint: str | None
     _use_https: bool
     _local_ip: str | None
@@ -347,6 +348,7 @@ class RendezvousPlanState:
         never_master: bool,
         sync_direction: str,
         peer_timeout: float,
+        eligible_master_cid: str | None = None,
     ) -> None:
         """Set the election-advertisement fields shared by every rendezvous plan.
 
@@ -363,6 +365,7 @@ class RendezvousPlanState:
         self._prefer_master = prefer_master
         self._never_master = never_master
         self._sync_direction = sync_direction
+        self._eligible_master_cid = eligible_master_cid
         self._peer_timeout = peer_timeout
         self._bound_families = frozenset({4})
 
@@ -454,6 +457,7 @@ class RendezvousPlanState:
             prefer_master=self._prefer_master,
             never_master=self._never_master,
             sync_direction=self._sync_direction,
+            eligible_master_cid=self._eligible_master_cid,
             local_cert_fingerprint=self._cert_fingerprint,
             local_addresses=self._advertised_local_addresses(),
             peer_timeout=self._peer_timeout,
@@ -527,6 +531,7 @@ def build_rendezvous_plan(
         "prefer_master": config["P2P_PREFER_MASTER"],
         "never_master": config["P2P_NEVER_MASTER"],
         "sync_direction": config["SYNC_DIRECTION"],
+        "eligible_master_cid": config.get("P2P_ELIGIBLE_MASTER_CID"),
         "peer_timeout": peer_timeout,
         "heartbeat_interval": config.get("HEARTBEAT_INTERVAL") or HEARTBEAT_INTERVAL,
     }

@@ -162,6 +162,38 @@ def _transfer_retry_params() -> tuple[int, float, float]:
     )
 
 
+# Temporary receive-only participants: a 409 conflict is terminal for the
+# submitted local revision. The path -> sha map suppresses re-uploading the same
+# bytes on later watcher/cycle passes; a changed sha (the user replaced or edited
+# the file) is a new revision and is sent again. Kept in-process: the session
+# state is ephemeral, exactly like the share.
+_TEMPORARY_CONFLICT_SUPPRESSED: dict[str, str] = {}
+_TEMPORARY_CONFLICT_SUPPRESSED_CAP = 4096
+
+
+def is_temporary_conflict_suppressed(file: File) -> bool:
+    """Whether *file* is the revision a receive-only host already refused."""
+    if not (CONFIG.get("TEMPORARY_ACTIVE") and CONFIG.get("SYNC_DIRECTION") == "upload-only"):
+        return False
+    sha = _TEMPORARY_CONFLICT_SUPPRESSED.get(file.filepath)
+    if sha is None:
+        return False
+    if sha == file.sha256sum:
+        return True
+    # The source changed: the previous conflict no longer describes it.
+    _TEMPORARY_CONFLICT_SUPPRESSED.pop(file.filepath, None)
+    return False
+
+
+def _suppress_temporary_conflict(file: File) -> None:
+    """Remember a refused revision for this ephemeral session."""
+    if not (CONFIG.get("TEMPORARY_ACTIVE") and CONFIG.get("SYNC_DIRECTION") == "upload-only"):
+        return
+    if len(_TEMPORARY_CONFLICT_SUPPRESSED) >= _TEMPORARY_CONFLICT_SUPPRESSED_CAP:
+        _TEMPORARY_CONFLICT_SUPPRESSED.clear()
+    _TEMPORARY_CONFLICT_SUPPRESSED[file.filepath] = file.sha256sum
+
+
 def _emit_transfer_failed(
     op: str, filepath: str, message: str, *, transfer_id: str | None = None
 ) -> None:
@@ -2670,6 +2702,7 @@ def _handle_upload_conflict_response(file: File, response) -> bool:
             f"rejected by the remote arbitration; another cycle must reconcile it "
             f"({safe_body})"
         )
+        _suppress_temporary_conflict(file)
         emit_event(
             UiEventName.transfer_failed,
             op="upload",

@@ -2895,7 +2895,14 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
                     )
                     return
                 # Symlink - upload structurally (single atomic op, no wait).
-                if link is not None:
+                if link is not None and CONFIG.get("TEMPORARY_ACTIVE"):
+                    # A temporary share never transfers links or special
+                    # entries: the receiving policy refuses them on every path.
+                    log.info(
+                        f"{ActionLabel.SKIP} Symlink not shared in a temporary session: "
+                        f'"{src_path}"'
+                    )
+                elif link is not None:
                     from hsync_client.transfer import upload_symlink
 
                     self._start_operation(
@@ -3199,6 +3206,14 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         if file_obj:
             if CONFIG.get("SYNC_DIRECTION") == "download-only":
                 self._inventory_observer.upsert(file_obj)
+                return
+            from hsync_client.transfer import is_temporary_conflict_suppressed
+
+            if is_temporary_conflict_suppressed(file_obj):
+                log.info(
+                    f"{ActionLabel.CONFLICT} {ActionLabel.SKIP} Receive-only host kept a "
+                    f'different version of "{src_path}"; change the local file to submit again'
+                )
                 return
             # One upload per path (coalesced), off the watcher thread. The
             # scheduler tracks the future so ``wait_pending`` can scale its

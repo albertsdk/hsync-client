@@ -1,7 +1,7 @@
 .\" Man page for HSYNC - file synchronization client
 .\" =====================================================================
 
-.TH HSYNC 1 "2026-12-09" "hsync 1.2.1" "User Commands"
+.TH HSYNC 1 "2026-12-11" "hsync 1.2.1" "User Commands"
 .
 .\" ---------------------------------------------------------------------
 .SH NAME
@@ -480,6 +480,28 @@ election algorithm breaks the tie.
 .TP
 .B \-\-never\-master
 Never become master in p2p mode (always remain a slave).
+.TP
+.B \-\-temporary\-host
+Run as the creator (the only eligible coordinator) of a temporary share: the
+creator enforces its
+.B \-\-sync\-direction
+on every connecting device, peer-mesh block serving, peer fetching and delta
+transfer are off, and the session is discovered over mDNS only. Intended to be
+started by the Desktop, which supplies the invite and the ephemeral state
+directory. Incompatible with
+.B \-\-never\-master,
+.B \-\-once,
+rendezvous\-server options, disabled mDNS and disabled inventory publication.
+.TP
+.BI \-\-temporary\-creator\-cid\fP= CID
+Join a temporary share as a participant: only the given creator CID is eligible
+to coordinate the run. Implies
+.B \-\-never\-master
+and rejects
+.BR \-\-prefer\-master ;
+it waits for the creator instead of promoting another device. Mutually exclusive
+with
+.BR \-\-temporary\-host .
 .TP
 .BI \-\-p2p\-trust\fP= POLICY
 Trust policy for the elected p2p master. One of:
