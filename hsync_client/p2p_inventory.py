@@ -29,6 +29,7 @@ from hsync_common.hashing import sha256_hex
 from hsync_common.ids import is_valid_cid
 from hsync_common.models.file import File
 from hsync_common.models.sentinel import is_sentinel_file
+from hsync_common.models.sqlstore import open_sqlite_connection, sqlite_transaction
 from hsync_common.protocol.peer_download import (
     P2P_SERVE_SLOTS_MAX,
     P2P_WIRE_INT_MAX,
@@ -207,15 +208,8 @@ class P2PInventoryStore:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         with contextlib.suppress(OSError):
             self._path.parent.chmod(0o700)
-        self._conn = sqlite3.connect(
-            str(self._path),
-            timeout=5.0,
-            isolation_level=None,
-            check_same_thread=False,
-        )
-        self._conn.row_factory = sqlite3.Row
+        self._conn = open_sqlite_connection(self._path, row_factory=sqlite3.Row, wal="required")
         try:
-            self._configure()
             self._create_schema()
         except BaseException:
             self._conn.close()
@@ -226,14 +220,6 @@ class P2PInventoryStore:
     def for_bucket(cls, bucket: str, **kwargs: Any) -> P2PInventoryStore:
         """Open the canonical database for *bucket*. Call ``activate`` next."""
         return cls(default_p2p_inventory_path(bucket), bucket, **kwargs)
-
-    def _configure(self) -> None:
-        self._conn.execute("PRAGMA busy_timeout = 5000")
-        mode = self._conn.execute("PRAGMA journal_mode = WAL").fetchone()
-        if mode is None or str(mode[0]).lower() != "wal":
-            raise sqlite3.OperationalError("P2P inventory database could not enable WAL mode")
-        self._conn.execute("PRAGMA synchronous = FULL")
-        self._conn.execute("PRAGMA foreign_keys = ON")
 
     def _create_schema(self) -> None:
         current_version = int(self._conn.execute("PRAGMA user_version").fetchone()[0])
@@ -303,14 +289,8 @@ class P2PInventoryStore:
     @contextmanager
     def _transaction(self):
         self._ensure_open()
-        self._conn.execute("BEGIN IMMEDIATE")
-        try:
+        with sqlite_transaction(self._conn):
             yield
-        except BaseException:
-            self._conn.rollback()
-            raise
-        else:
-            self._conn.commit()
 
     def activate(self) -> None:
         """Clear crash leftovers before this node publishes master readiness."""

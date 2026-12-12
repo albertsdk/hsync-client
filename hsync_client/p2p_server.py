@@ -22,7 +22,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import errno
-import hashlib
 import hmac
 import json
 import math
@@ -68,11 +67,12 @@ from hsync_common.deletions import begin_tree_delete, covered_by_tree_delete, en
 from hsync_common.disk import check_free_space
 from hsync_common.fs import rmtree_converging
 from hsync_common.fs_identity import OpenFileIdentity, open_file_identity
-from hsync_common.hashing import compute_sha256, is_sha256_hex
+from hsync_common.hashing import compute_sha256, digest_of_descriptor, is_sha256_hex
 from hsync_common.http_range import parse_range_header
 from hsync_common.ids import is_valid_cid
 from hsync_common.listing import file_entry, iter_dir_entries, symlink_entry
 from hsync_common.models.file import File
+from hsync_common.models.sentinel import prune_empty_ancestors
 from hsync_common.models.tombstone import TOMBSTONE_MAX_ENTRIES
 from hsync_common.net import normalize_peer_ip
 from hsync_common.path_validation import open_within, resolve_within, validate_remote_relpath
@@ -388,15 +388,6 @@ def _open_regular_beneath(bucket: str, relpath: str) -> Iterator[tuple[IO[bytes]
         yield stream, opened
     finally:
         stream.close()
-
-
-def _hash_open_file(stream: IO[bytes]) -> str:
-    """Hash an already-open descriptor and rewind it for serving."""
-    digest = hashlib.sha256()
-    while chunk := stream.read(_P2P_UPLOAD_CHUNK_SIZE):
-        digest.update(chunk)
-    stream.seek(0)
-    return digest.hexdigest()
 
 
 def _extract_multipart_boundary(content_type: str) -> bytes | None:
@@ -1837,39 +1828,11 @@ class P2PEndpointMixin(_HTTPTransportBase):
             return
         ensure_sentinel(parent)
 
-    @staticmethod
-    def _cleanup_empty_dir(dir_path: str) -> None:
-        """Remove *dir_path* if it is completely empty.
-
-        Called after deleting a sentinel file so that the directory
-        does not linger on disk once it has no real content. Never
-        removes the LOCAL_BUCKET root itself.
-        """
-        from hsync_client.utils import safe_rmdir_if_empty
-
-        if not dir_path or not Path(dir_path).exists() or not Path(dir_path).is_dir():
-            return
-        if safe_rmdir_if_empty(dir_path):
-            log.debug(f'Removed empty directory "{dir_path}"')
-
     def _prune_empty_ancestors(self, dir_path: str) -> None:
-        """Remove *dir_path* and its ancestors while they are empty.
-
-        ``_cleanup_empty_dir`` decides (``rmdir`` is the emptiness test), so a
-        directory that still holds content — or nothing but an intentional
-        ``.hsynckeep`` marker — is left untouched, and the walk never leaves
-        the bucket (its root is never removed).
-        """
-        bucket = str(Path(CONFIG.get("LOCAL_BUCKET", "")))
-        if not bucket:
-            return
-        root = Path(bucket)
-        current = Path(dir_path)
-        while current != root and root in current.parents and current.is_dir():
-            self._cleanup_empty_dir(str(current))
-            if current.exists():
-                return
-            current = current.parent
+        """Remove *dir_path* and its empty ancestors, never the bucket root."""
+        bucket = str(CONFIG.get("LOCAL_BUCKET", ""))
+        if bucket:
+            prune_empty_ancestors(dir_path, keep_root=bucket)
 
     def _reject_inside_tree_delete(self, full_path: str) -> bool:
         """Refuse to materialise anything inside a subtree being deleted (409).
@@ -2546,7 +2509,7 @@ class P2PEndpointMixin(_HTTPTransportBase):
                 identity = open_file_identity(opened)
                 checksum = _CHECKSUM_CACHE.get(identity)
                 if checksum is None:
-                    checksum = _hash_open_file(stream)
+                    checksum = digest_of_descriptor(stream)
                     _CHECKSUM_CACHE.put(identity, checksum)
                 if not _same_open_file(opened, os.fstat(stream.fileno())):
                     self._send_error_response(HTTP_CONFLICT, "File changed while opening")

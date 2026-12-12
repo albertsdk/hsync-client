@@ -43,14 +43,13 @@ from hsync_common.constants import (
 )
 from hsync_common.delta import (
     MISMATCH_HASH,
-    BoundedLiteralSink,
     DeltaTokenStore,
     ReconstructionMismatch,
     TokenStoreFull,
     changed_block_ratio,
     compute_signatures,
-    find_matches_file_to_sink,
     is_delta_worthwhile,
+    match_file_to_bounded_literal,
     optimal_block_size,
     reconstruct_and_verify,
 )
@@ -362,17 +361,14 @@ def handle_delta_signatures_post(handler) -> None:
 
     literal_path = os.path.join(_get_payload_dir(), f"delta_literals_{uuid.uuid4().hex}.bin")
 
-    def _match() -> tuple[list, int, bool]:
-        # Literals stream straight to the temp file (never a RAM buffer) and the
-        # data-op offsets come from the bounded sink, which reports the true
-        # payload size and whether the cap was hit.
-        with open(literal_path, "wb") as sink_file:
-            sink = BoundedLiteralSink(sink_file, DELTA_MAX_LITERAL_SIZE)
-            ops = find_matches_file_to_sink(filepath, sigs, block_size, sink)
-        return ops, sink.total, sink.over_limit
-
     with _delta_compute_sem:
-        ops, literal_size, capped = _match()
+        ops, literal_size, capped = match_file_to_bounded_literal(
+            filepath,
+            sigs,
+            block_size,
+            literal_path,
+            limit=DELTA_MAX_LITERAL_SIZE,
+        )
 
     if capped:
         os.remove(literal_path)

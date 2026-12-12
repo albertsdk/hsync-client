@@ -17,12 +17,12 @@ from unittest.mock import patch
 
 import pytest
 from hsync_common.fs_identity import open_file_identity
+from hsync_common.hashing import digest_of_descriptor
 
 from hsync_client.p2p_peers import get_free_port
 from hsync_client.p2p_server import (
     P2PServer,
     _ChecksumCache,
-    _hash_open_file,
     _same_open_file,
 )
 
@@ -120,14 +120,14 @@ class TestDownloadChecksumCacheIntegration:
         _srv, port = server
         (tmp_path / "cached.txt").write_bytes(b"stable content")
 
-        real_hash = _hash_open_file
+        real_hash = digest_of_descriptor
         calls: list[int] = []
 
         def counting_hash(stream):
             calls.append(1)
             return real_hash(stream)
 
-        with patch("hsync_client.p2p_server._hash_open_file", counting_hash):
+        with patch("hsync_client.p2p_server.digest_of_descriptor", counting_hash):
             status1, body1, checksum1 = self._download(port, "cached.txt", tmp_path)
             status2, body2, checksum2 = self._download(port, "cached.txt", tmp_path)
             status3, body3, checksum3 = self._download(port, "cached.txt", tmp_path)
