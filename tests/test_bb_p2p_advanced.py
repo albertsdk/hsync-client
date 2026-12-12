@@ -31,6 +31,11 @@ _P2P_REASON = (
     "P2P e2e needs loopback mDNS + two live client instances; set HSYNC_BB_P2P=1 to enable"
 )
 
+# ``p2p_websocket`` drains pending uploads for up to 30 s before it logs
+# "Client file watcher stopped"; give the process that internal budget plus
+# scheduling headroom under a loaded CI host.
+_WATCHER_STOP_TIMEOUT = 60
+
 pytestmark = pytest.mark.skipif(not _P2P_ENABLED, reason=_P2P_REASON)
 
 
@@ -138,9 +143,9 @@ class TestP2PTombstone:
                 # When the master dies and the whole AAA tree is deleted on the
                 # (now offline) slave
                 _terminate(master)
-                assert _wait_for_text_in_stderr(slave, "Client file watcher stopped", timeout=30), (
-                    "Slave watcher did not stop after the master went down"
-                )
+                assert _wait_for_text_in_stderr(
+                    slave, "Client file watcher stopped", timeout=_WATCHER_STOP_TIMEOUT
+                ), "Slave watcher did not stop after the master went down"
                 shutil.rmtree(Path(p2p_slave_dir) / "AAA")
 
                 # And the master restarts with the same identity, so the slave
@@ -203,9 +208,9 @@ class TestP2PTombstone:
                 # When the master dies and the slave's whole tracked content is
                 # removed, leaving the folder empty while it still tracks it
                 _terminate(master)
-                assert _wait_for_text_in_stderr(slave, "Client file watcher stopped", timeout=30), (
-                    "Slave watcher did not stop after the master went down"
-                )
+                assert _wait_for_text_in_stderr(
+                    slave, "Client file watcher stopped", timeout=_WATCHER_STOP_TIMEOUT
+                ), "Slave watcher did not stop after the master went down"
                 shutil.rmtree(Path(p2p_slave_dir) / "AAA")
 
                 # And the master restarts with the same identity
@@ -263,9 +268,9 @@ class TestP2PTombstone:
                 # When the master dies and the slave's whole tracked content is
                 # removed, so the guard refuses to propagate it
                 _terminate(master)
-                assert _wait_for_text_in_stderr(slave, "Client file watcher stopped", timeout=30), (
-                    "Slave watcher did not stop after the master went down"
-                )
+                assert _wait_for_text_in_stderr(
+                    slave, "Client file watcher stopped", timeout=_WATCHER_STOP_TIMEOUT
+                ), "Slave watcher did not stop after the master went down"
                 shutil.rmtree(Path(p2p_slave_dir) / "AAA")
                 master2 = _p2p_start(p2p_master_dir, p2p_bucket, prefer_master=True)
                 try:

@@ -478,7 +478,9 @@ class TestContinuousSyncSymlinkStable:
             (Path(local_dir) / "link.txt").symlink_to("tgt.txt")
 
             # When the watcher detects the new entries
-            assert _wait_for(lambda: "link.txt" in bb_server_files(bb_bucket), timeout=30), (
+            # A loaded CI host can delay the first watcher cycle; the upload is
+            # still bounded by the quiet-window assertion below.
+            assert _wait_for(lambda: "link.txt" in bb_server_files(bb_bucket), timeout=60), (
                 "symlink was not uploaded to the server"
             )
 
