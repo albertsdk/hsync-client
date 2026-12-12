@@ -1289,6 +1289,11 @@ Two session-only CLI flags configure an ephemeral share started by the Desktop:
   `--never-master`, rejects `--prefer-master`, and waits for the creator rather
   than promoting another device. The two flags are mutually exclusive.
 
+`--sync-direction` only selects the transfer direction. The no-destructive
+policy below is a property of the temporary session and applies in every
+direction, including Exchange. Both flags force mDNS-only discovery for that
+session; normal P2P rendezvous and mDNS are unchanged.
+
 `hsync_client/config_build.py::_build_config` sets `TEMPORARY_ACTIVE`,
 `TEMPORARY_HOST`, `TEMPORARY_CREATOR_CID` and `P2P_ELIGIBLE_MASTER_CID` (the host's
 own CID, or the joiner's creator), forces mesh/delta off

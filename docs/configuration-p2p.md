@@ -23,8 +23,8 @@ p2p configuration for peer-to-peer synchronization without a central server.
 | *(data relay)* | No client option: when no advertised candidate is reachable (both peers behind carrier-grade NAT) the client relays the data plane through the rendezvous automatically, if the node's relay is enabled (the default; `--no-relay` disables it) | — (last resort; see [Sync across networks](p2p-rendezvous.md#behind-carrier-grade-nat-mobile-hotspot-guest-network)) |
 | `--prefer-master` | Prefer this device as the master | `false` (CLI only) |
 | `--never-master` | Prevent this device from ever becoming master | `false` |
-| `--temporary-host` | Run as the creator of a temporary share (one eligible coordinator; no mesh/delta/symlinks; no delete/rename/permission propagation; mDNS only; the Desktop supplies the folder and ephemeral state) | `false` |
-| `--temporary-creator-cid` | Join a temporary share as a participant: only this creator CID may coordinate the run; implies `--never-master` | — |
+| `--temporary-host` | Run as the creator of a temporary share: one eligible coordinator, mDNS-only discovery, no mesh/delta/symlinks, and no delete/rename/permission propagation in any direction (including Exchange); `--sync-direction` selects only the transfer direction; the Desktop supplies the folder and ephemeral state | `false` |
+| `--temporary-creator-cid` | Join a temporary share as a participant: only this creator CID may coordinate the run; implies `--never-master`, waits for the creator, and uses the same mDNS-only/no-destructive temporary policy | — |
 | `--p2p-trust` | P2P master trust policy: `auto` (stored pin, else pin the first sighting), `ask` (confirm an unknown master on a terminal, fail closed without one), `accept-new` (pin the first sighting silently) or `strict` (require an explicit pin) | `ask` |
 | `--peer-role` | Peer-mesh role preset: `full` (serve, fetch, publish), `leech` (fetch only), `seed` (serve and publish, never fetch), `off` (none) | `full` |
 | `--no-serve-peer-blocks` | Do not serve file blocks to peers for this run; overrides an enabled environment setting | `false` |
@@ -77,6 +77,25 @@ unknown master is therefore never trusted implicitly under `ask`; see
 [FAQ — p2p Mode](faq-p2p.md#security--safety) for the out-of-band steps.
 Peer seeders are selected through that master and receive their own persistent
 `(device ID, bucket)` TOFU pin before the requester opens a connection.
+
+## Temporary sessions
+
+The two temporary flags are session-only (no environment equivalent) and are
+mutually exclusive. A temporary session has a fixed coordinator and is
+**mDNS-only**: normal P2P still supports rendezvous servers and mDNS, but
+`--rendezvous-server*`, `--no-mdns`, `--once` and `--no-publish-inventory` are
+rejected with these flags. `--sync-direction` only selects the transfer
+direction; the temporary policy is independent of it.
+
+| Direction | Participant behavior | Temporary serving policy |
+| --- | --- | --- |
+| Send only | downloads the creator's files | downloads/metadata; no participant mutations |
+| Receive only | uploads new files/folders | new entries only; conflicts keep the existing file; no downloads |
+| Exchange | both sides add and modify | additions and content modifications only |
+
+Every temporary direction forces `--deletion-policy keep` and disables delete,
+trash, rename and permission-only propagation. Exchange is not an exception: it
+never propagates deletions or renames in a temporary session.
 
 ## File Stability & Upload
 
