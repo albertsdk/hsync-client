@@ -23,7 +23,7 @@ p2p configuration for peer-to-peer synchronization without a central server.
 | *(data relay)* | No client option: when no advertised candidate is reachable (both peers behind carrier-grade NAT) the client relays the data plane through the rendezvous automatically, if the node's relay is enabled (the default; `--no-relay` disables it) | — (last resort; see [Sync across networks](p2p-rendezvous.md#behind-carrier-grade-nat-mobile-hotspot-guest-network)) |
 | `--prefer-master` | Prefer this device as the master | `false` (CLI only) |
 | `--never-master` | Prevent this device from ever becoming master | `false` |
-| `--temporary-host` | Run as the creator of a temporary share (one eligible coordinator, no mesh/delta/symlinks, mDNS only; the Desktop supplies the ephemeral state) | `false` |
+| `--temporary-host` | Run as the creator of a temporary share (one eligible coordinator; no mesh/delta/symlinks; no delete/rename/permission propagation; mDNS only; the Desktop supplies the folder and ephemeral state) | `false` |
 | `--temporary-creator-cid` | Join a temporary share as a participant: only this creator CID may coordinate the run; implies `--never-master` | — |
 | `--p2p-trust` | P2P master trust policy: `auto` (stored pin, else pin the first sighting), `ask` (confirm an unknown master on a terminal, fail closed without one), `accept-new` (pin the first sighting silently) or `strict` (require an explicit pin) | `ask` |
 | `--peer-role` | Peer-mesh role preset: `full` (serve, fetch, publish), `leech` (fetch only), `seed` (serve and publish, never fetch), `off` (none) | `full` |

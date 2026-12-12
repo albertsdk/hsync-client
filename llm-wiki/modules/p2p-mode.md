@@ -1305,9 +1305,12 @@ route added later cannot become reachable by omission.
 The serving policy is a closed table in `hsync_client/temporary.py::temporary_operation_allowed`:
 send-only serves downloads + metadata; receive-only accepts new regular files and
 directories (and serves read-only tombstone metadata so an upload-only
-participant's initial pass can finish; it never applies a deletion); exchange
-keeps the guarded operations; symlinks, delta and peer sources are denied in
-every direction. `p2p_server.py` applies it after
+participant's initial pass can finish; it never applies a deletion); Exchange is
+additions/content modifications only — rename, delete, permissions and tombstone
+merge are denied too. Symlinks, delta and peer sources are denied in every
+direction. `file_event_handler.py` suppresses outbound local delete/rename/
+permission events in a temporary session (editor safe-save hidden-temp renames
+remain content modifications). `p2p_server.py` applies it after
 credentials on REST dispatch, receive-only uploads use a per-submission `.part`
 staging file with resume disabled and publish through
 `utils/fs_ops.py::publish_without_replace` (identical bytes are an idempotent
