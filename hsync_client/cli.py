@@ -29,6 +29,7 @@ from hsync_common.protocol.pairing import (
 )
 from hsync_common.protocol.tls_trust import TrustPolicy, resolve_self_signed_policy
 from hsync_common.runtime import ColorMode
+from hsync_common.time_utils import format_local_minutes
 
 from hsync_client.cli_options import (
     AllowDeletionsOpt,
@@ -1207,7 +1208,6 @@ def trash_list(
     as_json: bool = typer.Option(False, "--json", help="Emit the entries as JSON."),
 ) -> None:
     """List the files this device deleted and can still restore."""
-    import time
 
     from hsync_client.logger import setup_logging
 
@@ -1239,7 +1239,7 @@ def trash_list(
         typer.echo(f"No trashed files for {target}.")
         return
     for item in items:
-        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(item.entry["deleted_at"]))
+        when = format_local_minutes(item.entry["deleted_at"])
         typer.echo(f"{when}  {item.entry['size']:>10} B  {item.entry['relpath']}")
     total = sum(item.entry["size"] for item in items)
     typer.echo(f"\n{len(items)} entr{'y' if len(items) == 1 else 'ies'}, {total} B.")

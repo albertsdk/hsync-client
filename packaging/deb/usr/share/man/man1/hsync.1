@@ -1,7 +1,7 @@
 .\" Man page for HSYNC - file synchronization client
 .\" =====================================================================
 
-.TH HSYNC 1 "2026-12-11" "hsync 1.2.1" "User Commands"
+.TH HSYNC 1 "2026-12-12" "hsync 1.2.1" "User Commands"
 .
 .\" ---------------------------------------------------------------------
 .SH NAME
@@ -482,11 +482,13 @@ election algorithm breaks the tie.
 Never become master in p2p mode (always remain a slave).
 .TP
 .B \-\-temporary\-host
-Run as the creator (the only eligible coordinator) of a temporary share: the
-creator enforces its
+Run as the creator (the only eligible coordinator) of a temporary share.
+For this temporary session only, in every direction including Exchange:
 .B \-\-sync\-direction
-on every connecting device, peer-mesh block serving, peer fetching and delta
-transfer are off, and the session is discovered over mDNS only. Intended to be
+selects the transfer direction; peer-mesh block serving, peer fetching, delta
+transfer and symlink operations are off; delete, rename and permission-only
+propagation are disabled. Discovery is mDNS-only for this session; normal P2P
+still supports rendezvous servers and mDNS. Intended to be
 started by the Desktop, which supplies the invite and the ephemeral state
 directory. Incompatible with
 .B \-\-never\-master,
@@ -499,8 +501,9 @@ to coordinate the run. Implies
 .B \-\-never\-master
 and rejects
 .BR \-\-prefer\-master ;
-it waits for the creator instead of promoting another device. Mutually exclusive
-with
+it waits for the creator instead of promoting another device. It uses the same
+temporary policy: mDNS-only discovery and no delete, rename or permission-only
+propagation in any direction. Mutually exclusive with
 .BR \-\-temporary\-host .
 .TP
 .BI \-\-p2p\-trust\fP= POLICY
@@ -794,6 +797,12 @@ Remote changes and remote deletions are never applied on this device.
 .B download\-only
 Remote changes are pulled from the server/master, deletions included.
 Local changes are never sent, deletions included.
+.
+.P
+These rules describe normal P2P and server sync. A temporary session forces
+.BR \-\-deletion\-policy\ keep :
+existing files are not deleted, and rename/permission-only propagation is
+disabled. Exchange admits additions and content changes only.
 .
 .\" ---------------------------------------------------------------------
 .SH P2P MODE DETAILS

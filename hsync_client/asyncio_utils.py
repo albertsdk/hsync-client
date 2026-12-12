@@ -28,6 +28,7 @@ __all__ = [
     "is_event_loop_teardown_error",
     "run_on_fresh_loop",
     "signal_thread_stop",
+    "sleep_or_stop",
 ]
 
 # The ``RuntimeError`` messages asyncio raises when the loop is interrupted or
@@ -73,3 +74,18 @@ def signal_thread_stop(loop: asyncio.AbstractEventLoop | None, stop: asyncio.Eve
             loop.call_soon_threadsafe(stop.set)
         except RuntimeError:
             pass
+
+
+async def sleep_or_stop(stop: asyncio.Event | None, seconds: float) -> None:
+    """Sleep for *seconds*, waking early when *stop* is set.
+
+    A missing stop event degrades to a plain sleep, which keeps the tunnel
+    repair loops usable from tests and from a not-yet-started session.
+    """
+    if stop is None:
+        await asyncio.sleep(seconds)
+        return
+    try:
+        await asyncio.wait_for(stop.wait(), timeout=seconds)
+    except TimeoutError:
+        pass

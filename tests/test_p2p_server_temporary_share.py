@@ -314,3 +314,46 @@ class TestConcurrentReceiveOnly:
         assert sorted(results) == [201, 409]
         assert (tmp_path / "race.txt").read_bytes() in bodies
         assert not list(tmp_path.glob("*.part"))
+
+
+class TestTemporaryNoDelete:
+    @pytest.mark.parametrize("direction", ["upload-only", "download-only", "bidirectional"])
+    def test_delete_is_refused_in_every_direction(self, server, tmp_path, direction):
+        import requests
+
+        _, port = server
+        (tmp_path / "keep.txt").write_bytes(b"data")
+        config = _temporary_config(tmp_path, direction)
+        with _config(config):
+            response = requests.delete(f"{_upload_url(port)}?path=keep.txt&cid={_CID}")
+        assert response.status_code == 403
+        assert (tmp_path / "keep.txt").exists()
+
+    @pytest.mark.parametrize("direction", ["upload-only", "download-only", "bidirectional"])
+    def test_rename_is_refused_in_every_direction(self, server, tmp_path, direction):
+        import requests
+
+        _, port = server
+        (tmp_path / "old.txt").write_bytes(b"data")
+        config = _temporary_config(tmp_path, direction)
+        with _config(config):
+            response = requests.patch(
+                f"{_upload_url(port)}?path=old.txt&new_name=new.txt&cid={_CID}"
+            )
+        assert response.status_code == 403
+        assert (tmp_path / "old.txt").exists()
+        assert not (tmp_path / "new.txt").exists()
+
+    @pytest.mark.parametrize("direction", ["upload-only", "download-only", "bidirectional"])
+    def test_permission_change_is_refused_in_every_direction(self, server, tmp_path, direction):
+        import requests
+
+        _, port = server
+        (tmp_path / "mode.txt").write_bytes(b"data")
+        config = _temporary_config(tmp_path, direction)
+        with _config(config):
+            response = requests.patch(
+                f"{_upload_url(port)}/permissions",
+                params={"path": "mode.txt", "permissions": "600", "cid": _CID},
+            )
+        assert response.status_code == 403
