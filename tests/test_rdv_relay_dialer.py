@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from hsync_client.asyncio_utils import sleep_or_stop
 from hsync_client.rdv_relay import RelayAcceptor, RelayDialer
 
 _CID = "c" * 21
@@ -91,7 +92,7 @@ async def test_sleep_or_stop_returns_immediately_when_stopped():
     dialer._stop = asyncio.Event()
     dialer._stop.set()
 
-    await asyncio.wait_for(dialer._sleep_or_stop(60), timeout=1)
+    await asyncio.wait_for(sleep_or_stop(dialer._stop, 60), timeout=1)
 
 
 def test_an_acceptor_starts_inactive_and_stops_idempotently():

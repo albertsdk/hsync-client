@@ -160,3 +160,26 @@ class TestTemporaryShareBlackBox:
                 _terminate(slave)
         finally:
             _terminate(host)
+
+    def test_exchange_does_not_propagate_deletes(
+        self, p2p_master_dir, p2p_slave_dir, p2p_bucket, tmp_path
+    ):
+        events = str(tmp_path / "host-events.jsonl")
+        host = _host(p2p_master_dir, p2p_bucket, events, "bidirectional")
+        try:
+            cid, fingerprint = _wait_for_host_ready(events)
+            _pin_creator(p2p_slave_dir, p2p_bucket, cid, fingerprint)
+            slave = _joiner(p2p_slave_dir, p2p_bucket, cid, "bidirectional")
+            try:
+                source = Path(p2p_master_dir) / "keep.txt"
+                source.write_bytes(b"keep\n")
+                assert _wait_for_file(str(Path(p2p_slave_dir) / "keep.txt"), timeout=30), (
+                    "exchange did not deliver the file"
+                )
+                (Path(p2p_slave_dir) / "keep.txt").unlink()
+                time.sleep(5)
+                assert source.exists(), "Exchange propagated a delete despite deletion-policy keep"
+            finally:
+                _terminate(slave)
+        finally:
+            _terminate(host)

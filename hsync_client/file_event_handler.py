@@ -48,6 +48,7 @@ from hsync_client.config import CONFIG, deletions_are_kept
 from hsync_client.constants import HSYNCKEEP_FILENAME
 from hsync_client.events import UiEventName, emit_event
 from hsync_client.sync import prune_parent_sentinel
+from hsync_client.temporary import temporary_active
 from hsync_client.utils import cid_suffix, ensure_str_path, is_same_paths, path_present
 
 if TYPE_CHECKING:
@@ -478,6 +479,12 @@ class BaseFileEventHandler(FileSystemEventHandler):
         if change == "mode":
             file_obj = File.get(src_path)
             if file_obj is None:
+                return
+            if temporary_active():
+                log.info(
+                    f"{ActionLabel.SKIP} Permission-only change not shared in a "
+                    f'temporary session: "{src_path}"'
+                )
                 return
             log.info(f'[PERMISSION] mode change: "{src_path}"{self._cid_suffix(src_path)}')
             self._on_permissions_changed(file_obj, src_path)
@@ -977,6 +984,45 @@ class BaseFileEventHandler(FileSystemEventHandler):
         if not src_path and not dest_path:
             return
 
+        if temporary_active():
+            bucket = str(CONFIG.get("LOCAL_BUCKET") or "")
+            src_inside = (
+                bool(bucket)
+                and bool(src_path)
+                and (
+                    os.path.realpath(src_path) == os.path.realpath(bucket)
+                    or os.path.realpath(src_path).startswith(os.path.realpath(bucket) + os.sep)
+                )
+            )
+            dest_inside = (
+                bool(bucket)
+                and bool(dest_path)
+                and (
+                    os.path.realpath(dest_path) == os.path.realpath(bucket)
+                    or os.path.realpath(dest_path).startswith(os.path.realpath(bucket) + os.sep)
+                )
+            )
+            if event.is_directory and (src_inside or dest_inside):
+                log.info(
+                    f"{ActionLabel.SKIP} Directory rename not shared in a "
+                    f'temporary session: "{src_path}" -> "{dest_path}"'
+                )
+                return
+            if src_inside and dest_inside:
+                # An editor safe-save renames a hidden temp over the final file;
+                # propagate it as a content modification, never as a rename.
+                if not (is_hidden_file(src_path) and not is_hidden_file(dest_path)):
+                    log.info(
+                        f"{ActionLabel.SKIP} Rename not shared in a temporary "
+                        f'session: "{src_path}" -> "{dest_path}"'
+                    )
+                    return
+            elif src_inside and not dest_inside:
+                log.info(
+                    f'{ActionLabel.SKIP} Move-out not shared in a temporary session: "{src_path}"'
+                )
+                return
+
         # Internal debug trace (not the propagated event): deliberately NOT
         # origin-prefixed — the RENAME line that follows carries the origin.
         log.debug(f'{ActionLabel.MOVE} "{src_path}" -> "{dest_path}"')
@@ -1117,6 +1163,10 @@ class BaseFileEventHandler(FileSystemEventHandler):
             # peer that also removes the now-empty directory). The directory
             # itself is propagated by the directory event.
             log.debug(f'Skip sentinel delete: "{src_path}"')
+            return
+
+        if temporary_active():
+            log.info(f'{ActionLabel.SKIP} Deletion not shared in a temporary session: "{src_path}"')
             return
 
         if deletions_are_kept(CONFIG):

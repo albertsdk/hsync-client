@@ -12,8 +12,9 @@ hand-written client with valid credentials is held to the same table.
 
 The policy is deliberately independent from the ordinary P2P ``SYNC_DIRECTION``
 gates: those say what *this* device initiates, while this table says what a
-*peer* may ask the serving role to do. Temporary sessions also never use the
-peer mesh, delta transfer or symlink creation, in every direction.
+*peer* may ask the serving role to do. Temporary sessions never use the peer
+mesh, delta transfer or symlink creation, and never propagate delete, rename or
+permission-only changes, in every direction.
 
 Consumers: ``hsync_client.p2p_server`` (request dispatch),
 ``hsync_client.startup_checks`` (keyless startup policy).
@@ -96,11 +97,9 @@ _BIDIRECTIONAL_ALLOWED = frozenset(
         OPERATION_DOWNLOAD,
         OPERATION_UPLOAD,
         OPERATION_CREATE_DIR,
-        OPERATION_RENAME,
-        OPERATION_DELETE,
-        OPERATION_PERMISSIONS,
+        # Exchange is additions/modifications only: delete/rename/permission
+        # changes and tombstone merges are refused like every other temp mode.
         OPERATION_TOMBSTONES_GET,
-        OPERATION_TOMBSTONES_MERGE,
     }
 )
 
@@ -126,9 +125,9 @@ def temporary_operation_allowed(direction: str, operation: str) -> bool:
     """Whether a peer may perform *operation* on a host serving *direction*.
 
     Unknown operations are denied: the policy is a closed vocabulary, so a new
-    route cannot become reachable by omission. Exchange-only operations are
-    refused in both one-way directions, and the mesh/symlink/delta operations
-    are refused everywhere.
+    route cannot become reachable by omission. Exchange admits additions and
+    content modifications only; delete, rename, permission-only changes,
+    tombstones, mesh, symlink and delta are refused everywhere.
     """
     if operation in _ALWAYS_DENIED:
         return False

@@ -697,7 +697,7 @@ SyncDirectionOpt = Annotated[
     str,
     typer.Option(
         "--sync-direction",
-        help="Sync direction: bidirectional, upload-only, or download-only.",
+        help="Sync direction: bidirectional, upload-only, or download-only. A temporary session additionally disables delete/rename/permission propagation independently of this choice.",
         rich_help_panel="Sync",
     ),
 ]
@@ -1247,9 +1247,14 @@ TemporaryHostOpt = Annotated[
     typer.Option(
         "--temporary-host",
         help=(
-            "Act as the creator of a temporary share: this run is the only "
-            "eligible coordinator and enforces its --sync-direction on every "
-            "connecting client (mesh, delta and symlink operations are off)."
+            "For this temporary session only: this run is the creator and the "
+            "only eligible coordinator; --sync-direction selects the transfer "
+            "direction; peer-mesh block serving, peer fetching, delta transfer "
+            "and symlinks are off; delete/rename/permission propagation is "
+            "disabled in every direction, including Exchange; discovery is "
+            "mDNS-only. The Desktop supplies the invite and ephemeral state. "
+            "Incompatible with --never-master, --once, rendezvous options, "
+            "--no-mdns and --no-publish-inventory."
         ),
         rich_help_panel="P2P Mode",
     ),
@@ -1259,8 +1264,9 @@ TemporaryCreatorCidOpt = Annotated[
     typer.Option(
         "--temporary-creator-cid",
         help=(
-            "Join a temporary share: only the given creator CID may coordinate "
-            "this run (implies --never-master and waits for the creator)."
+            "Join a temporary session: only the given creator CID may coordinate "
+            "this run (implies --never-master, waits for the creator, uses the "
+            "same mDNS-only and no-delete/rename/permission temporary policy)."
         ),
         metavar="CID",
         show_default=False,

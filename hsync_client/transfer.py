@@ -1934,16 +1934,6 @@ def _download_file_attempt_inner(
 # =============================================================================
 
 
-def _file_stats(path: str) -> tuple[int, float] | None:
-    """``(size, mtime)`` used to detect an in-flight write; None when unreadable."""
-    try:
-        st = Path(path).stat()
-    except OSError:
-        # Deleted or unreadable: treated as stable, so the caller's open() reports it.
-        return None
-    return (st.st_size, st.st_mtime)
-
-
 def is_file_stable(file: File, interval: float | None = None) -> bool:
     """
     Check if a file has stopped being written to.
@@ -1966,13 +1956,13 @@ def is_file_stable(file: File, interval: float | None = None) -> bool:
     if not file.filepath:
         return True
 
-    before = _file_stats(file.filepath)
+    before = file_signature(file.filepath)
     if before is None:
         return True
 
     time_sleep(interval)
 
-    after = _file_stats(file.filepath)
+    after = file_signature(file.filepath)
     if after is None:
         return True
 

@@ -25,6 +25,7 @@ from pathlib import Path
 from hsync_common.clock import correct_mtime, offset_store
 from hsync_common.constants import MTIME_PROPAGATION_TOLERANCE_SECONDS
 from hsync_common.models.file import File
+from hsync_common.models.store_registry import PerKeyStores
 from hsync_common.models.tombstone import relpath_in_bucket
 from hsync_common.models.version import SyncStateStore, merge_vclocks, new_version_id, tick_vclock
 from loguru import logger as log
@@ -32,31 +33,34 @@ from loguru import logger as log
 from hsync_client.state_backend import bucket_dir, local_cid, resolve_bucket_folder
 from hsync_client.tombstones import marker_vclock
 
-# Cache of per-folder stores, keyed by folder UUID. Tests that switch
+# Per-folder store cache, keyed by the folder UUID. Tests that switch
 # LOCAL_BUCKET stay isolated because a new directory gets a new marker.
-_stores: dict[str, SyncStateStore] = {}
+_registry: PerKeyStores[SyncStateStore] = PerKeyStores()
 
-# Re-entrant: the public helpers call get_sync_state_store() while holding it.
+# Tests clear the module cache directly; keep the historical name as an alias.
+_stores = _registry
+
+# Re-entrant: the public helpers mutate the store while holding it.
 _lock = threading.RLock()
+
+
+def _build_store(folder_id: str, db_path: str) -> SyncStateStore:
+    store = SyncStateStore(
+        db_path=db_path,
+        folder_id=folder_id,
+        canonical_path=bucket_dir(),
+    )
+    store.load()
+    return store
 
 
 def get_sync_state_store() -> SyncStateStore:
     """Return the cached store for the local bucket, loading on first use."""
-    with _lock:
-        resolved = resolve_bucket_folder(bucket_dir())
-        if resolved is None:
-            return SyncStateStore()
-        folder_id, db_path = resolved
-        store = _stores.get(folder_id)
-        if store is None:
-            store = SyncStateStore(
-                db_path=db_path,
-                folder_id=folder_id,
-                canonical_path=bucket_dir(),
-            )
-            store.load()
-            _stores[folder_id] = store
-        return store
+    resolved = resolve_bucket_folder(bucket_dir())
+    if resolved is None:
+        return SyncStateStore()
+    folder_id, db_path = resolved
+    return _registry.get_or_create(folder_id, lambda: _build_store(folder_id, db_path))
 
 
 def loaded_store(folder_id: str) -> SyncStateStore | None:
@@ -65,8 +69,7 @@ def loaded_store(folder_id: str) -> SyncStateStore | None:
     Used by ``state_backend._resolved_with_state`` to answer "does this folder
     still track paths" from memory, before touching the backend.
     """
-    with _lock:
-        return _stores.get(folder_id)
+    return _registry.peek(folder_id)
 
 
 def get_base_hash(abs_path: str) -> str | None:

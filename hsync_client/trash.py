@@ -27,7 +27,6 @@ Consumers: ``hsync_client/sync.py`` (write path), ``hsync_client/cli.py``
 
 from __future__ import annotations
 
-import errno
 import os
 import shutil
 import stat
@@ -48,7 +47,12 @@ from hsync_common.defaults import (
     TRASH_RETENTION_DAYS_DEFAULT,
 )
 from hsync_common.disk import BYTES_PER_MB, share_of_volume_bytes
-from hsync_common.fs import apply_recorded_metadata, read_json_record, write_json_record
+from hsync_common.fs import (
+    apply_recorded_metadata,
+    move_with_cross_device_fallback,
+    read_json_record,
+    write_json_record,
+)
 from hsync_common.hashing import compute_sha256
 from hsync_common.models.folder import read_folder_marker
 from hsync_common.models.trash import (
@@ -75,7 +79,7 @@ from loguru import logger as log
 
 from hsync_client.config import CONFIG
 from hsync_client.constants import HSYNCKEEP_FILENAME, ActionLabel
-from hsync_client.utils.fs_ops import clear_read_only, remove_with_retry, replace_with_retry
+from hsync_client.utils.fs_ops import remove_with_retry
 
 __all__ = [
     "EXPECTED_TRASH_SKIPS",
@@ -98,6 +102,7 @@ __all__ = [
 ]
 
 _SECONDS_PER_DAY = 86_400
+_RESTORE_PARTIAL_SUFFIX = ".hsync-restore.tmp"
 # When the last retention sweep ran (process-wide; only the sync loop sweeps).
 _last_prune_at = 0.0
 
@@ -348,36 +353,6 @@ def _sha256_of(path: Path) -> str:
     return compute_sha256(str(path))
 
 
-def _replace(source: Path, destination: Path) -> None:
-    """Replace *destination* with *source*, retrying transient Windows sharing."""
-    replace_with_retry(str(source), str(destination))
-
-
-def _move_payload(source: Path, destination: Path) -> None:
-    """Move *source* to *destination*, surviving a cross-device layout.
-
-    ``os.replace`` is atomic and keeps the bytes when both ends share a
-    filesystem; a trash root on another volume (``EXDEV``) falls back to a
-    written-through copy plus unlink, so a crash can leave a ``.part`` the prune
-    sweep discards instead of a truncated entry.
-    """
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        _replace(source, destination)
-        return
-    except OSError as exc:
-        if exc.errno != errno.EXDEV:
-            raise
-    partial = destination.with_name(destination.name + ".part")
-    with source.open("rb") as reader, partial.open("wb") as writer:
-        shutil.copyfileobj(reader, writer, length=1024 * 1024)
-        writer.flush()
-        os.fsync(writer.fileno())
-    _replace(partial, destination)
-    clear_read_only(str(source))
-    source.unlink()
-
-
 class TrashStore:
     """One folder's view of the device-local trash (ADR-0056).
 
@@ -500,7 +475,7 @@ class TrashStore:
             # Record first: a crash leaves an entry without a payload (swept),
             # never a moved payload without a record.
             _write_entry(directory, record)
-            _move_payload(source, entry_payload_path(directory, relative))
+            move_with_cross_device_fallback(source, entry_payload_path(directory, relative))
         except (OSError, ValueError) as exc:
             if directory is not None:
                 _discard(directory)
@@ -568,7 +543,9 @@ class TrashStore:
             replaced = True
         try:
             destination.parent.mkdir(parents=True, exist_ok=True)
-            _restore_payload(item.payload, destination)
+            move_with_cross_device_fallback(
+                item.payload, destination, partial_suffix=_RESTORE_PARTIAL_SUFFIX
+            )
             apply_recorded_metadata(
                 destination, mtime_ns=item.entry["mtime_ns"], mode=item.entry["mode"]
             )
@@ -933,26 +910,3 @@ def _trash_folders(root: Path) -> list[Path]:
         for directory in root.iterdir()
         if directory.is_dir() and is_safe_folder_id(directory.name)
     ]
-
-
-def _restore_payload(source: Path, destination: Path) -> None:
-    """Move a payload back, atomically and invisible to the watcher.
-
-    A cross-device restore copies into ``<name>.hsync-restore.tmp`` — a name the
-    default ignore patterns already cover — and renames it, so a sync cycle never
-    sees a half-written file.
-    """
-    try:
-        _replace(source, destination)
-        return
-    except OSError as exc:
-        if exc.errno != errno.EXDEV:
-            raise
-    partial = destination.with_name(destination.name + ".hsync-restore.tmp")
-    with source.open("rb") as reader, partial.open("wb") as writer:
-        shutil.copyfileobj(reader, writer, length=1024 * 1024)
-        writer.flush()
-        os.fsync(writer.fileno())
-    _replace(partial, destination)
-    clear_read_only(str(source))
-    source.unlink()

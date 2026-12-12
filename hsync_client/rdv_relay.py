@@ -45,7 +45,7 @@ from hsync_common.protocol.rendezvous import (
 )
 from loguru import logger as log
 
-from hsync_client.asyncio_utils import signal_thread_stop
+from hsync_client.asyncio_utils import signal_thread_stop, sleep_or_stop
 from hsync_client.constants import RELAY_KEEPALIVE_INTERVAL, RELAY_RETRY_BACKOFF_S
 from hsync_client.p2p_tunnel import LoopbackTunnel, bridge_stream_to_local, close_writer
 from hsync_client.rdv_client import (
@@ -286,7 +286,7 @@ class RelayDialer(_RelayEndpoint):
                 # node's own wait wins when it asked for one — a spent
                 # ``relay_connect`` budget is answered as ``rate_limited`` with
                 # ``retry_after`` — because retrying sooner only deepens it.
-                await self._sleep_or_stop(max(RELAY_RETRY_BACKOFF_S, self._retry_after))
+                await sleep_or_stop(self._stop, max(RELAY_RETRY_BACKOFF_S, self._retry_after))
         finally:
             await self._tunnel.close()
 
@@ -347,13 +347,6 @@ class RelayDialer(_RelayEndpoint):
                 self._session = None
                 self._session_up.clear()
         return True
-
-    async def _sleep_or_stop(self, seconds: float) -> None:
-        """Sleep *seconds* unless the tunnel is stopped first."""
-        try:
-            await asyncio.wait_for(self._stop.wait(), timeout=seconds)  # type: ignore[union-attr]
-        except TimeoutError:
-            pass
 
     async def _keepalive(self, writer: Any) -> None:
         """Keep the QUIC connection (and thus the loopback tunnel) alive."""

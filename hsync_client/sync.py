@@ -19,7 +19,7 @@ from collections.abc import Callable, Coroutine, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from errno import EACCES, EBUSY, EIO, ENOENT
-from os import cpu_count, walk
+from os import walk
 from os.path import basename
 from pathlib import Path
 from shutil import copy2
@@ -2421,14 +2421,13 @@ def _get_optimal_workers(file_count: int) -> int:
     Returns:
         Optimal number of worker threads.
     """
-    # Resolve the effective CPU core count.  Inside a container (Docker,
-    # Podman, Kubernetes) the cgroup quota is authoritative; on bare metal
-    # or when cgroups are unavailable, fall back to ``os.cpu_count()``.
+    # Resolve the effective CPU core count. Inside a container the cgroup
+    # quota bounds the host cores; on bare metal the host count applies.
     # Default to 4 if every probe fails.
     try:
-        from hsync_common.runtime import get_cpu_quota_cores, get_memory_limit_bytes
+        from hsync_common.runtime import effective_cpu_count, get_memory_limit_bytes
 
-        cpu_cores = int(get_cpu_quota_cores() or cpu_count() or 4)
+        cpu_cores = effective_cpu_count()
         mem_limit = get_memory_limit_bytes()
     except Exception:
         cpu_cores = 4

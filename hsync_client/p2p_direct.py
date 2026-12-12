@@ -49,7 +49,7 @@ from hsync_common.ssl_utils import fingerprint_from_der
 from hsync_common.stun import binding_response
 from loguru import logger as log
 
-from hsync_client.asyncio_utils import signal_thread_stop
+from hsync_client.asyncio_utils import signal_thread_stop, sleep_or_stop
 from hsync_client.constants import (
     DIRECT_ALPN,
     P2P_QUIC_HANDSHAKE_TIMEOUT_S,
@@ -651,14 +651,14 @@ class DirectTunnel:
                     if self._last_lifetime_s < _MIN_SESSION_LIFETIME_S:
                         # A peer that accepts and drops at once is flapping: back off
                         # instead of re-punching in a tight handshake loop.
-                        await self._sleep_or_stop(self._retry_backoff_s)
+                        await sleep_or_stop(self._stop, self._retry_backoff_s)
                     continue  # the session ended: re-punch
                 if self._tunnel.endpoint is None:
                     # Nothing was ever paired: ``open()`` reports ``None`` and the
                     # caller keeps its own path (TCP candidates already failed, so
                     # the relay is next).
                     return
-                await self._sleep_or_stop(self._retry_backoff_s)
+                await sleep_or_stop(self._stop, self._retry_backoff_s)
         finally:
             await self._tunnel.close()
 
@@ -706,9 +706,3 @@ class DirectTunnel:
             else:
                 log.debug(f"{_DIRECT_LABEL} direct session lost again ({self._drops})")
         return True
-
-    async def _sleep_or_stop(self, seconds: float) -> None:
-        try:
-            await asyncio.wait_for(self._stop.wait(), timeout=seconds)  # type: ignore[union-attr]
-        except TimeoutError:
-            pass

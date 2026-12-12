@@ -27,7 +27,7 @@ class TestGetOptimalWorkers:
         """For medium file counts (10-99), should use up to 4 workers."""
         # Pin CPU count so the file-count tier is what's under test, not the
         # core count of the (possibly low-core) CI runner.
-        with patch("hsync_client.sync.cpu_count", return_value=8):
+        with patch("hsync_common.runtime.effective_cpu_count", return_value=8):
             assert _get_optimal_workers(10) == 4
             assert _get_optimal_workers(50) == 4
             assert _get_optimal_workers(99) == 4
@@ -36,14 +36,14 @@ class TestGetOptimalWorkers:
         """For large file counts (>=100), should use up to 8 workers."""
         # Pin CPU count so the file-count tier is what's under test, not the
         # core count of the (possibly low-core) CI runner.
-        with patch("hsync_client.sync.cpu_count", return_value=8):
+        with patch("hsync_common.runtime.effective_cpu_count", return_value=8):
             assert _get_optimal_workers(100) == 8
             assert _get_optimal_workers(500) == 8
             assert _get_optimal_workers(1000) == 8
 
     def test_respects_cpu_count(self):
         """Should not exceed available CPU cores."""
-        with patch("hsync_client.sync.cpu_count", return_value=2):
+        with patch("hsync_common.runtime.effective_cpu_count", return_value=2):
             # Even with many files, should cap at 2 workers
             assert _get_optimal_workers(1000) == 2
 
@@ -57,7 +57,7 @@ class TestGetOptimalWorkers:
     def test_environment_variable_override(self):
         """Should respect HSYNC_MAX_FILE_WORKERS environment variable."""
         with (
-            patch("hsync_client.sync.cpu_count", return_value=8),
+            patch("hsync_common.runtime.effective_cpu_count", return_value=8),
             patch.dict(os.environ, {"HSYNC_MAX_FILE_WORKERS": "6"}),
         ):
             # Should use the env value, capped by CPU and file count
@@ -72,7 +72,7 @@ class TestGetOptimalWorkers:
 
     def test_environment_variable_exceeds_cpu(self):
         """Should cap env value at CPU count."""
-        with patch("hsync_client.sync.cpu_count", return_value=4):
+        with patch("hsync_common.runtime.effective_cpu_count", return_value=4):
             with patch.dict(os.environ, {"HSYNC_MAX_FILE_WORKERS": "16"}):
                 # Should cap at 4 (CPU count)
                 assert _get_optimal_workers(1000) == 4
@@ -80,22 +80,20 @@ class TestGetOptimalWorkers:
     def test_environment_variable_exceeds_files(self):
         """Should cap env value at file count."""
         with (
-            patch("hsync_client.sync.cpu_count", return_value=8),
+            patch("hsync_common.runtime.effective_cpu_count", return_value=8),
             patch.dict(os.environ, {"HSYNC_MAX_FILE_WORKERS": "10"}),
         ):
             # With only 5 files, should use 5 (env var takes precedence)
             assert _get_optimal_workers(5) == 5
 
-    def test_cpu_count_returns_none(self):
-        """Should handle cpu_count returning None."""
-        with patch("hsync_client.sync.cpu_count", return_value=None):
-            # Should default to 4 and work normally
-            result = _get_optimal_workers(100)
-            assert 1 <= result <= 8
+    def test_effective_cpu_count_floor(self):
+        """A one-core budget caps the large tier at one worker."""
+        with patch("hsync_common.runtime.effective_cpu_count", return_value=1):
+            assert _get_optimal_workers(100) == 1
 
     def test_cpu_count_raises_exception(self):
         """Should handle cpu_count raising an exception."""
-        with patch("hsync_client.sync.cpu_count", side_effect=Exception("test")):
+        with patch("hsync_common.runtime.effective_cpu_count", side_effect=Exception("test")):
             # Should default to 4 and work normally
             result = _get_optimal_workers(100)
             assert 1 <= result <= 8
@@ -104,14 +102,10 @@ class TestGetOptimalWorkers:
 class TestMemoryAwareWorkers:
     """Tests for the cgroup memory-limit cap in ``_get_optimal_workers``."""
 
-    # ``_get_optimal_workers`` imports both probes locally from
-    # ``hsync_common.runtime``, so patching the source-module attributes is what
-    # reaches the function (the local ``from ... import`` re-reads them per call).
-
     def test_memory_none_falls_back_to_cpu(self):
         """Bare metal (no cgroup memory limit => None) keeps the CPU-only path."""
         with (
-            patch("hsync_common.runtime.get_cpu_quota_cores", return_value=8.0),
+            patch("hsync_common.runtime.effective_cpu_count", return_value=8),
             patch("hsync_common.runtime.get_memory_limit_bytes", return_value=None),
         ):
             assert _get_optimal_workers(1000) == 8
@@ -120,7 +114,7 @@ class TestMemoryAwareWorkers:
         """A memory limit below the per-worker budget collapses to 1 worker."""
         budget = WORKER_MEMORY_BUDGET_BYTES
         with (
-            patch("hsync_common.runtime.get_cpu_quota_cores", return_value=8.0),
+            patch("hsync_common.runtime.effective_cpu_count", return_value=8),
             patch(
                 "hsync_common.runtime.get_memory_limit_bytes",
                 return_value=budget // 2,
@@ -131,7 +125,7 @@ class TestMemoryAwareWorkers:
     def test_memory_does_not_reduce_below_cpu(self):
         """A large memory limit never reduces parallelism below the CPU cap."""
         with (
-            patch("hsync_common.runtime.get_cpu_quota_cores", return_value=4.0),
+            patch("hsync_common.runtime.effective_cpu_count", return_value=4),
             patch(
                 "hsync_common.runtime.get_memory_limit_bytes",
                 return_value=8 * 1024 * 1024 * 1024,  # 8 GiB
@@ -143,7 +137,7 @@ class TestMemoryAwareWorkers:
         """The memory cap applies to the medium (10-99 files) tier too."""
         budget = WORKER_MEMORY_BUDGET_BYTES
         with (
-            patch("hsync_common.runtime.get_cpu_quota_cores", return_value=8.0),
+            patch("hsync_common.runtime.effective_cpu_count", return_value=8),
             patch(
                 "hsync_common.runtime.get_memory_limit_bytes",
                 return_value=budget * 2,  # => 2 workers
@@ -155,7 +149,7 @@ class TestMemoryAwareWorkers:
         """The <10-files 2-worker floor intentionally ignores the memory cap."""
         budget = WORKER_MEMORY_BUDGET_BYTES
         with (
-            patch("hsync_common.runtime.get_cpu_quota_cores", return_value=8.0),
+            patch("hsync_common.runtime.effective_cpu_count", return_value=8),
             patch(
                 "hsync_common.runtime.get_memory_limit_bytes",
                 return_value=budget // 2,  # => 1 worker
@@ -168,7 +162,7 @@ class TestMemoryAwareWorkers:
         """HSYNC_MAX_FILE_WORKERS is bounded by the memory cap (symmetric with CPU)."""
         budget = WORKER_MEMORY_BUDGET_BYTES
         with (
-            patch("hsync_common.runtime.get_cpu_quota_cores", return_value=8.0),
+            patch("hsync_common.runtime.effective_cpu_count", return_value=8),
             patch(
                 "hsync_common.runtime.get_memory_limit_bytes",
                 return_value=budget // 2,  # => 1 worker
@@ -180,7 +174,7 @@ class TestMemoryAwareWorkers:
     def test_memory_probe_raises_falls_back_to_cpu(self):
         """If the memory probe raises, degrade gracefully to the CPU-only path."""
         with (
-            patch("hsync_common.runtime.get_cpu_quota_cores", return_value=8.0),
+            patch("hsync_common.runtime.effective_cpu_count", return_value=8),
             patch(
                 "hsync_common.runtime.get_memory_limit_bytes",
                 side_effect=Exception("probe failed"),

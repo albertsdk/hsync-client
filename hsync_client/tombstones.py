@@ -21,6 +21,7 @@ mutation so a full sync flushes once instead of per file.
 import threading
 from collections.abc import Iterable
 
+from hsync_common.models.store_registry import PerKeyStores
 from hsync_common.models.tombstone import (
     MarkerSnapshot,
     TombstoneEntry,
@@ -35,10 +36,13 @@ from hsync_common.models.tombstone import (
 from hsync_client.config import get_tombstone_ttl_days
 from hsync_client.state_backend import bucket_dir, resolve_bucket_folder
 
-# Cache of per-folder stores, keyed by folder UUID.
-_stores: dict[str, TombstoneStore] = {}
+# Per-folder store cache, keyed by the folder UUID.
+_registry: PerKeyStores[TombstoneStore] = PerKeyStores()
 
-# Re-entrant: the public helpers call get_tombstone_store() while holding it.
+# Tests clear the module cache directly; keep the historical name as an alias.
+_stores = _registry
+
+# Re-entrant: the public helpers mutate the store while holding it.
 _lock = threading.RLock()
 
 
@@ -48,25 +52,25 @@ def _persist(store: TombstoneStore) -> None:
     store.save()
 
 
+def _build_store(folder_id: str, db_path: str) -> TombstoneStore:
+    store = TombstoneStore(
+        db_path=db_path,
+        folder_id=folder_id,
+        ttl_days=get_tombstone_ttl_days(),
+        canonical_path=bucket_dir(),
+    )
+    store.load()
+    store.prune()
+    return store
+
+
 def get_tombstone_store() -> TombstoneStore:
     """Return the cached store for the local bucket, loading/pruning on first use."""
-    with _lock:
-        resolved = resolve_bucket_folder(bucket_dir())
-        if resolved is None:
-            return TombstoneStore(ttl_days=get_tombstone_ttl_days())
-        folder_id, db_path = resolved
-        store = _stores.get(folder_id)
-        if store is None:
-            store = TombstoneStore(
-                db_path=db_path,
-                folder_id=folder_id,
-                ttl_days=get_tombstone_ttl_days(),
-                canonical_path=bucket_dir(),
-            )
-            store.load()
-            store.prune()
-            _stores[folder_id] = store
-        return store
+    resolved = resolve_bucket_folder(bucket_dir())
+    if resolved is None:
+        return TombstoneStore(ttl_days=get_tombstone_ttl_days())
+    folder_id, db_path = resolved
+    return _registry.get_or_create(folder_id, lambda: _build_store(folder_id, db_path))
 
 
 def record_deletion(
