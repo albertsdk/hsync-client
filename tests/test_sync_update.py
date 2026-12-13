@@ -107,7 +107,7 @@ class TestUpdateFile:
         ):
             sync_state.record_base(str(local_file), local_sha)
             sync_state.flush()
-            sync_state._stores.clear()  # force reload from disk in update_file
+            sync_state._registry.clear()  # force reload from disk in update_file
 
         data = {
             "filepath": "file.txt",
@@ -162,7 +162,7 @@ class TestUpdateFile:
         ):
             sync_state.record_base(str(local_file), base_sha)
             sync_state.flush()
-            sync_state._stores.clear()  # force reload from disk in update_file
+            sync_state._registry.clear()  # force reload from disk in update_file
 
         local_sha = compute_sha256(str(local_file))
         # Remote hash lexicographically higher than local → remote wins.

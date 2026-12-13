@@ -1408,36 +1408,43 @@ class P2PEndpointMixin(_HTTPTransportBase):
             return None
         return full_path, local_bucket
 
+    def _parse_optional_int_param(
+        self, query: dict, key: str, *, minimum: int
+    ) -> tuple[int, bool, bool]:
+        """Parse one optional integer query param as ``(value, present, ok)``.
+
+        ``ok`` is False when a 400 was already sent, so the caller returns
+        immediately. A missing param yields ``(0, False, True)``.
+        """
+        raw = _first(query, key)
+        if raw is None:
+            return 0, False, True
+        try:
+            value = int(raw)
+        except (TypeError, ValueError, OverflowError):
+            self._send_error_response(HTTP_BAD_REQUEST, f"Invalid '{key}' parameter")
+            return 0, True, False
+        if value < minimum:
+            self._send_error_response(HTTP_BAD_REQUEST, f"Invalid '{key}' parameter")
+            return 0, True, False
+        return value, True, True
+
     def _parse_patch_mtimes(self, query: dict) -> tuple[int, int] | None:
         """Parse the optional corrected/raw mtime params; None when already answered."""
-        mtime = 0
-        mtime_raw = _first(query, "mtime")
-        if mtime_raw is not None:
-            try:
-                mtime = int(mtime_raw)
-            except (TypeError, ValueError, OverflowError):
-                self._send_error_response(HTTP_BAD_REQUEST, "Invalid 'mtime' parameter")
-                return None
-            if mtime < 0:
-                self._send_error_response(HTTP_BAD_REQUEST, "Invalid 'mtime' parameter")
-                return None
+        mtime, present, ok = self._parse_optional_int_param(query, "mtime", minimum=0)
+        if not ok:
+            return None
+        if present:
             # ADR-0023 receiver-side guard: a far-future peer value must not win
             # every tie-break.
             mtime = parse_incoming_corrected_mtime(mtime)
         # A clock-free peer (no reference measured its clock) cannot express a
         # *corrected* mtime, so it sends the raw on-disk value instead. It is
         # applied verbatim (clamped), never through the corrected conversion.
-        raw_mtime = 0
-        raw_mtime_raw = _first(query, "raw_mtime")
-        if raw_mtime_raw is not None:
-            try:
-                raw_mtime = int(raw_mtime_raw)
-            except (TypeError, ValueError, OverflowError):
-                self._send_error_response(HTTP_BAD_REQUEST, "Invalid 'raw_mtime' parameter")
-                return None
-            if raw_mtime <= 0:
-                self._send_error_response(HTTP_BAD_REQUEST, "Invalid 'raw_mtime' parameter")
-                return None
+        raw_mtime, present, ok = self._parse_optional_int_param(query, "raw_mtime", minimum=1)
+        if not ok:
+            return None
+        if present:
             raw_mtime = int(clamp_incoming_raw_mtime(raw_mtime))
         return mtime, raw_mtime
 
@@ -1606,17 +1613,9 @@ class P2PEndpointMixin(_HTTPTransportBase):
             if not is_valid_octal_permissions(permissions):
                 self._send_error_response(HTTP_BAD_REQUEST, "Invalid 'permissions' parameter")
                 return None
-        mtime = 0
-        mtime_raw = _first(query, "mtime")
-        if mtime_raw is not None:
-            try:
-                mtime = int(mtime_raw)
-            except (TypeError, ValueError, OverflowError):
-                self._send_error_response(HTTP_BAD_REQUEST, "Invalid 'mtime' parameter")
-                return None
-            if mtime < 0:
-                self._send_error_response(HTTP_BAD_REQUEST, "Invalid 'mtime' parameter")
-                return None
+        mtime, _, ok = self._parse_optional_int_param(query, "mtime", minimum=0)
+        if not ok:
+            return None
         return expected_sha256, permissions, mtime
 
     def _handle_rename(self, query: dict) -> None:
@@ -2304,6 +2303,18 @@ class P2PEndpointMixin(_HTTPTransportBase):
         merged = merge_payload(payload)
         self._send_json_response(HTTP_OK, {"merged": merged})
 
+    def _send_serve_headers(self, *, checksum: str, permissions: str) -> None:
+        """Send the headers every download response shares, then finish them."""
+        self.send_header(HEADER_CHECKSUM_SHA256, checksum)
+        self.send_header("X-Permissions", permissions)
+        self.send_header(P2P_TRANSFER_ID_HEADER, current_transfer_id() or "")
+        self.end_headers()
+
+    def _abort_served_transfer(self, display_path: str, reason: str) -> None:
+        """Signal a mid-stream serve failure and close the connection."""
+        self.close_connection = True
+        emit_failed_transfer("upload", display_path, reason)
+
     def _serve_range_download(
         self,
         stream: Any,
@@ -2325,10 +2336,7 @@ class P2PEndpointMixin(_HTTPTransportBase):
         self.send_header("Content-Length", str(range_len))
         self.send_header("Content-Range", f"bytes {start}-{end - 1}/{file_size}")
         self.send_header("Accept-Ranges", "bytes")
-        self.send_header(HEADER_CHECKSUM_SHA256, checksum)
-        self.send_header("X-Permissions", permissions)
-        self.send_header(P2P_TRANSFER_ID_HEADER, current_transfer_id() or "")
-        self.end_headers()
+        self._send_serve_headers(checksum=checksum, permissions=permissions)
         started[0] = True
         remaining = range_len
         # A resumed request serves only the tail: the reporter starts at the
@@ -2338,12 +2346,10 @@ class P2PEndpointMixin(_HTTPTransportBase):
         while remaining > 0:
             chunk = stream.read(min(_P2P_UPLOAD_CHUNK_SIZE, remaining))
             if not chunk:
-                self.close_connection = True
-                emit_failed_transfer("upload", display_path, "connection lost while serving")
+                self._abort_served_transfer(display_path, "connection lost while serving")
                 return
             if not _same_open_file(opened, os.fstat(stream.fileno())):
-                self.close_connection = True
-                emit_failed_transfer("upload", display_path, "file changed while serving")
+                self._abort_served_transfer(display_path, "file changed while serving")
                 return
             sent = _write_served_chunk(self.wfile, chunk, range_reporter, sent)
             _throttle_upload(len(chunk))
@@ -2372,13 +2378,10 @@ class P2PEndpointMixin(_HTTPTransportBase):
         self.send_header("Content-Type", CONTENT_TYPE_OCTET_STREAM)
         self.send_header("Content-Encoding", CONTENT_ENCODING_ZSTD)
         self.send_header("Transfer-Encoding", "chunked")
-        self.send_header(HEADER_CHECKSUM_SHA256, checksum)
         # The body is chunked, so this is the only length the receiver can bound
         # the decoded bytes (and its progress) with.
         self.send_header(HEADER_UNCOMPRESSED_SIZE, str(file_size))
-        self.send_header("X-Permissions", permissions)
-        self.send_header(P2P_TRANSFER_ID_HEADER, current_transfer_id() or "")
-        self.end_headers()
+        self._send_serve_headers(checksum=checksum, permissions=permissions)
         started[0] = True
         # The bar follows the *file*: the source bytes read so far, the same
         # quantity the receiver measures once its echo lands.
@@ -2407,8 +2410,7 @@ class P2PEndpointMixin(_HTTPTransportBase):
             # The headers are gone, so a truncated body is the only failure signal
             # left: the receiver rejects it on the checksum and the next cycle
             # retries the file.
-            self.close_connection = True
-            emit_failed_transfer("upload", display_path, "file changed while serving")
+            self._abort_served_transfer(display_path, "file changed while serving")
             return
         emit_completed_transfer("upload", display_path, file_size)
 
@@ -2428,10 +2430,7 @@ class P2PEndpointMixin(_HTTPTransportBase):
         self.send_header("Content-Type", CONTENT_TYPE_OCTET_STREAM)
         self.send_header("Content-Length", str(file_size))
         self.send_header("Accept-Ranges", "bytes")
-        self.send_header(HEADER_CHECKSUM_SHA256, checksum)
-        self.send_header("X-Permissions", permissions)
-        self.send_header(P2P_TRANSFER_ID_HEADER, current_transfer_id() or "")
-        self.end_headers()
+        self._send_serve_headers(checksum=checksum, permissions=permissions)
         started[0] = True
         identity_reporter = progress_reporter(display_path, file_size, "upload")
         sent = 0
@@ -2440,14 +2439,12 @@ class P2PEndpointMixin(_HTTPTransportBase):
             if not chunk:
                 break
             if not _same_open_file(opened, os.fstat(stream.fileno())):
-                self.close_connection = True
-                emit_failed_transfer("upload", display_path, "file changed while serving")
+                self._abort_served_transfer(display_path, "file changed while serving")
                 return
             sent = _write_served_chunk(self.wfile, chunk, identity_reporter, sent)
             _throttle_upload(len(chunk))
         if not _same_open_file(opened, os.fstat(stream.fileno())):
-            self.close_connection = True
-            emit_failed_transfer("upload", display_path, "file changed while serving")
+            self._abort_served_transfer(display_path, "file changed while serving")
         else:
             # Completed identity serve: report the outgoing transfer so the
             # serving side's Sent counter (files and bytes) updates.

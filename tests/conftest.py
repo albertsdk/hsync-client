@@ -206,18 +206,18 @@ def _isolate_device_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Ge
 def reset_sync_state_stores() -> None:
     """Reset the global sync-state store cache before each test.
 
-    ``hsync_client.sync_state._stores`` is a module-level dict keyed by the
-    configured ``LOCAL_BUCKET``.  Tests that patch ``CONFIG`` to a temp dir
-    populate entries that survive into later, unrelated tests that also import
-    ``sync_state``.  Clearing it here gives every test a clean slate.
+    ``hsync_client.sync_state._registry`` is the module-level per-folder store
+    cache.  Tests that patch ``CONFIG`` to a temp dir populate entries that
+    survive into later, unrelated tests that also import ``sync_state``.
+    Clearing it here gives every test a clean slate.
     """
     from hsync_common.models.sqlstore import reset_state_db_cache
 
     from hsync_client import sync_state, tombstones
     from hsync_client.state_backend import reset_bucket_folder_cache
 
-    sync_state._stores.clear()
-    tombstones._stores.clear()
+    sync_state._registry.clear()
+    tombstones._registry.clear()
     reset_bucket_folder_cache()
     reset_state_db_cache()
 

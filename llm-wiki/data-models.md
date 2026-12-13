@@ -58,9 +58,9 @@ undone because their markers were forgotten.
 
 | Symbol | Location | Role |
 | ------ | -------- | ---- |
-| `get_sync_state_store` | `hsync_client/sync_state.py::get_sync_state_store` | cached per-folder-id store (`_stores`, `_lock` RLock) |
+| `get_sync_state_store` | `hsync_client/sync_state.py::get_sync_state_store` | cached per-folder-id store (`_registry`, `_lock` RLock) |
 | `get_base_hash` | `hsync_client/sync_state.py::get_base_hash` | read agreed base hash for a path |
-| `synced_at_for_relpath` / `synced_at_for_path` | `hsync_client/sync_state.py::synced_at_for_relpath` / `hsync_client/sync_state.py::synced_at_for_path` | the moment this peer last agreed on the path's shared version: the merge base's own `ts`, no second store (ADR-0060). `0` = no agreement recorded. Consumers: the `file_status` emitters (`hsync_client/preview.py`, `hsync_client/master_status.py`) publish it as the event's required `synced_at`; front-ends date rows with it instead of their own clock |
+| `synced_at_for_relpath` | `hsync_client/sync_state.py::synced_at_for_relpath` | the moment this peer last agreed on the path's shared version: the merge base's own `ts`, no second store (ADR-0060). `0` = no agreement recorded. Consumers: the `file_status` emitters (`hsync_client/preview.py`, `hsync_client/master_status.py`) publish it as the event's required `synced_at`; front-ends date rows with it instead of their own clock |
 | `record_base` | `hsync_client/sync_state.py::record_base` | persist base after a successful sync |
 | `_corrected_mtime_of` | `hsync_client/sync_state.py::_corrected_mtime_of` | corrected mtime of the on-disk file through `hsync_common.clock.correct_mtime` (ADR-0023); 0 when unreadable |
 | `local_version_for_compare` | `hsync_client/sync_state.py::local_version_for_compare` | pure (no mutation) effective version for the causal matrix: ticks the stored clock by this node's cid when content differs from the recorded base; carries `corrected_mtime` on the fresh/ticked copy |
@@ -70,11 +70,11 @@ undone because their markers were forgotten.
 | `get_vclock` | `hsync_client/sync_state.py::get_vclock` | read the stored vclock for a path |
 | `clear_base` | `hsync_client/sync_state.py::clear_base` | drop base on delete |
 | `retain` | `hsync_client/sync_state.py::retain` | GC bases not in the current path set |
-| `flush` | `hsync_client/sync_state.py::flush` | single flush per sync (one SQLite transaction); test reset via `_stores.clear()` |
+| `flush` | `hsync_client/sync_state.py::flush` | single flush per sync (one SQLite transaction); test reset via `_registry.clear()` |
 
 Writes are RLock-guarded because transfers record their base from the parallel
 transfer pool; persistence is decoupled from mutation (one flush per sync).
-The store cache (`_stores`) is keyed by folder UUID so tests that switch
+The store cache (`_registry`) is keyed by folder UUID so tests that switch
 `LOCAL_BUCKET` stay isolated (a new directory gets a new marker).
 
 ### trash.py (sync trash)
@@ -130,7 +130,7 @@ is what makes the file propagate again.
 | `destination_mutation_since` | `hsync_client/tombstones.py::destination_mutation_since` | commit gate: true when *abs_path* was removed or replaced since a snapshot — delete/rename-away via the presence check, delete-and-recreate via the marker-snapshot comparison |
 
 Tombstone semantics (causal merge, TTL storage GC, hashed keys) are SSOT in
-`hsync_common.models.tombstone` — see ADR 0003. The store cache (`_stores`)
+`hsync_common.models.tombstone` — see ADR 0003. The store cache (`_registry`)
 is keyed by folder UUID, matching `sync_state`.
 
 A marker is minted by every path that removes a name from the tree

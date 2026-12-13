@@ -138,7 +138,6 @@ _sync_cycle_active = threading.Event()
 # the flag set forever and every later resync is skipped in silence.
 _cycle_bookkeeping_lock = threading.Lock()
 _sync_cycle_started_at: float | None = None
-_last_cycle_ended_at: float | None = None
 
 # How many resync intervals a running cycle must swallow before the safety net
 # counts as *not running*. One interval is the normal overlap of a long cycle
@@ -302,18 +301,6 @@ def sync_cycle_age() -> float | None:
         if _sync_cycle_started_at is None:
             return None
         return monotonic() - _sync_cycle_started_at
-
-
-def seconds_since_last_cycle() -> float | None:
-    """Seconds since the last sync cycle *ended* (success or failure), or None.
-
-    Observability for the safety-net watchdog: together with
-    :func:`sync_cycle_age` it answers "is the periodic recovery still running?".
-    """
-    with _cycle_bookkeeping_lock:
-        if _last_cycle_ended_at is None:
-            return None
-        return monotonic() - _last_cycle_ended_at
 
 
 async def periodic_resync(
@@ -1843,9 +1830,9 @@ async def sync(
     from hsync_client.transfer import nothing_to_do
 
     # Rebinding the cycle bookkeeping is module state, not a local: without the
-    # declaration Python would bind locals and the watchdog would always see
+    # declaration Python would bind a local and the watchdog would always see
     # None (i.e. silently report "idle" for a stuck cycle).
-    global _last_cycle_ended_at, _sync_cycle_started_at
+    global _sync_cycle_started_at
 
     inventory_observer = inventory_observer or NOOP_INVENTORY_OBSERVER
 
@@ -2037,7 +2024,6 @@ async def sync(
     finally:
         offset_store.end_epoch()
         with _cycle_bookkeeping_lock:
-            _last_cycle_ended_at = monotonic()
             _sync_cycle_started_at = None
         _sync_cycle_active.clear()
         end_activity()
@@ -3397,9 +3383,8 @@ def _apply_local_raw_mtime(abs_path: str, raw_mtime: int) -> None:
 
 def _raw_local_mtime_diverges(abs_path: str, remote_raw_mtime: int) -> bool:
     """Whether the on-disk raw mtime differs from the advertised raw mtime."""
-    try:
-        local_raw = int(os.stat(abs_path).st_mtime)
-    except OSError:
+    local_raw = _raw_local_mtime(abs_path)
+    if local_raw is None:
         return False
     return sync_state.mtime_diverges(local_raw, int(remote_raw_mtime))
 

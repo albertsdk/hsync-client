@@ -242,7 +242,6 @@ def _plan_preview_tombstones(
 
 def _report_preview_deletions(
     deletes: list[SyncAction],
-    delete_remotes: list[SyncAction],
     local_files: list[dict],
     remote_files: list[dict],
 ) -> list[SyncAction]:
@@ -253,7 +252,7 @@ def _report_preview_deletions(
     does: the preview must not promise a removal the run is configured to skip.
     The count is reported rather than dropped, because "nothing to delete" and
     "deletions kept" are two different answers for the confirmation a front-end
-    shows. ``delete_remotes`` needs no reporting here: the outgoing guard already
+    shows. Outgoing deletions need no reporting here: the outgoing guard already
     decided them upstream (the run aborts instead of skipping them).
 
     Consumer: ``hsync_client.preview._run_preview``.
@@ -390,7 +389,7 @@ def _run_preview(log) -> bool:
             new_actions[:] = [a for a in new_actions if id(a.file) in keep_new]
             old_actions[:] = [a for a in old_actions if id(a.file) in keep_old]
 
-        deletes = _report_preview_deletions(deletes, delete_remotes, local_files, remote_files)
+        deletes = _report_preview_deletions(deletes, local_files, remote_files)
 
         # Emit structured messages for each file status (text log + event channel).
         # A file already in sync is the steady-state majority: its per-file line is

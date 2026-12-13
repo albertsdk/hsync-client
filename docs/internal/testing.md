@@ -172,7 +172,7 @@ tests/
 
 | Fixture | Scope | Purpose |
 |---------|-------|---------|
-| `reset_sync_state_stores` | function | Clears the in‑memory `sync_state._stores` before each test so a previous test's `LOCAL_BUCKET` does not leak into the current one. |
+| `reset_sync_state_stores` | function | Clears the in‑memory `sync_state._registry` before each test so a previous test's `LOCAL_BUCKET` does not leak into the current one. |
 | `_restore_config_after_test` | function | Snapshots `CONFIG` and `DEBUG` and restores them in place after every test, so a direct `CONFIG[...] = ...` cannot leak into the next one. |
 | `deterministic_cli_output` | function | Forces plain (uncoloured) CLI output so assertions on `result.output` are stable across CI and local runs. |
 
@@ -760,8 +760,8 @@ is why it does not scale with bytes.
   escalates to **WARNING** once the running cycle outlives the RESYNC interval
   (a cycle older than its own period means the safety net has already missed a
   scheduled recovery), and the age of the active cycle is part of the message.
-  New accessors `sync_cycle_age()` / `seconds_since_last_cycle()` expose the
-  bookkeeping for logs and diagnosis.
+  New accessor `sync_cycle_age()` exposes the active-cycle bookkeeping for logs
+  and diagnosis.
   Regressions: `tests/test_sync_local.py::TestSyncCycleFlag::test_resync_warns_when_cycle_outlives_the_interval`,
   `...::test_resync_skip_stays_debug_while_the_cycle_is_recent`,
   `...::test_cycle_bookkeeping_tracks_a_real_cycle` (pins that `sync()` really

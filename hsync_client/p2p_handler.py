@@ -308,9 +308,7 @@ class _P2PLoopState:
     no_master_warned: bool = False
 
 
-def _wire_master_ws_callbacks(
-    p2p_sync: RendezvousPlan, p2p_ws_server: P2PWebSocketServer, coordinator
-) -> None:
+def _wire_master_ws_callbacks(p2p_ws_server: P2PWebSocketServer, coordinator) -> None:
     """Wire WebSocket sessions into the authoritative group-presence roster."""
 
     def on_clients_changed(count: int) -> None:
@@ -686,7 +684,7 @@ def _run_as_master(  # noqa: C901
 
     set_default_peer_cid("")
     coordinator.set_change_callback(_broadcast_presence)
-    _wire_master_ws_callbacks(p2p_sync, p2p_ws_server, coordinator)
+    _wire_master_ws_callbacks(p2p_ws_server, coordinator)
     coordinator.prune()
     coordinator.emit_local(force=True)
 

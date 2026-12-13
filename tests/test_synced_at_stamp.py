@@ -23,9 +23,9 @@ def share(tmp_path, monkeypatch) -> Generator[str]:
     from hsync_client import sync_state
 
     monkeypatch.setitem(CONFIG, "LOCAL_BUCKET", str(tmp_path))
-    sync_state._stores.clear()
+    sync_state._registry.clear()
     yield str(tmp_path)
-    sync_state._stores.clear()
+    sync_state._registry.clear()
 
 
 def _record(relpath: str, timestamp: int) -> None:
@@ -52,24 +52,10 @@ class TestSyncedAtStamp:
 
         assert synced_at_for_relpath("docs/a.txt") == 1_700_000_000
 
-    def test_the_absolute_form_resolves_inside_the_bucket(self, share):
-        from hsync_client.sync_state import synced_at_for_path
-
-        _record("docs/a.txt", 1_700_000_000)
-
-        assert synced_at_for_path(f"{share}/docs/a.txt") == 1_700_000_000
-
-    def test_a_path_outside_the_bucket_has_no_stamp(self, share):
-        from hsync_client.sync_state import synced_at_for_path
-
-        _record("docs/a.txt", 1_700_000_000)
-
-        assert synced_at_for_path("/somewhere/else/a.txt") == 0
-
     def test_dropping_the_agreement_drops_the_stamp(self, share):
-        from hsync_client.sync_state import clear_base, synced_at_for_path
+        from hsync_client.sync_state import clear_base, synced_at_for_relpath
 
         _record("docs/a.txt", 1_700_000_000)
         clear_base(f"{share}/docs/a.txt")
 
-        assert synced_at_for_path(f"{share}/docs/a.txt") == 0
+        assert synced_at_for_relpath("docs/a.txt") == 0

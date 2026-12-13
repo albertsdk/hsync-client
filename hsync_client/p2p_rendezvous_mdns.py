@@ -765,7 +765,7 @@ class MdnsRendezvous(RendezvousPlanState):
         # peer on any of the node's networks can dial it directly.
         # Only the sampled interfaces this listener can actually serve; an
         # unsampled plan still advertises one probe address.
-        families = getattr(self, "_bound_families", frozenset({4}))
+        families = self._bound_families
         sampled = self._local_ips or [get_local_ip()]
         local_ips = [ip for ip in sampled if address_family(ip) in families] or [get_local_ip()]
 

@@ -47,6 +47,18 @@ P2P_INVENTORY_MAX_SESSIONS = 64
 P2P_INVENTORY_STAGING_TTL_S = 5 * 60.0
 P2P_INVENTORY_SCHEMA_VERSION = 1
 
+_DELETE_STAGING_BY_TOKEN = "DELETE FROM inventory_staging WHERE token = ?"
+# Fields reset when a staging stream is abandoned; shared by the two cleanup
+# statements below so a schema change touches one place.
+_STAGING_RESET_SET = (
+    "phase_gen = NULL, expected_seq = 0, last_applied = -1, "
+    "snapshot_ready = 0, staging_started = NULL"
+)
+_RESET_STAGING_BY_TOKEN = f"UPDATE inventory_sessions SET {_STAGING_RESET_SET} WHERE token = ?"
+_RESET_STAGING_BY_CID_TOKEN = (
+    f"UPDATE inventory_sessions SET {_STAGING_RESET_SET} WHERE cid = ? AND token = ?"
+)
+
 
 def _canonical_snapshot_digest(frame: P2PInventoryFrame) -> str:
     """Hash a validated terminal snapshot frame in canonical JSON form."""
@@ -292,6 +304,10 @@ class P2PInventoryStore:
         with sqlite_transaction(self._conn):
             yield
 
+    def _discard_staging(self, token: str) -> None:
+        """Drop the staged rows of *token*; the caller holds the lock/transaction."""
+        self._conn.execute(_DELETE_STAGING_BY_TOKEN, (token,))
+
     def activate(self) -> None:
         """Clear crash leftovers before this node publishes master readiness."""
         with self._lock, self._transaction():
@@ -359,7 +375,7 @@ class P2PInventoryStore:
                 )
             else:
                 old_token = str(current["token"])
-                self._conn.execute("DELETE FROM inventory_staging WHERE token = ?", (old_token,))
+                self._discard_staging(old_token)
                 self._conn.execute(
                     """
                     UPDATE inventory_sessions
@@ -386,10 +402,10 @@ class P2PInventoryStore:
                 "SELECT token FROM inventory_sessions WHERE cid = ?", (cid,)
             ).fetchone()
             if row is None or str(row["token"]) != token:
-                self._conn.execute("DELETE FROM inventory_staging WHERE token = ?", (token,))
+                self._discard_staging(token)
                 return False
             self._session_addresses.pop(cid, None)
-            self._conn.execute("DELETE FROM inventory_staging WHERE token = ?", (token,))
+            self._discard_staging(token)
             self._conn.execute("DELETE FROM inventory_holders WHERE cid = ?", (cid,))
             self._conn.execute("DELETE FROM inventory_sessions WHERE cid = ?", (cid,))
         self._notify_changed()
@@ -441,16 +457,8 @@ class P2PInventoryStore:
         ).fetchall()
         for row in rows:
             token = str(row["token"])
-            self._conn.execute("DELETE FROM inventory_staging WHERE token = ?", (token,))
-            self._conn.execute(
-                """
-                UPDATE inventory_sessions
-                SET phase_gen = NULL, expected_seq = 0, last_applied = -1,
-                    snapshot_ready = 0, staging_started = NULL
-                WHERE token = ?
-                """,
-                (token,),
-            )
+            self._discard_staging(token)
+            self._conn.execute(_RESET_STAGING_BY_TOKEN, (token,))
         return len(rows)
 
     @staticmethod
@@ -496,7 +504,7 @@ class P2PInventoryStore:
                 status="rejected",
                 reason="old_owner",
             )
-        self._conn.execute("DELETE FROM inventory_staging WHERE token = ?", (token,))
+        self._discard_staging(token)
         self._conn.execute(
             """
             UPDATE inventory_sessions
@@ -569,16 +577,8 @@ class P2PInventoryStore:
     def _resync_locked(
         self, cid: str, token: str, *, gen: int, expected: int
     ) -> P2PInventoryAckFrame:
-        self._conn.execute("DELETE FROM inventory_staging WHERE token = ?", (token,))
-        self._conn.execute(
-            """
-            UPDATE inventory_sessions
-            SET phase_gen = NULL, expected_seq = 0, last_applied = -1,
-                snapshot_ready = 0, staging_started = NULL
-            WHERE cid = ? AND token = ?
-            """,
-            (cid, token),
-        )
+        self._discard_staging(token)
+        self._conn.execute(_RESET_STAGING_BY_CID_TOKEN, (cid, token))
         return build_p2p_inventory_ack(
             gen=gen,
             seq=max(0, min(expected, P2P_WIRE_INT_MAX)),
@@ -643,7 +643,7 @@ class P2PInventoryStore:
         if phase_gen is None or gen > int(phase_gen):
             if seq != 0:
                 return self._resync_locked(cid, token, gen=gen, expected=0)
-            self._conn.execute("DELETE FROM inventory_staging WHERE token = ?", (token,))
+            self._discard_staging(token)
             self._conn.execute(
                 """
                 UPDATE inventory_sessions
@@ -713,7 +713,7 @@ class P2PInventoryStore:
             """,
             (self._bucket, token, gen),
         )
-        self._conn.execute("DELETE FROM inventory_staging WHERE token = ?", (token,))
+        self._discard_staging(token)
         self._conn.execute(
             """
             UPDATE inventory_sessions

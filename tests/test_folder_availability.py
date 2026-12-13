@@ -49,7 +49,7 @@ def _track(bucket: Path, name: str, cfg: dict[str, Any]) -> None:
 
 def _cleanup() -> None:
     for module in (sync_state, tombstones):
-        module._stores.clear()
+        module._registry.clear()
     sync_state.flush()
     reset_bucket_folder_cache()
 

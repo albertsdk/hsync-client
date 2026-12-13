@@ -196,7 +196,7 @@ def _evaluate_server_trust(config: HsyncConfig, log, host: str, port: int) -> st
         raise ServerTrustError("server presented no certificate")
 
     if explicit:
-        if observed is not None and fingerprint_matches(observed, explicit):
+        if fingerprint_matches(observed, explicit):
             store.set(host, port, observed, source="flag")
             log.info(known_server_added_message(host, port, store.path))
             return observed
@@ -209,8 +209,6 @@ def _evaluate_server_trust(config: HsyncConfig, log, host: str, port: int) -> st
     if action is TrustAction.proceed:
         return stored
     if action is TrustAction.pin_and_proceed:
-        if observed is None:  # pragma: no cover - evaluate_tls_trust guarantees it
-            raise ServerTrustError("server presented no certificate")
         store.set(host, port, observed, source="tofu")
         log.info(known_server_added_message(host, port, store.path))
         emit_warning(

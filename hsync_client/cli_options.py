@@ -890,6 +890,14 @@ TrashDirOpt = Annotated[
         rich_help_panel="Sync",
     ),
 ]
+TrashStoreDirOpt = Annotated[
+    str | None,
+    typer.Option(
+        "--trash-dir",
+        help="Trash store directory (default: state dir).",
+        metavar="DIR",
+    ),
+]
 TrashRetentionOpt = Annotated[
     int | None,
     typer.Option(

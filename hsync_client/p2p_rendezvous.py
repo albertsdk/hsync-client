@@ -318,7 +318,7 @@ class RendezvousPlanState:
     _peer_timeout: float
     # Address families the data-plane listener actually bound (4 and/or 6);
     # advertisement is filtered to them. Defaults to IPv4 until reported.
-    _bound_families: frozenset[int]
+    _bound_families: frozenset[int] = frozenset({4})
     # Whether the plan has already announced the rendezvous wait, so a continuous
     # run logs it once at INFO and every later wake-up at DEBUG.
     _rendezvous_announced: bool
@@ -430,7 +430,7 @@ class RendezvousPlanState:
         reports the real bind, so a peer is never handed an AAAA the data-plane
         listener does not serve.
         """
-        families = getattr(self, "_bound_families", frozenset({4}))
+        families = self._bound_families
         return [ip for ip in self._advertised_local_addresses() if address_family(ip) in families]
 
     def _apply_bound_families(self, bound_families: frozenset[int] | None) -> None:

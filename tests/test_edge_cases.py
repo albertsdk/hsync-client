@@ -322,7 +322,7 @@ class TestEdgeCasesFileOperations:
             with patch("hsync_client.state_backend.CONFIG", CONFIG):
                 sync_state.record_base(str(local_file), "0" * 64)
                 sync_state.flush()
-                sync_state._stores.clear()
+                sync_state._registry.clear()
             # Mock download_file to avoid network calls
             with patch("hsync_client.transfer.download_file") as mock_download:
                 update_file(remote_data)

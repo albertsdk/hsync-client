@@ -16,7 +16,7 @@ import signal
 import sys
 import threading
 from os import getcwd
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 import typer.main
@@ -99,6 +99,7 @@ from hsync_client.cli_options import (
     TrashMaxSizeOpt,
     TrashOpt,
     TrashRetentionOpt,
+    TrashStoreDirOpt,
     UpnpOpt,
     VerboseOpt,
     _build_rendezvous_server_pins,
@@ -713,7 +714,12 @@ def _trust_remove(store: _TrustStore, host: str, port: int) -> None:
         typer.echo(f"{format_authority(host, port)} was not in the known-hosts store.")
 
 
-def _trust_host_port(hostname: str | None) -> tuple[str, int]:
+def _trust_host_port(
+    hostname: str | None,
+    *,
+    default_port: int = RENDEZVOUS_DEFAULT_PORT,
+    label: str = "rendezvous-server",
+) -> tuple[str, int]:
     """Resolve the ``HOST[:PORT]`` argument of a trust subcommand.
 
     The port is part of the endpoint (no ``--port`` flag): an entry without one
@@ -721,9 +727,9 @@ def _trust_host_port(hostname: str | None) -> tuple[str, int]:
     name the same node.
     """
     if hostname is None:
-        raise typer.BadParameter("a rendezvous-server host[:port] is required")
+        raise typer.BadParameter(f"a {label} host[:port] is required")
     endpoint = _parse_host_port(hostname)
-    return endpoint.host, endpoint.port if endpoint.port is not None else RENDEZVOUS_DEFAULT_PORT
+    return endpoint.host, endpoint.port if endpoint.port is not None else default_port
 
 
 @_trust_rendezvous_app.command("list")
@@ -835,10 +841,7 @@ def peer_trust_remove(
 
 def _server_trust_host_port(hostname: str | None) -> tuple[str, int]:
     """Resolve the ``HOST[:PORT]`` argument of a server trust subcommand."""
-    if hostname is None:
-        raise typer.BadParameter("a server host[:port] is required")
-    hp = _parse_host_port(hostname)
-    return hp.host, SERVER_DEFAULT_PORT if hp.port is None else hp.port
+    return _trust_host_port(hostname, default_port=SERVER_DEFAULT_PORT, label="server")
 
 
 @_trust_server_app.command("list")
@@ -1023,6 +1026,18 @@ def server(
     )
 
 
+def _echo_json(model: Any) -> None:
+    """Print a dataclass report as the stable JSON a front-end parses."""
+    from dataclasses import asdict
+
+    typer.echo(json.dumps(asdict(model), indent=2, sort_keys=True))
+
+
+def _entry_plural(count: int) -> str:
+    """Return the singular or plural noun for a trash entry count."""
+    return "entry" if count == 1 else "entries"
+
+
 # =============================================================================
 # state management — ``hsync state reset``
 # =============================================================================
@@ -1064,8 +1079,6 @@ def state_reset(
     """
     # Lazy imports keep the CLI fast paths free of the state/engine modules.
     import sqlite3
-    from dataclasses import asdict
-    from pathlib import Path
 
     from hsync_client.exitcodes import ExitCode
     from hsync_client.identity import InstanceLockError
@@ -1079,10 +1092,7 @@ def state_reset(
     if not folder.strip():
         typer.echo("--folder requires a directory path.", err=True)
         raise typer.Exit(code=int(ExitCode.FATAL))
-    target = Path(folder).expanduser()
-    if not target.is_dir():
-        typer.echo(f"Not a directory: {target}", err=True)
-        raise typer.Exit(code=int(ExitCode.FATAL))
+    target = _require_folder(folder)
 
     try:
         report = reset_folder_state(target, quarantine=quarantine)
@@ -1100,7 +1110,7 @@ def state_reset(
         raise typer.Exit(code=int(ExitCode.FATAL)) from None
 
     if as_json:
-        typer.echo(json.dumps(asdict(report), indent=2, sort_keys=True))
+        _echo_json(report)
         return
     if not report.found:
         typer.echo(f"No sync state found for {report.folder}; nothing to reset.")
@@ -1126,6 +1136,14 @@ _trash_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(_trash_app, name="trash")
+
+
+@_trash_app.callback()
+def _trash_logging() -> None:
+    """Initialize quiet logging once for every trash verb."""
+    from hsync_client.logger import setup_logging
+
+    setup_logging(quiet=True)
 
 
 def _trash_settings(trash_dir: str | None):
@@ -1199,21 +1217,11 @@ def trash_list(
             metavar="DIR",
         ),
     ],
-    trash_dir: Annotated[
-        str | None,
-        typer.Option(
-            "--trash-dir",
-            help="Trash store directory (default: state dir).",
-            metavar="DIR",
-        ),
-    ] = None,
+    trash_dir: TrashStoreDirOpt = None,
     as_json: bool = typer.Option(False, "--json", help="Emit the entries as JSON."),
 ) -> None:
     """List the files this device deleted and can still restore."""
 
-    from hsync_client.logger import setup_logging
-
-    setup_logging(quiet=True)
     target = _require_folder(folder)
     items = _trash_store(str(target), trash_dir).entries()
     if as_json:
@@ -1244,7 +1252,7 @@ def trash_list(
         when = format_local_minutes(item.entry["deleted_at"])
         typer.echo(f"{when}  {item.entry['size']:>10} B  {item.entry['relpath']}")
     total = sum(item.entry["size"] for item in items)
-    typer.echo(f"\n{len(items)} entr{'y' if len(items) == 1 else 'ies'}, {total} B.")
+    typer.echo(f"\n{len(items)} {_entry_plural(len(items))}, {total} B.")
 
 
 @_trash_app.command("add")
@@ -1258,14 +1266,7 @@ def trash_add(
         ),
     ],
     paths: Annotated[list[str], typer.Argument(help="Files or folders to move into the trash.")],
-    trash_dir: Annotated[
-        str | None,
-        typer.Option(
-            "--trash-dir",
-            help="Trash store directory (default: state dir).",
-            metavar="DIR",
-        ),
-    ] = None,
+    trash_dir: TrashStoreDirOpt = None,
     as_json: bool = typer.Option(False, "--json", help="Emit the per-path outcome as JSON."),
 ) -> None:
     """Move files or folders into the trash instead of deleting them.
@@ -1291,9 +1292,7 @@ def trash_add(
     """
     from hsync_client.config import get_deletion_policy
     from hsync_client.exitcodes import ExitCode
-    from hsync_client.logger import setup_logging
 
-    setup_logging(quiet=True)
     target_folder = _require_folder(folder)
     if get_deletion_policy() == "keep":
         typer.echo(
@@ -1394,14 +1393,7 @@ def trash_restore(
             metavar="DIR",
         ),
     ] = None,
-    trash_dir: Annotated[
-        str | None,
-        typer.Option(
-            "--trash-dir",
-            help="Trash store directory (default: state dir).",
-            metavar="DIR",
-        ),
-    ] = None,
+    trash_dir: TrashStoreDirOpt = None,
     direction: Annotated[
         str,
         typer.Option(
@@ -1437,12 +1429,8 @@ def trash_restore(
     restored, no-entry, destination-exists, download-only, payload-missing,
     payload-corrupt or failed, and the exit code stays non-zero on a refusal.
     """
-    from dataclasses import asdict
-
     from hsync_client.exitcodes import ExitCode
-    from hsync_client.logger import setup_logging
 
-    setup_logging(quiet=True)
     target = _require_folder(folder)
     targets = (relpath is not None, all_entries, prefix is not None)
     if sum(targets) != 1:
@@ -1453,7 +1441,7 @@ def trash_restore(
     if all_entries or prefix is not None:
         bulk = store.restore_all(direction=direction, force=force, dry_run=dry_run, prefix=prefix)
         if as_json:
-            typer.echo(json.dumps(asdict(bulk), indent=2, sort_keys=True))
+            _echo_json(bulk)
             code = int(ExitCode.FATAL) if bulk.failed or bulk.status != "ok" else 0
             raise typer.Exit(code=code)
         if bulk.status == "disabled":
@@ -1471,7 +1459,7 @@ def trash_restore(
         raise typer.Exit(code=0 if bulk.failed == 0 else int(ExitCode.FATAL))
     report = store.restore(str(relpath), direction=direction, force=force)
     if as_json:
-        typer.echo(json.dumps(asdict(report), indent=2, sort_keys=True))
+        _echo_json(report)
         raise typer.Exit(code=0 if report.restored else int(ExitCode.FATAL))
     if report.status == "restored":
         replaced = " (the file it replaced is in the trash)" if report.replaced else ""
@@ -1506,14 +1494,7 @@ def trash_empty(
         "--all",
         help="Empty the trash of every folder on this device.",
     ),
-    trash_dir: Annotated[
-        str | None,
-        typer.Option(
-            "--trash-dir",
-            help="Trash store directory (default: state dir).",
-            metavar="DIR",
-        ),
-    ] = None,
+    trash_dir: TrashStoreDirOpt = None,
     older_than: Annotated[
         int | None,
         typer.Option(
@@ -1532,14 +1513,10 @@ def trash_empty(
     directory per share, so an operator recovering space must not run the command
     once per share. --dry-run reports the same counts without deleting anything.
     """
-    from dataclasses import asdict
-
-    from hsync_client.logger import setup_logging
     from hsync_client.trash import EmptyReport, empty_store
 
     if all_stores == (folder is not None):
         raise typer.BadParameter("choose one of --folder DIR or --all.")
-    setup_logging(quiet=True)
     if all_stores:
         if not yes and not dry_run:
             typer.confirm("Empty the trash of every folder on this device?", abort=True)
@@ -1551,9 +1528,7 @@ def trash_empty(
         store = _trash_store(str(target), trash_dir)
         if not store.entries():
             if as_json:
-                typer.echo(
-                    json.dumps(asdict(EmptyReport(dry_run=dry_run)), indent=2, sort_keys=True)
-                )
+                _echo_json(EmptyReport(dry_run=dry_run))
                 return
             typer.echo(f"No trashed files for {target}.")
             return
@@ -1561,23 +1536,15 @@ def trash_empty(
             typer.confirm(f"Empty the trash of {target}?", abort=True)
         report = store.empty(older_than_days=older_than, dry_run=dry_run)
     if as_json:
-        typer.echo(json.dumps(asdict(report), indent=2, sort_keys=True))
+        _echo_json(report)
         return
-    plural = "y" if report.removed == 1 else "ies"
     verb = "Would remove" if report.dry_run else "Removed"
-    typer.echo(f"{verb} {report.removed} entr{plural}, {report.freed} B freed.")
+    typer.echo(f"{verb} {report.removed} {_entry_plural(report.removed)}, {report.freed} B freed.")
 
 
 @_trash_app.command("stats")
 def trash_stats(
-    trash_dir: Annotated[
-        str | None,
-        typer.Option(
-            "--trash-dir",
-            help="Trash store directory (default: state dir).",
-            metavar="DIR",
-        ),
-    ] = None,
+    trash_dir: TrashStoreDirOpt = None,
     as_json: bool = typer.Option(False, "--json", help="Emit the summary as JSON."),
 ) -> None:
     """Summarize the store: entries, bytes and the budget they count against.
@@ -1586,33 +1553,21 @@ def trash_stats(
     by every share. A front-end shows "X of Y" from this call instead of summing
     the listing.
     """
-    from dataclasses import asdict
-
-    from hsync_client.logger import setup_logging
     from hsync_client.trash import stats_store
 
-    setup_logging(quiet=True)
     report = stats_store(_trash_settings(trash_dir))
     if as_json:
-        typer.echo(json.dumps(asdict(report), indent=2, sort_keys=True))
+        _echo_json(report)
         return
-    plural = "y" if report.entries == 1 else "ies"
     typer.echo(
-        f"{report.entries} entr{plural}, {report.bytes} B of {report.budget} B "
+        f"{report.entries} {_entry_plural(report.entries)}, {report.bytes} B of {report.budget} B "
         f"in {report.root} ({report.folders} folder(s))."
     )
 
 
 @_trash_app.command("prune")
 def trash_prune(
-    trash_dir: Annotated[
-        str | None,
-        typer.Option(
-            "--trash-dir",
-            help="Trash store directory (default: state dir).",
-            metavar="DIR",
-        ),
-    ] = None,
+    trash_dir: TrashStoreDirOpt = None,
     as_json: bool = typer.Option(False, "--json", help="Emit the sweep as JSON."),
     dry_run: bool = typer.Option(False, "--dry-run", help="Report the sweep without deleting."),
 ) -> None:
@@ -1624,15 +1579,11 @@ def trash_prune(
     not one folder: the budget is shared by every share. --dry-run reports the
     same figures without deleting anything.
     """
-    from dataclasses import asdict
-
-    from hsync_client.logger import setup_logging
     from hsync_client.trash import prune_store
 
-    setup_logging(quiet=True)
     report = prune_store(_trash_settings(trash_dir), dry_run=dry_run)
     if as_json:
-        typer.echo(json.dumps(asdict(report), indent=2, sort_keys=True))
+        _echo_json(report)
         return
     verb = "Would remove" if report.dry_run else "Removed"
     typer.echo(

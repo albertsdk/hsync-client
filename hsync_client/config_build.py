@@ -254,74 +254,22 @@ def _build_config(
     _t: _ResolvedTuning,
 ) -> HsyncConfig:
     """Resolve the TLS pins and build the global CONFIG payload."""
-    bucket = options.endpoints.bucket
-    verify_ssl = options.safety.verify_ssl
-    ca_cert = options.safety.ca_cert
-    local_path = options.sync.local_path
-    continuous = options.sync.continuous
-    resync = options.sync.resync
-    stability_delay = options.sync.stability_delay
-    max_wait_timeout = options.sync.max_wait_timeout
-    filter_path = options.sync.filter_path
-    dryrun = options.sync.dryrun
-    deletion_policy = options.sync.deletion_policy
-    sync_direction = options.sync.sync_direction
-    compression_enabled = options.transfers.compression_enabled
-    max_bandwidth_upload = options.transfers.max_bandwidth_upload
-    max_bandwidth_download = options.transfers.max_bandwidth_download
-    p2p_mode = options.p2p.p2p_mode
-    p2p_listen_port = options.p2p.p2p_listen_port
-    peer_rendezvous_timeout = options.p2p.peer_rendezvous_timeout
-    p2p_group = options.p2p.p2p_group
-    prefer_master = options.p2p.prefer_master
-    never_master = options.p2p.never_master
-    quiet = options.logging.quiet
-    logfile = options.logging.logfile
-    p2p_trust = options.p2p.p2p_trust
-    min_free_disk_space = options.transfers.min_free_disk_space
-    max_inbound_size = options.transfers.max_inbound_size
-    ignore_patterns = options.transfers.ignore_patterns
-    mass_delete_guard = options.transfers.mass_delete_guard
-    mass_delete_threshold = options.transfers.mass_delete_threshold
-    mass_delete_percent = options.transfers.mass_delete_percent
-    delta_enabled = options.transfers.delta_enabled
-    delta_min_file_size = options.transfers.delta_min_file_size
-    delta_min_file_size_p2p = options.transfers.delta_min_file_size_p2p
+    endpoints = options.endpoints
+    safety = options.safety
+    sync = options.sync
+    transfers = options.transfers
+    p2p = options.p2p
+    log_cfg = options.logging
+    t = _t
     role_serve_blocks, role_fetch_from_peers, role_publish_inventory = peer_role_capabilities(
-        options.p2p.peer_role
+        p2p.peer_role
     )
-    mdns_enabled = options.p2p.mdns_enabled
-    rendezvous_server_endpoints = options.endpoints.rendezvous_server_endpoints
-    map_data_port = options.endpoints.map_data_port
-    p2p_quic = options.endpoints.p2p_quic
-    rendezvous_server_pins = options.p2p.rendezvous_server_pins
-    rendezvous_server_tofu = options.p2p.rendezvous_server_tofu
-    rendezvous_server_trust = options.p2p.rendezvous_server_trust
-    server_fingerprints = options.safety.server_fingerprints
-    server_tofu = options.safety.server_tofu
-    server_trust = options.safety.server_trust
-    resolved_api_key = resolved.api_key
-    resolved_p2p_key = resolved.p2p_key
-    allow_deletions = resolved.allow_deletions
-    allow_unauthenticated_p2p = resolved.allow_unauthenticated_p2p
-    allow_unauthenticated_p2p_writes = resolved.allow_unauthenticated_p2p_writes
-    autotune_enabled = _t.autotune_enabled
-    tuning = _t.profile
-    _tuning_keys = _t.tuning_keys
-    _resolved_http_timeout = _t.resolved_http_timeout
-    _resolved_reconnect_delay = _t.resolved_reconnect_delay
-    _resolved_retry_min = _t.resolved_retry_min
-    _resolved_retry_max = _t.resolved_retry_max
-    _resolved_max_concurrent = _t.resolved_max_concurrent
-    _conn_retry_attempts = _t.conn_retry_attempts
-    _conn_retry_min = _t.conn_retry_min
-    _conn_retry_max = _t.conn_retry_max
 
     # Pins are keyed by endpoint (CLI/config resolved); a missing map means "read
     # the environment", which is also the single-endpoint configuration path.
     pins: FingerprintPins = (
-        rendezvous_server_pins
-        if rendezvous_server_pins is not None
+        p2p.rendezvous_server_pins
+        if p2p.rendezvous_server_pins is not None
         else get_rendezvous_server_pins()
     )
 
@@ -331,22 +279,22 @@ def _build_config(
     # sends nothing extra (the server does not key on it).
     request_headers: RequestHeaders = {
         "accept": "application/json",
-        "Authorization": f"Bearer {resolved_p2p_key or '' if p2p_mode else resolved_api_key}",
+        "Authorization": f"Bearer {resolved.p2p_key or '' if p2p.p2p_mode else resolved.api_key}",
         HEADER_CLIENT_NAME: CLIENT_NAME,
         HEADER_CLIENT_VERSION: HSYNC_VERSION,
         HEADER_PROTOCOL_VERSION: PROTOCOL_VERSION_REST,
     }
-    if p2p_mode and cid:
+    if p2p.p2p_mode and cid:
         request_headers[HEADER_CLIENT_ID] = cid
 
     # Temporary sharing (desktop, opt-in): one fixed coordinator, no peer mesh
     # and no delta. The joiner is always a slave and the host is the only
     # candidate in the election; every other peer stays discovery/presence only.
-    temporary_creator_cid = options.p2p.temporary_creator_cid
-    temporary_mode = bool(options.p2p.p2p_mode) and (
-        options.p2p.temporary_host or temporary_creator_cid is not None
+    temporary_creator_cid = p2p.temporary_creator_cid
+    temporary_mode = bool(p2p.p2p_mode) and (
+        p2p.temporary_host or temporary_creator_cid is not None
     )
-    temporary_host = temporary_mode and bool(options.p2p.temporary_host)
+    temporary_host = temporary_mode and bool(p2p.temporary_host)
     eligible_master_cid: str | None = None
     if temporary_host:
         eligible_master_cid = cid
@@ -358,145 +306,143 @@ def _build_config(
             "buckets": rest_buckets_url(effective_server_url),
             "events": rest_buckets_url(ws_url),
         },
-        "API_KEY": resolved_api_key,
+        "API_KEY": resolved.api_key,
         "CID": cid,
-        "DRYRUN": dryrun,
-        "LOCAL_BUCKET": local_path,
-        "LOGFILE": logfile,
-        "NO_VERIFY_SSL": not verify_ssl,
-        "CA_CERT": ca_cert,
-        "QUIET": quiet,
-        "REMOTE_BUCKET": bucket,
+        "DRYRUN": sync.dryrun,
+        "LOCAL_BUCKET": sync.local_path,
+        "LOGFILE": log_cfg.logfile,
+        "NO_VERIFY_SSL": not safety.verify_ssl,
+        "CA_CERT": safety.ca_cert,
+        "QUIET": log_cfg.quiet,
+        "REMOTE_BUCKET": endpoints.bucket,
         "REQUEST_HEADERS": request_headers,
-        "RECONNECT_DELAY": _resolved_reconnect_delay,
-        "RESYNC": _get_resync_value(resync),
-        "FILTER_PATH": filter_path,
-        "STABILITY_DELAY": _get_stability_delay_value(stability_delay),
-        "HTTP_TIMEOUT": _resolved_http_timeout,
-        "MAX_WAIT_TIMEOUT": max_wait_timeout,
-        "P2P_MODE": p2p_mode,
-        "P2P_LISTEN_PORT": p2p_listen_port or get_p2p_listen_port() or 0,
-        "RENDEZVOUS_SERVER_ENDPOINTS": tuple(rendezvous_server_endpoints),
+        "RECONNECT_DELAY": t.resolved_reconnect_delay,
+        "RESYNC": _get_resync_value(sync.resync),
+        "FILTER_PATH": sync.filter_path,
+        "STABILITY_DELAY": _get_stability_delay_value(sync.stability_delay),
+        "HTTP_TIMEOUT": t.resolved_http_timeout,
+        "MAX_WAIT_TIMEOUT": sync.max_wait_timeout,
+        "P2P_MODE": p2p.p2p_mode,
+        "P2P_LISTEN_PORT": p2p.p2p_listen_port or get_p2p_listen_port() or 0,
+        "RENDEZVOUS_SERVER_ENDPOINTS": tuple(endpoints.rendezvous_server_endpoints),
         "RENDEZVOUS_SERVER_EXTRA_PORTS": get_rendezvous_server_extra_ports(),
         # Rendezvous-server transport selector: CLI override (``--rendezvous-transport``)
         # > the env value (``HSYNC_RENDEZVOUS_TRANSPORT``) > the ``auto`` default.
-        "RENDEZVOUS_TRANSPORT": options.endpoints.rendezvous_transport
-        or get_rendezvous_transport(),
+        "RENDEZVOUS_TRANSPORT": endpoints.rendezvous_transport or get_rendezvous_transport(),
         # Rendezvous-server TLS trust (ADR-0034): explicit fingerprints or opt-in TOFU.
         # Pins are keyed by endpoint: a pin only ever describes a server the
         # client dials, and two independent servers keep their own identity.
         "RENDEZVOUS_SERVER_PINS": pins,
         "RENDEZVOUS_SERVER_TRUST": _resolve_rendezvous_server_trust(
-            rendezvous_server_trust,
+            p2p.rendezvous_server_trust,
             _flatten_pins(pins),
-            rendezvous_server_tofu or get_rendezvous_server_tofu(),
-            verify_ssl,
+            p2p.rendezvous_server_tofu or get_rendezvous_server_tofu(),
+            safety.verify_ssl,
         ),
-        "MAP_DATA_PORT": get_map_data_port() if map_data_port is None else bool(map_data_port),
-        "P2P_QUIC": get_p2p_quic() if p2p_quic is None else bool(p2p_quic),
+        "MAP_DATA_PORT": get_map_data_port()
+        if endpoints.map_data_port is None
+        else bool(endpoints.map_data_port),
+        "P2P_QUIC": get_p2p_quic() if endpoints.p2p_quic is None else bool(endpoints.p2p_quic),
         # Discover peers over mDNS on the local network (False = discovery servers
         # only). Both the CLI flag/env and the RunOptions field can disable it.
-        "MDNS_ENABLED": mdns_enabled and get_mdns_enabled(),
-        "PEER_RENDEZVOUS_TIMEOUT": _get_peer_rendezvous_timeout_value(peer_rendezvous_timeout),
+        "MDNS_ENABLED": p2p.mdns_enabled and get_mdns_enabled(),
+        "PEER_RENDEZVOUS_TIMEOUT": _get_peer_rendezvous_timeout_value(p2p.peer_rendezvous_timeout),
         "HEARTBEAT_INTERVAL": get_heartbeat_interval() or HEARTBEAT_INTERVAL,
         "RENDEZVOUS_SERVER_REFRESH_INTERVAL": get_rendezvous_server_refresh_interval()
         or RENDEZVOUS_REFRESH_INTERVAL,
         "PEER_TIMEOUT": get_peer_timeout() or PEER_TIMEOUT,
-        "P2P_KEY": resolved_p2p_key,
-        "P2P_GROUP": p2p_group or get_p2p_group(),
+        "P2P_KEY": resolved.p2p_key,
+        "P2P_GROUP": p2p.p2p_group or get_p2p_group(),
         # One-shot is derived solely from --once: continuous is the default
         # and no env/flag knob for "persistence" exists.
-        "ONE_SHOT": not continuous,
-        "P2P_PREFER_MASTER": prefer_master,
+        "ONE_SHOT": not sync.continuous,
+        "P2P_PREFER_MASTER": p2p.prefer_master,
         # A temporary host must be able to win its own election; a joiner must
         # never win one.
-        "P2P_NEVER_MASTER": (False if temporary_host else never_master or get_never_master()),
+        "P2P_NEVER_MASTER": (False if temporary_host else p2p.never_master or get_never_master()),
         "TEMPORARY_ACTIVE": temporary_mode,
         "TEMPORARY_HOST": temporary_host,
         "TEMPORARY_CREATOR_CID": temporary_creator_cid,
         "P2P_ELIGIBLE_MASTER_CID": eligible_master_cid,
-        "P2P_TRUST": resolve_self_signed_policy(p2p_trust, env_default=get_p2p_trust()),
+        "P2P_TRUST": resolve_self_signed_policy(p2p.p2p_trust, env_default=get_p2p_trust()),
         "P2P_SERVE_BLOCKS": (
-            not temporary_mode
-            and role_serve_blocks
-            and options.p2p.serve_blocks
-            and get_p2p_serve_blocks()
+            not temporary_mode and role_serve_blocks and p2p.serve_blocks and get_p2p_serve_blocks()
         ),
         "P2P_FETCH_FROM_PEERS": (
             not temporary_mode
             and role_fetch_from_peers
-            and options.p2p.fetch_from_peers
+            and p2p.fetch_from_peers
             and get_p2p_fetch_from_peers()
         ),
         "P2P_PUBLISH_INVENTORY": (
-            role_publish_inventory and options.p2p.publish_inventory and get_p2p_publish_inventory()
+            role_publish_inventory and p2p.publish_inventory and get_p2p_publish_inventory()
         ),
         "P2P_PEER_READ_CAP": get_p2p_peer_read_cap(),
         "P2P_PEER_SOURCES_MAX": get_p2p_peer_sources_max(),
-        "P2P_ALLOW_UNAUTHENTICATED_WRITES": allow_unauthenticated_p2p_writes,
-        "P2P_ALLOW_UNAUTHENTICATED": allow_unauthenticated_p2p,
-        "ALLOW_DELETIONS": allow_deletions,
+        "P2P_ALLOW_UNAUTHENTICATED_WRITES": resolved.allow_unauthenticated_p2p_writes,
+        "P2P_ALLOW_UNAUTHENTICATED": resolved.allow_unauthenticated_p2p,
+        "ALLOW_DELETIONS": resolved.allow_deletions,
         "MASTER_CERT_FINGERPRINT": None,
         # Server TLS trust (ADR-0036): resolved from flags/env; the pin itself is
         # set at connect time by _evaluate_server_trust.
         "SERVER_TRUST": _resolve_server_trust(
-            server_trust,
-            server_fingerprints or get_server_fingerprints(),
-            server_tofu or get_server_tofu(),
-            verify_ssl,
+            safety.server_trust,
+            safety.server_fingerprints or get_server_fingerprints(),
+            safety.server_tofu or get_server_tofu(),
+            safety.verify_ssl,
         ),
-        "SERVER_FINGERPRINTS": server_fingerprints or get_server_fingerprints(),
+        "SERVER_FINGERPRINTS": safety.server_fingerprints or get_server_fingerprints(),
         "SERVER_CERT_FINGERPRINT": None,
-        "DELETION_POLICY": resolve_deletion_policy(deletion_policy),
-        "COMPRESSION_ENABLED": compression_enabled and get_compression_enabled(),
+        "DELETION_POLICY": resolve_deletion_policy(sync.deletion_policy),
+        "COMPRESSION_ENABLED": transfers.compression_enabled and get_compression_enabled(),
         "SERVER_COMPRESSION_ENABLED": False,  # Set during WebSocket handshake
-        "DELTA_ENABLED": (not temporary_mode) and delta_enabled and get_delta_enabled(),
+        "DELTA_ENABLED": (not temporary_mode) and transfers.delta_enabled and get_delta_enabled(),
         "SERVER_DELTA_ENABLED": False,  # Set during WebSocket handshake / master election
         "REMOTE_READONLY_PERMISSIONS": False,  # Set from the handshake / master election
         # CLI overrides for the delta size floor (None = use env settings)
-        "DELTA_MIN_FILE_SIZE": delta_min_file_size,
-        "DELTA_MIN_FILE_SIZE_P2P": delta_min_file_size_p2p,
-        "SYNC_DIRECTION": sync_direction,
-        "MAX_BANDWIDTH_UPLOAD": max_bandwidth_upload,
-        "MAX_BANDWIDTH_DOWNLOAD": max_bandwidth_download,
-        "MIN_FREE_DISK_SPACE": min_free_disk_space,
+        "DELTA_MIN_FILE_SIZE": transfers.delta_min_file_size,
+        "DELTA_MIN_FILE_SIZE_P2P": transfers.delta_min_file_size_p2p,
+        "SYNC_DIRECTION": sync.sync_direction,
+        "MAX_BANDWIDTH_UPLOAD": transfers.max_bandwidth_upload,
+        "MAX_BANDWIDTH_DOWNLOAD": transfers.max_bandwidth_download,
+        "MIN_FREE_DISK_SPACE": transfers.min_free_disk_space,
         # Absolute cap (bytes) on a single inbound file, applied on top of the
         # peer-declared size (anti decompression-bomb); 0 = disabled.
-        "MAX_INBOUND_SIZE": max_inbound_size * 1024 * 1024,
-        "IGNORE_PATTERNS": ignore_patterns
-        if ignore_patterns is not None
+        "MAX_INBOUND_SIZE": transfers.max_inbound_size * 1024 * 1024,
+        "IGNORE_PATTERNS": transfers.ignore_patterns
+        if transfers.ignore_patterns is not None
         else get_ignore_patterns(),
-        "MASS_DELETE_GUARD": _get_mass_delete_guard_value(mass_delete_guard),
-        "MASS_DELETE_THRESHOLD": _get_mass_delete_threshold_value(mass_delete_threshold),
-        "MASS_DELETE_PERCENT": _get_mass_delete_percent_value(mass_delete_percent),
+        "MASS_DELETE_GUARD": _get_mass_delete_guard_value(transfers.mass_delete_guard),
+        "MASS_DELETE_THRESHOLD": _get_mass_delete_threshold_value(transfers.mass_delete_threshold),
+        "MASS_DELETE_PERCENT": _get_mass_delete_percent_value(transfers.mass_delete_percent),
         # Sync trash (ADR-0056): the store is device-local; these bound it.
         # None = the value came from the environment.
         "TRASH_ENABLED": (
-            options.transfers.trash_enabled
-            if options.transfers.trash_enabled is not None
-            else get_trash_enabled()
+            transfers.trash_enabled if transfers.trash_enabled is not None else get_trash_enabled()
         ),
-        "TRASH_DIR": options.transfers.trash_dir or get_trash_dir(),
+        "TRASH_DIR": transfers.trash_dir or get_trash_dir(),
         "TRASH_RETENTION_DAYS": (
-            options.transfers.trash_retention_days
-            if options.transfers.trash_retention_days is not None
+            transfers.trash_retention_days
+            if transfers.trash_retention_days is not None
             else get_trash_retention_days()
         ),
         "TRASH_MAX_SIZE": (
-            options.transfers.parsed_trash_max_size
-            if options.transfers.parsed_trash_max_size is not None
+            transfers.parsed_trash_max_size
+            if transfers.parsed_trash_max_size is not None
             else get_trash_max_size()
         ),
-        "MAX_CONCURRENT_TRANSFERS": _resolved_max_concurrent,
+        "MAX_CONCURRENT_TRANSFERS": t.resolved_max_concurrent,
         "TRANSFER_RETRY_ATTEMPTS": TRANSFER_RETRY_ATTEMPTS_DEFAULT,
-        "TRANSFER_RETRY_MIN_WAIT": _resolved_retry_min,
-        "TRANSFER_RETRY_MAX_WAIT": _resolved_retry_max,
-        "CONNECTIVITY_RETRY_ATTEMPTS": _conn_retry_attempts,
-        "CONNECTIVITY_RETRY_MIN_WAIT": _conn_retry_min,
-        "CONNECTIVITY_RETRY_MAX_WAIT": _conn_retry_max,
+        "TRANSFER_RETRY_MIN_WAIT": t.resolved_retry_min,
+        "TRANSFER_RETRY_MAX_WAIT": t.resolved_retry_max,
+        "CONNECTIVITY_RETRY_ATTEMPTS": t.conn_retry_attempts,
+        "CONNECTIVITY_RETRY_MIN_WAIT": t.conn_retry_min,
+        "CONNECTIVITY_RETRY_MAX_WAIT": t.conn_retry_max,
         # Auto-tuning runtime state (updated below after set_config)
-        "AUTOTUNE_ENABLED": autotune_enabled,
-        "AUTOTUNE_STORAGE_TYPE": tuning.storage_type.value if (autotune_enabled and tuning) else "",
+        "AUTOTUNE_ENABLED": t.autotune_enabled,
+        "AUTOTUNE_STORAGE_TYPE": t.profile.storage_type.value
+        if (t.autotune_enabled and t.profile)
+        else "",
         # Network class from the autotune RTT probe to the master (set at runtime
         # by ``_refresh_p2p_network_tuning``; "" until measured).
         "P2P_NET_CLASS": "",
@@ -506,7 +452,7 @@ def _build_config(
         # stays in sync with the user-override log above.
         "AUTOTUNE_MANAGED_KEYS": [
             key
-            for key, _label, _value, src, _unit in _tuning_keys
+            for key, _label, _value, src, _unit in t.tuning_keys
             if src in ("autotune", "default")
         ],
     }

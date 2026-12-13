@@ -1943,15 +1943,12 @@ async def p2p_websocket_client(  # noqa: C901
     # the SAME port (unified listener).
     http_port = port
     inventory_observer: InventoryObserver = inventory_publisher or NOOP_INVENTORY_OBSERVER
-    if inventory_publisher is None:
-        _slave_event_handler = P2PSlaveFileEventHandler(host, http_port, use_https)
-    else:
-        _slave_event_handler = P2PSlaveFileEventHandler(
-            host,
-            http_port,
-            use_https,
-            inventory_observer=inventory_observer,
-        )
+    _slave_event_handler = P2PSlaveFileEventHandler(
+        host,
+        http_port,
+        use_https,
+        inventory_observer=inventory_observer,
+    )
     watch_path = CONFIG["LOCAL_BUCKET"]
 
     # Ensure watch_path exists: watchdog raises FileNotFoundError otherwise.

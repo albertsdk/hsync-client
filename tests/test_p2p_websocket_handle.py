@@ -759,7 +759,7 @@ class TestSlaveRecordsLocalDeletionMarker:
         with patch("hsync_client.state_backend.CONFIG", cfg):
             ss_mod.record_base(str(target), base_hash or "")
             ss_mod.flush()
-            ss_mod._stores.clear()
+            ss_mod._registry.clear()
 
         handler = P2PSlaveFileEventHandler("host", 9753, use_https=False)
         # The file is already gone when the watchdog delivers the event.
@@ -819,7 +819,7 @@ class TestSlaveRecordsLocalDeletionMarker:
         with patch("hsync_client.state_backend.CONFIG", cfg):
             ss_mod.record_base(str(target), base_hash or "")
             ss_mod.flush()
-            ss_mod._stores.clear()
+            ss_mod._registry.clear()
 
         handler = P2PSlaveFileEventHandler("host", 9753, use_https=False)
         target.unlink()

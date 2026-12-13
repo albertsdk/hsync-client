@@ -44,9 +44,6 @@ from hsync_client.tombstones import marker_vclock
 # LOCAL_BUCKET stay isolated because a new directory gets a new marker.
 _registry: PerKeyStores[SyncStateStore] = PerKeyStores()
 
-# Tests clear the module cache directly; keep the historical name as an alias.
-_stores = _registry
-
 # Re-entrant: the public helpers mutate the store while holding it.
 _lock = threading.RLock()
 
@@ -435,11 +432,6 @@ def synced_at_for_relpath(relpath: str) -> int:
     with _lock:
         entry = get_sync_state_store().get(relpath)
     return int(entry["ts"]) if entry else 0
-
-
-def synced_at_for_path(abs_path: str) -> int:
-    """Absolute-path form of :func:`synced_at_for_relpath`."""
-    return synced_at_for_relpath(relpath_in_bucket(abs_path, bucket_dir()))
 
 
 def version_info_for_path(abs_path: str) -> VersionInfo | None:

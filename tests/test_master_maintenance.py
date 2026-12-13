@@ -78,8 +78,8 @@ class TestLocalReconcileRepairsTheShare:
             sync_state.record_base(str(path), file_obj.sha256sum or "", vclock={local: 1})
             sync_state.record_base(str(keep), keep_obj.sha256sum or "", vclock={local: 1})
             sync_state.flush()
-            sync_state._stores.clear()
-            tombstones._stores.clear()
+            sync_state._registry.clear()
+            tombstones._registry.clear()
         path.unlink()  # no watcher running: the disk is the only witness
 
         with (

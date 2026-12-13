@@ -53,7 +53,7 @@ class TestFolderMovePreservesState:
             sync_state.record_base(str(target), "ab" * 32)
             sync_state.flush()
             folder_id = read_folder_marker(src)
-            sync_state._stores.clear()
+            sync_state._registry.clear()
         dest = tmp_path / "dest"
         shutil.move(str(src), str(dest))
         with patch("hsync_client.state_backend.CONFIG", _cfg(dest)):
@@ -71,7 +71,7 @@ class TestFolderCopyGetsNewId:
             sync_state.flush()
             orig_id = read_folder_marker(src)
             assert orig_id is not None
-            sync_state._stores.clear()
+            sync_state._registry.clear()
         copy = tmp_path / "copy"
         shutil.copytree(src, copy)
         with patch("hsync_client.state_backend.CONFIG", _cfg(copy)):
@@ -159,7 +159,7 @@ class TestFolderAvailability:
         with patch("hsync_client.state_backend.CONFIG", _cfg(bucket)):
             sync_state.record_base(str(bucket / "a.txt"), "ab" * 32)
             sync_state.flush()
-            sync_state._stores.clear()
+            sync_state._registry.clear()
         reset_bucket_folder_cache()
         return bucket
 
@@ -219,7 +219,7 @@ class TestFolderAvailability:
         with patch("hsync_client.state_backend.CONFIG", _cfg(bucket)):
             sync_state.record_base(str(bucket / "a.txt"), "ab" * 32)
             sync_state.flush()
-            sync_state._stores.clear()
+            sync_state._registry.clear()
         reset_bucket_folder_cache()
         (bucket / HSYNCFOLDER_FILENAME).unlink()
 

@@ -760,7 +760,7 @@ class TestConflictResolution:
             ss_mod.record_base(str(local_file), file_obj.sha256sum)
             ss_mod.flush()
             before = dict(ss_mod.get_sync_state_store()._data)
-            ss_mod._stores.clear()
+            ss_mod._registry.clear()
 
         remote_files = [
             {
@@ -865,7 +865,7 @@ class TestSyncCycleFlag:
         assert sync_mod.sync_cycle_age() is None
 
     def test_cycle_bookkeeping_tracks_a_real_cycle(self, tmp_path):
-        """A completed cycle leaves no age behind and records its end.
+        """A completed cycle leaves no age behind.
 
         Regression: `sync()` rebinds module state, so without the `global`
         declaration the assignments would create locals and the watchdog would
@@ -899,7 +899,6 @@ class TestSyncCycleFlag:
         sync_mod._sync_cycle_active.clear()
         with sync_mod._cycle_bookkeeping_lock:
             sync_mod._sync_cycle_started_at = None
-            sync_mod._last_cycle_ended_at = None
 
         asyncio.run(_run())
 
@@ -931,7 +930,6 @@ class TestSyncCycleFlag:
         cleared = asyncio.run(_run())
 
         assert ("path",) in [call.args for call in cleared.call_args_list]
-        assert sync_mod.seconds_since_last_cycle() is not None
 
     async def test_resync_warns_when_cycle_outlives_the_interval(self):
         """A cycle older than the resync interval escalates the skip to WARNING.
@@ -1242,7 +1240,7 @@ class TestHsyncignoreDoesNotDelete:
             assert file_obj is not None
             ss_mod.record_base(str(f), file_obj.sha256sum)
             ss_mod.flush()
-            ss_mod._stores.clear()
+            ss_mod._registry.clear()
 
         # Install a real .hsyncignore matcher that hides the tracked file.
         (tmp_path / ".hsyncignore").write_text("*.txt\n")
@@ -1278,7 +1276,7 @@ class TestHsyncignoreDoesNotDelete:
 
             # The deletion store for this peer also never saw the marker.
             with patch("hsync_client.state_backend.CONFIG", cfg):
-                ts_mod._stores.clear()
+                ts_mod._registry.clear()
                 assert tombstone_key("keep.txt") not in ts_mod.get_payload()
 
             # The merge base survives retain: re-including the file later
@@ -1286,7 +1284,7 @@ class TestHsyncignoreDoesNotDelete:
             with patch("hsync_client.state_backend.CONFIG", cfg):
                 from hsync_client.sync_state import get_sync_state_store
 
-                ss_mod._stores.clear()
+                ss_mod._registry.clear()
                 assert get_sync_state_store().base_hash("keep.txt") is not None
         finally:
             set_active_matcher(None)
@@ -1418,7 +1416,7 @@ class TestGetSyncActionsTombstones:
         with patch("hsync_client.state_backend.CONFIG", cfg):
             ss_mod.record_base(str(local_file), file.sha256sum or "", vclock={cid_local: 1})
             ss_mod.flush()
-            ss_mod._stores.clear()
+            ss_mod._registry.clear()
         tombstones = {tombstone_key("gone.txt"): self._tomb_entry(file.sha256sum, {cid_local: 1})}
 
         with (
@@ -1676,8 +1674,8 @@ class TestDeletionWithNoLiveWatcher:
         with patch("hsync_client.state_backend.CONFIG", cfg):
             ss_mod.record_base(str(path), file_obj.sha256sum)
             ss_mod.flush()
-            ss_mod._stores.clear()
-            ts_mod._stores.clear()
+            ss_mod._registry.clear()
+            ts_mod._registry.clear()
 
         # Two tracked files stay on disk: this test proves one offline removal is
         # propagated, not that an emptied folder is safe (the outgoing guard owns
@@ -1737,8 +1735,8 @@ class TestDeletionWithNoLiveWatcher:
         finally:
             with contextlib.suppress(Exception):
                 with patch("hsync_client.state_backend.CONFIG", cfg):
-                    ts_mod._stores.clear()
-                    ss_mod._stores.clear()
+                    ts_mod._registry.clear()
+                    ss_mod._registry.clear()
 
         assert downloads == [], "the removed file must not be downloaded back"
         assert deleted == ["a.txt"]
@@ -1808,8 +1806,8 @@ class TestRemovalDuringTheCycle:
     def _clean_state(self):
         """The merge bases and markers of this test never leak into the next."""
         yield
-        ss_mod._stores.clear()
-        ts_mod._stores.clear()
+        ss_mod._registry.clear()
+        ts_mod._registry.clear()
 
     def test_a_file_removed_after_the_listing_is_deleted_remotely(self, tmp_path):
         """The listing names the peer's content at the moment the file went away."""
@@ -1826,8 +1824,8 @@ class TestRemovalDuringTheCycle:
             "SYNC_DIRECTION": "bidirectional",
         }
         with patch.dict(global_config, cfg):
-            ss_mod._stores.clear()
-            ts_mod._stores.clear()
+            ss_mod._registry.clear()
+            ts_mod._registry.clear()
         # Two tracked files stay on disk: this test proves one removal is
         # propagated, not that an emptied folder is safe (the outgoing guard owns
         # that case and would otherwise stop the cycle for an unrelated reason).
@@ -1849,7 +1847,7 @@ class TestRemovalDuringTheCycle:
         assert downloads == [], "the removed file must not be downloaded back"
         assert deleted == ["a.txt"]
         with patch("hsync_client.state_backend.CONFIG", cfg):
-            ts_mod._stores.clear()
+            ts_mod._registry.clear()
             assert tombstone_key("a.txt") in ts_mod.get_payload()
 
     def test_a_metadata_only_cycle_records_the_base(self, tmp_path):
@@ -1870,8 +1868,8 @@ class TestRemovalDuringTheCycle:
             "SYNC_DIRECTION": "bidirectional",
         }
         with patch("hsync_client.state_backend.CONFIG", cfg):
-            ss_mod._stores.clear()
-            ts_mod._stores.clear()
+            ss_mod._registry.clear()
+            ts_mod._registry.clear()
         # Two tracked files stay on disk, so the later removal does not empty the
         # folder and trip the outgoing guard (which has its own tests).
         keep_entries = _seed_present_bases(tmp_path, cfg, count=2)
@@ -1881,7 +1879,7 @@ class TestRemovalDuringTheCycle:
         self._run_cycle(cfg, listing=[], remote=remote, deleted=deleted, downloads=downloads)
 
         with patch("hsync_client.state_backend.CONFIG", cfg):
-            ss_mod._stores.clear()
+            ss_mod._registry.clear()
             assert ss_mod.get_sync_state_store().base_hash("a.txt") is not None
 
         path.unlink()
@@ -2210,7 +2208,7 @@ class TestClientTombstonesModule:
         with patch("hsync_client.state_backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             ts_mod.record_deletion(str(tmp_path / "gone.txt"), sha256sum="a" * 64, timestamp=ts)
             # Drop the in-memory cache so the next access loads from disk.
-            ts_mod._stores.clear()
+            ts_mod._registry.clear()
             assert tombstone_key("gone.txt") in ts_mod.get_payload()
 
     def test_record_by_key_batched_flush_persists(self, tmp_path):
@@ -2222,12 +2220,12 @@ class TestClientTombstonesModule:
         ):
             ts_mod.record_deletion_by_key(key, origin_cid=_peer_cid("L"), persist=False)
             # Deferred: a fresh store (cache cleared) must not see it yet.
-            ts_mod._stores.clear()
+            ts_mod._registry.clear()
             assert key not in ts_mod.get_payload()
             # Record + flush again, then the marker is durable across reload.
             ts_mod.record_deletion_by_key(key, origin_cid=_peer_cid("L"), persist=False)
             ts_mod.flush()
-            ts_mod._stores.clear()
+            ts_mod._registry.clear()
             assert key in ts_mod.get_payload()
 
     def test_record_deletions_by_key_batch_records_all_markers(self, tmp_path):
@@ -2241,7 +2239,7 @@ class TestClientTombstonesModule:
                 ((key, None, _peer_cid("L"), None, None) for key in keys), persist=False
             )
             ts_mod.flush()
-            ts_mod._stores.clear()
+            ts_mod._registry.clear()
 
             assert count == 3
             assert set(keys) <= set(ts_mod.get_payload())
@@ -2649,7 +2647,7 @@ class TestClientSyncStateModule:
             ss_mod.record_base(str(tmp_path / "a.txt"), "hh")
             ss_mod.flush()
             # Drop the in-memory cache so the next access loads from the side-car.
-            ss_mod._stores.clear()
+            ss_mod._registry.clear()
             assert ss_mod.get_base_hash(str(tmp_path / "a.txt")) == "hh"
 
     def test_note_local_edit_dominates_the_paths_deletion_marker(self, tmp_path):

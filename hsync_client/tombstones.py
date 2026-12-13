@@ -39,9 +39,6 @@ from hsync_client.state_backend import bucket_dir, resolve_bucket_folder
 # Per-folder store cache, keyed by the folder UUID.
 _registry: PerKeyStores[TombstoneStore] = PerKeyStores()
 
-# Tests clear the module cache directly; keep the historical name as an alias.
-_stores = _registry
-
 # Re-entrant: the public helpers mutate the store while holding it.
 _lock = threading.RLock()
 
