@@ -30,10 +30,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import struct
+import threading
 from collections.abc import Callable
 from typing import Any, Protocol
 
 from hsync_common.streams import close_writer
+from loguru import logger as log
 
 from hsync_client.constants import RELAY_BUFFER_BYTES, RELAY_KEEPALIVE_INTERVAL
 
@@ -42,6 +44,7 @@ __all__ = [
     "SUBSTREAM_DATA",
     "SUBSTREAM_HEADER",
     "SUBSTREAM_PING",
+    "LoopbackDialer",
     "LoopbackTunnel",
     "TunnelSession",
     "bridge_stream_to_local",
@@ -374,3 +377,58 @@ async def bridge_stream_to_local(reader: Any, writer: Any, *, local_port: int) -
         await _pump_frames(reader, local_writers, closed_streams, _close_stream, _start_pump)
     finally:
         await _teardown_session(writer, local_writers, pumps)
+
+
+class LoopbackDialer:
+    """Shared accessors and open/wait flow for the loopback tunnel dialers.
+
+    :class:`~hsync_client.rdv_relay.RelayDialer` and
+    :class:`~hsync_client.p2p_direct.DirectTunnel` expose the same contract to
+    the data plane: one loopback ``(host, port)`` bound once, a session that can
+    drop and repair underneath it, and a waiter that never replaces the tunnel
+    between two sessions. Subclasses own the transport-specific lifecycle
+    (``_thread_main``, ``close``, ``alive``, ``session_up``).
+    """
+
+    _tunnel: LoopbackTunnel
+    _target_cid: str
+    _thread: threading.Thread | None
+    _ready: threading.Event
+    _session_up: threading.Event
+    # Implemented by the transport-specific subclass.
+    _thread_main: Callable[[], None]
+    close: Callable[[], None]
+
+    @property
+    def endpoint(self) -> tuple[str, int] | None:
+        """The loopback ``(host, port)`` this tunnel serves, or ``None``."""
+        return self._tunnel.endpoint
+
+    @property
+    def target_cid(self) -> str:
+        """The peer this tunnel reaches."""
+        return self._target_cid
+
+    def wait_session(self, timeout: float) -> tuple[str, int] | None:
+        """Wait up to *timeout* for a live session; ``None`` when there is none.
+
+        The tunnel repairs itself in the background and keeps its port, so a
+        caller that finds it between two sessions waits instead of replacing it:
+        a new tunnel would bind a new loopback port and strand every connection
+        the HTTP client and the WebSocket already hold on the old one.
+        """
+        if not self._session_up.wait(timeout):
+            return None
+        return self._tunnel.endpoint
+
+    def _open_and_wait(
+        self, *, timeout: float, thread_name: str, timeout_log: str
+    ) -> tuple[str, int] | None:
+        """Start the loop thread and wait for readiness; close on timeout."""
+        self._thread = threading.Thread(target=self._thread_main, name=thread_name, daemon=True)
+        self._thread.start()
+        if not self._ready.wait(timeout):
+            log.debug(timeout_log)
+            self.close()
+            return None
+        return self._tunnel.endpoint

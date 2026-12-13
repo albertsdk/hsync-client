@@ -49,7 +49,7 @@ from hsync_common.ssl_utils import fingerprint_from_der
 from hsync_common.stun import binding_response
 from loguru import logger as log
 
-from hsync_client.asyncio_utils import signal_thread_stop, sleep_or_stop
+from hsync_client.asyncio_utils import join_async_thread, sleep_or_stop
 from hsync_client.constants import (
     DIRECT_ALPN,
     P2P_QUIC_HANDSHAKE_TIMEOUT_S,
@@ -59,7 +59,12 @@ from hsync_client.constants import (
     ActionLabel,
 )
 from hsync_client.nat_traversal import UDP_PROTO, CandidateEndpoint
-from hsync_client.p2p_tunnel import LoopbackTunnel, TunnelSession, bridge_stream_to_local
+from hsync_client.p2p_tunnel import (
+    LoopbackDialer,
+    LoopbackTunnel,
+    TunnelSession,
+    bridge_stream_to_local,
+)
 from hsync_client.p2p_udp import P2pUdpSocket
 from hsync_client.rdv_client import _peer_certificate
 from hsync_client.ssl_utils import load_or_create_master_cert
@@ -447,12 +452,7 @@ class DirectAcceptor:
     def stop(self) -> None:
         """Close the direct listener and its socket (idempotent)."""
         self._stopping.set()
-        loop, stop = self._loop, self._stop
-        signal_thread_stop(loop, stop)
-        thread = self._thread
-        if thread is not None and thread.is_alive():
-            thread.join(timeout=5.0)
-        if thread is not None and thread.is_alive():
+        if not join_async_thread(self._loop, self._stop, self._thread):
             # The loop is still inside a blocking step: keep the references so a
             # later stop() retries and ``active`` keeps reporting the truth.
             log.debug("Direct data plane listener did not stop in time")
@@ -525,7 +525,7 @@ class DirectAcceptor:
             self._udp.released(adopted_port or 0)
 
 
-class DirectTunnel:
+class DirectTunnel(LoopbackDialer):
     """A direct tier tunnel to one master, repaired underneath one port.
 
     Same contract the relay dialer offers the slave: the loopback endpoint is
@@ -568,16 +568,6 @@ class DirectTunnel:
         self._last_lifetime_s = 0.0
 
     @property
-    def endpoint(self) -> tuple[str, int] | None:
-        """The loopback ``(host, port)`` this tunnel serves, or ``None``."""
-        return self._tunnel.endpoint
-
-    @property
-    def target_cid(self) -> str:
-        """The peer this tunnel reaches."""
-        return self._target_cid
-
-    @property
     def alive(self) -> bool:
         """True while the tunnel exists: its endpoint is bound and serving."""
         thread = self._thread
@@ -594,33 +584,18 @@ class DirectTunnel:
         """Punch, attach and return the loopback endpoint (``None`` on failure)."""
         self._stopping.clear()
         self._closing = False
-        self._thread = threading.Thread(
-            target=self._thread_main, name="hsync-direct-tunnel", daemon=True
+        return self._open_and_wait(
+            timeout=timeout,
+            thread_name="hsync-direct-tunnel",
+            timeout_log="Direct data plane tunnel open timed out",
         )
-        self._thread.start()
-        if not self._ready.wait(timeout):
-            log.debug("Direct data plane tunnel open timed out")
-            self.close()
-            return None
-        return self._tunnel.endpoint
-
-    def wait_session(self, timeout: float) -> tuple[str, int] | None:
-        """Wait up to *timeout* for a live session; ``None`` when there is none."""
-        if not self._session_up.wait(timeout):
-            return None
-        return self._tunnel.endpoint
 
     def close(self) -> None:
         """Tear the tunnel down (idempotent)."""
         self._closing = True
         self._stopping.set()
         self._session_up.clear()
-        loop, stop = self._loop, self._stop
-        signal_thread_stop(loop, stop)
-        thread = self._thread
-        if thread is not None and thread.is_alive():
-            thread.join(timeout=5.0)
-        if thread is not None and thread.is_alive():
+        if not join_async_thread(self._loop, self._stop, self._thread):
             # A punch window can outlast the join: keep the reference so a later
             # close() retries and the thread is never orphaned silently.
             log.debug("Direct data plane tunnel did not stop in time")

@@ -47,7 +47,12 @@ from loguru import logger as log
 
 from hsync_client.asyncio_utils import signal_thread_stop, sleep_or_stop
 from hsync_client.constants import RELAY_KEEPALIVE_INTERVAL, RELAY_RETRY_BACKOFF_S
-from hsync_client.p2p_tunnel import LoopbackTunnel, bridge_stream_to_local, close_writer
+from hsync_client.p2p_tunnel import (
+    LoopbackDialer,
+    LoopbackTunnel,
+    bridge_stream_to_local,
+    close_writer,
+)
 from hsync_client.rdv_client import (
     RendezvousClient,
     RendezvousProtocolError,
@@ -113,7 +118,7 @@ class _RelayEndpoint:
         self._thread = None
 
 
-class RelayDialer(_RelayEndpoint):
+class RelayDialer(_RelayEndpoint, LoopbackDialer):
     """Requester side: one relay tunnel exposed as a loopback TCP endpoint.
 
     A tunnel is long-lived (until :meth:`close`) and pairs **one** relay session
@@ -165,15 +170,11 @@ class RelayDialer(_RelayEndpoint):
         node answered one, is readable afterwards through :attr:`refusal`.
         """
         self._refusal = None
-        self._thread = threading.Thread(
-            target=self._thread_main, name="hsync-relay-dialer", daemon=True
+        return self._open_and_wait(
+            timeout=timeout,
+            thread_name="hsync-relay-dialer",
+            timeout_log="Relay session open timed out",
         )
-        self._thread.start()
-        if not self._ready.wait(timeout):
-            log.debug("Relay session open timed out")
-            self.close()
-            return None
-        return self._tunnel.endpoint
 
     @property
     def refusal(self) -> str | None:
@@ -184,16 +185,6 @@ class RelayDialer(_RelayEndpoint):
         it to surface an actionable hint instead of only "no reachable endpoint".
         """
         return self._refusal
-
-    @property
-    def endpoint(self) -> tuple[str, int] | None:
-        """The loopback ``(host, port)`` this tunnel serves, or ``None``."""
-        return self._tunnel.endpoint
-
-    @property
-    def target_cid(self) -> str:
-        """The peer this tunnel reaches."""
-        return self._target_cid
 
     @property
     def alive(self) -> bool:
@@ -229,18 +220,6 @@ class RelayDialer(_RelayEndpoint):
             log.info("Relay session lost; re-pairing the tunnel")
         else:
             log.debug(f"Relay session lost again ({self._drops}); re-pairing the tunnel")
-
-    def wait_session(self, timeout: float) -> tuple[str, int] | None:
-        """Wait up to *timeout* for a live session; ``None`` when there is none.
-
-        The tunnel repairs itself in the background and keeps its port, so a
-        caller that finds it between two sessions waits instead of replacing it:
-        a new tunnel would bind a new loopback port and strand every connection
-        the HTTP client and the WebSocket already hold on the old one.
-        """
-        if not self._session_up.wait(timeout):
-            return None
-        return self._tunnel.endpoint
 
     def close(self) -> None:
         """Tear the tunnel down (idempotent)."""

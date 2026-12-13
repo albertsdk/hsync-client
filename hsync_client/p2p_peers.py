@@ -905,6 +905,72 @@ class PeerManager:
                 return label
         return _ELECTION_REASON_LABELS[-1]
 
+    def _report_prefer_master_conflicts(self, ranked: list[ElectionCandidate]) -> None:
+        """Warn and emit the conflict event for every loser behind the winner."""
+        # Detect prefer_master conflicts
+        prefer_master_candidates = [c for c in ranked if c.prefer_master]
+        if len(prefer_master_candidates) > 1:
+            winner_cid = prefer_master_candidates[0].cid
+            for loser in prefer_master_candidates[1:]:
+                loser_cid = loser.cid
+                loser_peer = self._peers.get(loser_cid)
+                winner_peer = self._peers.get(winner_cid)
+                if loser_cid == self._local_cid:
+                    # We lost: another prefer_master peer won
+                    winner_addr = winner_peer.address if winner_peer else "unknown"
+                    log.warning(
+                        f"{ActionLabel.MASTER_CONFLICT} prefer_master conflict: "
+                        f"another master {winner_cid} at {winner_addr} "
+                        f"has priority (started earlier). "
+                        f"This client will operate as client."
+                    )
+                    emit_event(
+                        UiEventName.master_conflict,
+                        conflict_type="conflict_lost",
+                        peer_cid=winner_cid,
+                        peer_address=winner_addr,
+                    )
+                elif winner_cid == self._local_cid:
+                    # We won: a remote prefer_master peer lost
+                    loser_addr = loser_peer.address if loser_peer else "unknown"
+                    log.warning(
+                        f"{ActionLabel.MASTER_CONFLICT} prefer_master conflict: "
+                        f"peer {loser_cid} at {loser_addr} also has "
+                        f"prefer_master enabled. This client wins "
+                        f"(started earlier)."
+                    )
+                    emit_event(
+                        UiEventName.master_conflict,
+                        conflict_type="conflict_won",
+                        peer_cid=loser_cid,
+                        peer_address=loser_addr,
+                    )
+
+    def _report_master_takeover(self, new_master_cid: str | None) -> None:
+        """Report a remote prefer_master peer taking over from this local master."""
+        # Detect prefer_master takeover: remote prefer_master peer overrides
+        # local non-prefer_master master
+        if (
+            new_master_cid is not None
+            and new_master_cid != self._local_cid
+            and not self._prefer_master
+            and self._master_cid == self._local_cid
+        ):
+            new_peer = self._peers.get(new_master_cid)
+            if new_peer and new_peer.prefer_master:
+                log.warning(
+                    f"{ActionLabel.MASTER_TAKEOVER} peer {new_master_cid} at "
+                    f"{new_peer.address} has prefer_master enabled "
+                    f"and is taking over as master. "
+                    f"This client will switch to client."
+                )
+                emit_event(
+                    UiEventName.master_conflict,
+                    conflict_type="takeover",
+                    peer_cid=new_master_cid,
+                    peer_address=new_peer.address,
+                )
+
     def _elect_master(self) -> None:
         """
         Elect the master peer.
@@ -961,67 +1027,8 @@ class PeerManager:
         ranked = rank_election_candidates(candidates)
         new_master_cid = ranked[0].cid if ranked else None
 
-        # Detect prefer_master conflicts
-        prefer_master_candidates = [c for c in ranked if c.prefer_master]
-        if len(prefer_master_candidates) > 1:
-            winner_cid = prefer_master_candidates[0].cid
-            for loser in prefer_master_candidates[1:]:
-                loser_cid = loser.cid
-                loser_peer = self._peers.get(loser_cid)
-                winner_peer = self._peers.get(winner_cid)
-                if loser_cid == self._local_cid:
-                    # We lost: another prefer_master peer won
-                    winner_addr = winner_peer.address if winner_peer else "unknown"
-                    log.warning(
-                        f"{ActionLabel.MASTER_CONFLICT} prefer_master conflict: "
-                        f"another master {winner_cid} at {winner_addr} "
-                        f"has priority (started earlier). "
-                        f"This client will operate as client."
-                    )
-                    emit_event(
-                        UiEventName.master_conflict,
-                        conflict_type="conflict_lost",
-                        peer_cid=winner_cid,
-                        peer_address=winner_addr,
-                    )
-                elif winner_cid == self._local_cid:
-                    # We won: a remote prefer_master peer lost
-                    loser_addr = loser_peer.address if loser_peer else "unknown"
-                    log.warning(
-                        f"{ActionLabel.MASTER_CONFLICT} prefer_master conflict: "
-                        f"peer {loser_cid} at {loser_addr} also has "
-                        f"prefer_master enabled. This client wins "
-                        f"(started earlier)."
-                    )
-                    emit_event(
-                        UiEventName.master_conflict,
-                        conflict_type="conflict_won",
-                        peer_cid=loser_cid,
-                        peer_address=loser_addr,
-                    )
-
-        # Detect prefer_master takeover: remote prefer_master peer overrides
-        # local non-prefer_master master
-        if (
-            new_master_cid is not None
-            and new_master_cid != self._local_cid
-            and not self._prefer_master
-            and self._master_cid == self._local_cid
-        ):
-            new_peer = self._peers.get(new_master_cid)
-            if new_peer and new_peer.prefer_master:
-                log.warning(
-                    f"{ActionLabel.MASTER_TAKEOVER} peer {new_master_cid} at "
-                    f"{new_peer.address} has prefer_master enabled "
-                    f"and is taking over as master. "
-                    f"This client will switch to client."
-                )
-                emit_event(
-                    UiEventName.master_conflict,
-                    conflict_type="takeover",
-                    peer_cid=new_master_cid,
-                    peer_address=new_peer.address,
-                )
+        self._report_prefer_master_conflicts(ranked)
+        self._report_master_takeover(new_master_cid)
 
         if new_master_cid != self._master_cid:
             old_master = self._master_cid

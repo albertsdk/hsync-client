@@ -1175,6 +1175,15 @@ class P2PEndpointMixin(_HTTPTransportBase):
 
         self._send_error_response(HTTP_NOT_FOUND, "Not found")
 
+    @staticmethod
+    def _empty_sources_response(files: list[dict]) -> Any:
+        """Build the all-empty garbage-collection response for *files*."""
+        return build_p2p_sources_response(
+            files=[
+                {"path": file["path"], "sha256": file["sha256"], "sources": []} for file in files
+            ]
+        )
+
     def _handle_sources(self, source_service: P2PSourceService) -> None:
         """Validate and resolve one strict peer-source batch request."""
         content_type = self.headers.get("Content-Type", "")
@@ -1239,22 +1248,12 @@ class P2PEndpointMixin(_HTTPTransportBase):
         except Exception:
             log.exception("P2P source lookup failed; returning an empty source list")
             try:
-                response = build_p2p_sources_response(
-                    files=[
-                        {"path": file["path"], "sha256": file["sha256"], "sources": []}
-                        for file in request["files"]
-                    ]
-                )
+                response = self._empty_sources_response(request["files"])
             except ValueError:
                 self._send_error_response(HTTP_BAD_REQUEST, "Sources response would exceed limit")
                 return
         if len(self._encode_json_response(response)) > P2P_SOURCES_MAX_BODY_BYTES:
-            response = build_p2p_sources_response(
-                files=[
-                    {"path": file["path"], "sha256": file["sha256"], "sources": []}
-                    for file in request["files"]
-                ]
-            )
+            response = self._empty_sources_response(request["files"])
             if len(self._encode_json_response(response)) > P2P_SOURCES_MAX_BODY_BYTES:
                 self._send_error_response(
                     HTTP_CONTENT_TOO_LARGE, "Sources response would exceed limit"
@@ -1448,7 +1447,13 @@ class P2PEndpointMixin(_HTTPTransportBase):
             raw_mtime = int(clamp_incoming_raw_mtime(raw_mtime))
         return mtime, raw_mtime
 
-    def _check_expected_sha(self, query: dict, full_path: str) -> bool:
+    def _check_expected_sha(
+        self,
+        query: dict,
+        full_path: str,
+        *,
+        conflict_message: str = "File content changed; metadata not applied",
+    ) -> bool:
         """Enforce the optional expected-SHA guard; False when a check already answered."""
         expected_sha256 = _first(query, "expected_sha256") or ""
         if not expected_sha256:
@@ -1465,7 +1470,7 @@ class P2PEndpointMixin(_HTTPTransportBase):
             or not current.sha256sum
             or not hmac.compare_digest(expected_sha256, current.sha256sum)
         ):
-            self._send_error_response(HTTP_CONFLICT, "File content changed; metadata not applied")
+            self._send_error_response(HTTP_CONFLICT, conflict_message)
             return False
         return True
 
@@ -1589,23 +1594,22 @@ class P2PEndpointMixin(_HTTPTransportBase):
     ) -> tuple[str, str, int] | None:
         """Validate the optional rename parameters; None when a check already answered."""
         expected_sha256 = _first(query, "expected_sha256") or ""
-        if expected_sha256:
-            if not is_sha256_hex(expected_sha256):
-                self._send_error_response(HTTP_BAD_REQUEST, "Invalid 'expected_sha256' parameter")
-                return None
-            if not src.is_symlink() and not src.is_dir():
-                current = File.get(src_path)
-                if (
-                    current is None
-                    or not current.sha256sum
-                    or not hmac.compare_digest(expected_sha256, current.sha256sum)
-                ):
-                    # The listing the slave planned against is stale: never move
-                    # bytes nobody verified — let it fall back to an upload.
-                    self._send_error_response(
-                        HTTP_CONFLICT, "Source content no longer matches the expected checksum"
-                    )
-                    return None
+        if expected_sha256 and not is_sha256_hex(expected_sha256):
+            self._send_error_response(HTTP_BAD_REQUEST, "Invalid 'expected_sha256' parameter")
+            return None
+        if (
+            expected_sha256
+            and not src.is_symlink()
+            and not src.is_dir()
+            # The listing the slave planned against is stale: never move bytes
+            # nobody verified — let it fall back to an upload.
+            and not self._check_expected_sha(
+                query,
+                src_path,
+                conflict_message="Source content no longer matches the expected checksum",
+            )
+        ):
+            return None
         permissions = _first(query, "permissions") or ""
         if permissions:
             from hsync_common.permissions import is_valid_octal_permissions
@@ -2528,19 +2532,12 @@ class P2PEndpointMixin(_HTTPTransportBase):
                     and not identity_only
                     and (not self._is_seeder() or "zstd" in accept_encoding)
                 )
-                if use_compression:
-                    self._serve_compressed_download(
-                        stream,
-                        opened,
-                        file_size=file_size,
-                        checksum=checksum,
-                        permissions=permissions,
-                        display_path=display_path,
-                        started=response_started,
-                    )
-                    return
-
-                self._serve_identity_download(
+                serve = (
+                    self._serve_compressed_download
+                    if use_compression
+                    else self._serve_identity_download
+                )
+                serve(
                     stream,
                     opened,
                     file_size=file_size,
@@ -2558,8 +2555,7 @@ class P2PEndpointMixin(_HTTPTransportBase):
         except OSError as exc:
             log.error(f"Error reading file {display_path}: {exc}")
             if response_started[0]:
-                self.close_connection = True
-                emit_failed_transfer("upload", display_path, f"serving failed: {exc}")
+                self._abort_served_transfer(display_path, f"serving failed: {exc}")
             else:
                 self._send_error_response(HTTP_INTERNAL_ERROR, "Error reading file")
         finally:

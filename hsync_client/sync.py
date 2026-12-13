@@ -81,7 +81,6 @@ from hsync_client.autotune import update_bw_ema
 from hsync_client.config import CONFIG, deletions_are_kept, is_debug
 from hsync_client.constants import (
     HSYNCKEEP_FILENAME,
-    HTTP_TIMEOUT_DEFAULT,
     TRANSFER_RETRY_ATTEMPTS_DEFAULT,
     TRANSFER_RETRY_MAX_WAIT_DEFAULT,
     TRANSFER_RETRY_MIN_WAIT_DEFAULT,
@@ -118,7 +117,6 @@ from hsync_client.trash import TrashStore, delete_local_file, store_for_folder
 from hsync_client.utils import (
     classify_connection_error,
     get_permissions,
-    get_ssl_verify,
     is_inflight_partial,
     set_permissions,
     set_permissions_on_dir,
@@ -382,12 +380,7 @@ async def periodic_resync(
         log.debug(f"{stop_msg}: {e}")
 
 
-from hsync_client.utils import (
-    http_get as get,
-)
-from hsync_client.utils import (
-    http_post as post,
-)
+from hsync_client.utils.http import remote_get, remote_post
 
 # =============================================================================
 # Permanent failure skip-set
@@ -2608,13 +2601,7 @@ def get_files_remote() -> list[dict]:
             if (filter_path := CONFIG.get("FILTER_PATH")) is not None:
                 params["path"] = filter_path
 
-            response = get(
-                uri,
-                headers=cast(Mapping[str, str], CONFIG["REQUEST_HEADERS"]),
-                params=params,
-                verify=get_ssl_verify(),
-                timeout=CONFIG.get("HTTP_TIMEOUT", HTTP_TIMEOUT_DEFAULT),
-            )
+            response = remote_get(uri, params=params)
 
             _check_auth_status(response.status_code)
             if response.status_code == 404:
@@ -2693,12 +2680,7 @@ def get_tombstones_remote() -> dict[str, dict]:
     def _attempt() -> dict[str, dict]:
         uri = f"{CONFIG['API']['buckets']}/{CONFIG['REMOTE_BUCKET']}/tombstones"
         try:
-            response = get(
-                uri,
-                headers=cast(Mapping[str, str], CONFIG["REQUEST_HEADERS"]),
-                verify=get_ssl_verify(),
-                timeout=CONFIG.get("HTTP_TIMEOUT", HTTP_TIMEOUT_DEFAULT),
-            )
+            response = remote_get(uri)
 
             _check_auth_status(response.status_code)
             if response.status_code != 200:
@@ -2738,13 +2720,7 @@ def push_tombstones_remote(payload: Mapping[str, TombstoneEntry]) -> None:
 
     uri = f"{CONFIG['API']['buckets']}/{CONFIG['REMOTE_BUCKET']}/tombstones"
     try:
-        post(
-            uri,
-            json=cast(dict, dict(payload)),
-            headers=cast(dict, CONFIG["REQUEST_HEADERS"]),
-            verify=get_ssl_verify(),
-            timeout=CONFIG.get("HTTP_TIMEOUT", HTTP_TIMEOUT_DEFAULT),
-        )
+        remote_post(uri, json=cast(dict, dict(payload)))
     except RequestException as e:
         log.debug(f"Tombstone push failed (non-fatal): {e}")
 
@@ -3016,12 +2992,7 @@ def get_dirs_remote() -> list[dict] | None:
     """
     uri = f"{CONFIG['API']['buckets']}/{CONFIG['REMOTE_BUCKET']}/dirs"
     try:
-        response = get(
-            uri,
-            headers=cast(Mapping[str, str], CONFIG["REQUEST_HEADERS"]),
-            verify=get_ssl_verify(),
-            timeout=CONFIG.get("HTTP_TIMEOUT", HTTP_TIMEOUT_DEFAULT),
-        )
+        response = remote_get(uri)
     except RequestException as e:
         log.debug(f"Dirs listing unavailable: {e}")
         return None
@@ -3077,14 +3048,11 @@ def converge_directory_permissions(remote_dirs: list[dict]) -> None:
     logged and never aborts the cycle.
     """
     for info in remote_dirs:
-        if not isinstance(info, dict):
+        remote_permissions = info.get("permissions") if isinstance(info, dict) else None
+        if not isinstance(remote_permissions, str):
             continue
-        rel = info.get("path")
-        remote_permissions = info.get("permissions")
-        if not isinstance(rel, str) or not isinstance(remote_permissions, str):
-            continue
-        if validate_remote_relpath(rel) is None:
-            log.warning(f"{ActionLabel.SECURITY} Ignoring unsafe remote directory entry: {rel!r}")
+        rel = _safe_remote_dir_rel(info, log_unsafe=True)
+        if rel is None:
             continue
         # Hidden check on the ABSOLUTE path: the ignore matcher compares
         # slash-joined patterns, so a relative path could miss (or falsely
@@ -3117,18 +3085,36 @@ def converge_directory_permissions(remote_dirs: list[dict]) -> None:
             log.warning(f'Could not set directory permissions for "{local_dir.path}": {e}')
 
 
+def _safe_remote_dir_rel(info: object, *, log_unsafe: bool) -> str | None:
+    """Return the safe bucket-relative path of one ``/dirs`` entry.
+
+    The entry is peer-supplied: normalize the separator, then reject anything
+    ``validate_remote_relpath`` considers absolute, traversal or out of scope.
+    Refusals are logged only for the creation path; the read-only callers skip
+    them silently.
+    """
+    if not isinstance(info, dict):
+        return None
+    rel = info.get("path")
+    if not isinstance(rel, str):
+        return None
+    rel = rel.replace("\\", "/").strip("/")
+    if not rel:
+        return None
+    if validate_remote_relpath(rel) is None:
+        if log_unsafe:
+            log.warning(f"{ActionLabel.SECURITY} Ignoring unsafe remote directory entry: {rel!r}")
+        return None
+    return rel
+
+
 def _remote_dir_rels(remote_dirs: list[dict]) -> set[str]:
     """Return the safe, in-scope relative paths of a ``/dirs`` listing."""
     filter_path = CONFIG.get("FILTER_PATH")
     rels: set[str] = set()
     for info in remote_dirs:
-        if not isinstance(info, dict):
-            continue
-        rel = info.get("path")
-        if not isinstance(rel, str):
-            continue
-        rel = rel.replace("\\", "/").strip("/")
-        if not rel or validate_remote_relpath(rel) is None:
+        rel = _safe_remote_dir_rel(info, log_unsafe=False)
+        if rel is None:
             continue
         if filter_path and not _in_subdir_rel(rel, filter_path):
             continue
@@ -3202,16 +3188,8 @@ def _create_missing_local_dirs(
     """
     remote_paths: set[str] = set()
     for info in remote_dirs:
-        if not isinstance(info, dict):
-            continue
-        rel = info.get("path")
-        if not isinstance(rel, str):
-            continue
-        rel = rel.replace("\\", "/").strip("/")
-        if not rel:
-            continue
-        if validate_remote_relpath(rel) is None:
-            log.warning(f"{ActionLabel.SECURITY} Ignoring unsafe remote directory entry: {rel!r}")
+        rel = _safe_remote_dir_rel(info, log_unsafe=True)
+        if rel is None:
             continue
         if filter_path and not _in_subdir_rel(rel, filter_path):
             continue
@@ -3261,13 +3239,7 @@ def _post_missing_remote_dirs(
         except OSError:
             pass
         try:
-            response = post(
-                uri,
-                params=params,
-                headers=cast(Mapping[str, str], CONFIG["REQUEST_HEADERS"]),
-                verify=get_ssl_verify(),
-                timeout=CONFIG.get("HTTP_TIMEOUT", HTTP_TIMEOUT_DEFAULT),
-            )
+            response = remote_post(uri, params=params)
             if response.status_code not in (200, 201, 204):
                 log.warning(f'Create directory request failed for "{rel}": {response.status_code}')
             else:

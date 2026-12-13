@@ -164,7 +164,7 @@ class TestAttemptTaxonomy:
         client = RendezvousClient(
             "rdv.test", 443, ports=(53,), policy=TrustPolicy.none, transport="quic"
         )
-        dial = asyncio.run(client._dial_transport_ports("quic", what="reply"))
+        dial = asyncio.run(client._dial_transport_ports("quic"))
         assert dial.transport == "quic"
 
     def test_both_transports_blocked_raises_unreachable(self, monkeypatch) -> None:
@@ -214,7 +214,7 @@ class TestMemo:
         client._remember("tcp", 443)
         # TCP now fails at the connection phase: the memo clears, QUIC wins.
         _patch_dials(monkeypatch, _Pipe(), None)
-        dial = asyncio.run(client._dial_auto(what="reply"))
+        dial = asyncio.run(client._dial_auto())
         assert dial.transport == "quic"
         # The memo is cleared (the *_run_on* step records the winner later).
         assert client._memoized() is None

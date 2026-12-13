@@ -29,8 +29,8 @@ class TestGetFilesRemote:
 
         with (
             patch("hsync_client.sync.CONFIG", config),
-            patch("hsync_client.sync.get", return_value=mock_response),
-            patch("hsync_client.sync.get_ssl_verify", return_value=False),
+            patch("hsync_client.sync.remote_get", return_value=mock_response),
+            patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
         ):
             result = get_files_remote()
             assert result == [{"filepath": "file.txt"}]
@@ -53,8 +53,8 @@ class TestGetFilesRemote:
 
         with (
             patch("hsync_client.sync.CONFIG", config),
-            patch("hsync_client.sync.get", return_value=mock_response) as mock_get,
-            patch("hsync_client.sync.get_ssl_verify", return_value=False),
+            patch("hsync_client.sync.remote_get", return_value=mock_response) as mock_get,
+            patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
         ):
             get_files_remote()
             # Check that path parameter was included
@@ -78,8 +78,8 @@ class TestGetFilesRemote:
 
         with (
             patch("hsync_client.sync.CONFIG", config),
-            patch("hsync_client.sync.get", return_value=mock_response),
-            patch("hsync_client.sync.get_ssl_verify", return_value=False),
+            patch("hsync_client.sync.remote_get", return_value=mock_response),
+            patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
         ):
             with pytest.raises(AuthenticationError, match="Invalid API key"):
                 get_files_remote()
@@ -101,8 +101,8 @@ class TestGetFilesRemote:
 
         with (
             patch("hsync_client.sync.CONFIG", config),
-            patch("hsync_client.sync.get", return_value=mock_response),
-            patch("hsync_client.sync.get_ssl_verify", return_value=False),
+            patch("hsync_client.sync.remote_get", return_value=mock_response),
+            patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
         ):
             with pytest.raises(AuthenticationError, match="API key required"):
                 get_files_remote()
@@ -125,8 +125,8 @@ class TestGetFilesRemote:
 
         with (
             patch("hsync_client.sync.CONFIG", config),
-            patch("hsync_client.sync.get", return_value=mock_response),
-            patch("hsync_client.sync.get_ssl_verify", return_value=False),
+            patch("hsync_client.sync.remote_get", return_value=mock_response),
+            patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
             pytest.raises(ServerError, match="Server returned status 500"),
         ):
             get_files_remote()
@@ -148,8 +148,8 @@ class TestGetFilesRemote:
 
         with (
             patch("hsync_client.sync.CONFIG", config),
-            patch("hsync_client.sync.get", return_value=mock_response),
-            patch("hsync_client.sync.get_ssl_verify", return_value=False),
+            patch("hsync_client.sync.remote_get", return_value=mock_response),
+            patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
         ):
             with pytest.raises(BucketMissingError) as excinfo:
                 get_files_remote()
@@ -175,8 +175,10 @@ class TestGetFilesRemote:
 
         with (
             patch("hsync_client.sync.CONFIG", config),
-            patch("hsync_client.sync.get", side_effect=RequestException("Connection failed")),
-            patch("hsync_client.sync.get_ssl_verify", return_value=False),
+            patch(
+                "hsync_client.sync.remote_get", side_effect=RequestException("Connection failed")
+            ),
+            patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
         ):
             with pytest.raises(NetworkError, match="Error downloading files list"):
                 get_files_remote()
@@ -210,8 +212,8 @@ class TestGetFilesRemoteRetry:
 
         with (
             patch("hsync_client.sync.CONFIG", self._CONFIG),
-            patch("hsync_client.sync.get", return_value=mock_response) as mock_get,
-            patch("hsync_client.sync.get_ssl_verify", return_value=False),
+            patch("hsync_client.sync.remote_get", return_value=mock_response) as mock_get,
+            patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
         ):
             with pytest.raises(AuthenticationError):
                 get_files_remote()
@@ -228,8 +230,8 @@ class TestGetFilesRemoteRetry:
 
         with (
             patch("hsync_client.sync.CONFIG", self._CONFIG),
-            patch("hsync_client.sync.get", return_value=mock_response) as mock_get,
-            patch("hsync_client.sync.get_ssl_verify", return_value=False),
+            patch("hsync_client.sync.remote_get", return_value=mock_response) as mock_get,
+            patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
         ):
             with pytest.raises(BucketMissingError):
                 get_files_remote()
@@ -246,9 +248,9 @@ class TestGetFilesRemoteRetry:
         with (
             patch("hsync_client.sync.CONFIG", self._CONFIG),
             patch(
-                "hsync_client.sync.get", side_effect=RequestException("Connection failed")
+                "hsync_client.sync.remote_get", side_effect=RequestException("Connection failed")
             ) as mock_get,
-            patch("hsync_client.sync.get_ssl_verify", return_value=False),
+            patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
         ):
             with pytest.raises(NetworkError):
                 get_files_remote()
@@ -266,8 +268,8 @@ class TestGetFilesRemoteRetry:
 
         with (
             patch("hsync_client.sync.CONFIG", self._CONFIG),
-            patch("hsync_client.sync.get", return_value=mock_response) as mock_get,
-            patch("hsync_client.sync.get_ssl_verify", return_value=False),
+            patch("hsync_client.sync.remote_get", return_value=mock_response) as mock_get,
+            patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
         ):
             with pytest.raises(ServerError):
                 get_files_remote()
@@ -424,8 +426,8 @@ class TestGetFilesRemoteErrorPropagation:
 
         with (
             patch("hsync_client.sync.CONFIG", config),
-            patch("hsync_client.sync.get", return_value=mock_response),
-            patch("hsync_client.sync.get_ssl_verify", return_value=False),
+            patch("hsync_client.sync.remote_get", return_value=mock_response),
+            patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
             pytest.raises(AuthenticationError, match="Invalid API key"),
         ):
             get_files_remote()
@@ -448,8 +450,8 @@ class TestGetFilesRemoteErrorPropagation:
 
         with (
             patch("hsync_client.sync.CONFIG", config),
-            patch("hsync_client.sync.get", return_value=mock_response),
-            patch("hsync_client.sync.get_ssl_verify", return_value=False),
+            patch("hsync_client.sync.remote_get", return_value=mock_response),
+            patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
             pytest.raises(BucketMissingError, match="nonexistent"),
         ):
             get_files_remote()
@@ -472,8 +474,8 @@ class TestGetFilesRemoteErrorPropagation:
 
         with (
             patch("hsync_client.sync.CONFIG", config),
-            patch("hsync_client.sync.get", return_value=mock_response),
-            patch("hsync_client.sync.get_ssl_verify", return_value=False),
+            patch("hsync_client.sync.remote_get", return_value=mock_response),
+            patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
             pytest.raises(ServerError, match="Server returned status 429"),
         ):
             get_files_remote()
@@ -536,8 +538,8 @@ class TestSyncActionsWithRealisticServerData:
 
         with (
             patch("hsync_client.sync.CONFIG", config),
-            patch("hsync_client.sync.get", return_value=mock_response),
-            patch("hsync_client.sync.get_ssl_verify", return_value=False),
+            patch("hsync_client.sync.remote_get", return_value=mock_response),
+            patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
         ):
             result = get_files_remote()
 

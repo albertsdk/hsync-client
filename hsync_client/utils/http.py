@@ -275,6 +275,26 @@ def http_post(
     return _dispatch("post", url, cert_fingerprint, kwargs)
 
 
+def remote_get(url: str, **kwargs: Any) -> "Response":
+    """GET with the shared remote defaults: headers, TLS verify, HTTP timeout.
+
+    Callers may override a default (a transfer may need a longer timeout); the
+    point is that a new call site cannot silently forget one.
+    """
+    kwargs.setdefault("headers", request_headers())
+    kwargs.setdefault("verify", get_ssl_verify())
+    kwargs.setdefault("timeout", http_connect_timeout())
+    return http_get(url, **kwargs)
+
+
+def remote_post(url: str, **kwargs: Any) -> "Response":
+    """POST with the shared remote defaults (see :func:`remote_get`)."""
+    kwargs.setdefault("headers", request_headers())
+    kwargs.setdefault("verify", get_ssl_verify())
+    kwargs.setdefault("timeout", http_connect_timeout())
+    return http_post(url, **kwargs)
+
+
 def http_delete(
     url: str,
     *,

@@ -2496,7 +2496,6 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         target,
         args: tuple = (),
         kwargs: dict | None = None,
-        name: str | None = None,
         bytes_estimate: int = 0,
     ) -> Future:
         """Schedule a background operation on the bounded realtime pool.
@@ -2510,9 +2509,6 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
             target: Callable to run on the pool.
             args: Arguments to pass to target.
             kwargs: Keyword arguments to pass to target.
-            name: Accepted for call-site compatibility; pooled workers are
-                pre-named via the executor's ``thread_name_prefix`` so this
-                value is unused.
             bytes_estimate: Expected payload size in bytes (used by
                 ``wait_pending`` to derive a proportional timeout).
                 Defaults to 0 for fast metadata operations (delete/rename).
@@ -2754,7 +2750,6 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
             self._start_operation(
                 target=self._delete_on_master,
                 args=(src_path, is_directory),
-                name=f"delete-{src_path}",
             )
 
     def _delete_on_master(self, filepath: str, is_dir: bool = False) -> None:
@@ -2856,7 +2851,6 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
             self._start_operation(
                 target=self._create_dir_on_master,
                 args=(src_path,),
-                name=f"create-dir-{src_path}",
             )
         elif not event.is_directory and not is_hidden_file(src_path):
             # The new entry may be the first content of a directory that still
@@ -2901,7 +2895,6 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
                     self._start_operation(
                         target=upload_symlink,
                         args=(link,),
-                        name=f"symlink-{src_path}",
                     )
             else:
                 # Files placed via an atomic rename from outside the watched
@@ -3032,7 +3025,6 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
             target=self._create_dir_on_master,
             args=(src_path,),
             kwargs={"permissions": f"{mode:o}"},
-            name=f"dir-permissions-{src_path}",
         )
 
     def _propagate_metadata_change(self, src_path: str) -> None:
@@ -3097,7 +3089,6 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         self._start_operation(
             target=self._call_master,
             args=(http_patch, REST_FILES_PERMISSIONS_SUFFIX, params),
-            name=f"metadata-{src_path}",
         )
 
     def on_closed(self, event) -> None:
@@ -3371,7 +3362,6 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
                 self._start_operation(
                     target=self._delete_on_master,
                     args=(src_path, event.is_directory),
-                    name=f"delete-{src_path}",
                 )
             return True
         return False
@@ -3456,7 +3446,6 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         self._start_operation(
             target=self._rename_on_master,
             args=(src_path, dest_path),
-            name=f"rename-{src_path}",
         )
 
 

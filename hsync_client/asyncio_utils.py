@@ -20,12 +20,14 @@ Two situations need care:
 from __future__ import annotations
 
 import asyncio
+import threading
 from collections.abc import Coroutine
 from typing import Any
 
 __all__ = [
     "TEARDOWN_LOOP_ERRORS",
     "is_event_loop_teardown_error",
+    "join_async_thread",
     "run_on_fresh_loop",
     "signal_thread_stop",
     "sleep_or_stop",
@@ -74,6 +76,24 @@ def signal_thread_stop(loop: asyncio.AbstractEventLoop | None, stop: asyncio.Eve
             loop.call_soon_threadsafe(stop.set)
         except RuntimeError:
             pass
+
+
+def join_async_thread(
+    loop: asyncio.AbstractEventLoop | None,
+    stop: asyncio.Event | None,
+    thread: threading.Thread | None,
+    *,
+    timeout: float = 5.0,
+) -> bool:
+    """Signal *stop* and join *thread*; False when the thread is still alive.
+
+    The caller keeps its own references: a thread that outlasts the join is
+    retried by a later stop/close instead of being orphaned silently.
+    """
+    signal_thread_stop(loop, stop)
+    if thread is not None and thread.is_alive():
+        thread.join(timeout=timeout)
+    return thread is None or not thread.is_alive()
 
 
 async def sleep_or_stop(stop: asyncio.Event | None, seconds: float) -> None:

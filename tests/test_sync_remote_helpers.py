@@ -41,8 +41,8 @@ def _response(status: int = 200, payload=None) -> MagicMock:
 def _get_tombstones(response):
     with (
         patch("hsync_client.sync.CONFIG", _config()),
-        patch("hsync_client.sync.get", return_value=response),
-        patch("hsync_client.sync.get_ssl_verify", return_value=False),
+        patch("hsync_client.sync.remote_get", return_value=response),
+        patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
     ):
         return get_tombstones_remote()
 
@@ -69,8 +69,8 @@ def test_auth_failure_is_not_swallowed():
 def test_a_transport_error_after_retries_is_a_network_error():
     with (
         patch("hsync_client.sync.CONFIG", _config()),
-        patch("hsync_client.sync.get", side_effect=RequestException("down")),
-        patch("hsync_client.sync.get_ssl_verify", return_value=False),
+        patch("hsync_client.sync.remote_get", side_effect=RequestException("down")),
+        patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
     ):
         with pytest.raises(NetworkError, match="tombstones"):
             get_tombstones_remote()
@@ -210,8 +210,8 @@ def test_post_missing_remote_dirs_posts_the_missing_parent(tmp_path):
             "hsync_client.sync.walk", return_value=[("/root", ["sub"], []), ("/root/sub", [], [])]
         ),
         patch("hsync_client.sync.get_permissions", return_value="600"),
-        patch("hsync_client.sync.post", side_effect=_post),
-        patch("hsync_client.sync.get_ssl_verify", return_value=False),
+        patch("hsync_client.sync.remote_post", side_effect=_post),
+        patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
     ):
         _post_missing_remote_dirs("/root", set(), None, "http://master/dirs", _CID)
 
@@ -225,8 +225,8 @@ def test_post_missing_remote_dirs_warns_on_a_non_2xx(tmp_path):
             "hsync_client.sync.walk", return_value=[("/root", ["sub"], []), ("/root/sub", [], [])]
         ),
         patch("hsync_client.sync.get_permissions", return_value="600"),
-        patch("hsync_client.sync.post", return_value=SimpleNamespace(status_code=500)),
-        patch("hsync_client.sync.get_ssl_verify", return_value=False),
+        patch("hsync_client.sync.remote_post", return_value=SimpleNamespace(status_code=500)),
+        patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
         patch("hsync_client.sync.log.warning") as warning,
     ):
         _post_missing_remote_dirs("/root", set(), None, "http://master/dirs", None)
@@ -241,8 +241,8 @@ def test_post_missing_remote_dirs_warns_on_a_transport_error(tmp_path):
             "hsync_client.sync.walk", return_value=[("/root", ["sub"], []), ("/root/sub", [], [])]
         ),
         patch("hsync_client.sync.get_permissions", return_value="600"),
-        patch("hsync_client.sync.post", side_effect=RequestException("down")),
-        patch("hsync_client.sync.get_ssl_verify", return_value=False),
+        patch("hsync_client.sync.remote_post", side_effect=RequestException("down")),
+        patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
         patch("hsync_client.sync.log.warning") as warning,
     ):
         _post_missing_remote_dirs("/root", set(), None, "http://master/dirs", None)
@@ -263,8 +263,8 @@ def test_post_missing_remote_dirs_omits_permissions_on_oserror(tmp_path):
             "hsync_client.sync.walk", return_value=[("/root", ["sub"], []), ("/root/sub", [], [])]
         ),
         patch("hsync_client.sync.get_permissions", side_effect=OSError("lost")),
-        patch("hsync_client.sync.post", side_effect=_post),
-        patch("hsync_client.sync.get_ssl_verify", return_value=False),
+        patch("hsync_client.sync.remote_post", side_effect=_post),
+        patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
     ):
         _post_missing_remote_dirs("/root", set(), None, "http://master/dirs", None)
 

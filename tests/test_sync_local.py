@@ -2340,7 +2340,7 @@ class TestPushTombstonesRemote:
         """An empty payload short-circuits without any network call."""
         with (
             patch("hsync_client.sync.CONFIG", self._CONFIG),
-            patch("hsync_client.sync.post") as mock_post,
+            patch("hsync_client.sync.remote_post") as mock_post,
         ):
             push_tombstones_remote({})
             mock_post.assert_not_called()
@@ -2350,8 +2350,8 @@ class TestPushTombstonesRemote:
         payload = {tombstone_key("a.txt"): {"ts": 1, "sha256": "a"}}
         with (
             patch("hsync_client.sync.CONFIG", self._CONFIG),
-            patch("hsync_client.sync.get_ssl_verify", return_value=True),
-            patch("hsync_client.sync.post") as mock_post,
+            patch("hsync_client.utils.http.get_ssl_verify", return_value=True),
+            patch("hsync_client.sync.remote_post") as mock_post,
         ):
             push_tombstones_remote(payload)
 
@@ -2367,8 +2367,8 @@ class TestPushTombstonesRemote:
         payload = {tombstone_key("a.txt"): {"ts": 1, "sha256": "a"}}
         with (
             patch("hsync_client.sync.CONFIG", self._CONFIG),
-            patch("hsync_client.sync.get_ssl_verify", return_value=True),
-            patch("hsync_client.sync.post", side_effect=RequestException("boom")),
+            patch("hsync_client.utils.http.get_ssl_verify", return_value=True),
+            patch("hsync_client.sync.remote_post", side_effect=RequestException("boom")),
         ):
             # Must not raise.
             push_tombstones_remote(payload)

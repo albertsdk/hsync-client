@@ -422,7 +422,7 @@ class TestSlaveFileEventHandler:
         def quick_operation():
             time.sleep(0.1)
 
-        thread = handler._start_operation(quick_operation, name="test-op")
+        thread = handler._start_operation(quick_operation)
         # Deterministic wait on the returned Future (pooled execution is
         # asynchronous by design).
         assert thread.result(timeout=2.0) is None
@@ -443,7 +443,7 @@ class TestSlaveFileEventHandler:
             time.sleep(0.05)
 
         large_bytes = 1024 * 1024 * 1024  # 1 GiB
-        handler._start_operation(quick, name="big-upload", bytes_estimate=large_bytes)
+        handler._start_operation(quick, bytes_estimate=large_bytes)
 
         expected_min = large_bytes / MIN_BANDWIDTH_BPS  # ~102 seconds
         assert handler._pending_ops[0][1] == large_bytes
@@ -933,7 +933,6 @@ class TestSlaveFileEventHandler:
             # (imported locally inside on_created).
             mock_start.assert_called_once()
             start_kwargs = mock_start.call_args.kwargs
-            assert start_kwargs.get("name") == f"symlink-{str(link)}"
             from hsync_client.transfer import upload_symlink
 
             assert start_kwargs.get("target") is upload_symlink
@@ -1558,7 +1557,7 @@ class TestSlaveFileEventHandler:
             release.wait(timeout=5)
 
         try:
-            handler._start_operation(slow_op, name="slow")
+            handler._start_operation(slow_op)
             timed_out = handler.wait_pending(timeout=0.1)
             assert timed_out >= 1
         finally:

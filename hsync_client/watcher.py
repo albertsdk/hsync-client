@@ -118,6 +118,10 @@ class WatcherLimit(StrEnum):
     FD_EXHAUSTION = "fd_exhaustion"
 
 
+# The cost of the polling fallback, appended to every degradation message so the
+# log line and the structured warning cannot drift.
+_POLLING_COST = "(higher CPU usage, up to ~1 s event latency)."
+
 # The structured cause behind each classified limit: the log line keeps the
 # platform hint, while this is what a front-end localizes for the user.
 _WATCHER_REASON: dict[WatcherLimit, WarningReason] = {
@@ -555,11 +559,10 @@ class WatcherManager:
             self._safe_stop(old)
         log.warning(
             f"{ActionLabel.WATCHER_FALLBACK} file watcher switched to PollingObserver "
-            f"for '{self._watch_path}' (higher CPU usage, up to ~1 s event latency)."
+            f"for '{self._watch_path}' {_POLLING_COST}"
         )
         emit_warning(
-            f"File watcher degraded to polling for '{self._watch_path}' "
-            "(higher CPU usage, up to ~1 s event latency).",
+            f"File watcher degraded to polling for '{self._watch_path}' {_POLLING_COST}",
             source=WarningSource.watcher,
             reason=(
                 _WATCHER_REASON[cause] if cause is not None else WarningReason.polling_fallback
@@ -627,13 +630,12 @@ class WatcherManager:
         )
         log.warning(
             f"{label} {_WATCHER_LIMIT_HINTS[kind]} Switching to PollingObserver for "
-            f"'{self._watch_path}' (higher CPU usage, up to ~1 s event latency)."
+            f"'{self._watch_path}' {_POLLING_COST}"
         )
         # The structured counterpart of the log line: a front-end turns it into
         # a banner/notification, deduplicated per (source, message).
         emit_warning(
-            f"File watcher degraded to polling for '{self._watch_path}' "
-            "(higher CPU usage, up to ~1 s event latency).",
+            f"File watcher degraded to polling for '{self._watch_path}' {_POLLING_COST}",
             source=WarningSource.watcher,
             reason=_WATCHER_REASON[kind],
             path=self._watch_path,

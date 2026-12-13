@@ -663,91 +663,95 @@ class BaseFileEventHandler(FileSystemEventHandler):
         """
         self.on_modified(event)
 
+    def _handle_directory_modify(self, src_path: str) -> None:
+        """Broadcast a directory modify, deduplicating the IN_ATTRIB burst."""
+        if not is_hidden_dir(src_path) and not is_same_paths(CONFIG["LOCAL_BUCKET"], src_path):
+            # Suppress the IN_ATTRIB burst of a recursive delete: inotify
+            # fires IN_ATTRIB on a directory whenever a child entry is
+            # removed, so an rmtree of a deep tree emits one spurious
+            # directory MODIFY per removed child before the tree's deleted
+            # events are coalesced. A path already covered by a pending
+            # delete — or no longer present on disk — is noise, not a
+            # metadata change, and must not be logged or broadcast.
+            if self._is_covered_by_pending_delete(src_path):
+                log.debug(f'Skip dir modify, pending delete: "{src_path}"')
+                return
+            # Dedup directory modify events the same way as files: inotify
+            # fires IN_ATTRIB on a directory whenever a child is created,
+            # written, renamed or removed, so a single file save can emit
+            # several identical directory MODIFY lines. Directories carry no
+            # content hash, so a stat pre-check (mtime_ns + size + mode)
+            # against the last broadcast is sufficient and cheap (one
+            # stat()); the mode half also detects a directory chmod.
+            # The (dir) annotation disambiguates these directory-level
+            # metadata broadcasts from file content changes.
+            try:
+                file_stat = Path(src_path).stat()
+            except OSError:
+                file_stat = None
+            if file_stat is None:
+                log.debug(f'Skip dir modify, directory gone: "{src_path}"')
+                return
+            current_stat = self._stat_key(file_stat)
+            prev_stat = self._last_broadcast_stat.get(src_path)
+            if current_stat == prev_stat:
+                log.debug(f'Skip unchanged (stat): "{src_path}" (dir)')
+                return
+            # Time-window dedup for directory metadata churn: a recursive
+            # operation (rmtree of an inbound delete, a deep download, a
+            # mkdir burst) fires IN_ATTRIB once per child change, each with
+            # a DISTINCT mtime the stat check above cannot collapse. A
+            # follow-up MODIFY within DIR_MODIFY_WINDOW whose mode is
+            # unchanged is folded; a mode change (chmod) never folds and
+            # falls through to broadcast.
+            last_ts = self._last_broadcast_ts.get(src_path)
+            last_mode = prev_stat[2] if prev_stat is not None else 0
+            if (
+                last_ts is not None
+                and monotonic() - last_ts < DIR_MODIFY_WINDOW
+                and current_stat[2] == last_mode
+            ):
+                log.debug(f'Skip dir modify (window): "{src_path}"')
+                return
+            # A chmod changes only st_mode: mtime+size unchanged with a mode
+            # change is a pure permission change (not a child add/remove), so
+            # it is labelled [PERMISSION] like the file-chmod path instead
+            # of [LOCAL/REMOTE MODIFY].
+            permission_only = (
+                prev_stat is not None
+                and current_stat[2] != prev_stat[2]
+                and current_stat[0] == prev_stat[0]
+                and current_stat[1] == prev_stat[1]
+            )
+            # Record the stat *before* logging/broadcasting: mkdir emits a
+            # burst of IN_ATTRIB events ~1ms apart, and the second one can
+            # be dispatched before Dir.get + broadcast of the first has
+            # completed. Recording up front lets the dedup pre-check catch
+            # that sibling immediately; a later genuine content change
+            # updates the directory mtime and is never skipped.
+            self._record_broadcast(src_path, current_stat, "")
+            if permission_only:
+                log.info(
+                    f'{ActionLabel.PERMISSION} mode change: "{src_path}" (dir)'
+                    f"{self._cid_suffix(src_path)}"
+                )
+            else:
+                log.info(
+                    f'{self._label("MODIFY", src_path)} "{src_path}" (dir)'
+                    f"{self._cid_suffix(src_path)}"
+                )
+            dir_obj = Dir.get(src_path)
+            if dir_obj:
+                self._broadcast_event(
+                    self._make_event(EventName.modified, dir_obj),
+                    src_abs_path=src_path,
+                )
+
     def on_modified(self, event) -> None:
         src_path = ensure_str_path(event.src_path)
 
         if event.is_directory:
-            if not is_hidden_dir(src_path) and not is_same_paths(CONFIG["LOCAL_BUCKET"], src_path):
-                # Suppress the IN_ATTRIB burst of a recursive delete: inotify
-                # fires IN_ATTRIB on a directory whenever a child entry is
-                # removed, so an rmtree of a deep tree emits one spurious
-                # directory MODIFY per removed child before the tree's deleted
-                # events are coalesced. A path already covered by a pending
-                # delete — or no longer present on disk — is noise, not a
-                # metadata change, and must not be logged or broadcast.
-                if self._is_covered_by_pending_delete(src_path):
-                    log.debug(f'Skip dir modify, pending delete: "{src_path}"')
-                    return
-                # Dedup directory modify events the same way as files: inotify
-                # fires IN_ATTRIB on a directory whenever a child is created,
-                # written, renamed or removed, so a single file save can emit
-                # several identical directory MODIFY lines. Directories carry no
-                # content hash, so a stat pre-check (mtime_ns + size + mode)
-                # against the last broadcast is sufficient and cheap (one
-                # stat()); the mode half also detects a directory chmod.
-                # The (dir) annotation disambiguates these directory-level
-                # metadata broadcasts from file content changes.
-                try:
-                    file_stat = Path(src_path).stat()
-                except OSError:
-                    file_stat = None
-                if file_stat is None:
-                    log.debug(f'Skip dir modify, directory gone: "{src_path}"')
-                    return
-                current_stat = self._stat_key(file_stat)
-                prev_stat = self._last_broadcast_stat.get(src_path)
-                if current_stat == prev_stat:
-                    log.debug(f'Skip unchanged (stat): "{src_path}" (dir)')
-                    return
-                # Time-window dedup for directory metadata churn: a recursive
-                # operation (rmtree of an inbound delete, a deep download, a
-                # mkdir burst) fires IN_ATTRIB once per child change, each with
-                # a DISTINCT mtime the stat check above cannot collapse. A
-                # follow-up MODIFY within DIR_MODIFY_WINDOW whose mode is
-                # unchanged is folded; a mode change (chmod) never folds and
-                # falls through to broadcast.
-                last_ts = self._last_broadcast_ts.get(src_path)
-                last_mode = prev_stat[2] if prev_stat is not None else 0
-                if (
-                    last_ts is not None
-                    and monotonic() - last_ts < DIR_MODIFY_WINDOW
-                    and current_stat[2] == last_mode
-                ):
-                    log.debug(f'Skip dir modify (window): "{src_path}"')
-                    return
-                # A chmod changes only st_mode: mtime+size unchanged with a mode
-                # change is a pure permission change (not a child add/remove), so
-                # it is labelled [PERMISSION] like the file-chmod path instead
-                # of [LOCAL/REMOTE MODIFY].
-                permission_only = (
-                    prev_stat is not None
-                    and current_stat[2] != prev_stat[2]
-                    and current_stat[0] == prev_stat[0]
-                    and current_stat[1] == prev_stat[1]
-                )
-                # Record the stat *before* logging/broadcasting: mkdir emits a
-                # burst of IN_ATTRIB events ~1ms apart, and the second one can
-                # be dispatched before Dir.get + broadcast of the first has
-                # completed. Recording up front lets the dedup pre-check catch
-                # that sibling immediately; a later genuine content change
-                # updates the directory mtime and is never skipped.
-                self._record_broadcast(src_path, current_stat, "")
-                if permission_only:
-                    log.info(
-                        f'{ActionLabel.PERMISSION} mode change: "{src_path}" (dir)'
-                        f"{self._cid_suffix(src_path)}"
-                    )
-                else:
-                    log.info(
-                        f'{self._label("MODIFY", src_path)} "{src_path}" (dir)'
-                        f"{self._cid_suffix(src_path)}"
-                    )
-                dir_obj = Dir.get(src_path)
-                if dir_obj:
-                    self._broadcast_event(
-                        self._make_event(EventName.modified, dir_obj),
-                        src_abs_path=src_path,
-                    )
+            self._handle_directory_modify(src_path)
             return
 
         # A real content write (``modified``, not the ``attrib`` event on_attrib

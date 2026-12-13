@@ -504,12 +504,12 @@ class RendezvousClient:
         """
         selector = self.transport
         if selector in ("quic", "tcp"):
-            dialed = await self._dial_transport_ports(selector, what=what)
+            dialed = await self._dial_transport_ports(selector)
         else:
-            dialed = await self._dial_auto(what=what)
+            dialed = await self._dial_auto()
         return await self._run_on(dialed, action, what=what)
 
-    async def _dial_transport_ports(self, transport: str, *, what: str) -> _Dial:
+    async def _dial_transport_ports(self, transport: str) -> _Dial:
         """Dial one transport across the candidate ports (no race)."""
         last_exc: BaseException | None = None
         failed_port: int | None = None
@@ -522,7 +522,7 @@ class RendezvousClient:
                 continue
         raise self._connection_failure(last_exc, failed_port)
 
-    async def _dial_auto(self, *, what: str) -> _Dial:
+    async def _dial_auto(self) -> _Dial:
         """Dial with the memo-then-race policy of ``auto``."""
         memoized = self._memoized()
         if memoized is not None:

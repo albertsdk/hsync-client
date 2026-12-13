@@ -47,6 +47,13 @@ _IS_WINDOWS = sys.platform == "win32"
 # a single unbounded readline() when the parent process sends a giant frame.
 _MAX_STDIN_LINE_BYTES = 1 * 1024 * 1024
 
+
+def _is_command_pipe(fd: int) -> bool:
+    """Whether *fd* is the parent pipe or a terminal the reader can poll."""
+    mode = os.fstat(fd).st_mode
+    return stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or (stat.S_ISCHR(mode) and os.isatty(fd))
+
+
 # Built-in command, registered on every reader: graceful process shutdown.
 # Consumer: hsync-desktop (engine/process.py, Windows stop).
 STOP_COMMAND = "STOP"
@@ -72,31 +79,53 @@ class _BoundedLineReader:
     def __init__(self) -> None:
         self._buf = bytearray()
 
+    def _take_line(self, max_bytes: int) -> bytes | None:
+        """Pop one complete line within *max_bytes*, if the buffer holds it."""
+        nl = self._buf.find(b"\n")
+        if nl == -1 or nl >= max_bytes:
+            return None
+        line = bytes(self._buf[: nl + 1])
+        del self._buf[: nl + 1]
+        return line
+
+    def _over_cap(self, max_bytes: int) -> bool:
+        """Drop an over-cap line and report that the reader must drain it."""
+        if len(self._buf) < max_bytes:
+            return False
+        self._buf.clear()
+        return True
+
+    def _accept_drain_chunk(self, chunk: bytes) -> bytes | None:
+        """Keep bytes after the newline that ends an over-cap line."""
+        nl = chunk.find(b"\n")
+        if nl == -1:
+            return None
+        self._buf.extend(chunk[nl + 1 :])
+        return b""
+
+    def _take_eof(self) -> bytes:
+        """Return the buffered tail at EOF (``b""`` when nothing is pending)."""
+        line = bytes(self._buf)
+        self._buf.clear()
+        return line
+
     async def readline(self, reader: asyncio.StreamReader, max_bytes: int) -> bytes:
         while True:
-            nl = self._buf.find(b"\n")
-            if nl != -1 and nl < max_bytes:
-                line = bytes(self._buf[: nl + 1])
-                del self._buf[: nl + 1]
+            if (line := self._take_line(max_bytes)) is not None:
                 return line
-            if len(self._buf) >= max_bytes:
+            if self._over_cap(max_bytes):
                 # Over-cap line without a newline inside the cap: drain up
                 # to (and including) the next newline, keeping any trailing
                 # bytes that belong to the following line.
-                self._buf.clear()
                 while True:
                     chunk = await reader.read(self._READ_CHUNK)
                     if not chunk:
                         return b""
-                    nl = chunk.find(b"\n")
-                    if nl != -1:
-                        self._buf.extend(chunk[nl + 1 :])
-                        return b""
+                    if (drained := self._accept_drain_chunk(chunk)) is not None:
+                        return drained
             chunk = await reader.read(self._READ_CHUNK)
             if not chunk:
-                line = bytes(self._buf)
-                self._buf.clear()
-                return line  # EOF (b"" when no partial line was buffered)
+                return self._take_eof()
             self._buf.extend(chunk)
 
     def readline_blocking(self, fd: int, max_bytes: int) -> bytes:
@@ -107,26 +136,18 @@ class _BoundedLineReader:
         ``connect_read_pipe`` can handle.
         """
         while True:
-            nl = self._buf.find(b"\n")
-            if nl != -1 and nl < max_bytes:
-                line = bytes(self._buf[: nl + 1])
-                del self._buf[: nl + 1]
+            if (line := self._take_line(max_bytes)) is not None:
                 return line
-            if len(self._buf) >= max_bytes:
-                self._buf.clear()
+            if self._over_cap(max_bytes):
                 while True:
                     chunk = os.read(fd, self._READ_CHUNK)
                     if not chunk:
                         return b""
-                    nl = chunk.find(b"\n")
-                    if nl != -1:
-                        self._buf.extend(chunk[nl + 1 :])
-                        return b""
+                    if (drained := self._accept_drain_chunk(chunk)) is not None:
+                        return drained
             chunk = os.read(fd, self._READ_CHUNK)
             if not chunk:
-                line = bytes(self._buf)
-                self._buf.clear()
-                return line  # EOF (b"" when no partial line was buffered)
+                return self._take_eof()
             self._buf.extend(chunk)
 
 
@@ -265,10 +286,7 @@ class StdinCommandHandler:
             return
         # Same fd-type guard as ``run``: epoll cannot register /dev/null or a
         # regular file, and the channel contract is a parent pipe or a terminal.
-        mode = os.fstat(dup_fd).st_mode
-        if not (
-            stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or (stat.S_ISCHR(mode) and os.isatty(dup_fd))
-        ):
+        if not _is_command_pipe(dup_fd):
             self._log.debug("stdin command reader unavailable: stdin is not a pipe or terminal")
             os.close(dup_fd)
             return
@@ -389,10 +407,7 @@ class StdinCommandHandler:
         # process pipe (desktop GUI) or an interactive terminal, so skip the
         # reader up front when stdin is anything else (e.g. /dev/null under a
         # service manager or a test launcher).
-        mode = os.fstat(dup_fd).st_mode
-        if not (
-            stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or (stat.S_ISCHR(mode) and os.isatty(dup_fd))
-        ):
+        if not _is_command_pipe(dup_fd):
             self._log.debug("stdin command reader unavailable: stdin is not a pipe or terminal")
             pipe.close()
             return
@@ -435,15 +450,13 @@ class StdinCommandHandler:
         """
         loop = asyncio.get_running_loop()
         try:
-            mode = os.fstat(fd).st_mode
+            readable = _is_command_pipe(fd)
         except OSError as exc:
             self._log.debug(f"stdin command reader unavailable: {exc}")
             with contextlib.suppress(OSError):
                 os.close(fd)
             return
-        if not (
-            stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or (stat.S_ISCHR(mode) and os.isatty(fd))
-        ):
+        if not readable:
             self._log.debug("stdin command reader unavailable: stdin is not a pipe or terminal")
             with contextlib.suppress(OSError):
                 os.close(fd)

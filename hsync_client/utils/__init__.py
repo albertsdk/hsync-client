@@ -43,6 +43,8 @@ from hsync_client.utils.http import (
     http_post,
     http_to_ws,
     redact_headers,
+    remote_get,
+    remote_post,
     request_headers,
     upload_timeout,
 )
@@ -115,6 +117,8 @@ __all__ = [
     "http_get",
     "http_patch",
     "http_post",
+    "remote_get",
+    "remote_post",
     "http_to_ws",
     "redact_headers",
     "request_headers",

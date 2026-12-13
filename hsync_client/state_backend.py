@@ -91,7 +91,7 @@ def state_index_db() -> StateDb | None:
     return get_state_db(path) if path.exists() else None
 
 
-def _resolved_with_state(bucket_dir: str, folder_id: str) -> bool:
+def _resolved_with_state(folder_id: str) -> bool:
     """Return whether *folder_id* still tracks synchronised paths.
 
     A marker-less folder that tracks state must not be re-anchored: an unmounted
@@ -159,7 +159,7 @@ def folder_availability(bucket_dir_path: str) -> FolderAvailability:
         index = state_index_db()
         found = index.find_folder_by_path(current) if index is not None else None
         known = str(found) if found is not None else None
-    if known is not None and _resolved_with_state(bucket_dir_path, known):
+    if known is not None and _resolved_with_state(known):
         return FolderAvailability.marker_missing
     return FolderAvailability.available
 
@@ -197,7 +197,7 @@ def resolve_bucket_folder(bucket_dir: str) -> tuple[str, str] | None:
         marker = read_folder_marker(bucket_dir)
         if marker is None:
             existing = db.find_folder_by_path(current)
-            if existing is not None and _resolved_with_state(bucket_dir, existing):
+            if existing is not None and _resolved_with_state(existing):
                 return None
             folder_id = existing if existing is not None else ensure_folder_marker(bucket_dir)
             if existing is not None:
@@ -216,7 +216,7 @@ def resolve_bucket_folder(bucket_dir: str) -> tuple[str, str] | None:
     if marker is None:
         existing = index.find_folder_by_path(current)
         if existing is not None:
-            if _resolved_with_state(bucket_dir, existing):
+            if _resolved_with_state(existing):
                 return None
             folder_id = existing
             write_folder_marker(bucket_dir, existing)

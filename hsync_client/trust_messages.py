@@ -35,6 +35,8 @@ __all__ = [
 ]
 
 
+_PIN_OUT_OF_BAND = "Verify it out of band and pin it with:"
+
 # Human labels for the two ``host:port`` trust namespaces the guidance covers.
 # They double as the ``hsync trust <kind>`` subcommand names, so a command the
 # operator copies from the message is exactly the one the CLI accepts.
@@ -140,7 +142,7 @@ def _host_mismatch_guidance(
         ]
     else:
         lines += [
-            "Verify it out of band and pin it with:",
+            _PIN_OUT_OF_BAND,
             f"  hsync trust {kind} add {format_authority(host, port)} sha256:{observed}",
             f"Alternatively, start the client with --{kind}-tofu (trust the first "
             f"sighting) or --{flag_name} FINGERPRINT.",
@@ -154,7 +156,7 @@ def _host_pairing_needed_guidance(kind: str, host: str, port: int, observed: str
         f"{ActionLabel.PAIRING_NEEDED} {kind} '{format_authority(host, port)}' is not pinned and "
         "requires explicit trust confirmation.",
         *_presented_fingerprint_lines(kind, observed),
-        "Verify it out of band and pin it with:",
+        _PIN_OUT_OF_BAND,
         f"  hsync trust {kind} add {format_authority(host, port)} sha256:{observed}",
         "Until then the connection is refused.",
     ]
@@ -259,7 +261,7 @@ def peer_pairing_needed_guidance(
         f"{ActionLabel.PAIRING_NEEDED} peer '{cid}|{bucket}' (at {address}) is not pinned "
         "and the trust policy requires an explicit confirmation.",
         *_presented_fingerprint_lines("peer", observed),
-        "Verify it out of band and pin it with:",
+        _PIN_OUT_OF_BAND,
         f"  hsync trust peer add {cid} sha256:{observed} --bucket {bucket}",
         "Until then the connection is refused.",
     ]
