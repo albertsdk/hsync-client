@@ -299,3 +299,15 @@ class TestVerifyCertFingerprint:
         data = b"test certificate data"
         fingerprint = hashlib.sha256(data).hexdigest()
         assert verify_cert_fingerprint(data, fingerprint.upper()) is True
+
+
+def test_verify_false_requires_a_pin_or_insecure(monkeypatch):
+    """A new call site cannot disable chain validation without a trust anchor."""
+    from hsync_client.config import CONFIG
+    from hsync_client.utils.http import http_get
+
+    monkeypatch.setitem(CONFIG, "NO_VERIFY_SSL", False)
+    monkeypatch.delitem(CONFIG, "MASTER_CERT_FINGERPRINT", raising=False)
+    monkeypatch.delitem(CONFIG, "SERVER_CERT_FINGERPRINT", raising=False)
+    with pytest.raises(ValueError, match="pinned certificate fingerprint"):
+        http_get("https://example.invalid", verify=False)

@@ -67,7 +67,9 @@ def incremental_vacuum_if_due() -> None:
         start = monotonic()
         try:
             freed = incremental_vacuum_state_db(path, INCREMENTAL_VACUUM_PAGES)
-        except Exception:  # pragma: no cover - defensive, DB maintenance must never break a sync
+        except Exception as exc:  # pragma: no cover - defensive
+            # DB maintenance must never break a sync; keep the reason diagnosable.
+            log.debug(f"State DB incremental vacuum failed for {path}: {exc}")
             continue
         if freed:
             log.info(
@@ -81,7 +83,8 @@ def vacuum_on_shutdown() -> None:
         start = monotonic()
         try:
             freed = vacuum_state_db(path)
-        except Exception:  # pragma: no cover - defensive
+        except Exception as exc:  # pragma: no cover - defensive
+            log.debug(f"State DB vacuum failed for {path}: {exc}")
             continue
         if freed:
             log.info(

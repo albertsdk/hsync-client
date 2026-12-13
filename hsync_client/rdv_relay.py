@@ -45,7 +45,7 @@ from hsync_common.protocol.rendezvous import (
 )
 from loguru import logger as log
 
-from hsync_client.asyncio_utils import signal_thread_stop, sleep_or_stop
+from hsync_client.asyncio_utils import run_loop_thread, signal_thread_stop, sleep_or_stop
 from hsync_client.constants import RELAY_KEEPALIVE_INTERVAL, RELAY_RETRY_BACKOFF_S
 from hsync_client.p2p_tunnel import (
     LoopbackDialer,
@@ -228,16 +228,7 @@ class RelayDialer(_RelayEndpoint, LoopbackDialer):
         self._session_up.clear()
 
     def _thread_main(self) -> None:
-        loop = asyncio.new_event_loop()
-        self._loop = loop
-        self._stop = asyncio.Event()
-        try:
-            loop.run_until_complete(self._run())
-        except BaseException as exc:  # reported through the log
-            log.debug(f"Relay dialer stopped: {exc}")
-        finally:
-            self._ready.set()
-            loop.close()
+        run_loop_thread(self, log_label="Relay dialer stopped")
 
     async def _run(self) -> None:
         """Hold a relay session for the tunnel's whole life, repairing it on a drop.
@@ -382,16 +373,7 @@ class RelayAcceptor(_RelayEndpoint):
         self._registered = False
 
     def _thread_main(self) -> None:
-        loop = asyncio.new_event_loop()
-        self._loop = loop
-        self._stop = asyncio.Event()
-        try:
-            loop.run_until_complete(self._run())
-        except BaseException as exc:  # reported through the log
-            log.debug(f"Relay acceptor stopped: {exc}")
-        finally:
-            self._ready.set()
-            loop.close()
+        run_loop_thread(self, log_label="Relay acceptor stopped")
 
     async def _run(self) -> None:
         tasks: list[asyncio.Task[Any]] = []

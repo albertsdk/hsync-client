@@ -29,6 +29,7 @@ All REST calls go through a single pinned/configured `requests.Session`:
 | ------ | -------- | ---- |
 | `get_http_session` | `hsync_client/utils/http.py::get_http_session` | shared session (keep-alive, TLS verify); honours the environment proxies — unlike the fingerprint-pinned p2p session, which sets `trust_env = False` |
 | `http_get/post/delete/patch` | `hsync_client/utils/http.py::http_get`–`hsync_client/utils/http.py::http_patch` | thin verbs over the session; the pinning rule (which session, and the `_CONFIG_FINGERPRINT` default) lives once in `_dispatch` (`hsync_client/utils/http.py::_dispatch`) |
+| `_dispatch` TLS guard | `hsync_client/utils/http.py::_dispatch` | refuses `verify=False` on an `https://` URL unless a certificate fingerprint is pinned or `NO_VERIFY_SSL`/`--insecure` was explicitly selected; plain `http://` is unaffected |
 | `remote_get/remote_post` | `hsync_client/utils/http.py::remote_get` / `hsync_client/utils/http.py::remote_post` | sync-path wrappers that apply the shared request defaults (headers, TLS verify, HTTP timeout) in one place; a caller may override a default per request (`sync.py` uses them for every bucket/listing/tombstone call) |
 | `get_ssl_verify` | `hsync_client/utils/http.py::get_ssl_verify` | TLS verification policy |
 | `diagnose_connection_error` | `hsync_client/utils/http.py::diagnose_connection_error` | classify TLS/plaintext mismatches for clear errors |

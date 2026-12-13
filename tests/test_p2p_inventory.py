@@ -103,6 +103,43 @@ def test_legacy_volatile_schema_is_recreated(tmp_path: Path) -> None:
     store.close()
 
 
+def test_holders_for_batches_the_identity_lookup(tmp_path: Path) -> None:
+    store = P2PInventoryStore(tmp_path / "inventory.sqlite3", "bucket")
+    store.activate()
+    token = store.begin_session(CID_A, serve_slots=1)
+    entries = [
+        {"path": f"dir/f{index}.bin", "sha256": f"{index:064x}", "size": index}
+        for index in range(500)
+    ]
+    frame = build_p2p_inventory_frame(
+        gen=1,
+        seq=0,
+        mode="snapshot",
+        more=False,
+        entries=entries,
+    )
+    assert store.apply_frame(CID_A, token, frame)["status"] == "ok"
+
+    queries: list[str] = []
+    store._conn.set_trace_callback(queries.append)
+    try:
+        result = store.holders_for(
+            [{"path": entry["path"], "sha256": entry["sha256"]} for entry in entries]
+        )
+    finally:
+        store._conn.set_trace_callback(None)
+
+    reads = [
+        sql
+        for sql in queries
+        if sql.lstrip().upper().startswith("SELECT") and "FROM inventory_holders" in sql
+    ]
+    assert len(reads) <= 3
+    assert len(result) == 500
+    assert all(len(result[(entry["path"], entry["sha256"])]) == 1 for entry in entries)
+    store.close()
+
+
 def test_store_commits_snapshot_atomically_and_applies_idempotent_delta(tmp_path: Path) -> None:
     store = P2PInventoryStore(tmp_path / "inventory.sqlite3", "bucket")
     store.activate()

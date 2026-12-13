@@ -325,9 +325,11 @@ class P2PInventoryPublisher:
                 return
             try:
                 await websocket.send(self._serialize(frame))
-            except Exception:
-                # A delivery hint is never worth failing on: swallow so the
-                # scheduled coroutine does not surface as an unretrieved error.
+            except Exception as exc:
+                # A delivery hint is never worth failing on: log at debug and
+                # swallow so the scheduled coroutine does not surface as an
+                # unretrieved error.
+                log.debug(f"Inventory progress hint not delivered: {exc}")
                 continue
 
     def handle_ack(self, payload: object) -> bool:

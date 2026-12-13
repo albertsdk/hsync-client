@@ -128,6 +128,7 @@ from hsync_client.utils import (
     normalize_bucket_relpath,
     path_lock,
     register_inflight_partial,
+    request_headers,
     set_permissions,
     unregister_inflight_partial,
 )
@@ -153,9 +154,9 @@ from hsync_client.utils.paths import absolute_path_length_ok, local_path_length_
 def _transfer_retry_params() -> tuple[int, float, float]:
     """Return ``(max_attempts, min_wait, max_wait)`` for per-file retries."""
     return (
-        cast(int, CONFIG.get("TRANSFER_RETRY_ATTEMPTS", TRANSFER_RETRY_ATTEMPTS_DEFAULT)),
-        cast(float, CONFIG.get("TRANSFER_RETRY_MIN_WAIT", TRANSFER_RETRY_MIN_WAIT_DEFAULT)),
-        cast(float, CONFIG.get("TRANSFER_RETRY_MAX_WAIT", TRANSFER_RETRY_MAX_WAIT_DEFAULT)),
+        CONFIG.get("TRANSFER_RETRY_ATTEMPTS", TRANSFER_RETRY_ATTEMPTS_DEFAULT),
+        CONFIG.get("TRANSFER_RETRY_MIN_WAIT", TRANSFER_RETRY_MIN_WAIT_DEFAULT),
+        CONFIG.get("TRANSFER_RETRY_MAX_WAIT", TRANSFER_RETRY_MAX_WAIT_DEFAULT),
     )
 
 
@@ -707,7 +708,7 @@ def _build_download_request(
     """Build ``(uri, headers, params)`` for a master or peer download."""
     if source is None:
         uri = f"{CONFIG['API']['buckets']}/{CONFIG['REMOTE_BUCKET']}/files/download"
-        headers = dict(cast(dict[str, str], CONFIG["REQUEST_HEADERS"]))
+        headers: dict[str, str] = request_headers()
         params: dict[str, str] = {"filename": normalized_path}
         if own_cid:
             params["cid"] = own_cid
@@ -2029,7 +2030,7 @@ def _get_upload_status(filename: str, sha256sum: str, size: int) -> tuple[str, i
         }
         response = get(
             uri,
-            headers=cast(dict[str, str], CONFIG["REQUEST_HEADERS"]),
+            headers=CONFIG["REQUEST_HEADERS"],
             params=params,
             verify=get_ssl_verify(),
             timeout=CONFIG.get("HTTP_TIMEOUT", HTTP_TIMEOUT_DEFAULT),
@@ -2557,7 +2558,7 @@ def patch_permissions_remote(
         response = patch(
             uri,
             params=params,
-            headers=cast(dict[str, str], CONFIG["REQUEST_HEADERS"]),
+            headers=CONFIG["REQUEST_HEADERS"],
             verify=get_ssl_verify(),
             timeout=CONFIG.get("HTTP_TIMEOUT", HTTP_TIMEOUT_DEFAULT),
         )
@@ -3039,7 +3040,7 @@ def _upload_file_attempt_inner(file: File, permissions_only: bool = False) -> No
             and CONFIG.get("SERVER_COMPRESSION_ENABLED", False)
             and should_compress(file.filepath, file.size, transfer_type="upload")
         )
-        headers = dict(cast(dict[str, str], CONFIG["REQUEST_HEADERS"]))
+        headers = dict(CONFIG["REQUEST_HEADERS"])
         if use_compression and _upload_compressed(file, data, headers, uri, t0):
             return
         _upload_standard(file, data, headers, uri, offset, t0)
@@ -3180,7 +3181,7 @@ def upload_symlink(link: Symlink) -> None:
         response = post(
             uri,
             params=params,
-            headers=cast(dict[str, str], CONFIG["REQUEST_HEADERS"]),
+            headers=CONFIG["REQUEST_HEADERS"],
             verify=get_ssl_verify(),
             timeout=CONFIG.get("HTTP_TIMEOUT", HTTP_TIMEOUT_DEFAULT),
         )

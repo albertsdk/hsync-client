@@ -12,7 +12,7 @@ import os
 import threading
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from hsync_common.endpoint import format_authority
 from hsync_common.protocol.rest import rest_buckets_url
@@ -123,7 +123,7 @@ NO_PEERS_MESSAGE = NO_DEVICE_MESSAGE
 READINESS_ENDPOINT_TIMEOUT_S = 10.0
 
 
-def run_p2p_mode(config: "HsyncConfig", log) -> int:
+def run_p2p_mode(config: "HsyncConfig", log: Any) -> int:
     """
     Handle P2P mode synchronization.
 
@@ -1002,10 +1002,10 @@ def _start_presence_bootstrap(
                                 expected_authority_cid=expected,
                                 accept_stint=fresh_admission,
                             )
-            except Exception:
+            except Exception as exc:
                 # Presence is diagnostic: a transient failure must never block
                 # or fail the sync itself.
-                pass
+                log.debug(f"Presence snapshot not applied: {exc}")
             stop.wait(2.0)
 
     thread = threading.Thread(target=_poll, name="hsync-presence-bootstrap", daemon=True)

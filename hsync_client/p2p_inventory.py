@@ -43,6 +43,11 @@ from loguru import logger as log
 
 P2P_INVENTORY_PER_CID_QUOTA = 2_000_000
 P2P_INVENTORY_GLOBAL_QUOTA = 20_000_000
+# Rows per holder lookup: (path, sha256) pairs use two bound variables each.
+# 200 pairs stay far below SQLite's classic 999-variable limit, so the query
+# works on every supported build while keeping a 500-file request to 3 reads.
+_HOLDERS_QUERY_CHUNK = 200
+
 P2P_INVENTORY_MAX_SESSIONS = 64
 P2P_INVENTORY_STAGING_TTL_S = 5 * 60.0
 P2P_INVENTORY_SCHEMA_VERSION = 1
@@ -984,34 +989,53 @@ class P2PInventoryStore:
     def holders_for(
         self, files: Iterable[P2PSourceFile]
     ) -> Mapping[tuple[str, str], tuple[InventoryHolder, ...]]:
-        """Return immutable current-owner holder snapshots for exact identities."""
-        result: dict[tuple[str, str], tuple[InventoryHolder, ...]] = {}
+        """Return immutable current-owner holder snapshots for exact identities.
+
+        A sources request may carry up to ``P2P_SOURCES_MAX_FILES`` identities;
+        looking each one up separately costs one round-trip per file. The
+        identities are deduplicated and fetched in bounded ``(path, sha256)``
+        batches, keeping the per-identity ``cid`` order and the empty tuple for
+        identities nobody holds.
+        """
+        identities: list[tuple[str, str]] = []
+        seen: set[tuple[str, str]] = set()
+        for file in files:
+            identity = (file["path"], file["sha256"])
+            if identity in seen:
+                continue
+            seen.add(identity)
+            identities.append(identity)
+        grouped: dict[tuple[str, str], list[InventoryHolder]] = {
+            identity: [] for identity in identities
+        }
         with self._lock:
             self._ensure_open()
-            for file in files:
-                path = file["path"]
-                digest = file["sha256"]
+            for start in range(0, len(identities), _HOLDERS_QUERY_CHUNK):
+                chunk = identities[start : start + _HOLDERS_QUERY_CHUNK]
+                placeholders = ", ".join(["(?, ?)"] * len(chunk))
                 rows = self._conn.execute(
-                    """
+                    f"""
                     SELECT h.cid, h.path, h.sha256, h.size
                     FROM inventory_holders AS h
                     JOIN inventory_sessions AS s ON s.cid = h.cid
-                    WHERE h.bucket = ? AND h.path = ? AND h.sha256 = ?
+                    WHERE h.bucket = ?
+                        AND (h.path, h.sha256) IN (VALUES {placeholders})
                         AND s.disabled = 0
-                    ORDER BY h.cid
+                    ORDER BY h.path, h.sha256, h.cid
                     """,
-                    (self._bucket, path, digest),
+                    (self._bucket, *(value for identity in chunk for value in identity)),
                 ).fetchall()
-                result[(path, digest)] = tuple(
-                    InventoryHolder(
-                        cid=str(row["cid"]),
-                        path=str(row["path"]),
-                        sha256=str(row["sha256"]),
-                        size=int(row["size"]),
+                for row in rows:
+                    key = (str(row["path"]), str(row["sha256"]))
+                    grouped[key].append(
+                        InventoryHolder(
+                            cid=str(row["cid"]),
+                            path=key[0],
+                            sha256=key[1],
+                            size=int(row["size"]),
+                        )
                     )
-                    for row in rows
-                )
-        return MappingProxyType(result)
+        return MappingProxyType({identity: tuple(holders) for identity, holders in grouped.items()})
 
     def row_counts(self) -> tuple[int, int, int]:
         """Return ``(sessions, staged, committed)`` for diagnostics/tests."""

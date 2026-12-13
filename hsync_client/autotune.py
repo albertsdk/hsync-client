@@ -28,7 +28,7 @@ from pathlib import Path
 from socket import create_connection
 from statistics import median as _median
 from time import monotonic
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from hsync_common.fs_profile import mountinfo_source_from_text as _mountinfo_source_from_text
 from hsync_common.protocol.rest import rest_health_url
@@ -476,7 +476,7 @@ def _windows_query_storage(path: str) -> tuple[int, bool] | None:  # pragma: no 
     invalid = wintypes.HANDLE(-1).value
     share, open_existing = 0x00000003, 3
 
-    def query(handle, property_id: int, size: int) -> bytes | None:
+    def query(handle: Any, property_id: int, size: int) -> bytes | None:
         request = _StorageQuery(property_id, 0)
         buffer = ctypes.create_string_buffer(size)
         returned = wintypes.DWORD(0)

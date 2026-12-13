@@ -177,6 +177,11 @@ if TYPE_CHECKING:
 # Constants
 # =============================================================================
 
+# Buffer the chunked file listing instead of one write (and, on the aiohttp
+# bridge, one thread→loop hop) per entry: a 100k-entry share otherwise pays
+# 100k crossings just to frame its JSON.
+_LISTING_WRITE_BUFFER_BYTES = 64 * 1024
+
 # Maximum number of concurrent request threads the P2P master will spawn.
 # Bounds resource consumption against a flood of peer connections. Sized
 # ABOVE the sum of realistic per-slave connection pools: with HTTP/1.1
@@ -646,62 +651,24 @@ def _path_lock_for(dest_path: str) -> threading.Lock:
         return lock
 
 
-class P2PEndpointMixin(_HTTPTransportBase):
-    """Transport-agnostic P2P endpoint logic.
+class _UploadEndpointBase(_HTTPTransportBase):
+    """Shared surface the upload endpoint group relies on.
 
-    Every endpoint handler (and the request dispatchers ``do_GET``/``do_POST``/
-    ``do_DELETE``/``do_PATCH``/``do_PUT``/``do_HEAD``) lives here and depends
-    only on the low-level HTTP surface supplied by the concrete transport:
-    ``headers``, ``rfile``/``wfile``, ``send_response``/``send_header``/
-    ``end_headers``, ``client_address``, ``close_connection`` and a ``server``
-    object exposing ``mode``/``bucket``/``peer_read_slots``/``cid_guard``/
-    ``source_service``/``inventory_store``. This is what lets the data plane run
-    unchanged on the unified aiohttp listener.
+    The real implementations stay on :class:`P2PEndpointMixin`; these stubs
+    keep the mixin type-checked without a circular reference to the composed
+    class.
     """
 
-    # Reference to the serving context for accessing the active role config
     server: _ServingContext  # type: ignore[assignment]
 
-    # HTTP/1.1 keep-alive: connections are reused across requests instead of
-    # paying a TCP+TLS handshake per request (the dominant per-file cost for
-    # many-small-files P2P syncs). Every response path MUST frame its body
-    # with an accurate Content-Length (or close the connection) to stay
-    # persistent-connection compliant — _send_json_response always sets it.
-    # Idle connections are reaped by ``timeout`` below.
-    protocol_version = "HTTP/1.1"
+    def _presence_client_ip(self) -> str:
+        raise NotImplementedError
 
-    # TCP_NODELAY on every accepted connection: with keep-alive the response
-    # body is a second small write on a socket whose header segment is not
-    # yet ACKed, so Nagle would park it behind the peer's delayed ACK — a
-    # ~40 ms stall on EVERY small response (measured by
-    # scripts/dev/benchmark_p2p_transfers.py: 24 req/s with Nagle vs hundreds
-    # without). HTTP/1.0's close-per-request masked this because each request
-    # started on a fresh socket with no unacknowledged data.
-    disable_nagle_algorithm = True
+    def _reject_duplicate_cid(self, origin_cid: str | None) -> bool:
+        raise NotImplementedError
 
-    # Seconds of read-silence after which an idle keep-alive connection is
-    # closed (see P2P_HANDLER_IDLE_TIMEOUT_S).
-    timeout = P2P_HANDLER_IDLE_TIMEOUT_S
-
-    def log_message(self, format: str, *args) -> None:
-        """Override to use our logger instead of stderr."""
-        log.debug(f"{self.address_string()} - {format % args}")
-
-    def log_request(self, code: int | HTTPStatus | str = "-", size: int | str = "-") -> None:
-        """Log one completed request line at DEBUG level.
-
-        Mirrors ``BaseHTTPRequestHandler.log_request`` so every transport
-        reports the request line (method, full path and query string) plus its
-        status identically. A transport whose ``send_response`` cannot inherit
-        the stdlib hook (the aiohttp bridge) calls this explicitly.
-        """
-        if isinstance(code, HTTPStatus):
-            code = code.value
-        self.log_message('"%s" %s %s', self.requestline, str(code), str(size))
-
-    @staticmethod
-    def _encode_json_response(data: dict | list) -> bytes:
-        return compact_json_bytes(data)
+    def _require_bucket(self) -> str | None:
+        raise NotImplementedError
 
     def _send_json_response(
         self,
@@ -709,16 +676,7 @@ class P2PEndpointMixin(_HTTPTransportBase):
         data: dict | list,
         *,
         extra_headers: Mapping[str, str] | None = None,
-    ) -> None:
-        """Send an exactly framed compact JSON response."""
-        body = self._encode_json_response(data)
-        self.send_response(status)
-        self.send_header("Content-Type", CONTENT_TYPE_JSON)
-        self.send_header("Content-Length", str(len(body)))
-        for name, value in (extra_headers or {}).items():
-            self.send_header(name, value)
-        self.end_headers()
-        self.wfile.write(body)
+    ) -> None: ...
 
     def _send_error_response(
         self,
@@ -726,1844 +684,13 @@ class P2PEndpointMixin(_HTTPTransportBase):
         message: str,
         *,
         extra_headers: Mapping[str, str] | None = None,
-    ) -> None:
-        """Send an error response."""
-        self._send_json_response(status, {"error": message}, extra_headers=extra_headers)
+    ) -> None: ...
 
-    # -- Chunked streaming (for responses of unknown length) ----------------
-    #
-    # The listing endpoint cannot know its body size without materialising the
-    # whole array, so it streams instead. These helpers frame the body as
-    # ``Transfer-Encoding: chunked`` (valid for the HTTP/1.1 keep-alive the
-    # transport is built around); the aiohttp transport overrides them because
-    # its StreamResponse frames the body itself.
+    def _send_error_response_safe(self, status: int, message: str) -> None: ...
 
-    def _begin_chunked_json(self) -> None:
-        """Start a chunked ``application/json`` 200 response."""
-        self.send_response(HTTP_OK)
-        self.send_header("Content-Type", CONTENT_TYPE_JSON)
-        self.send_header("Transfer-Encoding", "chunked")
-        self.end_headers()
 
-    def _write_chunk(self, data: bytes) -> None:
-        """Write one chunk (hex length, CRLF, payload, CRLF)."""
-        self.wfile.write(b"%x\r\n" % len(data) + data + b"\r\n")
-
-    def _end_chunked(self) -> None:
-        """Write the terminating zero-length chunk."""
-        self.wfile.write(b"0\r\n\r\n")
-
-    def _send_error_response_safe(self, status: int, message: str) -> None:
-        """Send an error response, silently swallowing socket/SSL failures.
-
-        Used when the peer may have already closed the connection (e.g. a
-        client read timeout during a large upload); without this guard the
-        write would raise ``SSLEOFError``/``BAD_LENGTH`` and pollute the log
-        with a secondary cascading error.
-        """
-        import ssl
-
-        try:
-            self._send_error_response(status, message)
-        except (ssl.SSLError, OSError, BrokenPipeError, ConnectionError) as e:
-            log.debug(f"Suppressed error response on closed socket: {e}")
-
-    def _require_bucket(self) -> str | None:
-        """Return the configured local bucket, or send 404 and return None.
-
-        Every bucket-scoped endpoint repeats the same "is a local bucket
-        configured?" gate; this helper is its single definition.
-        """
-        local_bucket = CONFIG.get("LOCAL_BUCKET", "")
-        if not local_bucket:
-            self._send_error_response(HTTP_NOT_FOUND, "Bucket not configured")
-            return None
-        return local_bucket
-
-    def _check_auth(self) -> bool:
-        """Check authentication if P2P_KEY is configured."""
-        p2p_key = CONFIG.get("P2P_KEY")
-        if not p2p_key:
-            # No authentication required
-            self._touch_presence_session()
-            return True
-
-        # Check Authorization header. Use a constant-time comparison so the
-        # validity of the bearer token cannot be inferred from response timing.
-        auth_header = self.headers.get("Authorization", "")
-        if auth_header.startswith("Bearer "):
-            token = auth_header[7:]
-            if hmac.compare_digest(token, str(p2p_key)):
-                self._touch_presence_session()
-                return True
-
-        if self.headers.get("Content-Length") or self.headers.get("Transfer-Encoding"):
-            self._reject_unread_body(HTTP_UNAUTHORIZED, "Unauthorized")
-        else:
-            self._send_error_response(HTTP_UNAUTHORIZED, "Unauthorized")
-        return False
-
-    def _touch_presence_session(self) -> None:
-        """Renew liveness for an admitted CID on an authenticated request."""
-        from hsync_client.group_presence import get_active
-
-        cid = self._valid_origin(_parse_request_query(self.path))
-        if cid is None:
-            return
-        coordinator = get_active()
-        if coordinator is None or coordinator.role != "master":
-            return
-        coordinator.touch_session(cid, client_ip=self._presence_client_ip())
-
-    def _check_mutation_auth(self) -> bool:
-        """Authorize a mutating endpoint under the explicit P2P write policy."""
-        if CONFIG.get("P2P_KEY"):
-            return self._check_auth()
-        if CONFIG.get("P2P_ALLOW_UNAUTHENTICATED_WRITES", False):
-            return True
-        if self.headers.get("Content-Length") or self.headers.get("Transfer-Encoding"):
-            self._reject_unread_body(
-                HTTP_FORBIDDEN,
-                "Unauthenticated P2P writes are disabled",
-            )
-        else:
-            self._send_error_response(HTTP_FORBIDDEN, "Unauthenticated P2P writes are disabled")
-        return False
-
-    def _is_seeder(self) -> bool:
-        return self.server.mode is P2PServerMode.seeder
-
-    def _send_method_not_allowed(self) -> None:
-        # Unsupported seeder requests are never parsed or drained. Closing the
-        # connection prevents an unread mutation body becoming a second request.
-        self.close_connection = True
-        body = compact_json_bytes({"error": "Method not allowed"})
-        self.send_response(HTTP_METHOD_NOT_ALLOWED)
-        self.send_header("Allow", "GET")
-        self.send_header("Content-Type", CONTENT_TYPE_JSON)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def _reject_temporary_bucket(self, path: str, *, body: bool = False) -> bool:
-        """A temporary host serves only the bucket it was started for.
-
-        The ordinary dispatcher ignores the bucket segment and serves the
-        configured local bucket, so a peer could name any bucket and still reach
-        the active share. Temporary sessions close that gap: the URL bucket must
-        equal the serving bucket, checked before the operation is routed.
-        """
-        direction = temporary_host_direction()
-        if direction is None:
-            return False
-        marker = "/api/v1/buckets/"
-        if marker not in path:
-            return False
-        bucket = path.split(marker, 1)[1].split("/", 1)[0]
-        expected = str(getattr(self, "_bucket", "") or CONFIG.get("REMOTE_BUCKET") or "")
-        if not expected or bucket == expected:
-            return False
-        log.info(
-            f"{ActionLabel.SECURITY} Refused a temporary-share request for bucket "
-            f"{bucket!r} (serving {expected!r})"
-        )
-        message = "Bucket not found"
-        if body and (self.headers.get("Content-Length") or self.headers.get("Transfer-Encoding")):
-            self._reject_unread_body(HTTP_NOT_FOUND, message)
-        else:
-            self._send_error_response(HTTP_NOT_FOUND, message)
-        return True
-
-    def _temporary_route_known(self, path: str, method: str) -> bool:
-        """Closed route vocabulary for a temporary host.
-
-        A bucket-scoped path that is not one of the APIs below is refused before
-        routing, so a future route cannot become reachable in a temporary share
-        merely by being added to the dispatcher.
-        """
-        if temporary_host_direction() is None:
-            return True
-        if "/api/v1/buckets/" not in path:
-            return True
-        suffixes = {
-            "GET": (
-                ENDPOINT_DIRS_SUFFIX,
-                ENDPOINT_FILES_SUFFIX,
-                ENDPOINT_FILES_DOWNLOAD_SUFFIX,
-                ENDPOINT_FILES_UPLOAD_STATUS_SUFFIX,
-                ENDPOINT_TOMBSTONES_SUFFIX,
-                ENDPOINT_DELTA_SIGNATURES_SUFFIX,
-            ),
-            "POST": (
-                ENDPOINT_FILES_SUFFIX,
-                ENDPOINT_DIRS_SUFFIX,
-                ENDPOINT_SYMLINKS_SUFFIX,
-                ENDPOINT_TOMBSTONES_SUFFIX,
-                ENDPOINT_DELTA_SIGNATURES_SUFFIX,
-                ENDPOINT_DELTA_APPLY_SUFFIX,
-            ),
-            "DELETE": (ENDPOINT_FILES_SUFFIX,),
-            "PATCH": (ENDPOINT_FILES_SUFFIX, ENDPOINT_FILES_PERMISSIONS_SUFFIX),
-        }
-        if method == "GET" and ENDPOINT_DELTA_DATA_MARKER in path:
-            return True
-        return any(path.endswith(suffix) for suffix in suffixes.get(method, ()))
-
-    def _reject_unknown_temporary_route(self, path: str, method: str) -> bool:
-        if self._temporary_route_known(path, method):
-            return False
-        self._send_error_response(HTTP_NOT_FOUND, "Not found")
-        return True
-
-    def _reject_temporary_operation(self, operation: str, *, body: bool = False) -> bool:
-        """Refuse a peer operation the temporary host's direction forbids.
-
-        The check runs after credentials, so an unauthenticated caller learns
-        nothing about the policy. Unknown operations are denied by the shared
-        vocabulary in :mod:`hsync_client.temporary`.
-        """
-        direction = temporary_host_direction()
-        if direction is None or temporary_operation_allowed(direction, operation):
-            return False
-        log.info(
-            f"{ActionLabel.SECURITY} Refused {operation!r} on a temporary share "
-            f"serving direction={direction}"
-        )
-        message = "Operation not allowed in this temporary share"
-        if body and (self.headers.get("Content-Length") or self.headers.get("Transfer-Encoding")):
-            self._reject_unread_body(HTTP_FORBIDDEN, message)
-        else:
-            self._send_error_response(HTTP_FORBIDDEN, message)
-        return True
-
-    def _begin_mutation(self) -> tuple[str, dict] | None:
-        """Shared prologue of the mutating verbs.
-
-        A read-only seeder or an unauthorized caller is answered here, so the
-        caller returns on ``None``; otherwise returns the request path and its
-        parsed query.
-        """
-        if self._is_seeder():
-            self._send_method_not_allowed()
-            return None
-        if not self._check_mutation_auth():
-            return None
-        return urlparse(self.path).path, _parse_request_query(self.path)
-
-    def do_GET(self) -> None:
-        """Serve one request; a data-plane serve is one reported attempt."""
-        with transfer_attempt():
-            self._do_get()
-
-    def _do_get(self) -> None:
-        """Handle GET requests."""
-        if not self._check_auth():
-            return
-        # An authorized peer request is a live link *for the serving role*: the
-        # master reports "connected" from here on, even before that peer's
-        # control WebSocket is up (see ``hsync_client/p2p_link.py``). A seeder
-        # keeps its own link status (the one of its master session), so serving a
-        # download from it must not claim one.
-        if not self._is_seeder():
-            note_master_datapath_activity()
-
-        parsed = urlparse(self.path)
-        path = parsed.path
-        query = _parse_request_query(self.path)
-
-        # Health and clock are role-independent: serving them before the seeder
-        # split keeps one implementation instead of one per role.
-        if path == ENDPOINT_HEALTH:
-            self._handle_health()
-            return
-        if path == ENDPOINT_TIME:
-            self._handle_time()
-            return
-        if path == ENDPOINT_PRESENCE:
-            self._handle_presence(query)
-            return
-
-        if self._is_seeder():
-            self._handle_seeder_get(path, query)
-            return
-
-        # Bucket-scoped REST routes, most specific suffix first. The prefix is
-        # tested once: every one of them lives under /api/v1/buckets/{bucket}.
-        if ENDPOINT_BUCKETS_PREFIX in path:
-            if self._reject_temporary_bucket(path):
-                return
-            if self._reject_unknown_temporary_route(path, "GET"):
-                return
-            if self._dispatch_bucket_get(path, query):
-                return
-
-        self._send_error_response(HTTP_NOT_FOUND, "Not found")
-
-    def _handle_seeder_get(self, path: str, query: dict) -> None:
-        """Serve a download to a peer from a read-only seeder, or refuse it."""
-        download_path = (
-            f"{ENDPOINT_BUCKETS_PREFIX}/{self.server.bucket}{ENDPOINT_FILES_DOWNLOAD_SUFFIX}"
-        )
-        if path != download_path:
-            self._send_method_not_allowed()
-            return
-        required = {"filename", "sha256", "cid"}
-        if set(query) != required or any(len(query[key]) != 1 for key in required):
-            self._send_error_response(HTTP_BAD_REQUEST, "Invalid seeder query")
-            return
-        expected_sha = query["sha256"][0]
-        requester_cid = query["cid"][0]
-        if (
-            not is_sha256_hex(expected_sha)
-            or expected_sha != expected_sha.lower()
-            or not is_valid_cid(requester_cid)
-        ):
-            self._send_error_response(HTTP_BAD_REQUEST, "Invalid seeder query")
-            return
-        slots = self.server.peer_read_slots
-        if slots is None:
-            raise RuntimeError("seeder server is missing its read-cap semaphore")
-        if not slots.acquire(blocking=False):
-            # Saturated, not broken: tell the requester how long to wait so it
-            # defers this seeder instead of pricing the refusal as a failure.
-            self._send_error_response(
-                HTTP_SERVICE_UNAVAILABLE,
-                "Seeder read cap reached",
-                extra_headers={"Retry-After": str(SEEDER_RETRY_AFTER_S)},
-            )
-            return
-        try:
-            self._handle_download(query, expected_sha256=expected_sha)
-        finally:
-            slots.release()
-
-    def _dispatch_bucket_get(self, path: str, query: dict) -> bool:
-        """Route a bucket-scoped GET by suffix (most specific first); True if handled."""
-        # List directory permissions: /api/v1/buckets/{bucket}/dirs
-        if path.endswith(ENDPOINT_DIRS_SUFFIX):
-            self._handle_list_dirs()
-            return True
-        # List files: /api/v1/buckets/{bucket}/files
-        if path.endswith(ENDPOINT_FILES_SUFFIX):
-            self._handle_list_files(query)
-            return True
-        # Download file: /api/v1/buckets/{bucket}/files/download
-        if path.endswith(ENDPOINT_FILES_DOWNLOAD_SUFFIX):
-            if self._reject_temporary_operation(OPERATION_DOWNLOAD):
-                return True
-            self._handle_download(query)
-            return True
-        # Upload status: /api/v1/buckets/{bucket}/files/upload-status
-        if path.endswith(ENDPOINT_FILES_UPLOAD_STATUS_SUFFIX):
-            self._handle_upload_status(query)
-            return True
-        # Delta signatures: /api/v1/buckets/{bucket}/files/delta/signatures
-        if path.endswith(ENDPOINT_DELTA_SIGNATURES_SUFFIX):
-            if self._reject_temporary_operation(OPERATION_DELTA):
-                return True
-            from hsync_client.p2p_delta import handle_delta_signatures_get
-
-            handle_delta_signatures_get(self, query)
-            return True
-        # Delta literal payload: /api/v1/buckets/{bucket}/files/delta/data/{token}
-        if ENDPOINT_DELTA_DATA_MARKER in path:
-            if self._reject_temporary_operation(OPERATION_DELTA):
-                return True
-            from hsync_client.p2p_delta import handle_delta_data
-
-            bucket = path.split(f"{ENDPOINT_BUCKETS_PREFIX}/", 1)[-1].split("/", 1)[0]
-            token = path.rsplit(ENDPOINT_DELTA_DATA_MARKER, 1)[-1]
-            handle_delta_data(self, bucket, token)
-            return True
-        # Tombstones: /api/v1/buckets/{bucket}/tombstones
-        if path.endswith(ENDPOINT_TOMBSTONES_SUFFIX):
-            if self._reject_temporary_operation(OPERATION_TOMBSTONES_GET):
-                return True
-            self._handle_tombstones()
-            return True
-        return False
-
-    def do_POST(self) -> None:
-        """Serve one request; a data-plane upload is one reported attempt."""
-        with transfer_attempt():
-            self._do_post()
-
-    def _do_post(self) -> None:  # noqa: C901
-        """Handle POST requests."""
-        if self._is_seeder():
-            self._send_method_not_allowed()
-            return
-        # Same evidence as GET: a peer posting to the serving port is using the
-        # data plane, so the link is live whether or not its socket is up yet.
-        note_master_datapath_activity()
-        parsed = urlparse(self.path)
-        path = parsed.path
-
-        source_service = self.server.source_service
-        if path.endswith(ENDPOINT_FILES_SOURCES_SUFFIX):
-            if source_service is None:
-                self._reject_unread_body(HTTP_NOT_FOUND, "Not found")
-                return
-            sources_path = (
-                f"{ENDPOINT_BUCKETS_PREFIX}/{source_service.bucket}{ENDPOINT_FILES_SOURCES_SUFFIX}"
-            )
-            if path != sources_path:
-                self._reject_unread_body(HTTP_NOT_FOUND, "Not found")
-                return
-            if not self._check_auth():
-                return
-            if self._reject_temporary_bucket(path, body=True):
-                return
-            if self._reject_temporary_operation(OPERATION_SOURCES, body=True):
-                return
-            self._handle_sources(source_service)
-            return
-
-        # Producing a delta from requester signatures is read-only: it exposes
-        # no more content than GET /files/download and remains available in a
-        # no-key download-only group.
-        if path.endswith(ENDPOINT_DELTA_SIGNATURES_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
-            if not self._check_auth():
-                return
-            if self._reject_temporary_bucket(path, body=True):
-                return
-            if self._reject_temporary_operation(OPERATION_DELTA, body=True):
-                return
-            from hsync_client.p2p_delta import handle_delta_signatures_post
-
-            handle_delta_signatures_post(self)
-            return
-
-        if not self._check_mutation_auth():
-            return
-
-        # Tombstone gossip (slave -> master): /api/v1/buckets/{bucket}/tombstones
-        if path.endswith(ENDPOINT_TOMBSTONES_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
-            if self._reject_temporary_operation(OPERATION_TOMBSTONES_MERGE, body=True):
-                return
-            self._handle_tombstones_merge()
-            return
-
-        # Symlink creation (slave -> master): /api/v1/buckets/{bucket}/symlinks
-        if path.endswith(ENDPOINT_SYMLINKS_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
-            if self._reject_temporary_operation(OPERATION_SYMLINK, body=True):
-                return
-            self._handle_symlink(_parse_request_query(self.path))
-            return
-
-        # Delta apply (upload delta): /api/v1/buckets/{bucket}/files/delta/apply
-        if path.endswith(ENDPOINT_DELTA_APPLY_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
-            if self._reject_temporary_operation(OPERATION_DELTA, body=True):
-                return
-            self._handle_delta_apply()
-            return
-
-        # Create directory: /api/v1/buckets/{bucket}/dirs
-        if path.endswith(ENDPOINT_DIRS_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
-            if self._reject_temporary_operation(OPERATION_CREATE_DIR, body=True):
-                return
-            query = _parse_request_query(self.path)
-            self._handle_create_dir(query)
-            return
-
-        # Upload file: /api/v1/buckets/{bucket}/files
-        if path.endswith(ENDPOINT_FILES_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
-            if self._reject_temporary_operation(OPERATION_UPLOAD, body=True):
-                return
-            self._handle_upload()
-            return
-
-        self._send_error_response(HTTP_NOT_FOUND, "Not found")
-
-    @staticmethod
-    def _empty_sources_response(files: list[dict]) -> Any:
-        """Build the all-empty garbage-collection response for *files*."""
-        return build_p2p_sources_response(
-            files=[
-                {"path": file["path"], "sha256": file["sha256"], "sources": []} for file in files
-            ]
-        )
-
-    def _handle_sources(self, source_service: P2PSourceService) -> None:
-        """Validate and resolve one strict peer-source batch request."""
-        content_type = self.headers.get("Content-Type", "")
-        if content_type.split(";", 1)[0].strip().lower() != CONTENT_TYPE_JSON:
-            self._reject_unread_body(HTTP_BAD_REQUEST, "Content-Type must be application/json")
-            return
-        if self.headers.get("Transfer-Encoding"):
-            self._reject_unread_body(HTTP_BAD_REQUEST, "Chunked request bodies are unsupported")
-            return
-
-        raw_length = self.headers.get("Content-Length")
-        content_length = (
-            int(raw_length)
-            if raw_length is not None and raw_length.isascii() and raw_length.isdigit()
-            else -1
-        )
-        if content_length > P2P_SOURCES_MAX_BODY_BYTES:
-            self._reject_unread_body(HTTP_CONTENT_TOO_LARGE, "Request body too large")
-            return
-        if content_length <= 0:
-            self._reject_unread_body(HTTP_BAD_REQUEST, "Invalid Content-Length")
-            return
-
-        body = self.rfile.read(content_length)
-        if len(body) != content_length:
-            self.close_connection = True
-            self._send_error_response(HTTP_BAD_REQUEST, "Incomplete request body")
-            return
-        try:
-            payload = json.loads(body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            self._send_error_response(HTTP_BAD_REQUEST, "Invalid JSON body")
-            return
-
-        request = validate_p2p_sources_request(payload)
-        if request is None:
-            self._send_error_response(HTTP_BAD_REQUEST, "Invalid sources request")
-            return
-
-        requester_cid = request["cid"]
-        requester_address = (
-            self.client_address[0]
-            if isinstance(self.client_address, tuple)
-            else str(self.client_address)
-        )
-        guard = getattr(self.server, "cid_guard", None)
-        if guard is not None and guard.request_conflict(requester_cid, requester_address):
-            if guard.should_report(requester_cid, requester_address):
-                log.error(
-                    f"{ActionLabel.SECURITY} P2P sources request from "
-                    f"{requester_address} claims CID {requester_cid} owned by another host"
-                )
-            self._send_error_response(HTTP_FORBIDDEN, "Requester CID is owned by another host")
-            return
-
-        try:
-            response = source_service.resolve(
-                requester_cid=requester_cid,
-                requester_address=requester_address,
-                files=request["files"],
-            )
-        except Exception:
-            log.exception("P2P source lookup failed; returning an empty source list")
-            try:
-                response = self._empty_sources_response(request["files"])
-            except ValueError:
-                self._send_error_response(HTTP_BAD_REQUEST, "Sources response would exceed limit")
-                return
-        if len(self._encode_json_response(response)) > P2P_SOURCES_MAX_BODY_BYTES:
-            response = self._empty_sources_response(request["files"])
-            if len(self._encode_json_response(response)) > P2P_SOURCES_MAX_BODY_BYTES:
-                self._send_error_response(
-                    HTTP_CONTENT_TOO_LARGE, "Sources response would exceed limit"
-                )
-                return
-        self._send_json_response(HTTP_OK, response)
-
-    def _reject_unread_body(self, status: int, message: str) -> None:
-        """Reject a request before reading its body and disable connection reuse."""
-        self.close_connection = True
-        self._send_error_response(status, message)
-
-    def do_DELETE(self) -> None:
-        """Handle DELETE requests for bidirectional sync."""
-        request = self._begin_mutation()
-        if request is None:
-            return
-        path, query = request
-
-        if self._reject_temporary_bucket(path, body=True):
-            return
-        if self._reject_unknown_temporary_route(path, "DELETE"):
-            return
-        # Delete file: /api/v1/buckets/{bucket}/files?path=...
-        if path.endswith(ENDPOINT_FILES_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
-            if self._reject_temporary_operation(OPERATION_DELETE, body=True):
-                return
-            # A device that keeps deletions never removes its own files, so it
-            # refuses a peer's delete too: the policy is about this device's
-            # content, not about who asked. 409 is a definitive refusal — the
-            # peer logs it and does not retry — which is right here, since a
-            # `keep` device will never accept the delete.
-            if deletions_are_kept(CONFIG):
-                log.info(
-                    f"{ActionLabel.REMOTE_DEL_KEPT} Refused peer DELETE (deletion policy: keep)"
-                )
-                self._send_error_response(HTTP_CONFLICT, "Deletions are kept on this device")
-                return
-            self._handle_delete(query)
-            return
-
-        self._send_error_response(HTTP_NOT_FOUND, "Not found")
-
-    def do_PATCH(self) -> None:
-        """Handle PATCH requests for rename operations."""
-        request = self._begin_mutation()
-        if request is None:
-            return
-        path, query = request
-
-        # Permission-only change: /api/v1/buckets/{bucket}/files/permissions
-        if path.endswith(ENDPOINT_FILES_PERMISSIONS_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
-            if self._reject_temporary_operation(OPERATION_PERMISSIONS, body=True):
-                return
-            self._handle_patch_permissions(query)
-            return
-
-        # Rename file/dir: /api/v1/buckets/{bucket}/files?src=...&dst=...
-        if path.endswith(ENDPOINT_FILES_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
-            if self._reject_temporary_operation(OPERATION_RENAME, body=True):
-                return
-            self._handle_rename(query)
-            return
-
-        self._send_error_response(HTTP_NOT_FOUND, "Not found")
-
-    def do_PUT(self) -> None:
-        """Reject unsupported writes consistently in read-only seeder mode."""
-        if self._is_seeder():
-            self._send_method_not_allowed()
-            return
-        self._send_error_response(HTTP_NOT_FOUND, "Not found")
-
-    def do_HEAD(self) -> None:
-        """Reject unsupported HEAD requests with the seeder's route policy."""
-        self._send_method_not_allowed()
-
-    def _reject_duplicate_cid(self, origin_cid) -> bool:
-        """Refuse a write claiming a duplicated device identity (409).
-
-        A request whose ``cid`` is this master's own, or is bound to a
-        *different* source address in the shared slave-CID registry, comes from
-        a cloned ``HSYNC_DEVICE_DIR``: two live peers sharing a CID would
-        corrupt the causal vector-clock and tombstone authorship. The check
-        runs after ``_check_auth``, so unauthenticated callers cannot probe
-        which CIDs are in use.
-
-        Returns True (and sends the 409 response) on conflict.
-        """
-        guard = getattr(self.server, "cid_guard", None)
-        if guard is None or not origin_cid or not is_valid_cid(origin_cid):
-            return False
-        client_ip = (
-            self.client_address[0]
-            if isinstance(self.client_address, tuple)
-            else str(self.client_address)
-        )
-        if not guard.request_conflict(origin_cid, client_ip):
-            return False
-        if guard.should_report(origin_cid, client_ip):
-            log.error(
-                f"{ActionLabel.SECURITY} Duplicate device identity: write from "
-                f"{self.address_string()} claims CID {origin_cid} which is already in use "
-                f"(this master or another host). Refusing the request."
-            )
-        self._send_error_response(HTTP_CONFLICT, "Duplicate device identity")
-        return True
-
-    def _valid_origin(self, query: dict) -> str | None:
-        """Return the request's ``cid`` when it is a well-formed CID, else None."""
-        origin_cid = _first(query, "cid")
-        return origin_cid if isinstance(origin_cid, str) and is_valid_cid(origin_cid) else None
-
-    def _mark_origin(self, query: dict, *paths: str) -> str | None:
-        """Attribute *paths* to the requesting peer's CID for echo suppression.
-
-        Returns the CID that was recorded, or ``None`` when the request carries
-        no valid one. The mark is only *honoured* on authenticated requests
-        (``mark_inbound_origin``'s ``authenticated`` gate): without ``P2P_KEY``
-        any peer could otherwise spoof another peer's CID and silence its events.
-        Shared by every mutation handler so the validity check and that gate
-        cannot drift.
-        """
-        origin_cid = self._valid_origin(query)
-        if origin_cid is None:
-            return None
-        from hsync_client.p2p_websocket import mark_inbound_origin
-
-        authenticated = bool(CONFIG.get("P2P_KEY"))
-        for path in paths:
-            mark_inbound_origin(path, origin_cid, authenticated=authenticated)
-        return origin_cid
-
-    def _resolve_confined_path(
-        self, rel_path: str, *, resolve_final: bool = True
-    ) -> tuple[str, str] | None:
-        """Bucket-confine a peer-supplied relative path; ``(full_path, bucket)`` or None.
-
-        Single definition of the require-bucket + ``resolve_within`` +
-        invalid-path response shared by the mutation handlers. Sends the error
-        response and returns ``None`` on failure. ``resolve_final=False`` keeps
-        a final symlink as the LINK entry (delete/symlink); the default full
-        resolve is used where the target content is meant (create-dir).
-        """
-        local_bucket = self._require_bucket()
-        if not local_bucket:
-            return None
-        full_path = resolve_within(local_bucket, rel_path, resolve_final=resolve_final)
-        if not full_path:
-            self._send_error_response(HTTP_BAD_REQUEST, "Invalid path")
-            return None
-        return full_path, local_bucket
-
-    def _parse_optional_int_param(
-        self, query: dict, key: str, *, minimum: int
-    ) -> tuple[int, bool, bool]:
-        """Parse one optional integer query param as ``(value, present, ok)``.
-
-        ``ok`` is False when a 400 was already sent, so the caller returns
-        immediately. A missing param yields ``(0, False, True)``.
-        """
-        raw = _first(query, key)
-        if raw is None:
-            return 0, False, True
-        try:
-            value = int(raw)
-        except (TypeError, ValueError, OverflowError):
-            self._send_error_response(HTTP_BAD_REQUEST, f"Invalid '{key}' parameter")
-            return 0, True, False
-        if value < minimum:
-            self._send_error_response(HTTP_BAD_REQUEST, f"Invalid '{key}' parameter")
-            return 0, True, False
-        return value, True, True
-
-    def _parse_patch_mtimes(self, query: dict) -> tuple[int, int] | None:
-        """Parse the optional corrected/raw mtime params; None when already answered."""
-        mtime, present, ok = self._parse_optional_int_param(query, "mtime", minimum=0)
-        if not ok:
-            return None
-        if present:
-            # ADR-0023 receiver-side guard: a far-future peer value must not win
-            # every tie-break.
-            mtime = parse_incoming_corrected_mtime(mtime)
-        # A clock-free peer (no reference measured its clock) cannot express a
-        # *corrected* mtime, so it sends the raw on-disk value instead. It is
-        # applied verbatim (clamped), never through the corrected conversion.
-        raw_mtime, present, ok = self._parse_optional_int_param(query, "raw_mtime", minimum=1)
-        if not ok:
-            return None
-        if present:
-            raw_mtime = int(clamp_incoming_raw_mtime(raw_mtime))
-        return mtime, raw_mtime
-
-    def _check_expected_sha(
-        self,
-        query: dict,
-        full_path: str,
-        *,
-        conflict_message: str = "File content changed; metadata not applied",
-    ) -> bool:
-        """Enforce the optional expected-SHA guard; False when a check already answered."""
-        expected_sha256 = _first(query, "expected_sha256") or ""
-        if not expected_sha256:
-            return True
-        # The slave only reached this branch because its content matched the
-        # listing; a path that no longer holds that content was written
-        # concurrently, so the metadata must not be applied.
-        if not is_sha256_hex(expected_sha256):
-            self._send_error_response(HTTP_BAD_REQUEST, "Invalid 'expected_sha256' parameter")
-            return False
-        current = File.get(full_path)
-        if (
-            current is None
-            or not current.sha256sum
-            or not hmac.compare_digest(expected_sha256, current.sha256sum)
-        ):
-            self._send_error_response(HTTP_CONFLICT, conflict_message)
-            return False
-        return True
-
-    def _handle_patch_permissions(self, query: dict) -> None:
-        """Apply a content-unchanged metadata change (chmod / touch) from a slave.
-
-        Metadata-only convergence: the slave declares the bucket-relative
-        ``filename``, the desired octal ``permissions`` and/or a corrected
-        ``mtime`` — or, from a slave with no measured clock, a raw
-        ``raw_mtime`` applied verbatim — and no file bytes cross the wire. Only
-        REGULAR files are handled
-        (directory modes go through the ``/dirs`` surface — a directory chmod
-        must keep the owner rwx floor, which the file setter does not apply).
-        The new mode is sanitized (special bits stripped) and the mtime applied
-        when either diverges. The master's own watcher then observes the
-        IN_ATTRIB change and broadcasts the ``modified`` event to the other
-        slaves, exactly like the central server's same-SHA branch.
-        """
-        if self._reject_duplicate_cid(_first(query, "cid")):
-            return
-
-        rel_path = _first(query, "filename")
-        permissions = _first(query, "permissions")
-        parsed_mtimes = self._parse_patch_mtimes(query)
-        if parsed_mtimes is None:
-            return
-        mtime, raw_mtime = parsed_mtimes
-
-        if not rel_path or (not permissions and mtime <= 0 and raw_mtime <= 0):
-            self._send_error_response(HTTP_BAD_REQUEST, "Missing 'filename' or metadata to apply")
-            return
-
-        from hsync_common.permissions import is_valid_octal_permissions
-
-        if permissions and not is_valid_octal_permissions(permissions):
-            self._send_error_response(HTTP_BAD_REQUEST, "Invalid 'permissions' parameter")
-            return
-
-        resolved = self._resolve_confined_path(rel_path, resolve_final=False)
-        if resolved is None:
-            return
-        full_path, _ = resolved
-
-        target = Path(full_path)
-        if target.is_symlink() or not target.is_file():
-            # Symlinks are replicated structurally (their POSIX mode is always
-            # 0777 anyway); directories go through the /dirs surface.
-            self._send_error_response(HTTP_NOT_FOUND, "File not found")
-            return
-
-        if not self._check_expected_sha(query, full_path):
-            return
-
-        origin_cid = self._valid_origin(query)
-        try:
-            # Attribute the resulting IN_ATTRIB event to the slave that sent it
-            # so its watcher can suppress its own echo (only honoured on
-            # authenticated requests).
-            if origin_cid:
-                self._mark_origin(query, full_path)
-
-            from hsync_client.utils import set_permissions
-
-            if permissions:
-                set_permissions(full_path, permissions)
-            applied_mtime = 0
-            if mtime > 0:
-                # ``mtime`` is an ADR-0023 corrected time: convert it back to the
-                # master's raw clock before writing it, or the next correction
-                # re-adds the offset and the value never matches.
-                applied_mtime = int(uncorrect_mtime(mtime))
-            elif raw_mtime > 0:
-                # Clock-free peer: the value already is the raw mtime.
-                applied_mtime = raw_mtime
-            if applied_mtime > 0:
-                current_mtime = int(target.stat().st_mtime)
-                if abs(current_mtime - applied_mtime) > MTIME_PROPAGATION_TOLERANCE_SECONDS:
-                    os.utime(full_path, (applied_mtime, applied_mtime))
-        except (OSError, ValueError, OverflowError) as e:
-            log.warning(f'Metadata update failed for "{full_path}": {e}')
-            self._send_error_response(HTTP_INTERNAL_ERROR, "Metadata update failed")
-            return
-
-        log.info(
-            f'{ActionLabel.PERMISSION} Metadata updated: "{full_path}" '
-            f"(permissions={permissions}, mtime={mtime or raw_mtime})"
-        )
-        self._send_json_response(HTTP_OK, {"info": "Metadata updated"})
-
-    def _resolve_rename_paths(
-        self, local_bucket: str, src_rel: str, dst_rel: str
-    ) -> tuple[str, str] | None:
-        """Confine and sanity-check both rename endpoints; None if already answered.
-
-        Paths are peer-supplied and untrusted: ``resolve_final=False`` on BOTH
-        endpoints keeps a link as the LINK entry (the default full resolve would
-        dereference it and rename the target instead).
-        """
-        src_path = resolve_within(local_bucket, src_rel, resolve_final=False)
-        dst_path = resolve_within(local_bucket, dst_rel, resolve_final=False)
-        if not src_path or not dst_path:
-            self._send_error_response(HTTP_BAD_REQUEST, "Invalid path")
-            return None
-        if self._reject_inside_tree_delete(dst_path):
-            return None
-        # Dangling links are real entries: Path.exists() follows the link and would
-        # report a dangling rename source as missing. Recognize both.
-        src = Path(src_path)
-        if not (src.is_symlink() or src.exists()):
-            self._send_error_response(HTTP_NOT_FOUND, "Source not found")
-            return None
-        if Path(dst_path).is_symlink() or Path(dst_path).exists():
-            # A concurrently created destination is a conflict, never an
-            # overwrite: the slave falls back to the ordinary upload path.
-            self._send_error_response(HTTP_CONFLICT, "Destination already exists")
-            return None
-        return src_path, dst_path
-
-    def _parse_rename_params(
-        self, query: dict, src_path: str, src: Path
-    ) -> tuple[str, str, int] | None:
-        """Validate the optional rename parameters; None when a check already answered."""
-        expected_sha256 = _first(query, "expected_sha256") or ""
-        if expected_sha256 and not is_sha256_hex(expected_sha256):
-            self._send_error_response(HTTP_BAD_REQUEST, "Invalid 'expected_sha256' parameter")
-            return None
-        if (
-            expected_sha256
-            and not src.is_symlink()
-            and not src.is_dir()
-            # The listing the slave planned against is stale: never move bytes
-            # nobody verified — let it fall back to an upload.
-            and not self._check_expected_sha(
-                query,
-                src_path,
-                conflict_message="Source content no longer matches the expected checksum",
-            )
-        ):
-            return None
-        permissions = _first(query, "permissions") or ""
-        if permissions:
-            from hsync_common.permissions import is_valid_octal_permissions
-
-            if not is_valid_octal_permissions(permissions):
-                self._send_error_response(HTTP_BAD_REQUEST, "Invalid 'permissions' parameter")
-                return None
-        mtime, _, ok = self._parse_optional_int_param(query, "mtime", minimum=0)
-        if not ok:
-            return None
-        return expected_sha256, permissions, mtime
-
-    def _handle_rename(self, query: dict) -> None:
-        """Handle a file/directory move without transferring bytes.
-
-        Same contract as the central server's ``PATCH …/files`` (``src``, ``dst``,
-        ``cid``, optional ``expected_sha256``/``mtime``/``permissions``): a slave
-        renames a file locally while the master still holds the old path, and
-        both sides advertise the same content hash, so moving the master's copy
-        converges without re-uploading the bytes.
-
-        A rename vacates the source exactly like a delete and repopulates the
-        destination exactly like a creation: the master's watcher mints the
-        source tombstone (``on_moved`` → ``_on_deleted``), while this handler
-        carries the stored version lineage to the new path and refuses to
-        overwrite an existing destination.
-        """
-        if self._reject_duplicate_cid(_first(query, "cid")):
-            return
-
-        from os import rename
-
-        src_rel = _first(query, "src")
-        dst_rel = _first(query, "dst")
-
-        if not src_rel or not dst_rel:
-            self._send_error_response(HTTP_BAD_REQUEST, "Missing 'src' or 'dst' parameter")
-            return
-
-        local_bucket = self._require_bucket()
-        if not local_bucket:
-            return
-
-        resolved = self._resolve_rename_paths(local_bucket, src_rel, dst_rel)
-        if resolved is None:
-            return
-        src_path, dst_path = resolved
-        src = Path(src_path)
-
-        params = self._parse_rename_params(query, src_path, src)
-        if params is None:
-            return
-        _expected_sha256, permissions, mtime = params
-
-        try:
-            # Create parent directory if needed
-            dst_parent = str(Path(dst_path).parent)
-            if dst_parent and not Path(dst_parent).exists():
-                Path(dst_parent).mkdir(parents=True, exist_ok=True)
-
-            # Mark both paths as inbound so the master's filesystem watcher
-            # broadcasts the resulting `renamed` event with the originator
-            # CID, allowing the sender to discard its own echo.  The CID is
-            # only honoured on authenticated requests: without P2P_KEY any P2P
-            # peer could spoof another peer's CID and suppress its events.
-            self._mark_origin(query, src_path, dst_path)
-
-            rename(src_path, dst_path)
-
-            # A rename is not an edit: carry the stored version lineage to the
-            # destination so the master's arbitration view follows the content.
-            from hsync_client.sync_state import move_base
-
-            move_base(src_path, dst_path)
-
-            if permissions:
-                from hsync_client.utils import set_permissions
-
-                set_permissions(dst_path, permissions)
-            if mtime > 0 and not Path(dst_path).is_dir():
-                # Apply the uploader's raw mtime with the same far-future clamp
-                # the central server applies: an absurd value must not win every
-                # tie-break (ADR-0023).
-                clamped = clamp_incoming_raw_mtime(mtime, utc_now_epoch())
-                mtime = int(clamped) if clamped != mtime else mtime
-                os.utime(dst_path, (mtime, mtime))
-
-            # The move vacated the source path: keep the empty directory alive
-            # with a sentinel, exactly like a delete does.
-            self._ensure_sentinel_in_parent(src_path)
-
-            content: dict = {"info": "Renamed successfully"}
-            dst_file = File.get(dst_path)
-            if dst_file is not None:
-                from hsync_client.sync_state import version_info_for_path
-
-                content["file"] = file_entry(dst_file, local_bucket)
-                version = version_info_for_path(dst_path)
-                if version is not None:
-                    content["version"] = version
-            self._send_json_response(HTTP_OK, content)
-
-        except Exception as e:
-            log.error(f"Error renaming {src_path} -> {dst_path}: {e}")
-            self._send_error_response(HTTP_INTERNAL_ERROR, f"Rename error: {e}")
-
-    def _handle_delete(self, query: dict) -> None:
-        """Handle file/directory deletion from client."""
-        if self._reject_duplicate_cid(_first(query, "cid")):
-            return
-
-        rel_path = _first(query, "path")
-        is_dir = _first(query, "is_dir", "false").lower() == "true"
-
-        if not rel_path:
-            self._send_error_response(HTTP_BAD_REQUEST, "Missing 'path' parameter")
-            return
-
-        # Peer-supplied path is untrusted: validated and confined to the bucket
-        # (rejects traversal, absolute paths and sibling-prefix confusion).
-        # resolve_final=False keeps a symlink AT this path as the LINK entry, so
-        # "delete the link" never dereferences and deletes the target file.
-        resolved = self._resolve_confined_path(rel_path, resolve_final=False)
-        if resolved is None:
-            return
-        full_path, _ = resolved
-
-        if not (Path(full_path).is_symlink() or Path(full_path).exists()):
-            # Already deleted, return success. No mark_inbound_origin is
-            # recorded here, so if another concurrent request's rmtree fires
-            # a `deleted` event for this path it will broadcast with the
-            # master CID (echo not suppressed on the originator).
-            log.debug(
-                f"[DELETE-API] already-deleted branch: path={full_path} is_dir={is_dir} "
-                f"origin_cid={_first(query, 'cid')}"
-            )
-            self._send_json_response(HTTP_OK, {"info": "File already deleted"})
-            return
-
-        # Mark the path as inbound so the resulting `deleted` event from the
-        # filesystem watcher is broadcast with the originator's CID.
-        # The CID is always recorded for accurate logging; only authenticated
-        # CIDs are used for echo suppression (consume_inbound_origin gate).
-        origin_cid = self._valid_origin(query)
-        marked = self._mark_origin(query, full_path) is not None
-        log.debug(
-            f"[DELETE-API] delete branch: path={full_path} is_dir={is_dir} "
-            f"origin_cid={origin_cid} marked={marked} p2p_key_set={bool(CONFIG.get('P2P_KEY'))}"
-        )
-
-        try:
-            if Path(full_path).is_symlink():
-                # Remove the LINK entry, never its target: the is_dir branch's
-                # rmtree would dereference a dir-symlink and destroy the target
-                # tree. A file-symlink is structurally a link too.
-                os.remove(full_path)
-            elif is_dir:
-                # A recursive delete is authoritative for its whole subtree:
-                # until it completes, no concurrent create/upload/event may
-                # materialise anything inside it (see hsync_common.deletions),
-                # or the rmtree would fail with ENOTEMPTY and leave the tree
-                # half present.
-                begin_tree_delete(full_path)
-                try:
-                    # Park what the tree holds first, so a folder a peer removed
-                    # stays recoverable here (ADR-0056). Imported here because the
-                    # sync engine is a lazy dependency of this module.
-                    from hsync_client.trash import delete_local_tree, store_for_folder
-
-                    delete_local_tree(
-                        store_for_folder(str(CONFIG.get("LOCAL_BUCKET") or "")), full_path
-                    )
-                    rmtree_converging(full_path)
-                finally:
-                    end_tree_delete(full_path)
-            else:
-                # The bytes go to this device's trash first (ADR-0056): a peer's
-                # deletion must stay as recoverable here as a local one. Imported
-                # here because the sync engine is a lazy dependency of this module.
-                from hsync_client.trash import delete_local_file, store_for_folder
-
-                delete_local_file(
-                    store_for_folder(str(CONFIG.get("LOCAL_BUCKET") or "")), full_path
-                )
-                parent = str(Path(full_path).parent)
-                if Path(full_path).name == HSYNCKEEP_FILENAME:
-                    # Sentinel removed — the directory is no longer an
-                    # intentional empty directory: drop it (and any ancestor the
-                    # removal emptied) instead of leaving a shell behind.
-                    self._prune_empty_ancestors(parent)
-                elif origin_cid:
-                    # A peer deleted this file. When it was the directory's last
-                    # entry, the shell left here is the residue of that deletion,
-                    # not an intentional empty directory: ``GET /dirs`` advertises
-                    # every directory on disk, so keeping it (with or without a
-                    # ``.hsynckeep``) makes the folder the peer removed reappear
-                    # there on its next reconcile. Dropping the shell lets the
-                    # deletion converge. An *intentional* empty directory carries
-                    # a ``.hsynckeep``, so it is never empty and survives this.
-                    self._prune_empty_ancestors(parent)
-                else:
-                    # No originating peer (local tooling on the endpoint):
-                    # preserve the directory the deletion vacated.
-                    self._ensure_sentinel_in_parent(full_path)
-
-            self._send_json_response(HTTP_OK, {"info": "Deleted successfully"})
-
-        except Exception as e:
-            log.error(f"Error deleting {full_path}: {e}")
-            self._send_error_response(HTTP_INTERNAL_ERROR, f"Delete error: {e}")
-
-    @staticmethod
-    def _ensure_sentinel_in_parent(path: str) -> None:
-        """Create a .hsynckeep sentinel if *path*'s parent is now empty.
-
-        A delete or a move vacates the container; the marker preserves the
-        directory structure during sync.
-        """
-        from hsync_client.sync import ensure_sentinel
-
-        parent = str(Path(path).parent)
-        if not parent or not Path(parent).exists() or not Path(parent).is_dir():
-            return
-        ensure_sentinel(parent)
-
-    def _prune_empty_ancestors(self, dir_path: str) -> None:
-        """Remove *dir_path* and its empty ancestors, never the bucket root."""
-        bucket = str(CONFIG.get("LOCAL_BUCKET", ""))
-        if bucket:
-            prune_empty_ancestors(dir_path, keep_root=bucket)
-
-    def _reject_inside_tree_delete(self, full_path: str) -> bool:
-        """Refuse to materialise anything inside a subtree being deleted (409).
-
-        A ``DELETE … is_dir=true`` closes its tree for the whole duration of the
-        removal (``hsync_common.deletions``). A concurrent create, upload or
-        rename into it would recreate what the caller asked to remove: the
-        rmtree would then fail with ENOTEMPTY and the deletion would never
-        converge. Refusing is safe — the peer that still holds the content
-        re-offers it on the next reconcile, after the delete finished.
-        """
-        if not covered_by_tree_delete(full_path):
-            return False
-        log.debug(f'[TREE-DELETE] Refused a write inside an in-flight delete: "{full_path}"')
-        self._send_error_response(HTTP_CONFLICT, "Path is being deleted")
-        return True
-
-    def _handle_create_dir(self, query: dict) -> None:
-        """Handle directory creation from a slave peer.
-
-        Creates the directory (and any missing parents) inside the local
-        bucket, applies optional permissions, records the originator CID for
-        echo suppression, and creates a ``.hsynckeep`` sentinel if the new
-        directory is empty so the sync engine preserves it.
-        """
-        if self._reject_duplicate_cid(_first(query, "cid")):
-            return
-
-        rel_path = _first(query, "path")
-        if not rel_path:
-            self._send_error_response(HTTP_BAD_REQUEST, "Missing 'path' parameter")
-            return
-
-        # Peer-supplied path is untrusted: validated and confined to the bucket
-        # (rejects traversal, absolute paths and sibling-prefix confusion).
-        resolved = self._resolve_confined_path(rel_path)
-        if resolved is None:
-            return
-        full_path, local_bucket = resolved
-
-        if self._reject_inside_tree_delete(full_path):
-            return
-
-        origin_cid = self._valid_origin(query)
-        authenticated = bool(CONFIG.get("P2P_KEY"))
-        try:
-            # Only mark inbound origin if the directory doesn't already
-            # exist: an already-existing directory means the slave is
-            # echoing a directory it received from us via broadcast, so
-            # the mark must not be recorded (it would paint the slave's
-            # CID over a genuinely local path, causing later local
-            # events to be misattributed as REMOTE).
-            #
-            # mkdir(parents=True) below also creates every missing ancestor,
-            # and the master's watcher fires a create event for each of them;
-            # those events must carry the slave's CID too, otherwise they
-            # would be logged/broadcast as local creates (no echo
-            # suppression possible on the slaves). Mark every missing
-            # ancestor BEFORE the mkdir.
-            if origin_cid:
-                from hsync_client.p2p_websocket import mark_inbound_origin
-
-                bucket_path = Path(local_bucket)
-                for candidate in Path(full_path).parents:
-                    # Only candidates that are the bucket itself or live
-                    # inside it are eligible; ancestors above the bucket
-                    # root are never touched by the mkdir below.
-                    if not (candidate == bucket_path or bucket_path in candidate.parents):
-                        continue
-                    if not candidate.exists():
-                        mark_inbound_origin(str(candidate), origin_cid, authenticated=authenticated)
-                if not Path(full_path).exists():
-                    # A symlink *inside* the bucket pointing outside it must not
-                    # redirect the mkdir into the out-of-bucket location (the
-                    # path was already confined via resolve_within, which resolves
-                    # existing symlink components — a symlink that would escape is
-                    # rejected there). Nothing extra is needed here: resolve_within
-                    # returns None when the path crosses an escaping symlink.
-                    mark_inbound_origin(full_path, origin_cid, authenticated=authenticated)
-
-            Path(full_path).mkdir(parents=True, exist_ok=True)
-
-            # The directory itself is born here, so its empty-directory sentinel is
-            # created here too: the serving role's local pass
-            # (``hsync_client/master_maintenance.py::local_reconcile``) creates one
-            # only on its next interval, and until then ``empty_dir_states`` —
-            # which matches the sentinel identity held by the peers — reports this
-            # folder as ``to_upload`` on every device, so the folder row never
-            # settles.
-            from hsync_client.sync import ensure_sentinel
-
-            ensure_sentinel(full_path)
-
-            # Apply optional permissions if provided. The directory-specific
-            # setter keeps the owner rwx floor so a peer-supplied mode like
-            # ``000`` can never lock the master out of its own storage.
-            permissions = _first(query, "permissions")
-            if permissions:
-                from hsync_client.utils import set_permissions_on_dir
-
-                set_permissions_on_dir(full_path, permissions)
-
-            # This request path creates the directory directly (there is no
-            # event-driven apply on a master), so it is the only place that can
-            # tell the front-end the folder is now in place here. Emitted after
-            # the permissions step: a failure there must not report the
-            # folder as settled.
-            emit_event(UiEventName.dir_status, path=full_path, state="synced")
-
-            self._send_json_response(HTTP_CREATED, {"info": "Directory created successfully"})
-
-        except Exception as e:
-            log.error(f"Error creating directory {full_path}: {e}")
-            self._send_error_response(HTTP_INTERNAL_ERROR, f"Create dir error: {e}")
-
-    def _handle_symlink(self, query: dict) -> None:
-        """Handle symlink creation from a slave peer (structural replication).
-
-        The peer sends the (path, target) pair; the master materialises the
-        LINK itself — never the target content. A target escaping the bucket
-        is rejected; an existing file/link at the destination is replaced.
-        Mirrors the central server's ``POST /symlinks`` semantics so remote
-        mode and P2P mode behave identically.
-        """
-        if self._reject_duplicate_cid(_first(query, "cid")):
-            return
-
-        from hsync_common.path_validation import is_safe_symlink_target
-
-        rel_path = _first(query, "path")
-        target = _first(query, "target")
-
-        if not rel_path or not target:
-            self._send_error_response(HTTP_BAD_REQUEST, "Missing 'path' or 'target' parameter")
-            return
-
-        # Peer-supplied link path is untrusted: validated and confined to the
-        # bucket WITHOUT dereferencing the final component — an existing link
-        # at the destination must be replaced as the LINK, never its target.
-        resolved = self._resolve_confined_path(rel_path, resolve_final=False)
-        if resolved is None:
-            return
-        full_path, local_bucket = resolved
-
-        if self._reject_inside_tree_delete(full_path):
-            return
-
-        # The target must stay inside the bucket (an escaping target would
-        # plant a symlink to arbitrary local files on the master).
-        if not is_safe_symlink_target(full_path, target, local_bucket):
-            log.warning(
-                f"{ActionLabel.SECURITY} Symlink target escapes bucket, "
-                f'not creating: "{full_path}" -> "{target}"'
-            )
-            self._send_error_response(HTTP_FORBIDDEN, "Target escapes bucket")
-            return
-
-        try:
-            # Mark the path as inbound so the master's watcher rebroadcasts
-            # the symlink event with the originator CID (echo suppression).
-            self._mark_origin(query, full_path)
-
-            result = materialize_symlink(full_path, target, local_bucket)
-            if result is SymlinkResult.CREATED:
-                self._send_json_response(HTTP_CREATED, {"status": "created"})
-            elif result is SymlinkResult.UNCHANGED:
-                self._send_json_response(HTTP_OK, {"status": "already exists"})
-            elif result is SymlinkResult.SKIPPED_UNSUPPORTED:
-                # This host cannot create symlinks (Windows without Developer
-                # Mode): the upload succeeded structurally, the link is skipped
-                # on this side instead of failing the peer's cycle forever.
-                self._send_json_response(HTTP_OK, {"status": "skipped"})
-            elif result is SymlinkResult.REFUSED_NON_EMPTY:
-                log.warning(
-                    f"{ActionLabel.SECURITY} Refusing to replace non-empty directory "
-                    f'with symlink: "{full_path}"'
-                )
-                self._send_error_response(HTTP_BAD_REQUEST, "Cannot replace non-empty directory")
-            elif result is SymlinkResult.UNSAFE_TARGET:
-                log.warning(
-                    f"{ActionLabel.SECURITY} Symlink target escapes bucket, "
-                    f'not creating: "{full_path}" -> "{target}"'
-                )
-                self._send_error_response(HTTP_FORBIDDEN, "Target escapes bucket")
-            else:
-                self._send_error_response(HTTP_BAD_REQUEST, "Missing 'path' or 'target' parameter")
-        except Exception as e:
-            log.error(f"Error creating symlink {full_path}: {e}")
-            self._send_error_response(HTTP_INTERNAL_ERROR, f"Symlink error: {e}")
-
-    def _handle_health(self) -> None:
-        """Handle health check endpoint."""
-        self._send_json_response(HTTP_OK, {"status": "ok", "mode": "p2p_master"})
-
-    def _handle_presence(self, query: dict) -> None:
-        """Return the authoritative roster to an admitted HTTPS peer.
-
-        The request must name the p2p protocol version. The first request for a
-        CID issues a bounded session token bound to the caller address and the
-        current serving stint; later polls must present it. A rejected request
-        never mutates the roster, and the endpoint only credits an admitted
-        session, never arbitrary authenticated data-plane traffic.
-        """
-        from hsync_client.group_presence import get_active
-
-        if _first(query, "protocol_version") != PROTOCOL_VERSION_P2P:
-            self._send_error_response(HTTP_BAD_REQUEST, "Unsupported presence protocol")
-            return
-        cid = self._valid_origin(query)
-        if cid is None:
-            self._send_error_response(HTTP_BAD_REQUEST, "Invalid presence query")
-            return
-        coordinator = get_active()
-        if coordinator is None or coordinator.role != "master":
-            self._send_error_response(HTTP_SERVICE_UNAVAILABLE, "Presence is unavailable")
-            return
-        if cid == coordinator.self_cid:
-            self._send_error_response(HTTP_FORBIDDEN, "Invalid presence identity")
-            return
-        token = _first(query, "token")
-        if token is not None and not self._presence_token_valid(
-            token, cid, coordinator.authority_instance
-        ):
-            self._send_error_response(HTTP_FORBIDDEN, "Invalid presence session")
-            return
-        client_ip = self._presence_client_ip()
-        guard = getattr(self.server, "cid_guard", None)
-        if guard is not None and guard.request_conflict(cid, client_ip):
-            self._send_error_response(HTTP_FORBIDDEN, "Presence identity is in use")
-            return
-        publishes_index = _presence_bool(query, "publishes_index")
-        if not coordinator.note_data_activity(
-            cid, publishes_index=publishes_index, client_ip=client_ip
-        ):
-            self._send_error_response(HTTP_FORBIDDEN, "Presence identity is in use")
-            return
-        if token is None:
-            # A new admission replaces any token the same CID presented before.
-            self._invalidate_presence_tokens(cid)
-            token = self._issue_presence_token(cid, coordinator.authority_instance)
-        self._send_json_response(
-            HTTP_OK,
-            dict(
-                build_p2p_presence_bootstrap(
-                    session_token=token,
-                    presence=coordinator.snapshot().to_payload(),
-                )
-            ),
-        )
-
-    def _presence_client_ip(self) -> str:
-        return (
-            self.client_address[0]
-            if isinstance(self.client_address, tuple)
-            else str(self.client_address)
-        )
-
-    def _invalidate_presence_tokens(self, cid: str) -> None:
-        with _presence_sessions_lock:
-            for key, entry in list(_presence_sessions.items()):
-                if entry[0] == cid:
-                    _presence_sessions.pop(key, None)
-
-    def _issue_presence_token(self, cid: str, authority_instance: str) -> str:
-        token = uuid.uuid4().hex
-        expires = time.monotonic() + _PRESENCE_SESSION_TTL_S
-        with _presence_sessions_lock:
-            now = time.monotonic()
-            expired = [key for key, value in _presence_sessions.items() if value[2] <= now]
-            for key in expired:
-                _presence_sessions.pop(key, None)
-            _presence_sessions[token] = (
-                cid,
-                self._presence_client_ip(),
-                expires,
-                authority_instance,
-            )
-        return token
-
-    def _presence_token_valid(self, token: str, cid: str, authority_instance: str) -> bool:
-        with _presence_sessions_lock:
-            entry = _presence_sessions.get(token)
-            if entry is None:
-                return False
-            bound_cid, bound_ip, expires, bound_instance = entry
-            if (
-                expires <= time.monotonic()
-                or bound_cid != cid
-                or bound_instance != authority_instance
-            ):
-                _presence_sessions.pop(token, None)
-                return False
-            if bound_ip != self._presence_client_ip():
-                return False
-            _presence_sessions[token] = (
-                bound_cid,
-                bound_ip,
-                time.monotonic() + _PRESENCE_SESSION_TTL_S,
-                bound_instance,
-            )
-            return True
-
-    def _handle_time(self) -> None:
-        """Serve this master's clock basis to its slaves.
-
-        The body is the shared ``hsync_common.models.time.TimeSyncReply`` form
-        every authority answers: a slave measures the round trip itself and
-        adopts the offset when ``reference`` names a measured anchor
-        (``ntp``/``rendezvous``) or a ``local`` basis it can align with within
-        the tie-break resolution. A master with no basis reports
-        ``reference: null``, so it never propagates a clock the group cannot
-        order by (ADR-0055).
-        """
-        self._send_json_response(HTTP_OK, serving_time_reply())
-
-    def _handle_list_dirs(self) -> None:
-        """List directory metadata (path + permissions) inside the bucket.
-
-        Mirrors the central server's ``GET …/dirs`` endpoint so the client
-        download-only directory-permission converge works identically in
-        remote and P2P mode. The walk, the hidden filter and the entry shape
-        come from the shared ``hsync_common.listing.iter_dir_entries``.
-        """
-        local_bucket = CONFIG.get("LOCAL_BUCKET", "")
-        if not local_bucket or not Path(local_bucket).exists():
-            self._send_error_response(HTTP_NOT_FOUND, "Bucket not found")
-            return
-
-        self._send_json_response(HTTP_OK, list(iter_dir_entries(local_bucket)))
-
-    def _handle_list_files(self, query: dict) -> None:
-        """Handle list files endpoint.
-
-        The listing is streamed as a chunked JSON array in deterministic path
-        order, so the master holds O(directory fanout + one entry) instead of one
-        dict per file and the first entry reaches the slave without waiting for
-        the walk to finish. Slaves collect the whole array and apply the
-        ``mtime`` priority locally.
-        """
-        filter_path = _first(query, "path")
-
-        local_bucket = CONFIG.get("LOCAL_BUCKET", "")
-        if not local_bucket or not Path(local_bucket).exists():
-            self._send_error_response(HTTP_NOT_FOUND, "Bucket not found")
-            return
-
-        from hsync_client.sync import iter_bucket_entries
-        from hsync_client.sync_state import flush as _flush_state
-        from hsync_client.sync_state import (
-            get_base_hash,
-            local_version_for_compare,
-            note_local_edit,
-        )
-
-        self_recorded = False
-        self._begin_chunked_json()
-        try:
-            first = True
-            self._write_chunk(b"[")
-            for file_path, link in iter_bucket_entries(local_bucket):
-                # Symlinks are emitted as structural entries (path + target),
-                # never dereferenced: File.get() (exists/stat/sha256) would
-                # follow the link and the listing would either exfiltrate an
-                # out-of-bucket target (e.g. ``secret -> /etc/passwd``) to every
-                # slave or advertise the target content instead of the link. The
-                # shared entry builder also re-checks the confinement rule.
-                if link is not None:
-                    symlink_payload = symlink_entry(link, file_path, local_bucket)
-                    if symlink_payload is None:
-                        continue
-                    entry = symlink_payload
-                else:
-                    file_obj = File.get(file_path)
-                    if not file_obj:
-                        continue
-                    # Bucket-relative entry shape shared with the server listing.
-                    file_normalized = file_entry(file_obj, local_bucket)
-
-                    # Attach the effective causal version so slaves can run the
-                    # causal matrix on the listing (ADR-0022). The listing is the
-                    # master's *publication point*: before advertising, persist
-                    # the self-record for a dirty/edited file (catch-all of the
-                    # anti-aliasing invariant, §3.4.7) so two distinct contents
-                    # can never share the same advertised clock — a pure tick
-                    # without persistence would alias {master:1} across edits,
-                    # letting a slave silently dominate a genuine divergence.
-                    prev_hash = get_base_hash(file_path)
-                    note_local_edit(file_path, file_obj.sha256sum or "")
-                    if get_base_hash(file_path) != prev_hash:
-                        self_recorded = True
-                    eff = local_version_for_compare(file_path, file_obj.sha256sum)
-                    version = version_info_from_mapping(eff)
-                    if version is not None:
-                        file_normalized["version"] = version
-
-                    # Apply path filter if specified
-                    if filter_path:
-                        rel_path = file_normalized.get("filepath", "")
-                        if not rel_path.startswith(filter_path):
-                            continue
-                    entry = file_normalized
-
-                if first:
-                    first = False
-                else:
-                    self._write_chunk(b",")
-                self._write_chunk(compact_json_bytes(entry))
-            self._write_chunk(b"]")
-        except Exception as exc:
-            # The status/headers are already committed: truncate (invalid JSON)
-            # so the slave fails loudly instead of acting on a partial listing.
-            log.error(f"Listing stream failed after the first byte: {exc}")
-        finally:
-            self._end_chunked()
-            # The master runs no sync cycle of its own, so any self-record made
-            # while publishing must be persisted immediately: the advertised clock
-            # has to survive a master restart (same guarantee as the server's
-            # arbitration self-record).
-            if self_recorded:
-                _flush_state()
-
-    def _handle_tombstones(self) -> None:
-        """Serve this peer's deletion markers so slaves avoid resurrection."""
-        from hsync_client.tombstones import get_payload
-
-        try:
-            self._send_json_response(HTTP_OK, get_payload())
-        except Exception as e:  # pragma: no cover - defensive
-            log.error(f"Error serving tombstones: {e}")
-            self._send_error_response(HTTP_INTERNAL_ERROR, "Error reading tombstones")
-
-    def _handle_tombstones_merge(self) -> None:
-        """Merge a slave-pushed tombstone payload into the local store (gossip up).
-
-        Lets a peer that holds deletion markers the current master lacks (e.g.
-        accumulated while it was a former master) propagate them, so a freshly
-        elected master converges to the union of known deletions.
-        """
-        from hsync_client.tombstones import merge_payload
-
-        try:
-            content_length = int(self.headers.get("Content-Length", 0))
-        except ValueError:
-            self._send_error_response(HTTP_BAD_REQUEST, "Invalid Content-Length")
-            return
-        if content_length <= 0:
-            self._send_json_response(HTTP_OK, {"merged": 0})
-            return
-        # Gossip payloads are untrusted: reject bodies that could never be a
-        # legitimate payload before buffering them in memory.
-        if content_length > MAX_TOMBSTONE_PAYLOAD_BYTES:
-            self._send_error_response(HTTP_BAD_REQUEST, "Tombstone payload too large")
-            return
-
-        try:
-            raw = self.rfile.read(content_length)
-            payload = json.loads(raw.decode("utf-8"))
-        except (OSError, ValueError):
-            self._send_error_response(HTTP_BAD_REQUEST, "Invalid JSON body")
-            return
-        if not isinstance(payload, dict):
-            self._send_error_response(HTTP_BAD_REQUEST, "Invalid tombstone payload")
-            return
-
-        merged = merge_payload(payload)
-        self._send_json_response(HTTP_OK, {"merged": merged})
-
-    def _send_serve_headers(self, *, checksum: str, permissions: str) -> None:
-        """Send the headers every download response shares, then finish them."""
-        self.send_header(HEADER_CHECKSUM_SHA256, checksum)
-        self.send_header("X-Permissions", permissions)
-        self.send_header(P2P_TRANSFER_ID_HEADER, current_transfer_id() or "")
-        self.end_headers()
-
-    def _abort_served_transfer(self, display_path: str, reason: str) -> None:
-        """Signal a mid-stream serve failure and close the connection."""
-        self.close_connection = True
-        emit_failed_transfer("upload", display_path, reason)
-
-    def _serve_range_download(
-        self,
-        stream: Any,
-        opened: Any,
-        *,
-        file_size: int,
-        checksum: str,
-        permissions: str,
-        range_tuple: tuple[int, int],
-        display_path: str,
-        started: list[bool],
-    ) -> None:
-        """Serve a resumed request (HTTP 206) for one byte range."""
-        start, end = range_tuple
-        stream.seek(start)
-        range_len = end - start
-        self.send_response(HTTP_PARTIAL_CONTENT)
-        self.send_header("Content-Type", CONTENT_TYPE_OCTET_STREAM)
-        self.send_header("Content-Length", str(range_len))
-        self.send_header("Content-Range", f"bytes {start}-{end - 1}/{file_size}")
-        self.send_header("Accept-Ranges", "bytes")
-        self._send_serve_headers(checksum=checksum, permissions=permissions)
-        started[0] = True
-        remaining = range_len
-        # A resumed request serves only the tail: the reporter starts at the
-        # resume offset so the percentage still refers to the whole file.
-        range_reporter = progress_reporter(display_path, file_size, "upload")
-        sent = start
-        while remaining > 0:
-            chunk = stream.read(min(_P2P_UPLOAD_CHUNK_SIZE, remaining))
-            if not chunk:
-                self._abort_served_transfer(display_path, "connection lost while serving")
-                return
-            if not _same_open_file(opened, os.fstat(stream.fileno())):
-                self._abort_served_transfer(display_path, "file changed while serving")
-                return
-            sent = _write_served_chunk(self.wfile, chunk, range_reporter, sent)
-            _throttle_upload(len(chunk))
-            remaining -= len(chunk)
-        emit_completed_transfer("upload", display_path, file_size)
-
-    def _serve_compressed_download(
-        self,
-        stream: Any,
-        opened: Any,
-        *,
-        file_size: int,
-        checksum: str,
-        permissions: str,
-        display_path: str,
-        started: list[bool],
-    ) -> None:
-        """Stream a zstd-framed, chunked body for a large compressible file.
-
-        The body is chunked (its length is unknown up front), memory stays at one
-        read chunk and nothing is written to disk, for a file of any size. A range
-        request never reaches this branch (it is answered before), so a resume
-        still gets byte-addressed identity bytes.
-        """
-        self.send_response(HTTP_OK)
-        self.send_header("Content-Type", CONTENT_TYPE_OCTET_STREAM)
-        self.send_header("Content-Encoding", CONTENT_ENCODING_ZSTD)
-        self.send_header("Transfer-Encoding", "chunked")
-        # The body is chunked, so this is the only length the receiver can bound
-        # the decoded bytes (and its progress) with.
-        self.send_header(HEADER_UNCOMPRESSED_SIZE, str(file_size))
-        self._send_serve_headers(checksum=checksum, permissions=permissions)
-        started[0] = True
-        # The bar follows the *file*: the source bytes read so far, the same
-        # quantity the receiver measures once its echo lands.
-        compressed_reporter = progress_reporter(display_path, file_size, "upload")
-        compressor = zstd.ZstdCompressor(level=compression_level(is_p2p=True)).compressobj()
-        sent = 0
-        stream.seek(0)
-        try:
-            while chunk := stream.read(_P2P_UPLOAD_CHUNK_SIZE):
-                if not _same_open_file(opened, os.fstat(stream.fileno())):
-                    raise _ServedFileChanged
-                payload = compressor.compress(chunk)
-                if payload:
-                    self._write_chunk(payload)
-                sent += len(chunk)
-                if compressed_reporter is not None:
-                    compressed_reporter.update(sent)
-                _throttle_upload(len(chunk))
-            if sent != file_size:
-                raise _ServedFileChanged
-            tail = compressor.flush()
-            if tail:
-                self._write_chunk(tail)
-            self._end_chunked()
-        except (_ServedFileChanged, OSError):
-            # The headers are gone, so a truncated body is the only failure signal
-            # left: the receiver rejects it on the checksum and the next cycle
-            # retries the file.
-            self._abort_served_transfer(display_path, "file changed while serving")
-            return
-        emit_completed_transfer("upload", display_path, file_size)
-
-    def _serve_identity_download(
-        self,
-        stream: Any,
-        opened: Any,
-        *,
-        file_size: int,
-        checksum: str,
-        permissions: str,
-        display_path: str,
-        started: list[bool],
-    ) -> None:
-        """Stream the raw bytes (Content-Length) for a whole-file serve."""
-        self.send_response(HTTP_OK)
-        self.send_header("Content-Type", CONTENT_TYPE_OCTET_STREAM)
-        self.send_header("Content-Length", str(file_size))
-        self.send_header("Accept-Ranges", "bytes")
-        self._send_serve_headers(checksum=checksum, permissions=permissions)
-        started[0] = True
-        identity_reporter = progress_reporter(display_path, file_size, "upload")
-        sent = 0
-        while True:
-            chunk = stream.read(_P2P_UPLOAD_CHUNK_SIZE)
-            if not chunk:
-                break
-            if not _same_open_file(opened, os.fstat(stream.fileno())):
-                self._abort_served_transfer(display_path, "file changed while serving")
-                return
-            sent = _write_served_chunk(self.wfile, chunk, identity_reporter, sent)
-            _throttle_upload(len(chunk))
-        if not _same_open_file(opened, os.fstat(stream.fileno())):
-            self._abort_served_transfer(display_path, "file changed while serving")
-        else:
-            # Completed identity serve: report the outgoing transfer so the
-            # serving side's Sent counter (files and bytes) updates.
-            emit_completed_transfer("upload", display_path, file_size)
-
-    def _handle_download(self, query: dict, expected_sha256: str | None = None) -> None:
-        """Serve one safely-opened regular file, optionally bound to an expected hash."""
-        filename = _first(query, "filename")
-        if not filename:
-            self._send_error_response(HTTP_BAD_REQUEST, "Missing filename parameter")
-            return
-        origin_cid = _first(query, "cid")
-        log.info(f'{ActionLabel.REMOTE_DOWNLOAD} "{filename}"{cid_suffix(origin_cid)}')
-
-        local_bucket = self._require_bucket()
-        if not local_bucket:
-            return
-        normalized = validate_remote_relpath(filename)
-        if normalized is None:
-            self._send_error_response(HTTP_FORBIDDEN, "Access denied")
-            return
-
-        from hsync_common.ignore import should_skip
-
-        display_path = str(Path(local_bucket) / normalized)
-        if should_skip(display_path):
-            self._send_error_response(HTTP_FORBIDDEN, "Access denied")
-            return
-
-        # Register the serve so the peer's delivery echo (``file_progress``) for
-        # this path is accepted while it is in flight: the receiver measures the
-        # bytes it stored, the serve reporter only the bytes it handed to its
-        # transport. Keyed by the requesting CID so only its own echo applies.
-        serve_cid = origin_cid or ""
-        note_serving(normalized, display_path, serve_cid)
-        _note_peer_transfer(serve_cid or None, active=True)
-        response_started = [False]
-        try:
-            with _open_regular_beneath(local_bucket, normalized) as (stream, opened):
-                file_size = opened.st_size
-                identity = open_file_identity(opened)
-                checksum = _CHECKSUM_CACHE.get(identity)
-                if checksum is None:
-                    checksum = digest_of_descriptor(stream)
-                    _CHECKSUM_CACHE.put(identity, checksum)
-                if not _same_open_file(opened, os.fstat(stream.fileno())):
-                    self._send_error_response(HTTP_CONFLICT, "File changed while opening")
-                    return
-                if expected_sha256 and not hmac.compare_digest(checksum, expected_sha256.lower()):
-                    self._send_error_response(HTTP_CONFLICT, "File checksum no longer matches")
-                    return
-
-                range_header = self.headers.get("Range")
-                range_tuple = parse_range_header(range_header, file_size)
-                if range_header and range_tuple is None:
-                    self.send_response(HTTP_RANGE_NOT_SATISFIABLE)
-                    self.send_header("Content-Range", f"*/{file_size}")
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
-                    return
-
-                permissions = f"{stat_module.S_IMODE(opened.st_mode):o}"
-                if range_tuple:
-                    self._serve_range_download(
-                        stream,
-                        opened,
-                        file_size=file_size,
-                        checksum=checksum,
-                        permissions=permissions,
-                        range_tuple=range_tuple,
-                        display_path=display_path,
-                        started=response_started,
-                    )
-                    return
-
-                accept_encoding = self.headers.get("Accept-Encoding", "").lower()
-                identity_only = "identity" in accept_encoding and "zstd" not in accept_encoding
-                use_compression = (
-                    CONFIG.get("COMPRESSION_ENABLED", False)
-                    and should_compress(display_path, file_size, is_p2p=True)
-                    and not identity_only
-                    and (not self._is_seeder() or "zstd" in accept_encoding)
-                )
-                serve = (
-                    self._serve_compressed_download
-                    if use_compression
-                    else self._serve_identity_download
-                )
-                serve(
-                    stream,
-                    opened,
-                    file_size=file_size,
-                    checksum=checksum,
-                    permissions=permissions,
-                    display_path=display_path,
-                    started=response_started,
-                )
-                return
-        except FileNotFoundError:
-            self._send_error_response(HTTP_NOT_FOUND, "File not found")
-        except PermissionError as exc:
-            log.warning(f'{ActionLabel.SECURITY} Refusing file serve "{display_path}": {exc}')
-            self._send_error_response(HTTP_FORBIDDEN, "Access denied")
-        except OSError as exc:
-            log.error(f"Error reading file {display_path}: {exc}")
-            if response_started[0]:
-                self._abort_served_transfer(display_path, f"serving failed: {exc}")
-            else:
-                self._send_error_response(HTTP_INTERNAL_ERROR, "Error reading file")
-        finally:
-            # The serve is over on every path (completion, abort, error): stop
-            # accepting echoes for it and drop the delivery marks so a later
-            # serve of the same file reports again.
-            stop_serving(normalized, serve_cid)
-            _note_peer_transfer(serve_cid or None, active=False)
+class _UploadEndpointsMixin(_UploadEndpointBase):
+    """Upload, resumable-part and receive-only endpoint handlers."""
 
     def _handle_upload_status(self, query: dict) -> None:
         """Handle GET /api/v1/buckets/{bucket}/files/upload-status.
@@ -3434,6 +1561,2027 @@ class P2PEndpointMixin(_HTTPTransportBase):
                 except Exception:
                     pass
 
+
+class _DownloadEndpointBase(_HTTPTransportBase):
+    """Shared surface the download endpoint group relies on."""
+
+    server: _ServingContext  # type: ignore[assignment]
+
+    def _is_seeder(self) -> bool:
+        raise NotImplementedError
+
+    def _require_bucket(self) -> str | None:
+        raise NotImplementedError
+
+    def _send_error_response(
+        self,
+        status: int,
+        message: str,
+        *,
+        extra_headers: Mapping[str, str] | None = None,
+    ) -> None: ...
+
+    def _write_chunk(self, data: bytes) -> None: ...
+
+    def _end_chunked(self) -> None: ...
+
+
+class _DownloadEndpointsMixin(_DownloadEndpointBase):
+    """Download serving and range/compression framing."""
+
+    def _send_serve_headers(self, *, checksum: str, permissions: str) -> None:
+        """Send the headers every download response shares, then finish them."""
+        self.send_header(HEADER_CHECKSUM_SHA256, checksum)
+        self.send_header("X-Permissions", permissions)
+        self.send_header(P2P_TRANSFER_ID_HEADER, current_transfer_id() or "")
+        self.end_headers()
+
+    def _abort_served_transfer(self, display_path: str, reason: str) -> None:
+        """Signal a mid-stream serve failure and close the connection."""
+        self.close_connection = True
+        emit_failed_transfer("upload", display_path, reason)
+
+    def _serve_range_download(
+        self,
+        stream: Any,
+        opened: Any,
+        *,
+        file_size: int,
+        checksum: str,
+        permissions: str,
+        range_tuple: tuple[int, int],
+        display_path: str,
+        started: list[bool],
+    ) -> None:
+        """Serve a resumed request (HTTP 206) for one byte range."""
+        start, end = range_tuple
+        stream.seek(start)
+        range_len = end - start
+        self.send_response(HTTP_PARTIAL_CONTENT)
+        self.send_header("Content-Type", CONTENT_TYPE_OCTET_STREAM)
+        self.send_header("Content-Length", str(range_len))
+        self.send_header("Content-Range", f"bytes {start}-{end - 1}/{file_size}")
+        self.send_header("Accept-Ranges", "bytes")
+        self._send_serve_headers(checksum=checksum, permissions=permissions)
+        started[0] = True
+        remaining = range_len
+        # A resumed request serves only the tail: the reporter starts at the
+        # resume offset so the percentage still refers to the whole file.
+        range_reporter = progress_reporter(display_path, file_size, "upload")
+        sent = start
+        while remaining > 0:
+            chunk = stream.read(min(_P2P_UPLOAD_CHUNK_SIZE, remaining))
+            if not chunk:
+                self._abort_served_transfer(display_path, "connection lost while serving")
+                return
+            if not _same_open_file(opened, os.fstat(stream.fileno())):
+                self._abort_served_transfer(display_path, "file changed while serving")
+                return
+            sent = _write_served_chunk(self.wfile, chunk, range_reporter, sent)
+            _throttle_upload(len(chunk))
+            remaining -= len(chunk)
+        emit_completed_transfer("upload", display_path, file_size)
+
+    def _serve_compressed_download(
+        self,
+        stream: Any,
+        opened: Any,
+        *,
+        file_size: int,
+        checksum: str,
+        permissions: str,
+        display_path: str,
+        started: list[bool],
+    ) -> None:
+        """Stream a zstd-framed, chunked body for a large compressible file.
+
+        The body is chunked (its length is unknown up front), memory stays at one
+        read chunk and nothing is written to disk, for a file of any size. A range
+        request never reaches this branch (it is answered before), so a resume
+        still gets byte-addressed identity bytes.
+        """
+        self.send_response(HTTP_OK)
+        self.send_header("Content-Type", CONTENT_TYPE_OCTET_STREAM)
+        self.send_header("Content-Encoding", CONTENT_ENCODING_ZSTD)
+        self.send_header("Transfer-Encoding", "chunked")
+        # The body is chunked, so this is the only length the receiver can bound
+        # the decoded bytes (and its progress) with.
+        self.send_header(HEADER_UNCOMPRESSED_SIZE, str(file_size))
+        self._send_serve_headers(checksum=checksum, permissions=permissions)
+        started[0] = True
+        # The bar follows the *file*: the source bytes read so far, the same
+        # quantity the receiver measures once its echo lands.
+        compressed_reporter = progress_reporter(display_path, file_size, "upload")
+        compressor = zstd.ZstdCompressor(level=compression_level(is_p2p=True)).compressobj()
+        sent = 0
+        stream.seek(0)
+        try:
+            while chunk := stream.read(_P2P_UPLOAD_CHUNK_SIZE):
+                if not _same_open_file(opened, os.fstat(stream.fileno())):
+                    raise _ServedFileChanged
+                payload = compressor.compress(chunk)
+                if payload:
+                    self._write_chunk(payload)
+                sent += len(chunk)
+                if compressed_reporter is not None:
+                    compressed_reporter.update(sent)
+                _throttle_upload(len(chunk))
+            if sent != file_size:
+                raise _ServedFileChanged
+            tail = compressor.flush()
+            if tail:
+                self._write_chunk(tail)
+            self._end_chunked()
+        except (_ServedFileChanged, OSError):
+            # The headers are gone, so a truncated body is the only failure signal
+            # left: the receiver rejects it on the checksum and the next cycle
+            # retries the file.
+            self._abort_served_transfer(display_path, "file changed while serving")
+            return
+        emit_completed_transfer("upload", display_path, file_size)
+
+    def _serve_identity_download(
+        self,
+        stream: Any,
+        opened: Any,
+        *,
+        file_size: int,
+        checksum: str,
+        permissions: str,
+        display_path: str,
+        started: list[bool],
+    ) -> None:
+        """Stream the raw bytes (Content-Length) for a whole-file serve."""
+        self.send_response(HTTP_OK)
+        self.send_header("Content-Type", CONTENT_TYPE_OCTET_STREAM)
+        self.send_header("Content-Length", str(file_size))
+        self.send_header("Accept-Ranges", "bytes")
+        self._send_serve_headers(checksum=checksum, permissions=permissions)
+        started[0] = True
+        identity_reporter = progress_reporter(display_path, file_size, "upload")
+        sent = 0
+        while True:
+            chunk = stream.read(_P2P_UPLOAD_CHUNK_SIZE)
+            if not chunk:
+                break
+            if not _same_open_file(opened, os.fstat(stream.fileno())):
+                self._abort_served_transfer(display_path, "file changed while serving")
+                return
+            sent = _write_served_chunk(self.wfile, chunk, identity_reporter, sent)
+            _throttle_upload(len(chunk))
+        if not _same_open_file(opened, os.fstat(stream.fileno())):
+            self._abort_served_transfer(display_path, "file changed while serving")
+        else:
+            # Completed identity serve: report the outgoing transfer so the
+            # serving side's Sent counter (files and bytes) updates.
+            emit_completed_transfer("upload", display_path, file_size)
+
+    def _handle_download(self, query: dict, expected_sha256: str | None = None) -> None:
+        """Serve one safely-opened regular file, optionally bound to an expected hash."""
+        filename = _first(query, "filename")
+        if not filename:
+            self._send_error_response(HTTP_BAD_REQUEST, "Missing filename parameter")
+            return
+        origin_cid = _first(query, "cid")
+        log.info(f'{ActionLabel.REMOTE_DOWNLOAD} "{filename}"{cid_suffix(origin_cid)}')
+
+        local_bucket = self._require_bucket()
+        if not local_bucket:
+            return
+        normalized = validate_remote_relpath(filename)
+        if normalized is None:
+            self._send_error_response(HTTP_FORBIDDEN, "Access denied")
+            return
+
+        from hsync_common.ignore import should_skip
+
+        display_path = str(Path(local_bucket) / normalized)
+        if should_skip(display_path):
+            self._send_error_response(HTTP_FORBIDDEN, "Access denied")
+            return
+
+        # Register the serve so the peer's delivery echo (``file_progress``) for
+        # this path is accepted while it is in flight: the receiver measures the
+        # bytes it stored, the serve reporter only the bytes it handed to its
+        # transport. Keyed by the requesting CID so only its own echo applies.
+        serve_cid = origin_cid or ""
+        note_serving(normalized, display_path, serve_cid)
+        _note_peer_transfer(serve_cid or None, active=True)
+        response_started = [False]
+        try:
+            with _open_regular_beneath(local_bucket, normalized) as (stream, opened):
+                file_size = opened.st_size
+                identity = open_file_identity(opened)
+                checksum = _CHECKSUM_CACHE.get(identity)
+                if checksum is None:
+                    checksum = digest_of_descriptor(stream)
+                    _CHECKSUM_CACHE.put(identity, checksum)
+                if not _same_open_file(opened, os.fstat(stream.fileno())):
+                    self._send_error_response(HTTP_CONFLICT, "File changed while opening")
+                    return
+                if expected_sha256 and not hmac.compare_digest(checksum, expected_sha256.lower()):
+                    self._send_error_response(HTTP_CONFLICT, "File checksum no longer matches")
+                    return
+
+                range_header = self.headers.get("Range")
+                range_tuple = parse_range_header(range_header, file_size)
+                if range_header and range_tuple is None:
+                    self.send_response(HTTP_RANGE_NOT_SATISFIABLE)
+                    self.send_header("Content-Range", f"*/{file_size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+
+                permissions = f"{stat_module.S_IMODE(opened.st_mode):o}"
+                if range_tuple:
+                    self._serve_range_download(
+                        stream,
+                        opened,
+                        file_size=file_size,
+                        checksum=checksum,
+                        permissions=permissions,
+                        range_tuple=range_tuple,
+                        display_path=display_path,
+                        started=response_started,
+                    )
+                    return
+
+                accept_encoding = self.headers.get("Accept-Encoding", "").lower()
+                identity_only = "identity" in accept_encoding and "zstd" not in accept_encoding
+                use_compression = (
+                    CONFIG.get("COMPRESSION_ENABLED", False)
+                    and should_compress(display_path, file_size, is_p2p=True)
+                    and not identity_only
+                    and (not self._is_seeder() or "zstd" in accept_encoding)
+                )
+                serve = (
+                    self._serve_compressed_download
+                    if use_compression
+                    else self._serve_identity_download
+                )
+                serve(
+                    stream,
+                    opened,
+                    file_size=file_size,
+                    checksum=checksum,
+                    permissions=permissions,
+                    display_path=display_path,
+                    started=response_started,
+                )
+                return
+        except FileNotFoundError:
+            self._send_error_response(HTTP_NOT_FOUND, "File not found")
+        except PermissionError as exc:
+            log.warning(f'{ActionLabel.SECURITY} Refusing file serve "{display_path}": {exc}')
+            self._send_error_response(HTTP_FORBIDDEN, "Access denied")
+        except OSError as exc:
+            log.error(f"Error reading file {display_path}: {exc}")
+            if response_started[0]:
+                self._abort_served_transfer(display_path, f"serving failed: {exc}")
+            else:
+                self._send_error_response(HTTP_INTERNAL_ERROR, "Error reading file")
+        finally:
+            # The serve is over on every path (completion, abort, error): stop
+            # accepting echoes for it and drop the delivery marks so a later
+            # serve of the same file reports again.
+            stop_serving(normalized, serve_cid)
+            _note_peer_transfer(serve_cid or None, active=False)
+
+
+class _MutationEndpointBase(_HTTPTransportBase):
+    """Shared surface the mutating endpoint group relies on."""
+
+    def _mark_origin(self, query: dict, *paths: str) -> str | None:
+        raise NotImplementedError
+
+    def _valid_origin(self, query: dict) -> str | None:
+        raise NotImplementedError
+
+    def _resolve_confined_path(
+        self, rel_path: str, *, resolve_final: bool = True
+    ) -> tuple[str, str] | None:
+        raise NotImplementedError
+
+    def _reject_duplicate_cid(self, origin_cid: str | None) -> bool:
+        raise NotImplementedError
+
+    def _require_bucket(self) -> str | None:
+        raise NotImplementedError
+
+    def _send_json_response(
+        self,
+        status: int,
+        data: dict | list,
+        *,
+        extra_headers: Mapping[str, str] | None = None,
+    ) -> None: ...
+
+    def _send_error_response(
+        self,
+        status: int,
+        message: str,
+        *,
+        extra_headers: Mapping[str, str] | None = None,
+    ) -> None: ...
+
+
+class _MutationEndpointsMixin(_MutationEndpointBase):
+    """Metadata, rename, delete, directory and symlink endpoints."""
+
+    def _parse_optional_int_param(
+        self, query: dict, key: str, *, minimum: int
+    ) -> tuple[int, bool, bool]:
+        """Parse one optional integer query param as ``(value, present, ok)``.
+
+        ``ok`` is False when a 400 was already sent, so the caller returns
+        immediately. A missing param yields ``(0, False, True)``.
+        """
+        raw = _first(query, key)
+        if raw is None:
+            return 0, False, True
+        try:
+            value = int(raw)
+        except (TypeError, ValueError, OverflowError):
+            self._send_error_response(HTTP_BAD_REQUEST, f"Invalid '{key}' parameter")
+            return 0, True, False
+        if value < minimum:
+            self._send_error_response(HTTP_BAD_REQUEST, f"Invalid '{key}' parameter")
+            return 0, True, False
+        return value, True, True
+
+    def _parse_patch_mtimes(self, query: dict) -> tuple[int, int] | None:
+        """Parse the optional corrected/raw mtime params; None when already answered."""
+        mtime, present, ok = self._parse_optional_int_param(query, "mtime", minimum=0)
+        if not ok:
+            return None
+        if present:
+            # ADR-0023 receiver-side guard: a far-future peer value must not win
+            # every tie-break.
+            mtime = parse_incoming_corrected_mtime(mtime)
+        # A clock-free peer (no reference measured its clock) cannot express a
+        # *corrected* mtime, so it sends the raw on-disk value instead. It is
+        # applied verbatim (clamped), never through the corrected conversion.
+        raw_mtime, present, ok = self._parse_optional_int_param(query, "raw_mtime", minimum=1)
+        if not ok:
+            return None
+        if present:
+            raw_mtime = int(clamp_incoming_raw_mtime(raw_mtime))
+        return mtime, raw_mtime
+
+    def _check_expected_sha(
+        self,
+        query: dict,
+        full_path: str,
+        *,
+        conflict_message: str = "File content changed; metadata not applied",
+    ) -> bool:
+        """Enforce the optional expected-SHA guard; False when a check already answered."""
+        expected_sha256 = _first(query, "expected_sha256") or ""
+        if not expected_sha256:
+            return True
+        # The slave only reached this branch because its content matched the
+        # listing; a path that no longer holds that content was written
+        # concurrently, so the metadata must not be applied.
+        if not is_sha256_hex(expected_sha256):
+            self._send_error_response(HTTP_BAD_REQUEST, "Invalid 'expected_sha256' parameter")
+            return False
+        current = File.get(full_path)
+        if (
+            current is None
+            or not current.sha256sum
+            or not hmac.compare_digest(expected_sha256, current.sha256sum)
+        ):
+            self._send_error_response(HTTP_CONFLICT, conflict_message)
+            return False
+        return True
+
+    def _handle_patch_permissions(self, query: dict) -> None:
+        """Apply a content-unchanged metadata change (chmod / touch) from a slave.
+
+        Metadata-only convergence: the slave declares the bucket-relative
+        ``filename``, the desired octal ``permissions`` and/or a corrected
+        ``mtime`` — or, from a slave with no measured clock, a raw
+        ``raw_mtime`` applied verbatim — and no file bytes cross the wire. Only
+        REGULAR files are handled
+        (directory modes go through the ``/dirs`` surface — a directory chmod
+        must keep the owner rwx floor, which the file setter does not apply).
+        The new mode is sanitized (special bits stripped) and the mtime applied
+        when either diverges. The master's own watcher then observes the
+        IN_ATTRIB change and broadcasts the ``modified`` event to the other
+        slaves, exactly like the central server's same-SHA branch.
+        """
+        if self._reject_duplicate_cid(_first(query, "cid")):
+            return
+
+        rel_path = _first(query, "filename")
+        permissions = _first(query, "permissions")
+        parsed_mtimes = self._parse_patch_mtimes(query)
+        if parsed_mtimes is None:
+            return
+        mtime, raw_mtime = parsed_mtimes
+
+        if not rel_path or (not permissions and mtime <= 0 and raw_mtime <= 0):
+            self._send_error_response(HTTP_BAD_REQUEST, "Missing 'filename' or metadata to apply")
+            return
+
+        from hsync_common.permissions import is_valid_octal_permissions
+
+        if permissions and not is_valid_octal_permissions(permissions):
+            self._send_error_response(HTTP_BAD_REQUEST, "Invalid 'permissions' parameter")
+            return
+
+        resolved = self._resolve_confined_path(rel_path, resolve_final=False)
+        if resolved is None:
+            return
+        full_path, _ = resolved
+
+        target = Path(full_path)
+        if target.is_symlink() or not target.is_file():
+            # Symlinks are replicated structurally (their POSIX mode is always
+            # 0777 anyway); directories go through the /dirs surface.
+            self._send_error_response(HTTP_NOT_FOUND, "File not found")
+            return
+
+        if not self._check_expected_sha(query, full_path):
+            return
+
+        origin_cid = self._valid_origin(query)
+        try:
+            # Attribute the resulting IN_ATTRIB event to the slave that sent it
+            # so its watcher can suppress its own echo (only honoured on
+            # authenticated requests).
+            if origin_cid:
+                self._mark_origin(query, full_path)
+
+            from hsync_client.utils import set_permissions
+
+            if permissions:
+                set_permissions(full_path, permissions)
+            applied_mtime = 0
+            if mtime > 0:
+                # ``mtime`` is an ADR-0023 corrected time: convert it back to the
+                # master's raw clock before writing it, or the next correction
+                # re-adds the offset and the value never matches.
+                applied_mtime = int(uncorrect_mtime(mtime))
+            elif raw_mtime > 0:
+                # Clock-free peer: the value already is the raw mtime.
+                applied_mtime = raw_mtime
+            if applied_mtime > 0:
+                current_mtime = int(target.stat().st_mtime)
+                if abs(current_mtime - applied_mtime) > MTIME_PROPAGATION_TOLERANCE_SECONDS:
+                    os.utime(full_path, (applied_mtime, applied_mtime))
+        except (OSError, ValueError, OverflowError) as e:
+            log.warning(f'Metadata update failed for "{full_path}": {e}')
+            self._send_error_response(HTTP_INTERNAL_ERROR, "Metadata update failed")
+            return
+
+        log.info(
+            f'{ActionLabel.PERMISSION} Metadata updated: "{full_path}" '
+            f"(permissions={permissions}, mtime={mtime or raw_mtime})"
+        )
+        self._send_json_response(HTTP_OK, {"info": "Metadata updated"})
+
+    def _resolve_rename_paths(
+        self, local_bucket: str, src_rel: str, dst_rel: str
+    ) -> tuple[str, str] | None:
+        """Confine and sanity-check both rename endpoints; None if already answered.
+
+        Paths are peer-supplied and untrusted: ``resolve_final=False`` on BOTH
+        endpoints keeps a link as the LINK entry (the default full resolve would
+        dereference it and rename the target instead).
+        """
+        src_path = resolve_within(local_bucket, src_rel, resolve_final=False)
+        dst_path = resolve_within(local_bucket, dst_rel, resolve_final=False)
+        if not src_path or not dst_path:
+            self._send_error_response(HTTP_BAD_REQUEST, "Invalid path")
+            return None
+        if self._reject_inside_tree_delete(dst_path):
+            return None
+        # Dangling links are real entries: Path.exists() follows the link and would
+        # report a dangling rename source as missing. Recognize both.
+        src = Path(src_path)
+        if not (src.is_symlink() or src.exists()):
+            self._send_error_response(HTTP_NOT_FOUND, "Source not found")
+            return None
+        if Path(dst_path).is_symlink() or Path(dst_path).exists():
+            # A concurrently created destination is a conflict, never an
+            # overwrite: the slave falls back to the ordinary upload path.
+            self._send_error_response(HTTP_CONFLICT, "Destination already exists")
+            return None
+        return src_path, dst_path
+
+    def _parse_rename_params(
+        self, query: dict, src_path: str, src: Path
+    ) -> tuple[str, str, int] | None:
+        """Validate the optional rename parameters; None when a check already answered."""
+        expected_sha256 = _first(query, "expected_sha256") or ""
+        if expected_sha256 and not is_sha256_hex(expected_sha256):
+            self._send_error_response(HTTP_BAD_REQUEST, "Invalid 'expected_sha256' parameter")
+            return None
+        if (
+            expected_sha256
+            and not src.is_symlink()
+            and not src.is_dir()
+            # The listing the slave planned against is stale: never move bytes
+            # nobody verified — let it fall back to an upload.
+            and not self._check_expected_sha(
+                query,
+                src_path,
+                conflict_message="Source content no longer matches the expected checksum",
+            )
+        ):
+            return None
+        permissions = _first(query, "permissions") or ""
+        if permissions:
+            from hsync_common.permissions import is_valid_octal_permissions
+
+            if not is_valid_octal_permissions(permissions):
+                self._send_error_response(HTTP_BAD_REQUEST, "Invalid 'permissions' parameter")
+                return None
+        mtime, _, ok = self._parse_optional_int_param(query, "mtime", minimum=0)
+        if not ok:
+            return None
+        return expected_sha256, permissions, mtime
+
+    def _handle_rename(self, query: dict) -> None:
+        """Handle a file/directory move without transferring bytes.
+
+        Same contract as the central server's ``PATCH …/files`` (``src``, ``dst``,
+        ``cid``, optional ``expected_sha256``/``mtime``/``permissions``): a slave
+        renames a file locally while the master still holds the old path, and
+        both sides advertise the same content hash, so moving the master's copy
+        converges without re-uploading the bytes.
+
+        A rename vacates the source exactly like a delete and repopulates the
+        destination exactly like a creation: the master's watcher mints the
+        source tombstone (``on_moved`` → ``_on_deleted``), while this handler
+        carries the stored version lineage to the new path and refuses to
+        overwrite an existing destination.
+        """
+        if self._reject_duplicate_cid(_first(query, "cid")):
+            return
+
+        from os import rename
+
+        src_rel = _first(query, "src")
+        dst_rel = _first(query, "dst")
+
+        if not src_rel or not dst_rel:
+            self._send_error_response(HTTP_BAD_REQUEST, "Missing 'src' or 'dst' parameter")
+            return
+
+        local_bucket = self._require_bucket()
+        if not local_bucket:
+            return
+
+        resolved = self._resolve_rename_paths(local_bucket, src_rel, dst_rel)
+        if resolved is None:
+            return
+        src_path, dst_path = resolved
+        src = Path(src_path)
+
+        params = self._parse_rename_params(query, src_path, src)
+        if params is None:
+            return
+        _expected_sha256, permissions, mtime = params
+
+        try:
+            # Create parent directory if needed
+            dst_parent = str(Path(dst_path).parent)
+            if dst_parent and not Path(dst_parent).exists():
+                Path(dst_parent).mkdir(parents=True, exist_ok=True)
+
+            # Mark both paths as inbound so the master's filesystem watcher
+            # broadcasts the resulting `renamed` event with the originator
+            # CID, allowing the sender to discard its own echo.  The CID is
+            # only honoured on authenticated requests: without P2P_KEY any P2P
+            # peer could spoof another peer's CID and suppress its events.
+            self._mark_origin(query, src_path, dst_path)
+
+            rename(src_path, dst_path)
+
+            # A rename is not an edit: carry the stored version lineage to the
+            # destination so the master's arbitration view follows the content.
+            from hsync_client.sync_state import move_base
+
+            move_base(src_path, dst_path)
+
+            if permissions:
+                from hsync_client.utils import set_permissions
+
+                set_permissions(dst_path, permissions)
+            if mtime > 0 and not Path(dst_path).is_dir():
+                # Apply the uploader's raw mtime with the same far-future clamp
+                # the central server applies: an absurd value must not win every
+                # tie-break (ADR-0023).
+                clamped = clamp_incoming_raw_mtime(mtime, utc_now_epoch())
+                mtime = int(clamped) if clamped != mtime else mtime
+                os.utime(dst_path, (mtime, mtime))
+
+            # The move vacated the source path: keep the empty directory alive
+            # with a sentinel, exactly like a delete does.
+            self._ensure_sentinel_in_parent(src_path)
+
+            content: dict = {"info": "Renamed successfully"}
+            dst_file = File.get(dst_path)
+            if dst_file is not None:
+                from hsync_client.sync_state import version_info_for_path
+
+                content["file"] = file_entry(dst_file, local_bucket)
+                version = version_info_for_path(dst_path)
+                if version is not None:
+                    content["version"] = version
+            self._send_json_response(HTTP_OK, content)
+
+        except Exception as e:
+            log.error(f"Error renaming {src_path} -> {dst_path}: {e}")
+            self._send_error_response(HTTP_INTERNAL_ERROR, f"Rename error: {e}")
+
+    def _handle_delete(self, query: dict) -> None:
+        """Handle file/directory deletion from client."""
+        if self._reject_duplicate_cid(_first(query, "cid")):
+            return
+
+        rel_path = _first(query, "path")
+        is_dir = _first(query, "is_dir", "false").lower() == "true"
+
+        if not rel_path:
+            self._send_error_response(HTTP_BAD_REQUEST, "Missing 'path' parameter")
+            return
+
+        # Peer-supplied path is untrusted: validated and confined to the bucket
+        # (rejects traversal, absolute paths and sibling-prefix confusion).
+        # resolve_final=False keeps a symlink AT this path as the LINK entry, so
+        # "delete the link" never dereferences and deletes the target file.
+        resolved = self._resolve_confined_path(rel_path, resolve_final=False)
+        if resolved is None:
+            return
+        full_path, _ = resolved
+
+        if not (Path(full_path).is_symlink() or Path(full_path).exists()):
+            # Already deleted, return success. No mark_inbound_origin is
+            # recorded here, so if another concurrent request's rmtree fires
+            # a `deleted` event for this path it will broadcast with the
+            # master CID (echo not suppressed on the originator).
+            log.debug(
+                f"[DELETE-API] already-deleted branch: path={full_path} is_dir={is_dir} "
+                f"origin_cid={_first(query, 'cid')}"
+            )
+            self._send_json_response(HTTP_OK, {"info": "File already deleted"})
+            return
+
+        # Mark the path as inbound so the resulting `deleted` event from the
+        # filesystem watcher is broadcast with the originator's CID.
+        # The CID is always recorded for accurate logging; only authenticated
+        # CIDs are used for echo suppression (consume_inbound_origin gate).
+        origin_cid = self._valid_origin(query)
+        marked = self._mark_origin(query, full_path) is not None
+        log.debug(
+            f"[DELETE-API] delete branch: path={full_path} is_dir={is_dir} "
+            f"origin_cid={origin_cid} marked={marked} p2p_key_set={bool(CONFIG.get('P2P_KEY'))}"
+        )
+
+        try:
+            if Path(full_path).is_symlink():
+                # Remove the LINK entry, never its target: the is_dir branch's
+                # rmtree would dereference a dir-symlink and destroy the target
+                # tree. A file-symlink is structurally a link too.
+                os.remove(full_path)
+            elif is_dir:
+                # A recursive delete is authoritative for its whole subtree:
+                # until it completes, no concurrent create/upload/event may
+                # materialise anything inside it (see hsync_common.deletions),
+                # or the rmtree would fail with ENOTEMPTY and leave the tree
+                # half present.
+                begin_tree_delete(full_path)
+                try:
+                    # Park what the tree holds first, so a folder a peer removed
+                    # stays recoverable here (ADR-0056). Imported here because the
+                    # sync engine is a lazy dependency of this module.
+                    from hsync_client.trash import delete_local_tree, store_for_folder
+
+                    delete_local_tree(
+                        store_for_folder(str(CONFIG.get("LOCAL_BUCKET") or "")), full_path
+                    )
+                    rmtree_converging(full_path)
+                finally:
+                    end_tree_delete(full_path)
+            else:
+                # The bytes go to this device's trash first (ADR-0056): a peer's
+                # deletion must stay as recoverable here as a local one. Imported
+                # here because the sync engine is a lazy dependency of this module.
+                from hsync_client.trash import delete_local_file, store_for_folder
+
+                delete_local_file(
+                    store_for_folder(str(CONFIG.get("LOCAL_BUCKET") or "")), full_path
+                )
+                parent = str(Path(full_path).parent)
+                if Path(full_path).name == HSYNCKEEP_FILENAME:
+                    # Sentinel removed — the directory is no longer an
+                    # intentional empty directory: drop it (and any ancestor the
+                    # removal emptied) instead of leaving a shell behind.
+                    self._prune_empty_ancestors(parent)
+                elif origin_cid:
+                    # A peer deleted this file. When it was the directory's last
+                    # entry, the shell left here is the residue of that deletion,
+                    # not an intentional empty directory: ``GET /dirs`` advertises
+                    # every directory on disk, so keeping it (with or without a
+                    # ``.hsynckeep``) makes the folder the peer removed reappear
+                    # there on its next reconcile. Dropping the shell lets the
+                    # deletion converge. An *intentional* empty directory carries
+                    # a ``.hsynckeep``, so it is never empty and survives this.
+                    self._prune_empty_ancestors(parent)
+                else:
+                    # No originating peer (local tooling on the endpoint):
+                    # preserve the directory the deletion vacated.
+                    self._ensure_sentinel_in_parent(full_path)
+
+            self._send_json_response(HTTP_OK, {"info": "Deleted successfully"})
+
+        except Exception as e:
+            log.error(f"Error deleting {full_path}: {e}")
+            self._send_error_response(HTTP_INTERNAL_ERROR, f"Delete error: {e}")
+
+    @staticmethod
+    def _ensure_sentinel_in_parent(path: str) -> None:
+        """Create a .hsynckeep sentinel if *path*'s parent is now empty.
+
+        A delete or a move vacates the container; the marker preserves the
+        directory structure during sync.
+        """
+        from hsync_client.sync import ensure_sentinel
+
+        parent = str(Path(path).parent)
+        if not parent or not Path(parent).exists() or not Path(parent).is_dir():
+            return
+        ensure_sentinel(parent)
+
+    def _prune_empty_ancestors(self, dir_path: str) -> None:
+        """Remove *dir_path* and its empty ancestors, never the bucket root."""
+        bucket = str(CONFIG.get("LOCAL_BUCKET", ""))
+        if bucket:
+            prune_empty_ancestors(dir_path, keep_root=bucket)
+
+    def _reject_inside_tree_delete(self, full_path: str) -> bool:
+        """Refuse to materialise anything inside a subtree being deleted (409).
+
+        A ``DELETE … is_dir=true`` closes its tree for the whole duration of the
+        removal (``hsync_common.deletions``). A concurrent create, upload or
+        rename into it would recreate what the caller asked to remove: the
+        rmtree would then fail with ENOTEMPTY and the deletion would never
+        converge. Refusing is safe — the peer that still holds the content
+        re-offers it on the next reconcile, after the delete finished.
+        """
+        if not covered_by_tree_delete(full_path):
+            return False
+        log.debug(f'[TREE-DELETE] Refused a write inside an in-flight delete: "{full_path}"')
+        self._send_error_response(HTTP_CONFLICT, "Path is being deleted")
+        return True
+
+    def _handle_create_dir(self, query: dict) -> None:
+        """Handle directory creation from a slave peer.
+
+        Creates the directory (and any missing parents) inside the local
+        bucket, applies optional permissions, records the originator CID for
+        echo suppression, and creates a ``.hsynckeep`` sentinel if the new
+        directory is empty so the sync engine preserves it.
+        """
+        if self._reject_duplicate_cid(_first(query, "cid")):
+            return
+
+        rel_path = _first(query, "path")
+        if not rel_path:
+            self._send_error_response(HTTP_BAD_REQUEST, "Missing 'path' parameter")
+            return
+
+        # Peer-supplied path is untrusted: validated and confined to the bucket
+        # (rejects traversal, absolute paths and sibling-prefix confusion).
+        resolved = self._resolve_confined_path(rel_path)
+        if resolved is None:
+            return
+        full_path, local_bucket = resolved
+
+        if self._reject_inside_tree_delete(full_path):
+            return
+
+        origin_cid = self._valid_origin(query)
+        authenticated = bool(CONFIG.get("P2P_KEY"))
+        try:
+            # Only mark inbound origin if the directory doesn't already
+            # exist: an already-existing directory means the slave is
+            # echoing a directory it received from us via broadcast, so
+            # the mark must not be recorded (it would paint the slave's
+            # CID over a genuinely local path, causing later local
+            # events to be misattributed as REMOTE).
+            #
+            # mkdir(parents=True) below also creates every missing ancestor,
+            # and the master's watcher fires a create event for each of them;
+            # those events must carry the slave's CID too, otherwise they
+            # would be logged/broadcast as local creates (no echo
+            # suppression possible on the slaves). Mark every missing
+            # ancestor BEFORE the mkdir.
+            if origin_cid:
+                from hsync_client.p2p_websocket import mark_inbound_origin
+
+                bucket_path = Path(local_bucket)
+                for candidate in Path(full_path).parents:
+                    # Only candidates that are the bucket itself or live
+                    # inside it are eligible; ancestors above the bucket
+                    # root are never touched by the mkdir below.
+                    if not (candidate == bucket_path or bucket_path in candidate.parents):
+                        continue
+                    if not candidate.exists():
+                        mark_inbound_origin(str(candidate), origin_cid, authenticated=authenticated)
+                if not Path(full_path).exists():
+                    # A symlink *inside* the bucket pointing outside it must not
+                    # redirect the mkdir into the out-of-bucket location (the
+                    # path was already confined via resolve_within, which resolves
+                    # existing symlink components — a symlink that would escape is
+                    # rejected there). Nothing extra is needed here: resolve_within
+                    # returns None when the path crosses an escaping symlink.
+                    mark_inbound_origin(full_path, origin_cid, authenticated=authenticated)
+
+            Path(full_path).mkdir(parents=True, exist_ok=True)
+
+            # The directory itself is born here, so its empty-directory sentinel is
+            # created here too: the serving role's local pass
+            # (``hsync_client/master_maintenance.py::local_reconcile``) creates one
+            # only on its next interval, and until then ``empty_dir_states`` —
+            # which matches the sentinel identity held by the peers — reports this
+            # folder as ``to_upload`` on every device, so the folder row never
+            # settles.
+            from hsync_client.sync import ensure_sentinel
+
+            ensure_sentinel(full_path)
+
+            # Apply optional permissions if provided. The directory-specific
+            # setter keeps the owner rwx floor so a peer-supplied mode like
+            # ``000`` can never lock the master out of its own storage.
+            permissions = _first(query, "permissions")
+            if permissions:
+                from hsync_client.utils import set_permissions_on_dir
+
+                set_permissions_on_dir(full_path, permissions)
+
+            # This request path creates the directory directly (there is no
+            # event-driven apply on a master), so it is the only place that can
+            # tell the front-end the folder is now in place here. Emitted after
+            # the permissions step: a failure there must not report the
+            # folder as settled.
+            emit_event(UiEventName.dir_status, path=full_path, state="synced")
+
+            self._send_json_response(HTTP_CREATED, {"info": "Directory created successfully"})
+
+        except Exception as e:
+            log.error(f"Error creating directory {full_path}: {e}")
+            self._send_error_response(HTTP_INTERNAL_ERROR, f"Create dir error: {e}")
+
+    def _handle_symlink(self, query: dict) -> None:
+        """Handle symlink creation from a slave peer (structural replication).
+
+        The peer sends the (path, target) pair; the master materialises the
+        LINK itself — never the target content. A target escaping the bucket
+        is rejected; an existing file/link at the destination is replaced.
+        Mirrors the central server's ``POST /symlinks`` semantics so remote
+        mode and P2P mode behave identically.
+        """
+        if self._reject_duplicate_cid(_first(query, "cid")):
+            return
+
+        from hsync_common.path_validation import is_safe_symlink_target
+
+        rel_path = _first(query, "path")
+        target = _first(query, "target")
+
+        if not rel_path or not target:
+            self._send_error_response(HTTP_BAD_REQUEST, "Missing 'path' or 'target' parameter")
+            return
+
+        # Peer-supplied link path is untrusted: validated and confined to the
+        # bucket WITHOUT dereferencing the final component — an existing link
+        # at the destination must be replaced as the LINK, never its target.
+        resolved = self._resolve_confined_path(rel_path, resolve_final=False)
+        if resolved is None:
+            return
+        full_path, local_bucket = resolved
+
+        if self._reject_inside_tree_delete(full_path):
+            return
+
+        # The target must stay inside the bucket (an escaping target would
+        # plant a symlink to arbitrary local files on the master).
+        if not is_safe_symlink_target(full_path, target, local_bucket):
+            log.warning(
+                f"{ActionLabel.SECURITY} Symlink target escapes bucket, "
+                f'not creating: "{full_path}" -> "{target}"'
+            )
+            self._send_error_response(HTTP_FORBIDDEN, "Target escapes bucket")
+            return
+
+        try:
+            # Mark the path as inbound so the master's watcher rebroadcasts
+            # the symlink event with the originator CID (echo suppression).
+            self._mark_origin(query, full_path)
+
+            result = materialize_symlink(full_path, target, local_bucket)
+            if result is SymlinkResult.CREATED:
+                self._send_json_response(HTTP_CREATED, {"status": "created"})
+            elif result is SymlinkResult.UNCHANGED:
+                self._send_json_response(HTTP_OK, {"status": "already exists"})
+            elif result is SymlinkResult.SKIPPED_UNSUPPORTED:
+                # This host cannot create symlinks (Windows without Developer
+                # Mode): the upload succeeded structurally, the link is skipped
+                # on this side instead of failing the peer's cycle forever.
+                self._send_json_response(HTTP_OK, {"status": "skipped"})
+            elif result is SymlinkResult.REFUSED_NON_EMPTY:
+                log.warning(
+                    f"{ActionLabel.SECURITY} Refusing to replace non-empty directory "
+                    f'with symlink: "{full_path}"'
+                )
+                self._send_error_response(HTTP_BAD_REQUEST, "Cannot replace non-empty directory")
+            elif result is SymlinkResult.UNSAFE_TARGET:
+                log.warning(
+                    f"{ActionLabel.SECURITY} Symlink target escapes bucket, "
+                    f'not creating: "{full_path}" -> "{target}"'
+                )
+                self._send_error_response(HTTP_FORBIDDEN, "Target escapes bucket")
+            else:
+                self._send_error_response(HTTP_BAD_REQUEST, "Missing 'path' or 'target' parameter")
+        except Exception as e:
+            log.error(f"Error creating symlink {full_path}: {e}")
+            self._send_error_response(HTTP_INTERNAL_ERROR, f"Symlink error: {e}")
+
+
+class _AuxEndpointBase(_HTTPTransportBase):
+    """Shared surface the auxiliary GET endpoint group relies on."""
+
+    server: _ServingContext  # type: ignore[assignment]
+
+    def _valid_origin(self, query: dict) -> str | None:
+        raise NotImplementedError
+
+    def _send_json_response(
+        self,
+        status: int,
+        data: dict | list,
+        *,
+        extra_headers: Mapping[str, str] | None = None,
+    ) -> None: ...
+
+    def _send_error_response(
+        self,
+        status: int,
+        message: str,
+        *,
+        extra_headers: Mapping[str, str] | None = None,
+    ) -> None: ...
+
+    def _begin_chunked_json(self) -> None: ...
+
+    def _write_chunk(self, data: bytes) -> None: ...
+
+    def _end_chunked(self) -> None: ...
+
+
+class _AuxEndpointsMixin(_AuxEndpointBase):
+    """Health, presence, clock, listing and tombstone endpoints."""
+
+    def _handle_health(self) -> None:
+        """Handle health check endpoint."""
+        self._send_json_response(HTTP_OK, {"status": "ok", "mode": "p2p_master"})
+
+    def _handle_presence(self, query: dict) -> None:
+        """Return the authoritative roster to an admitted HTTPS peer.
+
+        The request must name the p2p protocol version. The first request for a
+        CID issues a bounded session token bound to the caller address and the
+        current serving stint; later polls must present it. A rejected request
+        never mutates the roster, and the endpoint only credits an admitted
+        session, never arbitrary authenticated data-plane traffic.
+        """
+        from hsync_client.group_presence import get_active
+
+        if _first(query, "protocol_version") != PROTOCOL_VERSION_P2P:
+            self._send_error_response(HTTP_BAD_REQUEST, "Unsupported presence protocol")
+            return
+        cid = self._valid_origin(query)
+        if cid is None:
+            self._send_error_response(HTTP_BAD_REQUEST, "Invalid presence query")
+            return
+        coordinator = get_active()
+        if coordinator is None or coordinator.role != "master":
+            self._send_error_response(HTTP_SERVICE_UNAVAILABLE, "Presence is unavailable")
+            return
+        if cid == coordinator.self_cid:
+            self._send_error_response(HTTP_FORBIDDEN, "Invalid presence identity")
+            return
+        token = _first(query, "token")
+        if token is not None and not self._presence_token_valid(
+            token, cid, coordinator.authority_instance
+        ):
+            self._send_error_response(HTTP_FORBIDDEN, "Invalid presence session")
+            return
+        client_ip = self._presence_client_ip()
+        guard = getattr(self.server, "cid_guard", None)
+        if guard is not None and guard.request_conflict(cid, client_ip):
+            self._send_error_response(HTTP_FORBIDDEN, "Presence identity is in use")
+            return
+        publishes_index = _presence_bool(query, "publishes_index")
+        if not coordinator.note_data_activity(
+            cid, publishes_index=publishes_index, client_ip=client_ip
+        ):
+            self._send_error_response(HTTP_FORBIDDEN, "Presence identity is in use")
+            return
+        if token is None:
+            # A new admission replaces any token the same CID presented before.
+            self._invalidate_presence_tokens(cid)
+            token = self._issue_presence_token(cid, coordinator.authority_instance)
+        self._send_json_response(
+            HTTP_OK,
+            dict(
+                build_p2p_presence_bootstrap(
+                    session_token=token,
+                    presence=coordinator.snapshot().to_payload(),
+                )
+            ),
+        )
+
+    def _presence_client_ip(self) -> str:
+        return (
+            self.client_address[0]
+            if isinstance(self.client_address, tuple)
+            else str(self.client_address)
+        )
+
+    def _invalidate_presence_tokens(self, cid: str) -> None:
+        with _presence_sessions_lock:
+            for key, entry in list(_presence_sessions.items()):
+                if entry[0] == cid:
+                    _presence_sessions.pop(key, None)
+
+    def _issue_presence_token(self, cid: str, authority_instance: str) -> str:
+        token = uuid.uuid4().hex
+        expires = time.monotonic() + _PRESENCE_SESSION_TTL_S
+        with _presence_sessions_lock:
+            now = time.monotonic()
+            expired = [key for key, value in _presence_sessions.items() if value[2] <= now]
+            for key in expired:
+                _presence_sessions.pop(key, None)
+            _presence_sessions[token] = (
+                cid,
+                self._presence_client_ip(),
+                expires,
+                authority_instance,
+            )
+        return token
+
+    def _presence_token_valid(self, token: str, cid: str, authority_instance: str) -> bool:
+        with _presence_sessions_lock:
+            entry = _presence_sessions.get(token)
+            if entry is None:
+                return False
+            bound_cid, bound_ip, expires, bound_instance = entry
+            if (
+                expires <= time.monotonic()
+                or bound_cid != cid
+                or bound_instance != authority_instance
+            ):
+                _presence_sessions.pop(token, None)
+                return False
+            if bound_ip != self._presence_client_ip():
+                return False
+            _presence_sessions[token] = (
+                bound_cid,
+                bound_ip,
+                time.monotonic() + _PRESENCE_SESSION_TTL_S,
+                bound_instance,
+            )
+            return True
+
+    def _handle_time(self) -> None:
+        """Serve this master's clock basis to its slaves.
+
+        The body is the shared ``hsync_common.models.time.TimeSyncReply`` form
+        every authority answers: a slave measures the round trip itself and
+        adopts the offset when ``reference`` names a measured anchor
+        (``ntp``/``rendezvous``) or a ``local`` basis it can align with within
+        the tie-break resolution. A master with no basis reports
+        ``reference: null``, so it never propagates a clock the group cannot
+        order by (ADR-0055).
+        """
+        self._send_json_response(HTTP_OK, serving_time_reply())
+
+    def _handle_list_dirs(self) -> None:
+        """List directory metadata (path + permissions) inside the bucket.
+
+        Mirrors the central server's ``GET …/dirs`` endpoint so the client
+        download-only directory-permission converge works identically in
+        remote and P2P mode. The walk, the hidden filter and the entry shape
+        come from the shared ``hsync_common.listing.iter_dir_entries``.
+        """
+        local_bucket = CONFIG.get("LOCAL_BUCKET", "")
+        if not local_bucket or not Path(local_bucket).exists():
+            self._send_error_response(HTTP_NOT_FOUND, "Bucket not found")
+            return
+
+        self._send_json_response(HTTP_OK, list(iter_dir_entries(local_bucket)))
+
+    def _handle_list_files(self, query: dict) -> None:
+        """Handle list files endpoint.
+
+        The listing is streamed as a chunked JSON array in deterministic path
+        order, so the master holds O(directory fanout + one entry) instead of one
+        dict per file and the first entry reaches the slave without waiting for
+        the walk to finish. Slaves collect the whole array and apply the
+        ``mtime`` priority locally.
+        """
+        filter_path = _first(query, "path")
+
+        local_bucket = CONFIG.get("LOCAL_BUCKET", "")
+        if not local_bucket or not Path(local_bucket).exists():
+            self._send_error_response(HTTP_NOT_FOUND, "Bucket not found")
+            return
+
+        from hsync_client.sync import iter_bucket_entries
+        from hsync_client.sync_state import flush as _flush_state
+        from hsync_client.sync_state import note_local_edit_and_version
+
+        self_recorded = False
+        self._begin_chunked_json()
+        buffer = bytearray(b"[")
+        try:
+            first = True
+            for file_path, link in iter_bucket_entries(local_bucket):
+                # Symlinks are emitted as structural entries (path + target),
+                # never dereferenced: File.get() (exists/stat/sha256) would
+                # follow the link and the listing would either exfiltrate an
+                # out-of-bucket target (e.g. ``secret -> /etc/passwd``) to every
+                # slave or advertise the target content instead of the link. The
+                # shared entry builder also re-checks the confinement rule.
+                if link is not None:
+                    symlink_payload = symlink_entry(link, file_path, local_bucket)
+                    if symlink_payload is None:
+                        continue
+                    entry = symlink_payload
+                else:
+                    file_obj = File.get(file_path)
+                    if not file_obj:
+                        continue
+                    # Bucket-relative entry shape shared with the server listing.
+                    file_normalized = file_entry(file_obj, local_bucket)
+
+                    # Attach the effective causal version so slaves can run the
+                    # causal matrix on the listing (ADR-0022). The listing is the
+                    # master's *publication point*: before advertising, persist
+                    # the self-record for a dirty/edited file (catch-all of the
+                    # anti-aliasing invariant, §3.4.7) so two distinct contents
+                    # can never share the same advertised clock — a pure tick
+                    # without persistence would alias {master:1} across edits,
+                    # letting a slave silently dominate a genuine divergence.
+                    changed, eff = note_local_edit_and_version(file_path, file_obj.sha256sum or "")
+                    if changed:
+                        self_recorded = True
+                    version = version_info_from_mapping(eff)
+                    if version is not None:
+                        file_normalized["version"] = version
+
+                    # Apply path filter if specified
+                    if filter_path:
+                        rel_path = file_normalized.get("filepath", "")
+                        if not rel_path.startswith(filter_path):
+                            continue
+                    entry = file_normalized
+
+                if first:
+                    first = False
+                else:
+                    buffer.extend(b",")
+                buffer.extend(compact_json_bytes(entry))
+                if len(buffer) >= _LISTING_WRITE_BUFFER_BYTES:
+                    self._write_chunk(bytes(buffer))
+                    buffer.clear()
+            buffer.extend(b"]")
+            self._write_chunk(bytes(buffer))
+        except Exception as exc:
+            # The status/headers are already committed: truncate (invalid JSON)
+            # so the slave fails loudly instead of acting on a partial listing.
+            log.error(f"Listing stream failed after the first byte: {exc}")
+        finally:
+            self._end_chunked()
+            # The master runs no sync cycle of its own, so any self-record made
+            # while publishing must be persisted immediately: the advertised clock
+            # has to survive a master restart (same guarantee as the server's
+            # arbitration self-record).
+            if self_recorded:
+                _flush_state()
+
+    def _handle_tombstones(self) -> None:
+        """Serve this peer's deletion markers so slaves avoid resurrection."""
+        from hsync_client.tombstones import get_payload
+
+        try:
+            self._send_json_response(HTTP_OK, get_payload())
+        except Exception as e:  # pragma: no cover - defensive
+            log.error(f"Error serving tombstones: {e}")
+            self._send_error_response(HTTP_INTERNAL_ERROR, "Error reading tombstones")
+
+    def _handle_tombstones_merge(self) -> None:
+        """Merge a slave-pushed tombstone payload into the local store (gossip up).
+
+        Lets a peer that holds deletion markers the current master lacks (e.g.
+        accumulated while it was a former master) propagate them, so a freshly
+        elected master converges to the union of known deletions.
+        """
+        from hsync_client.tombstones import merge_payload
+
+        try:
+            content_length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            self._send_error_response(HTTP_BAD_REQUEST, "Invalid Content-Length")
+            return
+        if content_length <= 0:
+            self._send_json_response(HTTP_OK, {"merged": 0})
+            return
+        # Gossip payloads are untrusted: reject bodies that could never be a
+        # legitimate payload before buffering them in memory.
+        if content_length > MAX_TOMBSTONE_PAYLOAD_BYTES:
+            self._send_error_response(HTTP_BAD_REQUEST, "Tombstone payload too large")
+            return
+
+        try:
+            raw = self.rfile.read(content_length)
+            payload = json.loads(raw.decode("utf-8"))
+        except (OSError, ValueError):
+            self._send_error_response(HTTP_BAD_REQUEST, "Invalid JSON body")
+            return
+        if not isinstance(payload, dict):
+            self._send_error_response(HTTP_BAD_REQUEST, "Invalid tombstone payload")
+            return
+
+        merged = merge_payload(payload)
+        self._send_json_response(HTTP_OK, {"merged": merged})
+
+
+class P2PEndpointMixin(
+    _UploadEndpointsMixin, _DownloadEndpointsMixin, _MutationEndpointsMixin, _AuxEndpointsMixin
+):
+    """Transport-agnostic P2P endpoint logic composed from the endpoint mixins.
+
+    The handlers live in :class:`_UploadEndpointsMixin`,
+    :class:`_DownloadEndpointsMixin`, :class:`_MutationEndpointsMixin` and
+    :class:`_AuxEndpointsMixin`; this class owns the request dispatchers, the
+    shared response/auth/path gates and depends only on the low-level HTTP
+    surface supplied by the concrete transport: ``headers``, ``rfile``/
+    ``wfile``, ``send_response``/``send_header``/``end_headers``,
+    ``client_address``, ``close_connection`` and the ``server`` context. This
+    is what lets the data plane run unchanged on the unified aiohttp listener.
+    """
+
+    # HTTP/1.1 keep-alive: connections are reused across requests instead of
+    # paying a TCP+TLS handshake per request (the dominant per-file cost for
+    # many-small-files P2P syncs). Every response path MUST frame its body
+    # with an accurate Content-Length (or close the connection) to stay
+    # persistent-connection compliant — _send_json_response always sets it.
+    # Idle connections are reaped by ``timeout`` below.
+    protocol_version = "HTTP/1.1"
+
+    # TCP_NODELAY on every accepted connection: with keep-alive the response
+    # body is a second small write on a socket whose header segment is not
+    # yet ACKed, so Nagle would park it behind the peer's delayed ACK — a
+    # ~40 ms stall on EVERY small response (measured by
+    # scripts/dev/benchmark_p2p_transfers.py: 24 req/s with Nagle vs hundreds
+    # without). HTTP/1.0's close-per-request masked this because each request
+    # started on a fresh socket with no unacknowledged data.
+    disable_nagle_algorithm = True
+
+    # Seconds of read-silence after which an idle keep-alive connection is
+    # closed (see P2P_HANDLER_IDLE_TIMEOUT_S).
+    timeout = P2P_HANDLER_IDLE_TIMEOUT_S
+
+    def log_message(self, format: str, *args) -> None:
+        """Override to use our logger instead of stderr."""
+        log.debug(f"{self.address_string()} - {format % args}")
+
+    def log_request(self, code: int | HTTPStatus | str = "-", size: int | str = "-") -> None:
+        """Log one completed request line at DEBUG level.
+
+        Mirrors ``BaseHTTPRequestHandler.log_request`` so every transport
+        reports the request line (method, full path and query string) plus its
+        status identically. A transport whose ``send_response`` cannot inherit
+        the stdlib hook (the aiohttp bridge) calls this explicitly.
+        """
+        if isinstance(code, HTTPStatus):
+            code = code.value
+        self.log_message('"%s" %s %s', self.requestline, str(code), str(size))
+
+    @staticmethod
+    def _encode_json_response(data: dict | list) -> bytes:
+        return compact_json_bytes(data)
+
+    def _send_json_response(
+        self,
+        status: int,
+        data: dict | list,
+        *,
+        extra_headers: Mapping[str, str] | None = None,
+    ) -> None:
+        """Send an exactly framed compact JSON response."""
+        body = self._encode_json_response(data)
+        self.send_response(status)
+        self.send_header("Content-Type", CONTENT_TYPE_JSON)
+        self.send_header("Content-Length", str(len(body)))
+        for name, value in (extra_headers or {}).items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_error_response(
+        self,
+        status: int,
+        message: str,
+        *,
+        extra_headers: Mapping[str, str] | None = None,
+    ) -> None:
+        """Send an error response."""
+        self._send_json_response(status, {"error": message}, extra_headers=extra_headers)
+
+    # -- Chunked streaming (for responses of unknown length) ----------------
+    #
+    # The listing endpoint cannot know its body size without materialising the
+    # whole array, so it streams instead. These helpers frame the body as
+    # ``Transfer-Encoding: chunked`` (valid for the HTTP/1.1 keep-alive the
+    # transport is built around); the aiohttp transport overrides them because
+    # its StreamResponse frames the body itself.
+
+    def _begin_chunked_json(self) -> None:
+        """Start a chunked ``application/json`` 200 response."""
+        self.send_response(HTTP_OK)
+        self.send_header("Content-Type", CONTENT_TYPE_JSON)
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+
+    def _write_chunk(self, data: bytes) -> None:
+        """Write one chunk (hex length, CRLF, payload, CRLF)."""
+        self.wfile.write(b"%x\r\n" % len(data) + data + b"\r\n")
+
+    def _end_chunked(self) -> None:
+        """Write the terminating zero-length chunk."""
+        self.wfile.write(b"0\r\n\r\n")
+
+    def _send_error_response_safe(self, status: int, message: str) -> None:
+        """Send an error response, silently swallowing socket/SSL failures.
+
+        Used when the peer may have already closed the connection (e.g. a
+        client read timeout during a large upload); without this guard the
+        write would raise ``SSLEOFError``/``BAD_LENGTH`` and pollute the log
+        with a secondary cascading error.
+        """
+        import ssl
+
+        try:
+            self._send_error_response(status, message)
+        except (ssl.SSLError, OSError, BrokenPipeError, ConnectionError) as e:
+            log.debug(f"Suppressed error response on closed socket: {e}")
+
+    def _require_bucket(self) -> str | None:
+        """Return the configured local bucket, or send 404 and return None.
+
+        Every bucket-scoped endpoint repeats the same "is a local bucket
+        configured?" gate; this helper is its single definition.
+        """
+        local_bucket = CONFIG.get("LOCAL_BUCKET", "")
+        if not local_bucket:
+            self._send_error_response(HTTP_NOT_FOUND, "Bucket not configured")
+            return None
+        return local_bucket
+
+    def _check_auth(self) -> bool:
+        """Check authentication if P2P_KEY is configured."""
+        p2p_key = CONFIG.get("P2P_KEY")
+        if not p2p_key:
+            # No authentication required
+            self._touch_presence_session()
+            return True
+
+        # Check Authorization header. Use a constant-time comparison so the
+        # validity of the bearer token cannot be inferred from response timing.
+        auth_header = self.headers.get("Authorization", "")
+        if auth_header.startswith("Bearer "):
+            token = auth_header[7:]
+            if hmac.compare_digest(token, str(p2p_key)):
+                self._touch_presence_session()
+                return True
+
+        if self.headers.get("Content-Length") or self.headers.get("Transfer-Encoding"):
+            self._reject_unread_body(HTTP_UNAUTHORIZED, "Unauthorized")
+        else:
+            self._send_error_response(HTTP_UNAUTHORIZED, "Unauthorized")
+        return False
+
+    def _touch_presence_session(self) -> None:
+        """Renew liveness for an admitted CID on an authenticated request."""
+        from hsync_client.group_presence import get_active
+
+        cid = self._valid_origin(_parse_request_query(self.path))
+        if cid is None:
+            return
+        coordinator = get_active()
+        if coordinator is None or coordinator.role != "master":
+            return
+        coordinator.touch_session(cid, client_ip=self._presence_client_ip())
+
+    def _check_mutation_auth(self) -> bool:
+        """Authorize a mutating endpoint under the explicit P2P write policy."""
+        if CONFIG.get("P2P_KEY"):
+            return self._check_auth()
+        if CONFIG.get("P2P_ALLOW_UNAUTHENTICATED_WRITES", False):
+            return True
+        if self.headers.get("Content-Length") or self.headers.get("Transfer-Encoding"):
+            self._reject_unread_body(
+                HTTP_FORBIDDEN,
+                "Unauthenticated P2P writes are disabled",
+            )
+        else:
+            self._send_error_response(HTTP_FORBIDDEN, "Unauthenticated P2P writes are disabled")
+        return False
+
+    def _is_seeder(self) -> bool:
+        return self.server.mode is P2PServerMode.seeder
+
+    def _send_method_not_allowed(self) -> None:
+        # Unsupported seeder requests are never parsed or drained. Closing the
+        # connection prevents an unread mutation body becoming a second request.
+        self.close_connection = True
+        body = compact_json_bytes({"error": "Method not allowed"})
+        self.send_response(HTTP_METHOD_NOT_ALLOWED)
+        self.send_header("Allow", "GET")
+        self.send_header("Content-Type", CONTENT_TYPE_JSON)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _reject_temporary_bucket(self, path: str, *, body: bool = False) -> bool:
+        """A temporary host serves only the bucket it was started for.
+
+        The ordinary dispatcher ignores the bucket segment and serves the
+        configured local bucket, so a peer could name any bucket and still reach
+        the active share. Temporary sessions close that gap: the URL bucket must
+        equal the serving bucket, checked before the operation is routed.
+        """
+        direction = temporary_host_direction()
+        if direction is None:
+            return False
+        marker = "/api/v1/buckets/"
+        if marker not in path:
+            return False
+        bucket = path.split(marker, 1)[1].split("/", 1)[0]
+        expected = str(getattr(self, "_bucket", "") or CONFIG.get("REMOTE_BUCKET") or "")
+        if not expected or bucket == expected:
+            return False
+        log.info(
+            f"{ActionLabel.SECURITY} Refused a temporary-share request for bucket "
+            f"{bucket!r} (serving {expected!r})"
+        )
+        message = "Bucket not found"
+        if body and (self.headers.get("Content-Length") or self.headers.get("Transfer-Encoding")):
+            self._reject_unread_body(HTTP_NOT_FOUND, message)
+        else:
+            self._send_error_response(HTTP_NOT_FOUND, message)
+        return True
+
+    def _temporary_route_known(self, path: str, method: str) -> bool:
+        """Closed route vocabulary for a temporary host.
+
+        A bucket-scoped path that is not one of the APIs below is refused before
+        routing, so a future route cannot become reachable in a temporary share
+        merely by being added to the dispatcher.
+        """
+        if temporary_host_direction() is None:
+            return True
+        if "/api/v1/buckets/" not in path:
+            return True
+        suffixes = {
+            "GET": (
+                ENDPOINT_DIRS_SUFFIX,
+                ENDPOINT_FILES_SUFFIX,
+                ENDPOINT_FILES_DOWNLOAD_SUFFIX,
+                ENDPOINT_FILES_UPLOAD_STATUS_SUFFIX,
+                ENDPOINT_TOMBSTONES_SUFFIX,
+                ENDPOINT_DELTA_SIGNATURES_SUFFIX,
+            ),
+            "POST": (
+                ENDPOINT_FILES_SUFFIX,
+                ENDPOINT_DIRS_SUFFIX,
+                ENDPOINT_SYMLINKS_SUFFIX,
+                ENDPOINT_TOMBSTONES_SUFFIX,
+                ENDPOINT_DELTA_SIGNATURES_SUFFIX,
+                ENDPOINT_DELTA_APPLY_SUFFIX,
+            ),
+            "DELETE": (ENDPOINT_FILES_SUFFIX,),
+            "PATCH": (ENDPOINT_FILES_SUFFIX, ENDPOINT_FILES_PERMISSIONS_SUFFIX),
+        }
+        if method == "GET" and ENDPOINT_DELTA_DATA_MARKER in path:
+            return True
+        return any(path.endswith(suffix) for suffix in suffixes.get(method, ()))
+
+    def _reject_unknown_temporary_route(self, path: str, method: str) -> bool:
+        if self._temporary_route_known(path, method):
+            return False
+        self._send_error_response(HTTP_NOT_FOUND, "Not found")
+        return True
+
+    def _reject_temporary_operation(self, operation: str, *, body: bool = False) -> bool:
+        """Refuse a peer operation the temporary host's direction forbids.
+
+        The check runs after credentials, so an unauthenticated caller learns
+        nothing about the policy. Unknown operations are denied by the shared
+        vocabulary in :mod:`hsync_client.temporary`.
+        """
+        direction = temporary_host_direction()
+        if direction is None or temporary_operation_allowed(direction, operation):
+            return False
+        log.info(
+            f"{ActionLabel.SECURITY} Refused {operation!r} on a temporary share "
+            f"serving direction={direction}"
+        )
+        message = "Operation not allowed in this temporary share"
+        if body and (self.headers.get("Content-Length") or self.headers.get("Transfer-Encoding")):
+            self._reject_unread_body(HTTP_FORBIDDEN, message)
+        else:
+            self._send_error_response(HTTP_FORBIDDEN, message)
+        return True
+
+    def _begin_mutation(self) -> tuple[str, dict] | None:
+        """Shared prologue of the mutating verbs.
+
+        A read-only seeder or an unauthorized caller is answered here, so the
+        caller returns on ``None``; otherwise returns the request path and its
+        parsed query.
+        """
+        if self._is_seeder():
+            self._send_method_not_allowed()
+            return None
+        if not self._check_mutation_auth():
+            return None
+        return urlparse(self.path).path, _parse_request_query(self.path)
+
+    def do_GET(self) -> None:
+        """Serve one request; a data-plane serve is one reported attempt."""
+        with transfer_attempt():
+            self._do_get()
+
+    def _do_get(self) -> None:
+        """Handle GET requests."""
+        if not self._check_auth():
+            return
+        # An authorized peer request is a live link *for the serving role*: the
+        # master reports "connected" from here on, even before that peer's
+        # control WebSocket is up (see ``hsync_client/p2p_link.py``). A seeder
+        # keeps its own link status (the one of its master session), so serving a
+        # download from it must not claim one.
+        if not self._is_seeder():
+            note_master_datapath_activity()
+
+        parsed = urlparse(self.path)
+        path = parsed.path
+        query = _parse_request_query(self.path)
+
+        # Health and clock are role-independent: serving them before the seeder
+        # split keeps one implementation instead of one per role.
+        if path == ENDPOINT_HEALTH:
+            self._handle_health()
+            return
+        if path == ENDPOINT_TIME:
+            self._handle_time()
+            return
+        if path == ENDPOINT_PRESENCE:
+            self._handle_presence(query)
+            return
+
+        if self._is_seeder():
+            self._handle_seeder_get(path, query)
+            return
+
+        # Bucket-scoped REST routes, most specific suffix first. The prefix is
+        # tested once: every one of them lives under /api/v1/buckets/{bucket}.
+        if ENDPOINT_BUCKETS_PREFIX in path:
+            if self._reject_temporary_bucket(path):
+                return
+            if self._reject_unknown_temporary_route(path, "GET"):
+                return
+            if self._dispatch_bucket_get(path, query):
+                return
+
+        self._send_error_response(HTTP_NOT_FOUND, "Not found")
+
+    def _handle_seeder_get(self, path: str, query: dict) -> None:
+        """Serve a download to a peer from a read-only seeder, or refuse it."""
+        download_path = (
+            f"{ENDPOINT_BUCKETS_PREFIX}/{self.server.bucket}{ENDPOINT_FILES_DOWNLOAD_SUFFIX}"
+        )
+        if path != download_path:
+            self._send_method_not_allowed()
+            return
+        required = {"filename", "sha256", "cid"}
+        if set(query) != required or any(len(query[key]) != 1 for key in required):
+            self._send_error_response(HTTP_BAD_REQUEST, "Invalid seeder query")
+            return
+        expected_sha = query["sha256"][0]
+        requester_cid = query["cid"][0]
+        if (
+            not is_sha256_hex(expected_sha)
+            or expected_sha != expected_sha.lower()
+            or not is_valid_cid(requester_cid)
+        ):
+            self._send_error_response(HTTP_BAD_REQUEST, "Invalid seeder query")
+            return
+        slots = self.server.peer_read_slots
+        if slots is None:
+            raise RuntimeError("seeder server is missing its read-cap semaphore")
+        if not slots.acquire(blocking=False):
+            # Saturated, not broken: tell the requester how long to wait so it
+            # defers this seeder instead of pricing the refusal as a failure.
+            self._send_error_response(
+                HTTP_SERVICE_UNAVAILABLE,
+                "Seeder read cap reached",
+                extra_headers={"Retry-After": str(SEEDER_RETRY_AFTER_S)},
+            )
+            return
+        try:
+            self._handle_download(query, expected_sha256=expected_sha)
+        finally:
+            slots.release()
+
+    def _dispatch_bucket_get(self, path: str, query: dict) -> bool:
+        """Route a bucket-scoped GET by suffix (most specific first); True if handled."""
+        # List directory permissions: /api/v1/buckets/{bucket}/dirs
+        if path.endswith(ENDPOINT_DIRS_SUFFIX):
+            self._handle_list_dirs()
+            return True
+        # List files: /api/v1/buckets/{bucket}/files
+        if path.endswith(ENDPOINT_FILES_SUFFIX):
+            self._handle_list_files(query)
+            return True
+        # Download file: /api/v1/buckets/{bucket}/files/download
+        if path.endswith(ENDPOINT_FILES_DOWNLOAD_SUFFIX):
+            if self._reject_temporary_operation(OPERATION_DOWNLOAD):
+                return True
+            self._handle_download(query)
+            return True
+        # Upload status: /api/v1/buckets/{bucket}/files/upload-status
+        if path.endswith(ENDPOINT_FILES_UPLOAD_STATUS_SUFFIX):
+            self._handle_upload_status(query)
+            return True
+        # Delta signatures: /api/v1/buckets/{bucket}/files/delta/signatures
+        if path.endswith(ENDPOINT_DELTA_SIGNATURES_SUFFIX):
+            if self._reject_temporary_operation(OPERATION_DELTA):
+                return True
+            from hsync_client.p2p_delta import handle_delta_signatures_get
+
+            handle_delta_signatures_get(self, query)
+            return True
+        # Delta literal payload: /api/v1/buckets/{bucket}/files/delta/data/{token}
+        if ENDPOINT_DELTA_DATA_MARKER in path:
+            if self._reject_temporary_operation(OPERATION_DELTA):
+                return True
+            from hsync_client.p2p_delta import handle_delta_data
+
+            bucket = path.split(f"{ENDPOINT_BUCKETS_PREFIX}/", 1)[-1].split("/", 1)[0]
+            token = path.rsplit(ENDPOINT_DELTA_DATA_MARKER, 1)[-1]
+            handle_delta_data(self, bucket, token)
+            return True
+        # Tombstones: /api/v1/buckets/{bucket}/tombstones
+        if path.endswith(ENDPOINT_TOMBSTONES_SUFFIX):
+            if self._reject_temporary_operation(OPERATION_TOMBSTONES_GET):
+                return True
+            self._handle_tombstones()
+            return True
+        return False
+
+    def do_POST(self) -> None:
+        """Serve one request; a data-plane upload is one reported attempt."""
+        with transfer_attempt():
+            self._do_post()
+
+    def _do_post(self) -> None:  # noqa: C901
+        """Handle POST requests."""
+        if self._is_seeder():
+            self._send_method_not_allowed()
+            return
+        # Same evidence as GET: a peer posting to the serving port is using the
+        # data plane, so the link is live whether or not its socket is up yet.
+        note_master_datapath_activity()
+        parsed = urlparse(self.path)
+        path = parsed.path
+
+        source_service = self.server.source_service
+        if path.endswith(ENDPOINT_FILES_SOURCES_SUFFIX):
+            if source_service is None:
+                self._reject_unread_body(HTTP_NOT_FOUND, "Not found")
+                return
+            sources_path = (
+                f"{ENDPOINT_BUCKETS_PREFIX}/{source_service.bucket}{ENDPOINT_FILES_SOURCES_SUFFIX}"
+            )
+            if path != sources_path:
+                self._reject_unread_body(HTTP_NOT_FOUND, "Not found")
+                return
+            if not self._check_auth():
+                return
+            if self._reject_temporary_bucket(path, body=True):
+                return
+            if self._reject_temporary_operation(OPERATION_SOURCES, body=True):
+                return
+            self._handle_sources(source_service)
+            return
+
+        # Producing a delta from requester signatures is read-only: it exposes
+        # no more content than GET /files/download and remains available in a
+        # no-key download-only group.
+        if path.endswith(ENDPOINT_DELTA_SIGNATURES_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
+            if not self._check_auth():
+                return
+            if self._reject_temporary_bucket(path, body=True):
+                return
+            if self._reject_temporary_operation(OPERATION_DELTA, body=True):
+                return
+            from hsync_client.p2p_delta import handle_delta_signatures_post
+
+            handle_delta_signatures_post(self)
+            return
+
+        if not self._check_mutation_auth():
+            return
+
+        # Tombstone gossip (slave -> master): /api/v1/buckets/{bucket}/tombstones
+        if path.endswith(ENDPOINT_TOMBSTONES_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
+            if self._reject_temporary_operation(OPERATION_TOMBSTONES_MERGE, body=True):
+                return
+            self._handle_tombstones_merge()
+            return
+
+        # Symlink creation (slave -> master): /api/v1/buckets/{bucket}/symlinks
+        if path.endswith(ENDPOINT_SYMLINKS_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
+            if self._reject_temporary_operation(OPERATION_SYMLINK, body=True):
+                return
+            self._handle_symlink(_parse_request_query(self.path))
+            return
+
+        # Delta apply (upload delta): /api/v1/buckets/{bucket}/files/delta/apply
+        if path.endswith(ENDPOINT_DELTA_APPLY_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
+            if self._reject_temporary_operation(OPERATION_DELTA, body=True):
+                return
+            self._handle_delta_apply()
+            return
+
+        # Create directory: /api/v1/buckets/{bucket}/dirs
+        if path.endswith(ENDPOINT_DIRS_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
+            if self._reject_temporary_operation(OPERATION_CREATE_DIR, body=True):
+                return
+            query = _parse_request_query(self.path)
+            self._handle_create_dir(query)
+            return
+
+        # Upload file: /api/v1/buckets/{bucket}/files
+        if path.endswith(ENDPOINT_FILES_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
+            if self._reject_temporary_operation(OPERATION_UPLOAD, body=True):
+                return
+            self._handle_upload()
+            return
+
+        self._send_error_response(HTTP_NOT_FOUND, "Not found")
+
+    @staticmethod
+    def _empty_sources_response(files: list[dict]) -> Any:
+        """Build the all-empty garbage-collection response for *files*."""
+        return build_p2p_sources_response(
+            files=[
+                {"path": file["path"], "sha256": file["sha256"], "sources": []} for file in files
+            ]
+        )
+
+    def _handle_sources(self, source_service: P2PSourceService) -> None:
+        """Validate and resolve one strict peer-source batch request."""
+        content_type = self.headers.get("Content-Type", "")
+        if content_type.split(";", 1)[0].strip().lower() != CONTENT_TYPE_JSON:
+            self._reject_unread_body(HTTP_BAD_REQUEST, "Content-Type must be application/json")
+            return
+        if self.headers.get("Transfer-Encoding"):
+            self._reject_unread_body(HTTP_BAD_REQUEST, "Chunked request bodies are unsupported")
+            return
+
+        raw_length = self.headers.get("Content-Length")
+        content_length = (
+            int(raw_length)
+            if raw_length is not None and raw_length.isascii() and raw_length.isdigit()
+            else -1
+        )
+        if content_length > P2P_SOURCES_MAX_BODY_BYTES:
+            self._reject_unread_body(HTTP_CONTENT_TOO_LARGE, "Request body too large")
+            return
+        if content_length <= 0:
+            self._reject_unread_body(HTTP_BAD_REQUEST, "Invalid Content-Length")
+            return
+
+        body = self.rfile.read(content_length)
+        if len(body) != content_length:
+            self.close_connection = True
+            self._send_error_response(HTTP_BAD_REQUEST, "Incomplete request body")
+            return
+        try:
+            payload = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_error_response(HTTP_BAD_REQUEST, "Invalid JSON body")
+            return
+
+        request = validate_p2p_sources_request(payload)
+        if request is None:
+            self._send_error_response(HTTP_BAD_REQUEST, "Invalid sources request")
+            return
+
+        requester_cid = request["cid"]
+        requester_address = (
+            self.client_address[0]
+            if isinstance(self.client_address, tuple)
+            else str(self.client_address)
+        )
+        guard = getattr(self.server, "cid_guard", None)
+        if guard is not None and guard.request_conflict(requester_cid, requester_address):
+            if guard.should_report(requester_cid, requester_address):
+                log.error(
+                    f"{ActionLabel.SECURITY} P2P sources request from "
+                    f"{requester_address} claims CID {requester_cid} owned by another host"
+                )
+            self._send_error_response(HTTP_FORBIDDEN, "Requester CID is owned by another host")
+            return
+
+        try:
+            response = source_service.resolve(
+                requester_cid=requester_cid,
+                requester_address=requester_address,
+                files=request["files"],
+            )
+        except Exception:
+            log.exception("P2P source lookup failed; returning an empty source list")
+            try:
+                response = self._empty_sources_response(request["files"])
+            except ValueError:
+                self._send_error_response(HTTP_BAD_REQUEST, "Sources response would exceed limit")
+                return
+        if len(self._encode_json_response(response)) > P2P_SOURCES_MAX_BODY_BYTES:
+            response = self._empty_sources_response(request["files"])
+            if len(self._encode_json_response(response)) > P2P_SOURCES_MAX_BODY_BYTES:
+                self._send_error_response(
+                    HTTP_CONTENT_TOO_LARGE, "Sources response would exceed limit"
+                )
+                return
+        self._send_json_response(HTTP_OK, response)
+
+    def _reject_unread_body(self, status: int, message: str) -> None:
+        """Reject a request before reading its body and disable connection reuse."""
+        self.close_connection = True
+        self._send_error_response(status, message)
+
+    def do_DELETE(self) -> None:
+        """Handle DELETE requests for bidirectional sync."""
+        request = self._begin_mutation()
+        if request is None:
+            return
+        path, query = request
+
+        if self._reject_temporary_bucket(path, body=True):
+            return
+        if self._reject_unknown_temporary_route(path, "DELETE"):
+            return
+        # Delete file: /api/v1/buckets/{bucket}/files?path=...
+        if path.endswith(ENDPOINT_FILES_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
+            if self._reject_temporary_operation(OPERATION_DELETE, body=True):
+                return
+            # A device that keeps deletions never removes its own files, so it
+            # refuses a peer's delete too: the policy is about this device's
+            # content, not about who asked. 409 is a definitive refusal — the
+            # peer logs it and does not retry — which is right here, since a
+            # `keep` device will never accept the delete.
+            if deletions_are_kept(CONFIG):
+                log.info(
+                    f"{ActionLabel.REMOTE_DEL_KEPT} Refused peer DELETE (deletion policy: keep)"
+                )
+                self._send_error_response(HTTP_CONFLICT, "Deletions are kept on this device")
+                return
+            self._handle_delete(query)
+            return
+
+        self._send_error_response(HTTP_NOT_FOUND, "Not found")
+
+    def do_PATCH(self) -> None:
+        """Handle PATCH requests for rename operations."""
+        request = self._begin_mutation()
+        if request is None:
+            return
+        path, query = request
+
+        # Permission-only change: /api/v1/buckets/{bucket}/files/permissions
+        if path.endswith(ENDPOINT_FILES_PERMISSIONS_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
+            if self._reject_temporary_operation(OPERATION_PERMISSIONS, body=True):
+                return
+            self._handle_patch_permissions(query)
+            return
+
+        # Rename file/dir: /api/v1/buckets/{bucket}/files?src=...&dst=...
+        if path.endswith(ENDPOINT_FILES_SUFFIX) and ENDPOINT_BUCKETS_PREFIX in path:
+            if self._reject_temporary_operation(OPERATION_RENAME, body=True):
+                return
+            self._handle_rename(query)
+            return
+
+        self._send_error_response(HTTP_NOT_FOUND, "Not found")
+
+    def do_PUT(self) -> None:
+        """Reject unsupported writes consistently in read-only seeder mode."""
+        if self._is_seeder():
+            self._send_method_not_allowed()
+            return
+        self._send_error_response(HTTP_NOT_FOUND, "Not found")
+
+    def do_HEAD(self) -> None:
+        """Reject unsupported HEAD requests with the seeder's route policy."""
+        self._send_method_not_allowed()
+
+    def _reject_duplicate_cid(self, origin_cid) -> bool:
+        """Refuse a write claiming a duplicated device identity (409).
+
+        A request whose ``cid`` is this master's own, or is bound to a
+        *different* source address in the shared slave-CID registry, comes from
+        a cloned ``HSYNC_DEVICE_DIR``: two live peers sharing a CID would
+        corrupt the causal vector-clock and tombstone authorship. The check
+        runs after ``_check_auth``, so unauthenticated callers cannot probe
+        which CIDs are in use.
+
+        Returns True (and sends the 409 response) on conflict.
+        """
+        guard = getattr(self.server, "cid_guard", None)
+        if guard is None or not origin_cid or not is_valid_cid(origin_cid):
+            return False
+        client_ip = (
+            self.client_address[0]
+            if isinstance(self.client_address, tuple)
+            else str(self.client_address)
+        )
+        if not guard.request_conflict(origin_cid, client_ip):
+            return False
+        if guard.should_report(origin_cid, client_ip):
+            log.error(
+                f"{ActionLabel.SECURITY} Duplicate device identity: write from "
+                f"{self.address_string()} claims CID {origin_cid} which is already in use "
+                f"(this master or another host). Refusing the request."
+            )
+        self._send_error_response(HTTP_CONFLICT, "Duplicate device identity")
+        return True
+
+    def _valid_origin(self, query: dict) -> str | None:
+        """Return the request's ``cid`` when it is a well-formed CID, else None."""
+        origin_cid = _first(query, "cid")
+        return origin_cid if isinstance(origin_cid, str) and is_valid_cid(origin_cid) else None
+
+    def _mark_origin(self, query: dict, *paths: str) -> str | None:
+        """Attribute *paths* to the requesting peer's CID for echo suppression.
+
+        Returns the CID that was recorded, or ``None`` when the request carries
+        no valid one. The mark is only *honoured* on authenticated requests
+        (``mark_inbound_origin``'s ``authenticated`` gate): without ``P2P_KEY``
+        any peer could otherwise spoof another peer's CID and silence its events.
+        Shared by every mutation handler so the validity check and that gate
+        cannot drift.
+        """
+        origin_cid = self._valid_origin(query)
+        if origin_cid is None:
+            return None
+        from hsync_client.p2p_websocket import mark_inbound_origin
+
+        authenticated = bool(CONFIG.get("P2P_KEY"))
+        for path in paths:
+            mark_inbound_origin(path, origin_cid, authenticated=authenticated)
+        return origin_cid
+
+    def _resolve_confined_path(
+        self, rel_path: str, *, resolve_final: bool = True
+    ) -> tuple[str, str] | None:
+        """Bucket-confine a peer-supplied relative path; ``(full_path, bucket)`` or None.
+
+        Single definition of the require-bucket + ``resolve_within`` +
+        invalid-path response shared by the mutation handlers. Sends the error
+        response and returns ``None`` on failure. ``resolve_final=False`` keeps
+        a final symlink as the LINK entry (delete/symlink); the default full
+        resolve is used where the target content is meant (create-dir).
+        """
+        local_bucket = self._require_bucket()
+        if not local_bucket:
+            return None
+        full_path = resolve_within(local_bucket, rel_path, resolve_final=resolve_final)
+        if not full_path:
+            self._send_error_response(HTTP_BAD_REQUEST, "Invalid path")
+            return None
+        return full_path, local_bucket
+
     def _handle_delta_apply(self) -> None:
         """Handle a delta apply request (upload delta, streaming multipart).
 
@@ -3538,8 +3686,6 @@ class _AiohttpTransport(P2PEndpointMixin):
     blocks the worker thread while the event loop performs the async operation,
     so the endpoint bodies keep their exact per-request semantics.
     """
-
-    server: _ServingContext  # type: ignore[assignment]
 
     def __init__(
         self, request: web.Request, loop: asyncio.AbstractEventLoop, context: _ServingContext

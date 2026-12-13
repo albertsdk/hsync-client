@@ -20,6 +20,7 @@ from mutation so a full sync flushes once instead of per file.
 import json
 import os
 import threading
+from collections.abc import Iterator
 from pathlib import Path
 
 from hsync_common.clock import correct_mtime, offset_store
@@ -134,7 +135,7 @@ def retain(abs_paths: list[str]) -> int:
         return get_sync_state_store().retain(relpaths)
 
 
-def iter_merge_bases():
+def iter_merge_bases() -> Iterator[tuple[str, str, dict[str, int]]]:
     """Yield ``(relpath, base_hash, vclock)`` for every recorded merge-base entry.
 
     Used by the sync engine to detect files that were deleted locally between
@@ -187,7 +188,7 @@ def mtime_diverges(local_mtime: int, remote_mtime: int) -> bool:
     return abs(local_mtime - remote_mtime) > MTIME_PROPAGATION_TOLERANCE_SECONDS
 
 
-def local_version_for_compare(abs_path: str, current_hash: str | None):
+def local_version_for_compare(abs_path: str, current_hash: str | None) -> dict | None:
     """Return the *effective* version for comparison without persisting (pure).
 
     If the current content hash differs from the stored base, a ticked copy is
@@ -292,13 +293,15 @@ def _local_compare(
         return entry, stored_base
 
 
-def note_local_edit(abs_path: str, current_hash: str, *, touch: bool = False) -> None:
-    """Persist a self-recorded local edit (anti-aliasing invariant, ADR-0022).
+def note_local_edit_and_version(
+    abs_path: str, current_hash: str, *, touch: bool = False
+) -> tuple[bool, dict | None]:
+    """Persist a self-recorded local edit and return the version to publish.
 
-    If the current content hash differs from the stored base, the store entry
-    is advanced: clock ticked by this node's cid, new version_id, origin_cid
-    set to self. Idempotent between the watcher and reconcile (a second call
-    with the same hash is a no-op since base_hash now matches).
+    One store read and one corrected-mtime stat serve both steps: the master
+    listing needs the advanced record and the effective version for every file
+    it advertises, and doing the two public helpers separately repeated both the
+    path resolution and the stat.
 
     ``touch`` records a *metadata-only* change (a bare ``utime``): the content
     hash still matches the base but the mtime moved, so the change must still
@@ -308,16 +311,25 @@ def note_local_edit(abs_path: str, current_hash: str, *, touch: bool = False) ->
     already detects the change; a host with no measured clock advertises
     ``corrected_mtime = 0`` (ADR-0054) so it cannot tell, and only the caller's
     ``touch`` signal proves the change.
+
+    Returns:
+        ``(changed, version)``: ``changed`` is True when the stored version
+        advanced; ``version`` is the entry to advertise (the freshly recorded
+        one, or the existing entry when nothing advanced; ``None`` when the
+        path has no recorded history).
     """
     relpath = relpath_in_bucket(abs_path, bucket_dir())
-    if not relpath or not current_hash:
-        return
-    cid = local_cid()
-    if not cid:
-        return
+    if not relpath:
+        return False, None
     with _lock:
         store = get_sync_state_store()
         entry = store.get(relpath)
+        if not current_hash:
+            return False, entry
+        cid = local_cid()
+        if not cid:
+            return False, entry
+        corrected_mtime = _corrected_mtime_of(abs_path)
         if entry is not None and entry["base_hash"] == current_hash:
             # Content unchanged. A bare ``touch`` is still a local edit: record
             # the new on-disk mtime (and tick the clock) so the change is
@@ -326,17 +338,33 @@ def note_local_edit(abs_path: str, current_hash: str, *, touch: bool = False) ->
             # touch. An unknown corrected clock (0/0) makes ``mtime_diverges``
             # blind to the change, so the explicit ``touch`` signal decides.
             if not touch and not mtime_diverges(
-                _corrected_mtime_of(abs_path), int(entry.get("corrected_mtime", 0) or 0)
+                corrected_mtime, int(entry.get("corrected_mtime", 0) or 0)
             ):
-                return  # already current — no-op
+                return False, entry  # already current — no-op
         store.record(
             relpath,
             base_hash=current_hash,
             vclock=_mint_clock(relpath, entry, cid, reserve=True),
             version_id=new_version_id(),
             origin_cid=cid,
-            corrected_mtime=_corrected_mtime_of(abs_path),
+            corrected_mtime=corrected_mtime,
         )
+        return True, store.get(relpath)
+
+
+def note_local_edit(abs_path: str, current_hash: str, *, touch: bool = False) -> bool:
+    """Persist a self-recorded local edit (anti-aliasing invariant, ADR-0022).
+
+    If the current content hash differs from the stored base, the store entry
+    is advanced: clock ticked by this node's cid, new version_id, origin_cid
+    set to self. Idempotent between the watcher and reconcile (a second call
+    with the same hash is a no-op since base_hash now matches).
+
+    See :func:`note_local_edit_and_version` for the shared timing and ``touch``
+    semantics. This entry point keeps the bool-only contract for callers that do
+    not need the resulting entry.
+    """
+    return note_local_edit_and_version(abs_path, current_hash, touch=touch)[0]
 
 
 def get_vclock(abs_path: str) -> dict[str, int] | None:

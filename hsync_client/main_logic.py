@@ -69,6 +69,7 @@ from hsync_client.sync import (
 from hsync_client.utils import (
     _suppress_insecure_warning,
     diagnose_connection_error,
+    ensure_str_path,
     is_valid_logfile,
     reset_bandwidth_throttle,
 )
@@ -117,21 +118,21 @@ def _start_hsyncignore_watcher(bucket_root: str, matcher: "IgnoreMatcher") -> "A
 
     try:
         from hsync_common.constants import HSYNCIGNORE_FILENAME
-        from watchdog.events import FileSystemEventHandler
+        from watchdog.events import FileSystemEvent, FileSystemEventHandler
 
         class _HsyncignoreHandler(FileSystemEventHandler):
-            def on_modified(self, event) -> None:  # type: ignore[override]
-                if Path(event.src_path).name == HSYNCIGNORE_FILENAME:
+            def on_modified(self, event: FileSystemEvent) -> None:
+                if Path(ensure_str_path(event.src_path)).name == HSYNCIGNORE_FILENAME:
                     _log.debug(".hsyncignore changed — reloading ignore matcher")
                     matcher.reload()
                     from hsync_client.p2p_inventory_publisher import refresh_active_inventory
 
                     refresh_active_inventory()
 
-            def on_created(self, event) -> None:  # type: ignore[override]
+            def on_created(self, event: FileSystemEvent) -> None:
                 self.on_modified(event)
 
-            def on_attrib(self, event) -> None:  # type: ignore[override]
+            def on_attrib(self, event: FileSystemEvent) -> None:
                 self.on_modified(event)
 
         if not Path(bucket_root).exists():

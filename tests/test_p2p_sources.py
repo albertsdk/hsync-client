@@ -234,6 +234,43 @@ def test_source_ranking_prefers_same_subnet_and_requires_exact_live_holder(
     store.close()
 
 
+def test_resolve_reads_live_capacity_once_per_peer(tmp_path: Path) -> None:
+    """A 500-file sources request reads each peer's capacity once, not per file."""
+    store = P2PInventoryStore(tmp_path / "inventory.sqlite3", "bucket")
+    store.activate()
+    token = store.begin_session(PEER_B, serve_slots=2, remote_address="192.168.1.20")
+    entries = [
+        {"path": f"docs/f{index}.txt", "sha256": f"{index:064x}", "size": index}
+        for index in range(500)
+    ]
+    frame = build_p2p_inventory_frame(gen=1, seq=0, mode="snapshot", more=False, entries=entries)
+    assert store.apply_frame(PEER_B, token, frame)["status"] == "ok"
+    service = P2PSourceService(
+        bucket="bucket",
+        master_cid=MASTER_CID,
+        inventory_store=store,
+        peer_snapshot_provider=lambda: (_snapshot(PEER_B, "192.168.1.20"),),
+        rng=NoShuffle(),
+    )
+
+    queries: list[str] = []
+    store._conn.set_trace_callback(
+        lambda sql: queries.append(sql) if "serve_slots" in sql else None
+    )
+    try:
+        response = service.resolve(
+            requester_cid=REQUESTER_CID,
+            requester_address="192.168.1.50",
+            files=[{"path": entry["path"], "sha256": entry["sha256"]} for entry in entries],
+        )
+    finally:
+        store._conn.set_trace_callback(None)
+
+    assert sum("serve_slots" in sql for sql in queries) == 1
+    assert all(file["sources"] for file in response["files"])
+    store.close()
+
+
 def test_multi_homed_peer_matches_any_address_it_announced(tmp_path: Path) -> None:
     """A peer discovered on one interface and connected from another is a source.
 

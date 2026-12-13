@@ -25,13 +25,16 @@ under the system temp dir — inside LOCAL_BUCKET they would be synced.
 from __future__ import annotations
 
 import atexit
+import io
 import json
 import os
 import shutil
 import tempfile
 import threading
 import uuid
+from email.message import Message
 from pathlib import Path
+from typing import Protocol
 
 import zstandard as zstd
 from hsync_common.clock import clamp_incoming_raw_mtime
@@ -237,7 +240,29 @@ def reset_delta_p2p_state() -> None:
     _token_store.reset()
 
 
-def _delta_disabled(handler) -> bool:
+class _DeltaHandler(Protocol):
+    """The ``P2PRequestHandler`` surface the delta endpoints use.
+
+    The handlers cannot import ``p2p_server`` (it imports them), so the shared
+    surface is declared here; the real handler satisfies it structurally.
+    """
+
+    headers: Message
+    rfile: io.BufferedIOBase
+    wfile: io.BufferedIOBase
+
+    def send_response(self, code: int) -> None: ...
+
+    def send_header(self, keyword: str, value: str) -> None: ...
+
+    def end_headers(self) -> None: ...
+
+    def _send_error_response(self, status: int, message: str) -> None: ...
+
+    def _send_json_response(self, status: int, data: dict | list) -> None: ...
+
+
+def _delta_disabled(handler: _DeltaHandler) -> bool:
     """Respond 404 (pre-delta peer shape) when the feature is off."""
     if CONFIG.get("DELTA_ENABLED", False):
         return False
@@ -263,7 +288,7 @@ def _resolve_servable(handler, relpath: str | None) -> str | None:
     return filepath
 
 
-def handle_delta_signatures_get(handler, query: dict) -> None:
+def handle_delta_signatures_get(handler: _DeltaHandler, query: dict) -> None:
     """Serve block signatures of the master's base file (upload delta)."""
     if _delta_disabled(handler):
         return
@@ -332,7 +357,7 @@ def _compress_delta_payload(
     return compressed_path, True
 
 
-def handle_delta_signatures_post(handler) -> None:
+def handle_delta_signatures_post(handler: _DeltaHandler) -> None:
     """Match slave base signatures against the master file (download delta)."""
     if _delta_disabled(handler):
         return
@@ -577,13 +602,13 @@ def _cleanup_delta_artifacts(
     unregister_inflight_partial(part_path)
 
 
-def handle_delta_apply(handler, form_fields: dict, literal_path: str) -> None:
+def handle_delta_apply(handler: _DeltaHandler, form_fields: dict, literal_path: str) -> None:
     """Apply a peer delta as one reported transfer attempt."""
     with transfer_attempt():
         _handle_delta_apply_impl(handler, form_fields, literal_path)
 
 
-def _handle_delta_apply_impl(handler, form_fields: dict, literal_path: str) -> None:
+def _handle_delta_apply_impl(handler: _DeltaHandler, form_fields: dict, literal_path: str) -> None:
     """Apply a slave-computed delta onto the master's base file.
 
     ``form_fields`` carries the multipart ``path`` and ``metadata`` (JSON)
@@ -672,13 +697,13 @@ def _handle_delta_apply_impl(handler, form_fields: dict, literal_path: str) -> N
         _cleanup_delta_artifacts(cleanup_path, decompressed_path, part_path)
 
 
-def handle_delta_data(handler, bucket: str, token: str) -> None:
+def handle_delta_data(handler: _DeltaHandler, bucket: str, token: str) -> None:
     """Serve a delta payload as one reported transfer attempt."""
     with transfer_attempt():
         _handle_delta_data_impl(handler, bucket, token)
 
 
-def _handle_delta_data_impl(handler, bucket: str, token: str) -> None:
+def _handle_delta_data_impl(handler: _DeltaHandler, bucket: str, token: str) -> None:
     """Stream the parked literal payload for a valid download token."""
     if _delta_disabled(handler):
         return

@@ -2697,23 +2697,43 @@ class TestClientSyncStateModule:
             patch("hsync_client.sync.CONFIG", {**cfg, "SYNC_DIRECTION": "bidirectional"}),
         ):
             digest = hashlib.sha256(b"same").hexdigest()
-            ss_mod.note_local_edit(str(target), digest)
+            assert ss_mod.note_local_edit(str(target), digest) is True
             before = ss_mod.get_vclock(str(target))
             assert before == {cid: 1}
 
             # Same content, moved mtime, no measured corrected clock: the mtime
             # comparison alone is blind, so the plain call must stay a no-op.
-            ss_mod.note_local_edit(str(target), digest)
+            assert ss_mod.note_local_edit(str(target), digest) is False
             assert ss_mod.get_vclock(str(target)) == before
 
             # The explicit touch signal proves the change and mints a new version
             # the previous one no longer dominates.
-            ss_mod.note_local_edit(str(target), digest, touch=True)
+            assert ss_mod.note_local_edit(str(target), digest, touch=True) is True
             after = ss_mod.get_vclock(str(target))
 
         assert after is not None
         assert after != before
         assert compare_vclocks(after, before) is VClockOrder.dominates
+
+    def test_note_local_edit_and_version_returns_the_published_entry(self, tmp_path):
+        """The listing path gets the advanced record and its version in one read."""
+        target = tmp_path / "listed.bin"
+        target.write_bytes(b"content")
+        cid = _peer_cid("M")
+        cfg = {"LOCAL_BUCKET": str(tmp_path), "CID": cid}
+        with (
+            patch("hsync_client.state_backend.CONFIG", cfg),
+            patch("hsync_client.sync.CONFIG", {**cfg, "SYNC_DIRECTION": "bidirectional"}),
+        ):
+            digest = hashlib.sha256(b"content").hexdigest()
+            changed, version = ss_mod.note_local_edit_and_version(str(target), digest)
+            assert changed is True
+            assert version is not None
+            assert version["vclock"] == ss_mod.get_vclock(str(target))
+
+            unchanged, again = ss_mod.note_local_edit_and_version(str(target), digest)
+            assert unchanged is False
+            assert again == version
 
     def test_no_history_mint_never_reuses_a_published_counter(self, tmp_path):
         """A path that lost its row and marker must not re-mint a published counter.

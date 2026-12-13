@@ -21,6 +21,7 @@ import ipaddress
 import ssl
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from cryptography import x509
 from cryptography.x509.oid import NameOID
@@ -201,15 +202,21 @@ class FingerprintHTTPAdapter(HTTPAdapter):
         return kwargs
 
     def init_poolmanager(
-        self, connections, maxsize, block=DEFAULT_POOLBLOCK, **pool_kwargs
+        self,
+        connections: int,
+        maxsize: int,
+        block: bool = DEFAULT_POOLBLOCK,
+        **pool_kwargs: Any,
     ) -> None:
         super().init_poolmanager(connections, maxsize, block=block, **self._pin_kwargs(pool_kwargs))
 
-    def proxy_manager_for(self, proxy, **proxy_kwargs):
+    def proxy_manager_for(self, proxy: str, **proxy_kwargs: Any) -> Any:
         return super().proxy_manager_for(proxy, **self._pin_kwargs(proxy_kwargs))
 
 
-def verify_peer_cert_fingerprint(ssl_object, expected_fingerprint: str) -> bool:
+def verify_peer_cert_fingerprint(
+    ssl_object: ssl.SSLObject | ssl.SSLSocket | None, expected_fingerprint: str
+) -> bool:
     """Verify a live TLS connection's peer cert against the pinned fingerprint.
 
     Used for the WSS slave→master connection, where the certificate must be
@@ -230,7 +237,7 @@ def verify_peer_cert_fingerprint(ssl_object, expected_fingerprint: str) -> bool:
     return verify_cert_fingerprint(cert_der, expected_fingerprint)
 
 
-def websocket_ssl_object(websocket) -> ssl.SSLObject | None:
+def websocket_ssl_object(websocket: object) -> ssl.SSLObject | None:
     """The TLS object of a live ``websockets`` connection, or ``None``.
 
     ``websockets`` exposes the underlying asyncio transport as ``.transport``;

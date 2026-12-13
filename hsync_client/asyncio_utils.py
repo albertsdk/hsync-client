@@ -21,13 +21,16 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from collections.abc import Coroutine
-from typing import Any
+from collections.abc import Callable, Coroutine
+from typing import Any, Protocol
+
+from loguru import logger as log
 
 __all__ = [
     "TEARDOWN_LOOP_ERRORS",
     "is_event_loop_teardown_error",
     "join_async_thread",
+    "run_loop_thread",
     "run_on_fresh_loop",
     "signal_thread_stop",
     "sleep_or_stop",
@@ -94,6 +97,45 @@ def join_async_thread(
     if thread is not None and thread.is_alive():
         thread.join(timeout=timeout)
     return thread is None or not thread.is_alive()
+
+
+class AsyncLoopOwner(Protocol):
+    """A background owner of one private loop and its stop signal."""
+
+    _loop: asyncio.AbstractEventLoop | None
+    _stop: asyncio.Event | None
+    _ready: threading.Event
+
+    async def _run(self) -> None: ...
+
+
+def run_loop_thread(
+    owner: AsyncLoopOwner,
+    *,
+    log_label: str,
+    stop_early: Callable[[], bool] | None = None,
+) -> None:
+    """Run *owner._run* on a private loop, then publish readiness.
+
+    The loop and stop event are installed on *owner* before ``_run`` starts, so
+    a concurrent ``stop()`` can signal them. ``stop_early`` is checked once after
+    installation: a stop that raced the thread creation sets the event instead
+    of binding a listener nobody will close. *log_label* prefixes the debug line
+    on a non-clean stop.
+    """
+    loop = asyncio.new_event_loop()
+    stop = asyncio.Event()
+    owner._loop = loop
+    owner._stop = stop
+    try:
+        if stop_early is not None and stop_early():
+            stop.set()
+        loop.run_until_complete(owner._run())
+    except BaseException as exc:  # reported through the log
+        log.debug(f"{log_label}: {exc}")
+    finally:
+        owner._ready.set()
+        loop.close()
 
 
 async def sleep_or_stop(stop: asyncio.Event | None, seconds: float) -> None:

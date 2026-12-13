@@ -49,7 +49,7 @@ from hsync_common.ssl_utils import fingerprint_from_der
 from hsync_common.stun import binding_response
 from loguru import logger as log
 
-from hsync_client.asyncio_utils import join_async_thread, sleep_or_stop
+from hsync_client.asyncio_utils import join_async_thread, run_loop_thread, sleep_or_stop
 from hsync_client.constants import (
     DIRECT_ALPN,
     P2P_QUIC_HANDSHAKE_TIMEOUT_S,
@@ -461,20 +461,13 @@ class DirectAcceptor:
         self._server = None
 
     def _thread_main(self) -> None:
-        loop = asyncio.new_event_loop()
-        self._loop = loop
-        self._stop = asyncio.Event()
-        if self._stopping.is_set():
-            # ``stop()`` ran before this loop existed; honour it instead of
-            # binding a listener nobody will ever close.
-            self._stop.set()
-        try:
-            loop.run_until_complete(self._run())
-        except BaseException as exc:  # reported through the log
-            log.debug(f"Direct data plane listener stopped: {exc}")
-        finally:
-            self._ready.set()
-            loop.close()
+        # ``stop()`` may run before the loop exists: stop_early honours it
+        # instead of binding a listener nobody will ever close.
+        run_loop_thread(
+            self,
+            log_label="Direct data plane listener stopped",
+            stop_early=self._stopping.is_set,
+        )
 
     async def _run(self) -> None:
         sock = self._udp.take_socket()
@@ -603,18 +596,11 @@ class DirectTunnel(LoopbackDialer):
         self._thread = None
 
     def _thread_main(self) -> None:
-        loop = asyncio.new_event_loop()
-        self._loop = loop
-        self._stop = asyncio.Event()
-        if self._stopping.is_set():
-            self._stop.set()
-        try:
-            loop.run_until_complete(self._run())
-        except BaseException as exc:  # reported through the log
-            log.debug(f"Direct data plane tunnel stopped: {exc}")
-        finally:
-            self._ready.set()
-            loop.close()
+        run_loop_thread(
+            self,
+            log_label="Direct data plane tunnel stopped",
+            stop_early=self._stopping.is_set,
+        )
 
     async def _run(self) -> None:
         try:

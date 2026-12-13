@@ -31,6 +31,7 @@ import threading
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor, wait
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from time import monotonic, time
@@ -81,8 +82,11 @@ from loguru import logger as log
 from watchdog.events import (
     DirCreatedEvent,
     DirDeletedEvent,
+    DirMovedEvent,
     FileCreatedEvent,
     FileDeletedEvent,
+    FileMovedEvent,
+    FileSystemEvent,
     FileSystemEventHandler,
 )
 
@@ -1331,7 +1335,7 @@ class P2PMasterFileEventHandler(BaseFileEventHandler):
         super().__init__(watcher=watcher)
         self._ws_server = ws_server
 
-    def on_created(self, event) -> None:
+    def on_created(self, event: FileSystemEvent) -> None:
         """Broadcast a local creation, keeping the empty-dir sentinel in place.
 
         The serving share has no peer to compare with, so this watcher is what
@@ -1883,7 +1887,62 @@ async def _teardown_ws_client(
         set_link_status("waiting")
 
 
-async def p2p_websocket_client(  # noqa: C901
+@dataclass
+class _PresenceStreamState:
+    """Per-connection state carried across master frames."""
+
+    authority_cid: str | None = None
+    accepted_first_presence: bool = False
+
+
+async def _dispatch_master_message(
+    message: str | bytes,
+    *,
+    inventory_publisher: P2PInventoryPublisher | None,
+    inbound: InboundEventQueue,
+    state: _PresenceStreamState,
+) -> None:
+    """Route one master frame; malformed frames are logged and dropped."""
+    try:
+        event_data = json.loads(message)
+        if isinstance(event_data, dict) and event_data.get("type") == "presence":
+            from hsync_client.group_presence import get_active
+
+            presence = event_data.get("presence")
+            active = get_active()
+            if active is not None and isinstance(presence, dict):
+                try:
+                    if state.authority_cid is None:
+                        candidate = presence.get("authority_cid")
+                        if isinstance(candidate, str):
+                            state.authority_cid = candidate
+                    if active.apply_snapshot(
+                        presence,
+                        expected_authority_cid=state.authority_cid,
+                        accept_stint=not state.accepted_first_presence,
+                    ):
+                        state.accepted_first_presence = True
+                        from hsync_client.p2p_handler import stop_presence_bootstrap
+
+                        stop_presence_bootstrap(state.authority_cid)
+                except ValueError:
+                    log.warning("Ignored malformed group presence snapshot")
+            return
+        if inventory_publisher is not None and inventory_publisher.handle_ack(event_data):
+            return
+        if not isinstance(event_data, dict):
+            log.warning("Invalid non-object event from master")
+            return
+        if _apply_master_progress(event_data):
+            return
+        await inbound.submit(event_data)
+    except json.JSONDecodeError as e:
+        log.warning(f"Invalid JSON from master: {e}")
+    except Exception as e:
+        log.error(f"Error handling event: {e}")
+
+
+async def p2p_websocket_client(
     host: str,
     port: int,
     use_https: bool = False,
@@ -2088,48 +2147,14 @@ async def p2p_websocket_client(  # noqa: C901
             inbound = InboundEventQueue(ctx)
 
             # Process incoming events
-            authority_cid: str | None = None
-            accepted_first_presence = False
+            presence_state = _PresenceStreamState()
             async for message in websocket:
-                try:
-                    event_data = json.loads(message)
-                    if isinstance(event_data, dict) and event_data.get("type") == "presence":
-                        presence = event_data.get("presence")
-                        active = get_active()
-                        if active is not None and isinstance(presence, dict):
-                            try:
-                                if authority_cid is None:
-                                    candidate = presence.get("authority_cid")
-                                    if isinstance(candidate, str):
-                                        authority_cid = candidate
-                                if active.apply_snapshot(
-                                    presence,
-                                    expected_authority_cid=authority_cid,
-                                    accept_stint=not accepted_first_presence,
-                                ):
-                                    accepted_first_presence = True
-                                    from hsync_client.p2p_handler import (
-                                        stop_presence_bootstrap,
-                                    )
-
-                                    stop_presence_bootstrap(authority_cid)
-                            except ValueError:
-                                log.warning("Ignored malformed group presence snapshot")
-                        continue
-                    if inventory_publisher is not None and inventory_publisher.handle_ack(
-                        event_data
-                    ):
-                        continue
-                    if not isinstance(event_data, dict):
-                        log.warning("Invalid non-object event from master")
-                        continue
-                    if _apply_master_progress(event_data):
-                        continue
-                    await inbound.submit(event_data)
-                except json.JSONDecodeError as e:
-                    log.warning(f"Invalid JSON from master: {e}")
-                except Exception as e:
-                    log.error(f"Error handling event: {e}")
+                await _dispatch_master_message(
+                    message,
+                    inventory_publisher=inventory_publisher,
+                    inbound=inbound,
+                    state=presence_state,
+                )
 
     except asyncio.CancelledError:
         log.info("WebSocket connection cancelled")
@@ -2816,7 +2841,7 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         except Exception as e:
             log.error(f"Failed to rename on master: {e}")
 
-    def on_created(self, event) -> None:
+    def on_created(self, event: FileSystemEvent) -> None:
         """Handle file/directory creation events."""
         src_path = ensure_str_path(event.src_path)
 
@@ -2920,7 +2945,7 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
                     )
                     self._schedule_create_upload(src_path)
 
-    def on_attrib(self, event) -> None:
+    def on_attrib(self, event: FileSystemEvent) -> None:
         """Handle a metadata-only event (watchdog >= 7 ``attrib``).
 
         A chmod or a touch raises ``IN_ATTRIB``, which watchdog 7 reports as a
@@ -2930,7 +2955,7 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         """
         self.on_modified(event)
 
-    def on_modified(self, event) -> None:
+    def on_modified(self, event: FileSystemEvent) -> None:
         """Handle file/directory modification events."""
         src_path = ensure_str_path(event.src_path)
 
@@ -3091,7 +3116,7 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
             args=(http_patch, REST_FILES_PERMISSIONS_SUFFIX, params),
         )
 
-    def on_closed(self, event) -> None:
+    def on_closed(self, event: FileSystemEvent) -> None:
         """Handle file close events (Linux only)."""
         if not SUPPORTS_ON_CLOSED:
             return
@@ -3240,7 +3265,7 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         self._last_touch_ts.pop(path, None)
         self._last_dir_mode.pop(path, None)
 
-    def on_deleted(self, event) -> None:
+    def on_deleted(self, event: FileSystemEvent) -> None:
         """Handle file/directory deletion events."""
         src_path = ensure_str_path(event.src_path)
 
@@ -3366,7 +3391,7 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
             return True
         return False
 
-    def on_moved(self, event) -> None:
+    def on_moved(self, event: DirMovedEvent | FileMovedEvent) -> None:
         """Handle file/directory move/rename events."""
         src_path = ensure_str_path(event.src_path)
         dest_path = ensure_str_path(getattr(event, "dest_path", None))

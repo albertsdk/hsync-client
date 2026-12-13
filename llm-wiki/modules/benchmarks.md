@@ -431,15 +431,19 @@ local file):
 | --- | --- | --- |
 | Local scan, cold SHA-256 cache | 0.322 s (207 MiB/s) | bound by the bytes hashed |
 | Local scan, warm cache | 0.155 s (52 µs/file) | ~5 s, `stat` only |
-| `P2PInventoryStore.holders_for` (one JOIN per identity) | 0.554 s | ~18.5 s |
+| `P2PInventoryStore.holders_for` (pre-batching, one JOIN per identity) | 0.554 s | ~18.5 s |
 | `P2PInventoryStore.compare_share` (one bulk SELECT + in-memory fold) | 0.002 s | ~0.1 s |
 
-Findings: the SQL side must be one bulk read — the per-file helper is three
+Findings: the SQL side must be one bulk read — the per-file helper was three
 orders of magnitude worse at scale — and the local side is dominated by the
 content hash, which the shared cache in `hsync-common/hsync_common/models/file.py` already
 avoids on a repeat pass (`File.get` invalidates on the change identity, `hsync_common.fs_identity.content_identity`).
 `MasterSyncStatus` therefore never clears that cache and reuses its local listing
 for `master_status.LOCAL_CACHE_TTL_S`.
+
+Since 2026-12-14 `holders_for` deduplicates the identities and fetches them in
+bounded `(path, sha256)` batches (`_HOLDERS_QUERY_CHUNK`), so the 0.554 s figure
+above is the pre-batching baseline, not the current cost.
 
 Enforced in `tests/test_master_status.py::TestCompareShare`: the statement count
 is asserted (two statements — the live-session list and the holder rows — at 50

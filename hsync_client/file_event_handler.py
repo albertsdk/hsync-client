@@ -40,7 +40,10 @@ from loguru import logger as log
 from watchdog.events import (
     DirCreatedEvent,
     DirDeletedEvent,
+    DirMovedEvent,
     FileDeletedEvent,
+    FileMovedEvent,
+    FileSystemEvent,
     FileSystemEventHandler,
 )
 
@@ -555,7 +558,7 @@ class BaseFileEventHandler(FileSystemEventHandler):
         except OSError:
             pass
 
-    def on_any_event(self, event) -> None:
+    def on_any_event(self, event: FileSystemEvent) -> None:
         """Debug-log skipped hidden paths (both ``src_path`` and ``dest_path``)."""
         if self._watcher is not None:
             self._watcher.note_change(str(Path(ensure_str_path(event.src_path)).parent))
@@ -589,7 +592,7 @@ class BaseFileEventHandler(FileSystemEventHandler):
                 src_abs_path=src_path,
             )
 
-    def on_created(self, event) -> None:
+    def on_created(self, event: FileSystemEvent) -> None:
         src_path = ensure_str_path(event.src_path)
 
         # Symlink check BEFORE directory check: a dir-symlink is a symlink,
@@ -651,7 +654,7 @@ class BaseFileEventHandler(FileSystemEventHandler):
             invalidate_sha256_cache(src_path)
             self._process_file_ready(src_path)
 
-    def on_attrib(self, event) -> None:
+    def on_attrib(self, event: FileSystemEvent) -> None:
         """Handle a metadata-only event (watchdog >= 7 ``attrib``).
 
         A chmod or a touch raises ``IN_ATTRIB``, which watchdog 7 reports as a
@@ -747,7 +750,7 @@ class BaseFileEventHandler(FileSystemEventHandler):
                     src_abs_path=src_path,
                 )
 
-    def on_modified(self, event) -> None:
+    def on_modified(self, event: FileSystemEvent) -> None:
         src_path = ensure_str_path(event.src_path)
 
         if event.is_directory:
@@ -778,7 +781,7 @@ class BaseFileEventHandler(FileSystemEventHandler):
 
         self._process_file_ready(src_path)
 
-    def on_closed(self, event) -> None:
+    def on_closed(self, event: FileSystemEvent) -> None:
         src_path = ensure_str_path(event.src_path)
         if event.is_directory or is_hidden_file(src_path):
             return
@@ -982,7 +985,7 @@ class BaseFileEventHandler(FileSystemEventHandler):
         self._invalidate_dedup(src_path)
         return self._make_event(EventName.renamed, src, dst)
 
-    def on_moved(self, event) -> None:
+    def on_moved(self, event: DirMovedEvent | FileMovedEvent) -> None:
         src_path = ensure_str_path(event.src_path)
         dest_path = ensure_str_path(getattr(event, "dest_path", None))
         if not src_path and not dest_path:
@@ -1152,7 +1155,7 @@ class BaseFileEventHandler(FileSystemEventHandler):
             emit_event(UiEventName.transfer, op="delete", file=src_path)
             self._on_deleted(src_path, is_directory)
 
-    def on_deleted(self, event) -> None:
+    def on_deleted(self, event: FileSystemEvent) -> None:
         src_path = ensure_str_path(event.src_path)
 
         if event.is_directory and is_hidden_dir(src_path):

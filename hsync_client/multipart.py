@@ -14,6 +14,7 @@ Consumers: ``hsync_client.p2p_server`` (upload and delta-apply endpoints).
 """
 
 import re
+from collections.abc import Callable
 
 from loguru import logger as log
 
@@ -47,7 +48,7 @@ class _CappedBytesWriter:
         self._cap = cap
         self.written = 0
 
-    def write(self, data: bytes):
+    def write(self, data: bytes) -> int:
         self.written += len(data)
         if self.written > self._cap:
             raise ValueError(f"Upload exceeds the maximum allowed size ({self._cap} bytes)")
@@ -181,7 +182,10 @@ class _StreamingMultipartParser:
                 self._buf.clear()
                 return "eof"
 
-    def parse(self, file_open) -> tuple[dict[str, str], tuple[str, str] | None]:
+    def parse(
+        self,
+        file_open: Callable[[dict[str, str], str, str], Callable[[bytes], int]] | None,
+    ) -> tuple[dict[str, str], tuple[str, str] | None]:
         """Parse the multipart body.
 
         ``file_open`` is a callable invoked once when the file part header

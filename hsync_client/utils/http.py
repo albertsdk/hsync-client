@@ -249,8 +249,18 @@ def _dispatch(
 
     The single place that decides which session a call uses (and applies the
     ``_CONFIG_FINGERPRINT`` default), so the four verb helpers cannot drift on the
-    pinning rule.
+    pinning rule. ``verify=False`` is only meaningful with a pinned fingerprint or
+    an explicit ``--insecure`` run; refusing it here keeps a new call site from
+    silently disabling chain validation.
     """
+    if kwargs.get("verify") is False and url.lower().startswith("https://"):
+        pinned = (
+            _config_cert_fingerprint()
+            if cert_fingerprint is _CONFIG_FINGERPRINT
+            else cert_fingerprint
+        )
+        if not pinned and not CONFIG.get("NO_VERIFY_SSL"):
+            raise ValueError("verify=False requires a pinned certificate fingerprint or --insecure")
     response: Response = getattr(get_http_session(cert_fingerprint), method)(url, **kwargs)
     return response
 

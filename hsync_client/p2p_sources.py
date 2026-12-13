@@ -165,6 +165,14 @@ def _read_bounded_response(response: Response) -> bytes:
     return bytes(body)
 
 
+@dataclass(frozen=True, slots=True)
+class _PreparedPeer:
+    """Per-peer facts a sources resolve needs for every file it holds."""
+
+    download_url: str
+    serve_slots: int
+
+
 class P2PSourceService:
     """Resolve exact indexed holders against current immutable peer snapshots."""
 
@@ -261,15 +269,23 @@ class P2PSourceService:
             for file in files
         ]
         needed = set().union(*holder_sets)
-        # URL and announced-address set depend only on the peer, not on the file:
-        # compute them once per resolve (and only for peers that hold something).
-        prepared: dict[str, tuple[str, frozenset[object]]] = {}
+        # Everything that depends only on the peer — URL, announced-address set,
+        # live owner and advertised capacity — is resolved once per peer. The
+        # capacity is a SQLite read; doing it per file made a 500-file request
+        # cost 500 × seeders queries.
+        prepared: dict[str, _PreparedPeer] = {}
         for peer in peers:
             if peer.cid not in needed:
                 continue
-            prepared[peer.cid] = (
-                build_peer_download_url(self.bucket, peer.address, peer.port),
-                _announced_ip_set(peer),
+            owner_address = self._store.session_address(peer.cid)
+            serve_slots = self._store.session_serve_slots(peer.cid)
+            if owner_address is None or serve_slots is None:
+                continue
+            if not _owner_is_announced(owner_address, _announced_ip_set(peer)):
+                continue
+            prepared[peer.cid] = _PreparedPeer(
+                download_url=build_peer_download_url(self.bucket, peer.address, peer.port),
+                serve_slots=serve_slots,
             )
         return [
             self._candidates_for_file(holder_cids, peers, prepared) for holder_cids in holder_sets
@@ -279,25 +295,16 @@ class P2PSourceService:
         """Rank the peers that hold one file into a bounded candidate list."""
         candidates: list[P2PSourceCandidate] = []
         for peer in peers:
-            prepared_item = prepared.get(peer.cid)
-            if prepared_item is None or peer.cid not in holder_cids:
-                continue
-            download_url, announced = prepared_item
-            owner_address = self._store.session_address(peer.cid)
-            if owner_address is None or not _owner_is_announced(owner_address, announced):
-                continue
-            # A candidate exists only with a live capacity advertisement: without it
-            # the requester could not respect the seeder's cap.
-            serve_slots = self._store.session_serve_slots(peer.cid)
-            if serve_slots is None:
+            facts = prepared.get(peer.cid)
+            if facts is None or peer.cid not in holder_cids:
                 continue
             candidates.append(
                 P2PSourceCandidate(
                     cid=peer.cid,
-                    download_url=download_url,
+                    download_url=facts.download_url,
                     cert_fp=str(peer.cert_fingerprint),
                     compression=peer.compression_enabled,
-                    serve_slots=serve_slots,
+                    serve_slots=facts.serve_slots,
                 )
             )
             if len(candidates) >= P2P_SOURCES_MAX_CANDIDATES:

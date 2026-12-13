@@ -2588,9 +2588,9 @@ def get_files_remote() -> list[dict]:
         AuthenticationError: If authentication fails (401/403).
         ServerError: If server returns an error response.
     """
-    max_attempts = cast(int, CONFIG.get("TRANSFER_RETRY_ATTEMPTS", TRANSFER_RETRY_ATTEMPTS_DEFAULT))
-    min_wait = cast(float, CONFIG.get("TRANSFER_RETRY_MIN_WAIT", TRANSFER_RETRY_MIN_WAIT_DEFAULT))
-    max_wait = cast(float, CONFIG.get("TRANSFER_RETRY_MAX_WAIT", TRANSFER_RETRY_MAX_WAIT_DEFAULT))
+    max_attempts = CONFIG.get("TRANSFER_RETRY_ATTEMPTS", TRANSFER_RETRY_ATTEMPTS_DEFAULT)
+    min_wait = CONFIG.get("TRANSFER_RETRY_MIN_WAIT", TRANSFER_RETRY_MIN_WAIT_DEFAULT)
+    max_wait = CONFIG.get("TRANSFER_RETRY_MAX_WAIT", TRANSFER_RETRY_MAX_WAIT_DEFAULT)
 
     def _attempt() -> list[dict]:
         uri = f"{CONFIG['API']['buckets']}/{CONFIG['REMOTE_BUCKET']}/files"
@@ -2673,9 +2673,9 @@ def get_tombstones_remote() -> dict[str, dict]:
         NetworkError: If the request fails after retries.
         AuthenticationError: If authentication fails (401/403).
     """
-    max_attempts = cast(int, CONFIG.get("TRANSFER_RETRY_ATTEMPTS", TRANSFER_RETRY_ATTEMPTS_DEFAULT))
-    min_wait = cast(float, CONFIG.get("TRANSFER_RETRY_MIN_WAIT", TRANSFER_RETRY_MIN_WAIT_DEFAULT))
-    max_wait = cast(float, CONFIG.get("TRANSFER_RETRY_MAX_WAIT", TRANSFER_RETRY_MAX_WAIT_DEFAULT))
+    max_attempts = CONFIG.get("TRANSFER_RETRY_ATTEMPTS", TRANSFER_RETRY_ATTEMPTS_DEFAULT)
+    min_wait = CONFIG.get("TRANSFER_RETRY_MIN_WAIT", TRANSFER_RETRY_MIN_WAIT_DEFAULT)
+    max_wait = CONFIG.get("TRANSFER_RETRY_MAX_WAIT", TRANSFER_RETRY_MAX_WAIT_DEFAULT)
 
     def _attempt() -> dict[str, dict]:
         uri = f"{CONFIG['API']['buckets']}/{CONFIG['REMOTE_BUCKET']}/tombstones"
@@ -2720,7 +2720,7 @@ def push_tombstones_remote(payload: Mapping[str, TombstoneEntry]) -> None:
 
     uri = f"{CONFIG['API']['buckets']}/{CONFIG['REMOTE_BUCKET']}/tombstones"
     try:
-        remote_post(uri, json=cast(dict, dict(payload)))
+        remote_post(uri, json=dict(payload))
     except RequestException as e:
         log.debug(f"Tombstone push failed (non-fatal): {e}")
 
