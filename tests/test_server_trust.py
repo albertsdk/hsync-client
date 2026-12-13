@@ -146,67 +146,29 @@ class TestTrustPolicyResolutionParity:
         assert rendezvous is server
 
 
-class _FakeSocket:
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-
-class _FakeTLS:
-    def __init__(self, der: bytes):
-        self._der = der
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-    def getpeercert(self, binary_form: bool = False):
-        return self._der if binary_form else {}
-
-
-class _FakeContext:
-    check_hostname = True
-    verify_mode = None
-
-    def __init__(self, *args, **kwargs):
-        pass
-
-    def wrap_socket(self, sock, server_hostname=None):
-        return _FakeTLS(b"\x30\x82\x01\x00fake-der")
-
-
 class TestFetchServerFingerprint:
     def test_returns_none_when_unreachable(self, monkeypatch):
         def boom(*args, **kwargs):
             raise OSError("connection refused")
 
-        monkeypatch.setattr(server_trust.socket, "create_connection", boom)
+        monkeypatch.setattr(server_trust, "fetch_peer_certificate", boom)
         assert fetch_server_fingerprint("h", 443) is None
 
     def test_reads_the_presented_certificate(self, monkeypatch):
-        monkeypatch.setattr(server_trust.ssl, "SSLContext", _FakeContext)
-        monkeypatch.setattr(server_trust.socket, "create_connection", lambda *a, **k: _FakeSocket())
+        der = b"\x30\x82\x01\x00fake-der"
+        monkeypatch.setattr(server_trust, "fetch_peer_certificate", lambda *a, **k: der)
         called: list[bytes] = []
 
-        def fake_compute(der: bytes) -> str:
-            called.append(der)
+        def fake_compute(cert: bytes) -> str:
+            called.append(cert)
             return _FP_A
 
         monkeypatch.setattr("hsync_common.ssl_utils.fingerprint_from_der", fake_compute)
         assert fetch_server_fingerprint("h", 443) == _FP_A
-        assert called == [b"\x30\x82\x01\x00fake-der"]
+        assert called == [der]
 
     def test_returns_none_when_no_certificate(self, monkeypatch):
-        class _NoCertContext(_FakeContext):
-            def wrap_socket(self, sock, server_hostname=None):
-                return _FakeTLS(b"")
-
-        monkeypatch.setattr(server_trust.ssl, "SSLContext", _NoCertContext)
-        monkeypatch.setattr(server_trust.socket, "create_connection", lambda *a, **k: _FakeSocket())
+        monkeypatch.setattr(server_trust, "fetch_peer_certificate", lambda *a, **k: None)
         assert fetch_server_fingerprint("h", 443) is None
 
 

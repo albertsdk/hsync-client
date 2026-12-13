@@ -48,8 +48,9 @@ when the certificate is CA-valid, else `accept-new`). The policy SSOT is
 `hsync_common.protocol.tls_trust` (`resolve_auto_policy`, then `evaluate_tls_trust`;
 `chain`/`none` → proceed); the store is `server_trust.py` (`ServerTrustStore`,
 `server_known_hosts.json`, `HSYNC_SERVER_TRUST_FILE`) over the shared
-`known_hosts.py` base; the probes are `fetch_server_fingerprint` (raw TLS, never
-trusts) and `probe_server_trust` (verified handshake returning
+`known_hosts.py` base; the probes are `fetch_server_fingerprint` (returns the
+certificate presented by `hsync-common/hsync_common/tls_context.py::fetch_peer_certificate`,
+never trusts it) and `probe_server_trust` (verified handshake returning
 `(fingerprint, chain_trusted)` for `auto`). At connect time
 `main_logic._evaluate_server_trust` resolves the pin (flags `--server-trust` /
 `--server-fingerprint` / `--server-tofu` / `--insecure`) and sets

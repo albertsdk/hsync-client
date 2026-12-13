@@ -22,13 +22,16 @@ Consumers: ``hsync-client`` (server connect path, ``hsync trust server``).
 
 from __future__ import annotations
 
-import socket
 import ssl
 from pathlib import Path
 
 from hsync_common.protocol.tls_trust import TrustPolicy, resolve_trust_policy
 from hsync_common.state_paths import state_path
-from hsync_common.tls_context import unverified_ssl_context, verified_ssl_context
+from hsync_common.tls_context import (
+    fetch_peer_certificate,
+    unverified_ssl_context,
+    verified_ssl_context,
+)
 
 from hsync_client._trust_store import StoreError
 from hsync_client.known_hosts import KnownHostsStore
@@ -88,21 +91,6 @@ def _der_fingerprint(der: object) -> str | None:
     return fingerprint_from_der(der)
 
 
-def _peer_certificate_der(
-    host: str, port: int, context: ssl.SSLContext, timeout: float
-) -> bytes | None:
-    """Open a TLS socket to *host*:*port* and return the presented DER certificate.
-
-    One handshake, one SNI hostname, one timeout source for every probe; the
-    context decides verification. Raises the underlying ``OSError``/``ssl.SSLError``
-    so each caller keeps its own fallback (the chain probe falls back to TOFU on
-    ``SSLCertVerificationError``).
-    """
-    with socket.create_connection((host, port), timeout=timeout) as sock:
-        with context.wrap_socket(sock, server_hostname=host) as tls:
-            return tls.getpeercert(binary_form=True)
-
-
 def fetch_server_fingerprint(
     host: str, port: int, timeout: float = _FINGERPRINT_PROBE_TIMEOUT
 ) -> str | None:
@@ -115,7 +103,7 @@ def fetch_server_fingerprint(
     no certificate, bad port) — never raises.
     """
     try:
-        der = _peer_certificate_der(host, port, unverified_ssl_context(), timeout)
+        der = fetch_peer_certificate(host, port, unverified_ssl_context(), timeout)
     except (OSError, ssl.SSLError):
         return None
     return _der_fingerprint(der)
@@ -142,7 +130,7 @@ def probe_server_trust(
     except (OSError, ssl.SSLError):
         return None, False
     try:
-        der = _peer_certificate_der(host, port, context, timeout)
+        der = fetch_peer_certificate(host, port, context, timeout)
     except ssl.SSLCertVerificationError:
         return fetch_server_fingerprint(host, port, timeout), False
     except (OSError, ssl.SSLError):

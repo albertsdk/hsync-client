@@ -23,9 +23,8 @@ from hsync_common.labels import ActionLabel
 from hsync_common.models.arbitration import (
     ArbitrationOutcome,
     ArbitrationResult,
-    apply_self_record,
+    arbitrate_upload_for_store,
     conflicted_copy_name,
-    decide_arbitration,
 )
 from hsync_common.time_utils import conflict_timestamp
 from loguru import logger as log
@@ -104,11 +103,11 @@ def arbitrate_upload(
     from hsync_client.state_backend import bucket_dir, local_cid
 
     relpath = relpath_in_bucket(abs_path, bucket_dir())
-    store = get_sync_state_store()
-    stored = apply_self_record(store, relpath, disk_hash, local_cid()) if relpath else None
-
-    return decide_arbitration(
-        stored=stored,
+    return arbitrate_upload_for_store(
+        get_sync_state_store(),
+        relpath,
+        cid=local_cid(),
+        disk_hash=disk_hash,
         incoming_hash=incoming_hash,
         incoming_vclock_raw=incoming_vclock_raw,
         incoming_version_id=incoming_version_id,

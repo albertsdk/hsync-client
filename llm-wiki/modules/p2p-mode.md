@@ -694,9 +694,11 @@ that the session blocked discovery.
 
 The p2p master mirrors the central server's causal upload arbitration via
 `hsync_client/arbitration.py`: the decision is the shared reference
-implementation `hsync-common/hsync_common/models/arbitration.py::decide_arbitration`, and the
-client module only binds it to the local sync-state store and the master CID
-(`hsync-server/hsync_server/arbitration.py` binds the same decision to its per-bucket store).
+implementation `hsync-common/hsync_common/models/arbitration.py::arbitrate_upload_for_store`
+(self-record plus `decide_arbitration`), and the client module only binds it to
+the local sync-state store and the master CID
+(`hsync-server/hsync_server/arbitration.py` binds the same helper to its
+per-bucket store).
 The `_handle_upload` endpoint arbitrates, then commits: a stale upload is rejected
 (`409 superseded`), a tie-break loser is preserved as a conflicted copy
 (`409 conflict_lost`), and an accepted upload records the merged vclock
@@ -951,7 +953,8 @@ as STRUCTURAL entries (`type: "symlink"` with `(filepath, target)`, never a
 dereferenced File), so a full-sync download re-creates the LINK on the slave
 (`materialize_symlink_local`). Uploads require
 a matching `sha256sum` form field (format-validated with `is_sha256_hex`,
-verified with `hmac.compare_digest` before the atomic rename), clamp
+verified with `hsync-common/hsync_common/hashing.py::verify_sha256_digest`
+before the atomic rename), clamp
 far-future mtimes (`MTIME_MAX_FUTURE_SKEW_SECONDS`), and cap the bytes landing
 on disk at `min(declared size, MAX_INBOUND_SIZE)` — the declared size alone is
 not a safe bound against a hostile peer, and uploads with no declared size are

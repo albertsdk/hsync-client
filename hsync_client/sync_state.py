@@ -402,6 +402,10 @@ def move_base(abs_src: str, abs_dst: str) -> None:
     for the new one, so the next comparison would treat a moved file as an
     out-of-band edit and tick a fresh lineage.
 
+    The field mapping lives in the shared
+    :meth:`hsync_common.models.version_store.SyncStateStore.move`; this wrapper
+    only resolves the two paths against the local bucket and takes the lock.
+
     Consumers: the P2P master's rename endpoint (``p2p_server._handle_rename``),
     which applies a slave's move and must keep its arbitration view coherent.
     """
@@ -410,20 +414,7 @@ def move_base(abs_src: str, abs_dst: str) -> None:
     if not src_rel or not dst_rel:
         return
     with _lock:
-        store = get_sync_state_store()
-        entry = store.get(src_rel)
-        if entry is None:
-            return
-        store.clear(src_rel)
-        store.record(
-            dst_rel,
-            base_hash=entry["base_hash"],
-            version_id=entry["version_id"],
-            origin_cid=entry["origin_cid"],
-            timestamp=entry["ts"],
-            vclock=entry["vclock"],
-            corrected_mtime=entry.get("corrected_mtime", 0),
-        )
+        get_sync_state_store().move(src_rel, dst_rel)
 
 
 def synced_at_for_relpath(relpath: str) -> int:

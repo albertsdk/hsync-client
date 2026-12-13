@@ -14,7 +14,7 @@ the *client-local* persisted state and how it wraps the common stores.
 | `SyncAction` / `SyncActionName` | `hsync_common.models.sync_action` | `get_sync_actions` (`hsync_client/sync.py::get_sync_actions`) |
 | `TombstoneEntry` / `TombstoneStore` / `tombstone_key` | `hsync_common.models.tombstone` | `tombstones.py` |
 | `TrashEntry` / `trash_root` / `parse_trash_entry` / `is_safe_relpath` | `hsync_common.models.trash` | `trash.py` (store), `hsync trash list --json` (front-ends) |
-| `SyncStateStore` | `hsync_common.models.version` | `sync_state.py` |
+| `SyncStateStore` | `hsync_common.models.version` | `sync_state.py` (rename carries the entry through `sync_state.move_base` → `SyncStateStore.move`) |
 | `FileVersion` / `VersionInfo` / `SyncDecision` / `resolve_three_way` / `parse_version_info` / `merge_vclocks` / `tick_vclock` | `hsync_common.models.version` | `sync.py`, `transfer.py`, `arbitration.py` (causal three-way merge) |
 | `relpath_in_bucket` | `hsync_common.models.tombstone` | `sync_state.py`, `tombstones.py` |
 

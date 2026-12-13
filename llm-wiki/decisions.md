@@ -73,7 +73,8 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   peers**). The finite rendezvous window ends a one-shot run even when the
   local role was resolved as MASTER at rendezvous start: with no live peer the
   rendezvous loop exits with `ExitCode.P2P_NO_PEER` (5)
-  (`hsync_client/exitcodes.py::ExitCode`) instead of serving as a peer-less master, so a
+  (`hsync-common/hsync_common/exit_codes.py::ExitCode`, re-exported by
+  `hsync_client/exitcodes.py`) instead of serving as a peer-less master, so a
   scheduled `--once` run always terminates unless `--rendezvous-timeout 0`
   explicitly waits forever. Rationale: sync
   daemons (Syncthing, Nextcloud/Dropbox clients) never exit on a transient

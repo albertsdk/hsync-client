@@ -67,7 +67,12 @@ from hsync_common.deletions import begin_tree_delete, covered_by_tree_delete, en
 from hsync_common.disk import check_free_space
 from hsync_common.fs import rmtree_converging
 from hsync_common.fs_identity import OpenFileIdentity, open_file_identity
-from hsync_common.hashing import compute_sha256, digest_of_descriptor, is_sha256_hex
+from hsync_common.hashing import (
+    compute_sha256,
+    digest_of_descriptor,
+    is_sha256_hex,
+    verify_sha256_digest,
+)
 from hsync_common.http_range import parse_range_header
 from hsync_common.ids import is_valid_cid
 from hsync_common.listing import file_entry, iter_dir_entries, symlink_entry
@@ -2960,7 +2965,7 @@ class P2PEndpointMixin(_HTTPTransportBase):
             ctx.fail_reason = "invalid 'sha256sum' format"
             return None
         actual_sha = compute_sha256(tmp_path)
-        if not hmac.compare_digest(actual_sha, expected_sha):
+        if not verify_sha256_digest(expected_sha, actual_sha):
             log.warning(
                 f'Rejected upload "{ctx.dest_path}": checksum mismatch '
                 f"(declared {expected_sha}, computed {actual_sha})"
