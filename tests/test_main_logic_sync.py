@@ -279,7 +279,7 @@ class TestCheckServerConnectivity:
         mock_response = MagicMock()
         mock_response.status_code = 200
 
-        with patch("requests.get", return_value=mock_response):
+        with patch("requests.get", return_value=mock_response) as mock_get:
             result = _check_server_connectivity(
                 server_url="http://localhost:8000",
                 timeout=10,
@@ -289,6 +289,10 @@ class TestCheckServerConnectivity:
 
             assert result is True
             mock_logger.debug.assert_called()
+            mock_get.assert_called_once()
+            # The health route is the service-level ``REST_HEALTH_PATH``; the
+            # bucket-prefixed path would silently 404 on the central server.
+            assert mock_get.call_args[0][0] == "http://localhost:8000/health"
 
     def test_server_error_500(self):
         """Test server returning 500 error."""

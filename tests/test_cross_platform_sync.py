@@ -339,7 +339,7 @@ class TestSymlinkPrivilege:
         with (
             patch("hsync_client.transfer.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
             patch(
-                "hsync_client.transfer.create_symlink_or_skip", return_value=False
+                "hsync_common.symlink_fs.create_symlink_or_skip", return_value=False
             ) as mock_create,
         ):
             assert materialize_symlink_local(link) is False

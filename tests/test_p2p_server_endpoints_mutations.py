@@ -509,7 +509,7 @@ class TestLANRequestHandlerSymlink:
 
         with (
             patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))),
-            patch("hsync_client.p2p_server.create_symlink_or_skip", return_value=False),
+            patch("hsync_common.symlink_fs.create_symlink_or_skip", return_value=False),
         ):
             url = f"http://localhost:{port}/api/v1/buckets/test/symlinks"
             response = requests.post(
@@ -527,7 +527,7 @@ class TestLANRequestHandlerSymlink:
         with (
             patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))),
             patch(
-                "hsync_client.p2p_server.create_symlink_or_skip",
+                "hsync_common.symlink_fs.create_symlink_or_skip",
                 side_effect=OSError("cannot link"),
             ),
         ):

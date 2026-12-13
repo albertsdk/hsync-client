@@ -15,6 +15,7 @@ from typing import Any, Literal
 
 from hsync_common.protocol.handshake import PROTOCOL_VERSION_REST
 from hsync_common.protocol.pairing import FingerprintPins
+from hsync_common.protocol.rest import rest_buckets_url
 from hsync_common.protocol.tls_trust import (
     resolve_self_signed_policy,
 )
@@ -354,8 +355,8 @@ def _build_config(
 
     config: HsyncConfig = {
         "API": {
-            "buckets": f"{effective_server_url}/api/v1/buckets",
-            "events": f"{ws_url}/api/v1/buckets",
+            "buckets": rest_buckets_url(effective_server_url),
+            "events": rest_buckets_url(ws_url),
         },
         "API_KEY": resolved_api_key,
         "CID": cid,

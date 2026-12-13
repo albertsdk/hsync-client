@@ -40,13 +40,7 @@ from hsync_common.constants import (
     TRASH_ENTRY_FILENAME,
     TRASH_RESTORING_SUFFIX,
 )
-from hsync_common.defaults import (
-    TRASH_MAX_SIZE_MB_DEFAULT,
-    TRASH_QUOTA_FLOOR_MB_DEFAULT,
-    TRASH_QUOTA_PERCENT_DEFAULT,
-    TRASH_RETENTION_DAYS_DEFAULT,
-)
-from hsync_common.disk import BYTES_PER_MB, share_of_volume_bytes
+from hsync_common.defaults import TRASH_RETENTION_DAYS_DEFAULT
 from hsync_common.fs import (
     apply_recorded_metadata,
     move_with_cross_device_fallback,
@@ -63,14 +57,15 @@ from hsync_common.models.trash import (
     TREE_TRASH_MAX_BYTES,
     TREE_TRASH_MAX_FILES,
     TrashEntry,
+    TrashSettings,
     TrashSweepEntry,
     entry_dir,
     entry_payload_path,
     is_safe_folder_id,
     parse_trash_entry,
     plan_trash_sweep,
+    resolve_trash_settings,
     trash_folder_dir,
-    trash_root,
     trash_root_inside_folder,
 )
 from hsync_common.path_validation import is_internal_name
@@ -121,57 +116,19 @@ _ROOT_INSIDE_FOLDER_REPORTED: set[str] = set()
 # the ``trash-contract`` fixture, so they are declared once, there.
 
 
-@dataclass(frozen=True)
-class TrashSettings:
-    """Resolved trash configuration for one process (ADR-0056)."""
-
-    enabled: bool = True
-    root: Path = Path()
-    retention_days: int = TRASH_RETENTION_DAYS_DEFAULT
-    # Explicit byte budget; 0 means "derive it from the hosting filesystem".
-    max_size: int = 0
-
-    def budget(self) -> int:
-        """Return the effective size budget in bytes.
-
-        An explicit ``--trash-max-size``/``HSYNC_TRASH_MAX_SIZE`` wins. Otherwise
-        the store may use a share of the filesystem that hosts it (the
-        recycle-bin model), never less than the floor, so a small volume still
-        holds a few files.
-        """
-        if self.max_size > 0:
-            return self.max_size
-        return share_of_volume_bytes(
-            self.root,
-            percent=TRASH_QUOTA_PERCENT_DEFAULT,
-            floor_mb=TRASH_QUOTA_FLOOR_MB_DEFAULT,
-        )
-
-
 def trash_settings(config: dict | None = None) -> TrashSettings:
     """Build :class:`TrashSettings` from the run configuration.
 
     The env/CLI layer fills the ``TRASH_*`` keys (``hsync_client/config.py``);
-    this is the single read site so the write path and the CLI cannot disagree.
+    the shared resolver owns the defaults, vocabulary and bounds so the client
+    and the desktop UI cannot disagree.
     """
     active = CONFIG if config is None else config
-    enabled = bool(active.get("TRASH_ENABLED", True))
-    directory = str(active.get("TRASH_DIR") or "")
-    retention = active.get("TRASH_RETENTION_DAYS", TRASH_RETENTION_DAYS_DEFAULT)
-    max_size = active.get("TRASH_MAX_SIZE", TRASH_MAX_SIZE_MB_DEFAULT * BYTES_PER_MB)
-    try:
-        retention_days = max(int(retention), 0)
-    except (TypeError, ValueError):
-        retention_days = TRASH_RETENTION_DAYS_DEFAULT
-    try:
-        max_size_bytes = max(int(max_size), 0)
-    except (TypeError, ValueError):
-        max_size_bytes = 0
-    return TrashSettings(
-        enabled=enabled,
-        root=trash_root(directory or None),
-        retention_days=retention_days,
-        max_size=max_size_bytes,
+    return resolve_trash_settings(
+        enabled=active.get("TRASH_ENABLED", True),
+        retention_days=active.get("TRASH_RETENTION_DAYS", TRASH_RETENTION_DAYS_DEFAULT),
+        max_size=active.get("TRASH_MAX_SIZE", 0),
+        directory=str(active.get("TRASH_DIR") or "") or None,
     )
 
 

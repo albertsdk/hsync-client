@@ -31,6 +31,7 @@ from time import monotonic
 from typing import TYPE_CHECKING
 
 from hsync_common.fs_profile import mountinfo_source_from_text as _mountinfo_source_from_text
+from hsync_common.protocol.rest import rest_health_url
 from loguru import logger as log
 
 from hsync_client.constants import (
@@ -252,7 +253,7 @@ def measure_bandwidth_active(
     try:
         t0 = monotonic()
         resp = http_get(
-            f"{server_url.rstrip('/')}/health",
+            rest_health_url(server_url),
             params={"size": size_bytes},
             timeout=10,
             verify=effective_verify,

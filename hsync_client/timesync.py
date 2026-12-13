@@ -67,6 +67,7 @@ from hsync_common.clock import (
 from hsync_common.constants import CORRECTED_MTIME_TIE_BREAK_BOUND_SECONDS
 from hsync_common.labels import ActionLabel
 from hsync_common.models.time import TimeSyncReply, WireReference, parse_time_sync_reply
+from hsync_common.protocol.rest import rest_time_url
 from hsync_common.time_utils import parse_iso_seconds
 from loguru import logger as log
 
@@ -146,7 +147,7 @@ def _authority_time_url(server_url: str | None = None) -> str | None:
     the config layer / ``p2p_handler``), so the time endpoint is the same base.
     """
     if server_url:
-        return f"{server_url.rstrip('/')}/api/v1/time"
+        return rest_time_url(server_url)
     from hsync_client.config import CONFIG
 
     buckets = str((CONFIG.get("API") or {}).get("buckets") or "").rstrip("/")

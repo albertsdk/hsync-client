@@ -17,6 +17,7 @@ from hsync_common.disk import check_free_space
 from hsync_common.endpoint import HostPort, url_host_port
 from hsync_common.format import format_bytes
 from hsync_common.ignore import IgnoreMatcher, set_active_matcher
+from hsync_common.protocol.rest import rest_health_url
 from hsync_common.runtime import runtime_summary
 
 from hsync_client.asyncio_utils import is_event_loop_teardown_error
@@ -601,7 +602,7 @@ def _check_server_connectivity(
     def _do_health_check() -> int:
         """Perform health check request (decorated with retry)."""
         response = http_get(
-            f"{server_url}/api/v1/health",
+            rest_health_url(server_url),
             timeout=timeout,
             verify=verify_ssl,
         )

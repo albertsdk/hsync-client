@@ -48,8 +48,8 @@ from urllib.parse import parse_qs, urlparse
 import zstandard as zstd
 from aiohttp import web
 from hsync_common.clock import (
-    clamp_incoming_corrected_mtime,
     clamp_incoming_raw_mtime,
+    parse_incoming_corrected_mtime,
     uncorrect_mtime,
 )
 from hsync_common.compression import compression_level
@@ -74,6 +74,7 @@ from hsync_common.listing import file_entry, iter_dir_entries, symlink_entry
 from hsync_common.models.file import File
 from hsync_common.models.sentinel import prune_empty_ancestors
 from hsync_common.models.tombstone import TOMBSTONE_MAX_ENTRIES
+from hsync_common.models.version import decode_wire_vclock, version_info_from_mapping
 from hsync_common.net import normalize_peer_ip
 from hsync_common.path_validation import open_within, resolve_within, validate_remote_relpath
 from hsync_common.protocol.handshake import (
@@ -104,9 +105,11 @@ from hsync_common.protocol.transfer_progress import (
     build_p2p_file_progress,
 )
 from hsync_common.ratelimit import TokenBucketLimiter
+from hsync_common.symlink_fs import SymlinkResult, materialize_symlink
 from hsync_common.text import compact_json_bytes
 from hsync_common.time_utils import utc_now_epoch
 from hsync_common.transfer_paths import transfer_sidecar
+from hsync_common.upload_status import probe_resumable_upload
 from loguru import logger as log
 
 from hsync_client.arbitration import preserve_conflict_copy
@@ -158,11 +161,7 @@ from hsync_client.utils import (
     register_inflight_partial,
     unregister_inflight_partial,
 )
-from hsync_client.utils.fs_ops import (
-    create_symlink_or_skip,
-    remove_with_retry,
-    replace_with_retry,
-)
+from hsync_client.utils.fs_ops import replace_with_retry
 
 if TYPE_CHECKING:
     from hsync_client.p2p_inventory import P2PInventoryStore
@@ -1419,7 +1418,7 @@ class P2PEndpointMixin(_HTTPTransportBase):
                 return None
             # ADR-0023 receiver-side guard: a far-future peer value must not win
             # every tie-break.
-            mtime = int(clamp_incoming_corrected_mtime(mtime))
+            mtime = parse_incoming_corrected_mtime(mtime)
         # A clock-free peer (no reference measured its clock) cannot express a
         # *corrected* mtime, so it sends the raw on-disk value instead. It is
         # applied verbatim (clamped), never through the corrected conversion.
@@ -1991,51 +1990,34 @@ class P2PEndpointMixin(_HTTPTransportBase):
             return
 
         try:
-            # Idempotency: a link already present with the SAME target is a
-            # converged echo (the master's own broadcast looped back). Do not
-            # unlink + recreate it: every mutation emits a deleted+created
-            # pair on the master's watcher, and the single inbound-origin mark
-            # would be consumed by the first event — the second would be
-            # rebroadcast with the master CID and re-trigger the whole cycle
-            # on every peer (infinite SYMLINK/DELETE oscillation).
-            link_path = Path(full_path)
-            if link_path.is_symlink():
-                try:
-                    if os.readlink(link_path) == target:
-                        self._send_json_response(HTTP_OK, {"status": "already exists"})
-                        return
-                except OSError:
-                    pass
-
             # Mark the path as inbound so the master's watcher rebroadcasts
             # the symlink event with the originator CID (echo suppression).
             self._mark_origin(query, full_path)
 
-            parent = str(Path(full_path).parent)
-            if not Path(parent).exists():
-                Path(parent).mkdir(parents=True, exist_ok=True)
-            if link_path.is_dir() and not link_path.is_symlink():
-                try:
-                    link_path.rmdir()
-                except OSError:
-                    log.warning(
-                        f"{ActionLabel.SECURITY} Refusing to replace non-empty directory "
-                        f'with symlink: "{full_path}"'
-                    )
-                    self._send_error_response(
-                        HTTP_BAD_REQUEST, "Cannot replace non-empty directory"
-                    )
-                    return
-            elif link_path.is_symlink() or link_path.exists():
-                remove_with_retry(full_path)
-
-            if not create_symlink_or_skip(target, full_path):
+            result = materialize_symlink(full_path, target, local_bucket)
+            if result is SymlinkResult.CREATED:
+                self._send_json_response(HTTP_CREATED, {"status": "created"})
+            elif result is SymlinkResult.UNCHANGED:
+                self._send_json_response(HTTP_OK, {"status": "already exists"})
+            elif result is SymlinkResult.SKIPPED_UNSUPPORTED:
                 # This host cannot create symlinks (Windows without Developer
                 # Mode): the upload succeeded structurally, the link is skipped
                 # on this side instead of failing the peer's cycle forever.
                 self._send_json_response(HTTP_OK, {"status": "skipped"})
-                return
-            self._send_json_response(HTTP_CREATED, {"status": "created"})
+            elif result is SymlinkResult.REFUSED_NON_EMPTY:
+                log.warning(
+                    f"{ActionLabel.SECURITY} Refusing to replace non-empty directory "
+                    f'with symlink: "{full_path}"'
+                )
+                self._send_error_response(HTTP_BAD_REQUEST, "Cannot replace non-empty directory")
+            elif result is SymlinkResult.UNSAFE_TARGET:
+                log.warning(
+                    f"{ActionLabel.SECURITY} Symlink target escapes bucket, "
+                    f'not creating: "{full_path}" -> "{target}"'
+                )
+                self._send_error_response(HTTP_FORBIDDEN, "Target escapes bucket")
+            else:
+                self._send_error_response(HTTP_BAD_REQUEST, "Missing 'path' or 'target' parameter")
         except Exception as e:
             log.error(f"Error creating symlink {full_path}: {e}")
             self._send_error_response(HTTP_INTERNAL_ERROR, f"Symlink error: {e}")
@@ -2241,14 +2223,9 @@ class P2PEndpointMixin(_HTTPTransportBase):
                     if get_base_hash(file_path) != prev_hash:
                         self_recorded = True
                     eff = local_version_for_compare(file_path, file_obj.sha256sum)
-                    if eff is not None:
-                        file_normalized["version"] = {
-                            "vclock": eff["vclock"],
-                            "version_id": eff.get("version_id", ""),
-                            "origin_cid": eff.get("origin_cid"),
-                            "ts": eff.get("ts", 0),
-                            "corrected_mtime": eff.get("corrected_mtime", 0),
-                        }
+                    version = version_info_from_mapping(eff)
+                    if version is not None:
+                        file_normalized["version"] = version
 
                     # Apply path filter if specified
                     if filter_path:
@@ -2622,64 +2599,15 @@ class P2PEndpointMixin(_HTTPTransportBase):
             self._send_error_response(HTTP_FORBIDDEN, "Access denied")
             return
 
-        partial_path = transfer_sidecar(file_path, PARTIAL_DOWNLOAD_SUFFIX)
-
-        if sha256sum and is_sha256_hex(sha256sum) and Path(file_path).exists():
-            actual_sha = compute_sha256(file_path)
-            if hmac.compare_digest(actual_sha, sha256sum):
-                self._send_json_response(
-                    HTTP_OK,
-                    {
-                        "status": "complete",
-                        "offset": 0,
-                        "message": "File already exists with same checksum",
-                    },
-                )
-                return
-
-        if temporary_host_direction() == "download-only":
-            # A receive-only share never resumes a partial body: report a fresh
-            # submission so the sender starts from offset 0.
-            self._send_json_response(
-                HTTP_OK,
-                {"status": "new", "offset": 0, "message": "Resume disabled for this share"},
-            )
-            return
-
-        if Path(partial_path).exists():
-            partial_size = Path(partial_path).stat().st_size
-            if size > 0 and partial_size >= size:
-                # Partial file is invalid, remove it
-                try:
-                    os.remove(partial_path)
-                except OSError:
-                    pass
-                self._send_json_response(
-                    HTTP_OK,
-                    {
-                        "status": "new",
-                        "offset": 0,
-                        "message": "Previous partial file was invalid, starting fresh",
-                    },
-                )
-                return
-            self._send_json_response(
-                HTTP_OK,
-                {
-                    "status": "resumable",
-                    "offset": partial_size,
-                    "message": f"Can resume from byte {partial_size}",
-                },
-            )
-            return
-
         self._send_json_response(
             HTTP_OK,
-            {
-                "status": "new",
-                "offset": 0,
-                "message": "No partial file exists",
-            },
+            probe_resumable_upload(
+                file_path,
+                sha256sum=sha256sum,
+                size=size,
+                hash_fn=compute_sha256,
+                resume_disabled=temporary_host_direction() == "download-only",
+            ),
         )
 
     def _parse_multipart_request(self) -> tuple[int, bytes] | None:
@@ -3050,20 +2978,10 @@ class P2PEndpointMixin(_HTTPTransportBase):
         Returns ``(arbitration, disk_hash, incoming_version_id)``.
         """
         incoming_version_id = form_fields.get("version_id", "")
-        incoming_vclock_raw = form_fields.get("vclock", "")
-        try:
-            parsed_vclock = json.loads(incoming_vclock_raw) if incoming_vclock_raw else None
-        except (ValueError, TypeError):
-            parsed_vclock = None
+        parsed_vclock = decode_wire_vclock(form_fields.get("vclock", ""))
         # ADR-0023: the uploader's corrected mtime (0 ⇒ unknown ⇒ hash fallback).
-        # Receiver-side guard: a far-future peer value is clamped against the
-        # master's corrected clock so no device can win every tie-break.
-        try:
-            incoming_corrected = max(int(form_fields.get("corrected_mtime", "0")), 0)
-        except (ValueError, TypeError):
-            incoming_corrected = 0
-        if incoming_corrected > 0:
-            incoming_corrected = int(clamp_incoming_corrected_mtime(float(incoming_corrected)))
+        # The shared parser validates and clamps it against this master's clock.
+        incoming_corrected = parse_incoming_corrected_mtime(form_fields.get("corrected_mtime", "0"))
         disk_hash = compute_sha256(dest_path) if Path(dest_path).exists() else None
         from hsync_client.arbitration import arbitrate_upload
 

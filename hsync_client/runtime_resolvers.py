@@ -19,6 +19,7 @@ from hsync_common.protocol.rdv_tokens import (
     validate_group_key,
     validate_group_passphrase,
 )
+from hsync_common.protocol.rest import rest_health_url
 
 from hsync_client.config import (
     get_allow_deletions,
@@ -76,9 +77,7 @@ def _probe_server_health(base_url: str, *, verify_ssl: bool, timeout: float) -> 
     from requests import get as http_get
 
     try:
-        response = http_get(
-            f"{base_url.rstrip('/')}/api/v1/health", timeout=timeout, verify=verify_ssl
-        )
+        response = http_get(rest_health_url(base_url), timeout=timeout, verify=verify_ssl)
         return response.status_code < 500
     except RequestException:
         return False

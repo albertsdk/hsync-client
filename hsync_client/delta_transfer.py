@@ -59,6 +59,7 @@ from hsync_common.models.delta import (
     sanitize_signature_list,
 )
 from hsync_common.models.file import File
+from hsync_common.protocol.rest import REST_BUCKETS_PREFIX, REST_DELTA_DATA_SUFFIX
 from hsync_common.transfer_paths import transfer_sidecar
 from loguru import logger as log
 
@@ -402,9 +403,9 @@ def _parse_data_url(data_url: object) -> str:
     ``/api/v1/buckets/<bucket>/files/delta/data/<token>`` — anything else
     (absolute URLs, other hosts, traversal) is rejected.
     """
-    if not isinstance(data_url, str) or not data_url.startswith("/api/v1/buckets/"):
+    if not isinstance(data_url, str) or not data_url.startswith(f"{REST_BUCKETS_PREFIX}/"):
         raise DeltaTransferError("invalid data_url from peer")
-    marker = "/files/delta/data/"
+    marker = REST_DELTA_DATA_SUFFIX
     if marker not in data_url:
         raise DeltaTransferError("invalid data_url from peer")
     token = data_url.rsplit(marker, 1)[-1]

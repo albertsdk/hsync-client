@@ -1130,7 +1130,9 @@ app.add_typer(_trash_app, name="trash")
 
 def _trash_settings(trash_dir: str | None):
     """Resolve the store settings of one ``trash`` verb (``--trash-dir`` wins)."""
-    from hsync_client.trash import TrashSettings, trash_root, trash_settings
+    from hsync_common.models.trash import trash_root
+
+    from hsync_client.trash import TrashSettings, trash_settings
 
     base = trash_settings()
     return TrashSettings(

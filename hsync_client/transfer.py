@@ -27,7 +27,7 @@ from typing import Any, cast
 from uuid import uuid4
 
 import zstandard as zstd
-from hsync_common.clock import clamp_incoming_corrected_mtime
+from hsync_common.clock import parse_incoming_corrected_mtime
 from hsync_common.constants import (
     CHUNK_SIZE_SMALL,
     CONTENT_TYPE_OCTET_STREAM,
@@ -44,12 +44,14 @@ from hsync_common.models.file import File
 from hsync_common.models.sentinel import is_sentinel_file
 from hsync_common.models.symlink import Symlink
 from hsync_common.models.tombstone import relpath_in_bucket
+from hsync_common.models.version import parse_version_info
 from hsync_common.path_validation import (
     is_safe_symlink_target,
     resolve_within,
 )
 from hsync_common.permissions import mode_to_octal
 from hsync_common.protocol.transfer_progress import P2P_TRANSFER_ID_HEADER
+from hsync_common.symlink_fs import SymlinkResult, materialize_symlink
 from hsync_common.text import escape_loguru_markup, safe_json_for_log
 from hsync_common.transfer_paths import transfer_sidecar
 from loguru import logger as log
@@ -144,12 +146,7 @@ from hsync_client.utils import (
 from hsync_client.utils import (
     upload_timeout as _upload_timeout,
 )
-from hsync_client.utils.fs_ops import (
-    clear_read_only,
-    create_symlink_or_skip,
-    remove_with_retry,
-    replace_with_retry,
-)
+from hsync_client.utils.fs_ops import clear_read_only, replace_with_retry
 from hsync_client.utils.paths import absolute_path_length_ok, local_path_length_ok
 
 
@@ -2622,11 +2619,9 @@ def _remote_corrected_mtime(file: File) -> int:
     win every tie-break (conflict engineering).
     """
     version = getattr(file, "version", None)
-    if isinstance(version, dict):
-        raw = version.get("corrected_mtime")
-        if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
-            return int(clamp_incoming_corrected_mtime(float(raw)))
-    return 0
+    if not isinstance(version, dict):
+        return 0
+    return parse_incoming_corrected_mtime(version.get("corrected_mtime"))
 
 
 def _record_201_upload(file: File, response) -> None:
@@ -2644,22 +2639,10 @@ def _record_201_upload(file: File, response) -> None:
         if isinstance(payload, dict):
             # The canonical "version" object carries the recorded causal
             # version (merged vclock + ADR-0023 corrected mtime).
-            version = payload.get("version")
-            if isinstance(version, dict):
-                vclock_raw = version.get("vclock")
-                if isinstance(vclock_raw, dict) and record_vclock is None:
-                    record_vclock = {
-                        str(k): int(v)
-                        for k, v in vclock_raw.items()
-                        if isinstance(v, int) and not isinstance(v, bool)
-                    }
-                raw_corrected = version.get("corrected_mtime")
-                if (
-                    isinstance(raw_corrected, int)
-                    and not isinstance(raw_corrected, bool)
-                    and not record_corrected
-                ):
-                    record_corrected = raw_corrected
+            version = parse_version_info(payload.get("version"))
+            if version is not None:
+                record_vclock = version["vclock"]
+                record_corrected = version["corrected_mtime"]
     except (ValueError, TypeError):
         pass
     if record_vclock is not None:
@@ -3134,33 +3117,25 @@ def materialize_symlink_local(link: Symlink) -> bool:
             f'{ActionLabel.SKIP} Path exceeds this platform limit; skipping symlink "{local}"'
         )
         return False
-    if not link.target:
+    result = materialize_symlink(local, link.target, bucket)
+    if result is SymlinkResult.CREATED:
+        log.info(f'{ActionLabel.SYMLINK} Created symlink: "{local}" -> "{link.target}"')
+        return True
+    if result is SymlinkResult.UNCHANGED:
+        return True
+    if result is SymlinkResult.MISSING_TARGET:
         log.warning(f'{ActionLabel.SECURITY} Refusing symlink with empty target: "{local}"')
-        return False
-    if not is_safe_symlink_target(local, link.target, bucket):
+    elif result is SymlinkResult.UNSAFE_TARGET:
         log.warning(
             f"{ActionLabel.SECURITY} Symlink target escapes bucket, not creating: "
             f'"{local}" -> "{link.target}"'
         )
-        return False
-    parent = str(Path(local).parent)
-    if not Path(parent).exists():
-        Path(parent).mkdir(parents=True, exist_ok=True)
-    if Path(local).is_dir() and not Path(local).is_symlink():
-        try:
-            Path(local).rmdir()
-        except OSError:
-            log.warning(
-                f"{ActionLabel.SECURITY} Refusing to replace non-empty directory with "
-                f'symlink: "{local}"'
-            )
-            return False
-    elif Path(local).is_symlink() or Path(local).exists():
-        remove_with_retry(local)
-    if not create_symlink_or_skip(link.target, local):
-        return False
-    log.info(f'{ActionLabel.SYMLINK} Created symlink: "{local}" -> "{link.target}"')
-    return True
+    elif result is SymlinkResult.REFUSED_NON_EMPTY:
+        log.warning(
+            f"{ActionLabel.SECURITY} Refusing to replace non-empty directory with "
+            f'symlink: "{local}"'
+        )
+    return False
 
 
 def upload_symlink(link: Symlink) -> None:

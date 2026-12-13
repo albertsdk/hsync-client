@@ -41,6 +41,7 @@ from hsync_common.path_validation import (
     validate_remote_relpath,
     wire_relpaths,
 )
+from hsync_common.symlink_fs import SymlinkResult, materialize_symlink
 from loguru import logger as log
 
 from hsync_client.config import CONFIG, deletions_are_kept
@@ -53,7 +54,6 @@ from hsync_client.transfer import download_file
 from hsync_client.trash import delete_local_file, delete_local_tree, store_for_folder
 from hsync_client.utils import cid_suffix, path_lock, path_present, safe_rmdir_if_empty
 from hsync_client.utils.fs_ops import (
-    create_symlink_or_skip,
     remove_with_retry,
     replace_with_retry,
 )
@@ -718,8 +718,6 @@ async def _apply_symlink(src: dict, ctx: EventDispatchContext, origin_cid: objec
                 return
         except OSError:
             pass
-    log.info(f'{_tag("SYMLINK")} Creating symlink: "{local}" -> "{target}"{cid_suffix(origin_cid)}')
-    _ensure_parent_dir(local)
     # Mark the path as being mutated on behalf of a peer so the local
     # watcher can suppress the resulting deleted/created events instead of
     # rebroadcasting them as fresh local changes (echo suppression). Without
@@ -728,21 +726,25 @@ async def _apply_symlink(src: dict, ctx: EventDispatchContext, origin_cid: objec
     # validation has passed by this point, so a rejected path is never marked.
     _mark(ctx, local)
     try:
-        # Existing-path cleanup: unlink a file/link, rmdir an empty directory,
-        # refuse a non-empty directory (mirrors materialize_symlink_local in transfer.py).
-        if Path(local).is_dir() and not Path(local).is_symlink():
-            try:
-                Path(local).rmdir()
-            except OSError:
-                log.warning(
-                    f"{_tag('SECURITY')} Refusing to replace non-empty directory with symlink: "
-                    f'"{local}"{cid_suffix(origin_cid)}'
-                )
-                return
-        elif Path(local).is_symlink() or Path(local).exists():
-            remove_with_retry(local)
-        if not await asyncio.to_thread(create_symlink_or_skip, target, local):
-            return
-        ctx.inventory_observer.remove_file(local)
+        result = await asyncio.to_thread(materialize_symlink, local, target, CONFIG["LOCAL_BUCKET"])
+        if result is SymlinkResult.CREATED:
+            log.info(
+                f'{_tag("SYMLINK")} Created symlink: "{local}" -> "{target}"'
+                f"{cid_suffix(origin_cid)}"
+            )
+            ctx.inventory_observer.remove_file(local)
+        elif result is SymlinkResult.UNCHANGED:
+            # A converged echo: skipping the mutation produces no watcher
+            # events, breaking the feedback loop even when the mark window
+            # misses a watchdog event.
+            ctx.inventory_observer.remove_file(local)
+            log.debug(f'{_tag("SYMLINK")} Already exists with same target: "{local}"')
+        elif result is SymlinkResult.REFUSED_NON_EMPTY:
+            log.warning(
+                f"{_tag('SECURITY')} Refusing to replace non-empty directory with symlink: "
+                f'"{local}"{cid_suffix(origin_cid)}'
+            )
+        elif result is SymlinkResult.UNSAFE_TARGET:
+            _reject_unsafe(EventName.symlink.value, target)
     finally:
         _unmark(ctx, local)

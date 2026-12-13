@@ -30,9 +30,9 @@ from typing import Any, cast
 from urllib.parse import urlsplit
 
 from hsync_common.clock import (
-    clamp_incoming_corrected_mtime,
     clamp_incoming_raw_mtime,
     offset_store,
+    parse_incoming_corrected_mtime,
     uncorrect_mtime,
 )
 from hsync_common.constants import (
@@ -2982,7 +2982,7 @@ def _parse_advertised_version(
     parsed = parse_version_info(remote_version)
     if not parsed:
         return None, 0
-    return parsed["vclock"], int(clamp_incoming_corrected_mtime(float(parsed["corrected_mtime"])))
+    return parsed["vclock"], parse_incoming_corrected_mtime(parsed["corrected_mtime"])
 
 
 # ── Directory permission converge (dir chmod) ─────────────────────────────

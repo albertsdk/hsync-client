@@ -27,7 +27,14 @@ from hsync_common.constants import MTIME_PROPAGATION_TOLERANCE_SECONDS
 from hsync_common.models.file import File
 from hsync_common.models.store_registry import PerKeyStores
 from hsync_common.models.tombstone import relpath_in_bucket
-from hsync_common.models.version import SyncStateStore, merge_vclocks, new_version_id, tick_vclock
+from hsync_common.models.version import (
+    SyncStateStore,
+    VersionInfo,
+    merge_vclocks,
+    new_version_id,
+    tick_vclock,
+    version_info_from_entry,
+)
 from loguru import logger as log
 
 from hsync_client.state_backend import bucket_dir, local_cid, resolve_bucket_folder
@@ -444,12 +451,11 @@ def synced_at_for_path(abs_path: str) -> int:
     return synced_at_for_relpath(relpath_in_bucket(abs_path, bucket_dir()))
 
 
-def version_info_for_path(abs_path: str) -> dict | None:
+def version_info_for_path(abs_path: str) -> VersionInfo | None:
     """Return the wire ``version`` object recorded for *abs_path*, or ``None``.
 
-    Mirrors the server's ``server_version_info`` shape (``vclock``,
-    ``version_id``, ``origin_cid``, ``ts``, ``corrected_mtime``) so a peer's
-    rename response carries the same causal payload from either transport.
+    The shared builder owns the wire shape, so a peer's rename/listing response
+    carries the same causal payload from either transport.
 
     Consumers: the P2P master's rename endpoint (``p2p_server._handle_rename``).
     """
@@ -458,15 +464,7 @@ def version_info_for_path(abs_path: str) -> dict | None:
         return None
     with _lock:
         entry = get_sync_state_store().get(relpath)
-    if entry is None:
-        return None
-    return {
-        "vclock": entry["vclock"],
-        "version_id": entry["version_id"],
-        "origin_cid": entry["origin_cid"],
-        "ts": entry["ts"],
-        "corrected_mtime": entry.get("corrected_mtime", 0),
-    }
+    return version_info_from_entry(entry)
 
 
 def merge_and_record(

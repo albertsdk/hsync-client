@@ -7,6 +7,7 @@ import threading
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, cast
 
+from hsync_common.protocol import rest as rest_protocol
 from hsync_common.protocol.events import ConnectionErrorCode
 
 from hsync_client.config import CONFIG
@@ -73,20 +74,8 @@ def request_headers() -> dict[str, str]:
 
 
 def http_to_ws(url: str) -> str:
-    """Return the WebSocket URL for an HTTP(S) *url*.
-
-    Replaces the ``http``/``https`` scheme with ``ws``/``wss``. Both run
-    modes use this to derive the events endpoint from the REST base URL.
-
-    Prefix slicing instead of ``re.sub(r"^http:", …)``: ``^`` without
-    ``MULTILINE`` anchors at the string start, so ``startswith`` + a slice is
-    exactly equivalent and avoids the regex engine on every URL derivation.
-    """
-    if url.startswith("https:"):
-        return "wss:" + url[6:]
-    if url.startswith("http:"):
-        return "ws:" + url[5:]
-    return url
+    """Return the WebSocket URL for an HTTP(S) *url* (shared implementation)."""
+    return rest_protocol.http_to_ws(url)
 
 
 def http_connect_timeout() -> float:

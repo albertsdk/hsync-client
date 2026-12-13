@@ -1301,6 +1301,7 @@ def _attach_effective_version(entity, abs_path: str) -> None:
     store mutation) so the broadcast advertises an honest clock (ADR-0022).
     """
     from hsync_common.models.file import File as _File
+    from hsync_common.models.version import version_info_from_mapping
 
     if not isinstance(entity, _File):
         return
@@ -1308,14 +1309,9 @@ def _attach_effective_version(entity, abs_path: str) -> None:
         from hsync_client.sync_state import local_version_for_compare
 
         eff = local_version_for_compare(abs_path, entity.sha256sum)
-        if eff is not None:
-            entity.version = {
-                "vclock": eff["vclock"],
-                "version_id": eff.get("version_id", ""),
-                "origin_cid": eff.get("origin_cid"),
-                "ts": eff.get("ts", 0),
-                "corrected_mtime": eff.get("corrected_mtime", 0),
-            }
+        version = version_info_from_mapping(eff)
+        if version is not None:
+            entity.version = version
     except Exception as e:  # pragma: no cover - bookkeeping must never break broadcast
         log.debug(f"Could not attach version to broadcast for {abs_path}: {e}")
 

@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from hsync_common.endpoint import format_authority
+from hsync_common.protocol.rest import rest_buckets_url
 
 from hsync_client.asyncio_utils import is_event_loop_teardown_error
 from hsync_client.config import CONFIG, set_config
@@ -1239,9 +1240,9 @@ def _connect_to_master(
     log.info(f"Connecting to master: {master.cid} at {display_url}")
     emit_event(UiEventName.server, url=display_url)
 
-    config["API"]["buckets"] = f"{master_url}/api/v1/buckets"
+    config["API"]["buckets"] = rest_buckets_url(master_url)
     ws_master_url = http_to_ws(master_url)
-    config["API"]["events"] = f"{ws_master_url}/api/v1/buckets"
+    config["API"]["events"] = rest_buckets_url(ws_master_url)
 
     if config["P2P_KEY"]:
         config["REQUEST_HEADERS"]["Authorization"] = f"Bearer {config['P2P_KEY']}"
