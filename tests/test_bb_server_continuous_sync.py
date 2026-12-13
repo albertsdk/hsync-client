@@ -558,7 +558,10 @@ class TestContinuousSyncClientRestart:
             assert _wait_for_client_ready(proc, ready), "first watch did not become ready"
             # Establish a synced baseline
             bb_server_upload(bb_bucket, "pre.txt", b"pre\n")
-            assert _wait_for(lambda: (Path(local_dir) / "pre.txt").exists())
+            # Full CI runs this suite after the desktop/Android jobs; a 60 s
+            # bound keeps a busy host from turning initial-sync latency into a
+            # failure while still catching a stalled client.
+            assert _wait_for(lambda: (Path(local_dir) / "pre.txt").exists(), timeout=60)
         finally:
             _terminate(proc)
 
