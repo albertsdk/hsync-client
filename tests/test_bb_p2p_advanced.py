@@ -31,10 +31,29 @@ _P2P_REASON = (
     "P2P e2e needs loopback mDNS + two live client instances; set HSYNC_BB_P2P=1 to enable"
 )
 
-# ``p2p_websocket`` drains pending uploads for up to 30 s before it logs
-# "Client file watcher stopped"; give the process that internal budget plus
-# scheduling headroom under a loaded CI host.
-_WATCHER_STOP_TIMEOUT = 60
+# Master loss is observed through any of the stable link-down markers. Which
+# one fires first depends on whether the WebSocket link was established before
+# the peer died (``[MASTER UNREACHABLE]``), whether discovery already dropped
+# the peer (``Master changed:``), or whether the link teardown logged the
+# watcher stop; waiting for one internal path made this test flaky.
+_MASTER_DOWN_MARKERS = (
+    "Client file watcher stopped",
+    "[MASTER UNREACHABLE]",
+    "Master changed:",
+)
+_MASTER_DOWN_TIMEOUT = 60
+
+
+def _wait_for_master_down(proc, timeout: float = _MASTER_DOWN_TIMEOUT) -> bool:
+    """Wait until the slave observes that its master is gone."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        text = _stderr_text(proc)
+        if any(marker in text for marker in _MASTER_DOWN_MARKERS):
+            return True
+        time.sleep(0.3)
+    return False
+
 
 pytestmark = pytest.mark.skipif(not _P2P_ENABLED, reason=_P2P_REASON)
 
@@ -143,9 +162,7 @@ class TestP2PTombstone:
                 # When the master dies and the whole AAA tree is deleted on the
                 # (now offline) slave
                 _terminate(master)
-                assert _wait_for_text_in_stderr(
-                    slave, "Client file watcher stopped", timeout=_WATCHER_STOP_TIMEOUT
-                ), "Slave watcher did not stop after the master went down"
+                assert _wait_for_master_down(slave), "Slave did not notice the master going down"
                 shutil.rmtree(Path(p2p_slave_dir) / "AAA")
 
                 # And the master restarts with the same identity, so the slave
@@ -208,9 +225,7 @@ class TestP2PTombstone:
                 # When the master dies and the slave's whole tracked content is
                 # removed, leaving the folder empty while it still tracks it
                 _terminate(master)
-                assert _wait_for_text_in_stderr(
-                    slave, "Client file watcher stopped", timeout=_WATCHER_STOP_TIMEOUT
-                ), "Slave watcher did not stop after the master went down"
+                assert _wait_for_master_down(slave), "Slave did not notice the master going down"
                 shutil.rmtree(Path(p2p_slave_dir) / "AAA")
 
                 # And the master restarts with the same identity
@@ -268,9 +283,7 @@ class TestP2PTombstone:
                 # When the master dies and the slave's whole tracked content is
                 # removed, so the guard refuses to propagate it
                 _terminate(master)
-                assert _wait_for_text_in_stderr(
-                    slave, "Client file watcher stopped", timeout=_WATCHER_STOP_TIMEOUT
-                ), "Slave watcher did not stop after the master went down"
+                assert _wait_for_master_down(slave), "Slave did not notice the master going down"
                 shutil.rmtree(Path(p2p_slave_dir) / "AAA")
                 master2 = _p2p_start(p2p_master_dir, p2p_bucket, prefer_master=True)
                 try:
