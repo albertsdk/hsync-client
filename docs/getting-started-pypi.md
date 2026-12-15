@@ -27,7 +27,7 @@ uv tool install hsync-client
 ```
 
 Pin an exact release when the host must not upgrade on its own (replace the
-version with the release you want, for example `1.2.1`):
+version with the release you want, for example `1.2.2`):
 
 ```bash
 pipx install "hsync-client==VERSION_NUMBER"
