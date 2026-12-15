@@ -2517,6 +2517,9 @@ class _AuxEndpointBase(_HTTPTransportBase):
 
     server: _ServingContext  # type: ignore[assignment]
 
+    def _presence_client_ip(self) -> str:
+        raise NotImplementedError
+
     def _valid_origin(self, query: dict) -> str | None:
         raise NotImplementedError
 
@@ -2604,13 +2607,6 @@ class _AuxEndpointsMixin(_AuxEndpointBase):
                     presence=coordinator.snapshot().to_payload(),
                 )
             ),
-        )
-
-    def _presence_client_ip(self) -> str:
-        return (
-            self.client_address[0]
-            if isinstance(self.client_address, tuple)
-            else str(self.client_address)
         )
 
     def _invalidate_presence_tokens(self, cid: str) -> None:
@@ -2954,6 +2950,21 @@ class P2PEndpointMixin(
             self._send_error_response(HTTP_NOT_FOUND, "Bucket not configured")
             return None
         return local_bucket
+
+    def _presence_client_ip(self) -> str:
+        """Peer address this request came from, as the transport reports it.
+
+        The presence roster, its session tokens and the duplicate-CID guard all
+        key on this address, so the implementation must live on the composed
+        class: the endpoint bases declare it as an abstract hook, and a concrete
+        implementation on an earlier mixin would be shadowed by that hook in the
+        MRO (``_UploadEndpointBase`` precedes ``_AuxEndpointsMixin``).
+        """
+        return (
+            self.client_address[0]
+            if isinstance(self.client_address, tuple)
+            else str(self.client_address)
+        )
 
     def _check_auth(self) -> bool:
         """Check authentication if P2P_KEY is configured."""
@@ -3399,11 +3410,7 @@ class P2PEndpointMixin(
             return
 
         requester_cid = request["cid"]
-        requester_address = (
-            self.client_address[0]
-            if isinstance(self.client_address, tuple)
-            else str(self.client_address)
-        )
+        requester_address = self._presence_client_ip()
         guard = getattr(self.server, "cid_guard", None)
         if guard is not None and guard.request_conflict(requester_cid, requester_address):
             if guard.should_report(requester_cid, requester_address):
@@ -3521,11 +3528,7 @@ class P2PEndpointMixin(
         guard = getattr(self.server, "cid_guard", None)
         if guard is None or not origin_cid or not is_valid_cid(origin_cid):
             return False
-        client_ip = (
-            self.client_address[0]
-            if isinstance(self.client_address, tuple)
-            else str(self.client_address)
-        )
+        client_ip = self._presence_client_ip()
         if not guard.request_conflict(origin_cid, client_ip):
             return False
         if guard.should_report(origin_cid, client_ip):
@@ -4426,8 +4429,11 @@ class P2PServer:
                 # Routine peer teardown (reset/broken pipe) or an I/O timeout is not
                 # a handler crash: log it at debug and let finalize() end the request.
                 log.debug(f"P2P request ended early ({request.method} {request.path}): {exc}")
-            except Exception:
-                log.exception("P2P request handler crashed")
+            except Exception as exc:
+                # The message carries the reason because the shared record
+                # formatter renders only ``{message}``: a bare ``log.exception``
+                # would drop the traceback and leave an unexplained 500.
+                log.exception(f"P2P request handler crashed: {exc}")
             return await transport.finalize()
         finally:
             remaining = self._ip_inflight.get(bucket, 0) - 1
