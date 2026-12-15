@@ -62,8 +62,8 @@ from common import (
 )
 from hsync_common.protocol.tls_trust import TrustPolicy
 
-from hsync_client.rdv_client import RendezvousClient
-from hsync_client.rdv_frames import (
+from hsync_client.p2p.rendezvous.rdv_client import RendezvousClient
+from hsync_client.p2p.rendezvous.rdv_frames import (
     build_leave_frame,
     build_query_frame,
     build_refresh_frame,

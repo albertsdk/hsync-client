@@ -6,8 +6,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from hsync_client.asyncio_utils import sleep_or_stop
-from hsync_client.rdv_relay import RelayAcceptor, RelayDialer
+from hsync_client.p2p.transport.relay import RelayAcceptor, RelayDialer
+from hsync_client.runtime.asyncio_utils import sleep_or_stop
 
 _CID = "c" * 21
 _TARGET = "t" * 21

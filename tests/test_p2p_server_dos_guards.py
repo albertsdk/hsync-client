@@ -12,11 +12,8 @@ import time
 
 import pytest
 
-from hsync_client.p2p_server import (
-    P2P_REQUEST_GRACE_S,
-    P2P_REQUEST_MIN_RATE_BPS,
-    _AiohttpTransport,
-)
+from hsync_client.p2p.endpoints.core import P2P_REQUEST_GRACE_S, P2P_REQUEST_MIN_RATE_BPS
+from hsync_client.p2p.endpoints.transport import _AiohttpTransport
 
 
 class _FakeUrl:
@@ -70,19 +67,19 @@ def test_floor_is_far_below_the_cli_floor() -> None:
 def test_inflight_cap_does_not_throttle_a_legitimate_peer() -> None:
     """The per-IP in-flight cap must stay above the client's own maximum
     transfer concurrency plus room for metadata requests."""
-    from hsync_client.constants import MAX_CONCURRENT_TRANSFERS_MAX
-    from hsync_client.p2p_server import P2P_MAX_INFLIGHT_PER_IP
+    from hsync_client.config.constants import MAX_CONCURRENT_TRANSFERS_MAX
+    from hsync_client.p2p.endpoints.core import P2P_MAX_INFLIGHT_PER_IP
 
     assert P2P_MAX_INFLIGHT_PER_IP > MAX_CONCURRENT_TRANSFERS_MAX
 
 
 def test_per_ip_cap_is_shared_fairly_across_active_peers() -> None:
-    from hsync_client.p2p_server import (
+    from hsync_client.p2p.endpoints.core import (
         P2P_MAX_INFLIGHT_PER_IP,
         P2P_MIN_INFLIGHT_PER_IP,
         P2P_SERVER_MAX_THREADS,
-        _per_ip_inflight_cap,
     )
+    from hsync_client.p2p.endpoints.transport import _per_ip_inflight_cap
 
     assert _per_ip_inflight_cap(1) == P2P_MAX_INFLIGHT_PER_IP
     assert _per_ip_inflight_cap(2) == P2P_MAX_INFLIGHT_PER_IP
@@ -97,7 +94,8 @@ def test_per_ip_cap_is_shared_fairly_across_active_peers() -> None:
 def test_tls_handshake_timeout_is_bounded() -> None:
     from aiohttp import web
 
-    from hsync_client.p2p_server import P2P_TLS_HANDSHAKE_TIMEOUT_S, _P2PSite
+    from hsync_client.p2p.endpoints.core import P2P_TLS_HANDSHAKE_TIMEOUT_S
+    from hsync_client.p2p.endpoints.transport import _P2PSite
 
     assert 0 < P2P_TLS_HANDSHAKE_TIMEOUT_S < 60  # below the asyncio default
     assert issubclass(_P2PSite, web.SockSite)
@@ -120,7 +118,7 @@ def test_a_relayed_peer_is_bucketed_by_its_cid() -> None:
     Otherwise every relayed slave lands in one rate/in-flight bucket and a busy
     one starves the others.
     """
-    from hsync_client.p2p_server import _admission_key
+    from hsync_client.p2p.endpoints.transport import _admission_key
 
     assert _admission_key("127.0.0.1", _AdmissionRequest({"cid": _CID})) == f"relay:{_CID}"
     assert _admission_key("::1", _AdmissionRequest({"cid": _CID})) == f"relay:{_CID}"
@@ -128,14 +126,14 @@ def test_a_relayed_peer_is_bucketed_by_its_cid() -> None:
 
 def test_the_client_id_header_keys_a_loopback_request_without_a_cid_param() -> None:
     """Requests whose URL carries no ``cid`` still separate by the header."""
-    from hsync_client.p2p_server import _admission_key
+    from hsync_client.p2p.endpoints.transport import _admission_key
 
     request = _AdmissionRequest({}, {"X-Client-Id": _CID})
     assert _admission_key("127.0.0.1", request) == f"relay:{_CID}"
 
 
 def test_the_query_cid_wins_over_the_header() -> None:
-    from hsync_client.p2p_server import _admission_key
+    from hsync_client.p2p.endpoints.transport import _admission_key
 
     other = "Bfgx6i95EChYuFuUMe4ay"
     request = _AdmissionRequest({"cid": _CID}, {"X-Client-Id": other})
@@ -143,13 +141,13 @@ def test_the_query_cid_wins_over_the_header() -> None:
 
 
 def test_a_direct_peer_keeps_its_address_as_the_bucket() -> None:
-    from hsync_client.p2p_server import _admission_key
+    from hsync_client.p2p.endpoints.transport import _admission_key
 
     assert _admission_key("192.168.1.50", _AdmissionRequest({"cid": _CID})) == "192.168.1.50"
 
 
 def test_a_loopback_request_without_a_valid_cid_falls_back_to_the_address() -> None:
-    from hsync_client.p2p_server import _admission_key
+    from hsync_client.p2p.endpoints.transport import _admission_key
 
     assert _admission_key("127.0.0.1", _AdmissionRequest({})) == "127.0.0.1"
     assert _admission_key("127.0.0.1", _AdmissionRequest({"cid": "not-a-cid"})) == "127.0.0.1"

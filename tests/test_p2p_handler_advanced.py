@@ -1,5 +1,5 @@
 """
-Advanced tests for hsync_client.p2p_handler module.
+Advanced tests for hsync_client.p2p.handler module.
 
 Tests for:
 - _run_as_master continuous mode
@@ -17,9 +17,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from hsync_common.protocol.tls_trust import TrustPolicy
 
-from hsync_client.config import HsyncConfig
-from hsync_client.constants import HEARTBEAT_INTERVAL
-from hsync_client.identity import DeviceIdentity
+from hsync_client.config.constants import HEARTBEAT_INTERVAL
+from hsync_client.config.model import HsyncConfig
+from hsync_client.runtime.identity import DeviceIdentity
+from tests.sync_owner import patch_sync
 
 
 @pytest.fixture(autouse=True)
@@ -100,8 +101,8 @@ class TestRunAsMaster:
 
     def test_run_as_master_configures_role_and_readiness(self, tmp_path):
         """The master role is installed on the process-wide listener."""
-        from hsync_client.p2p_handler import _run_as_master
-        from hsync_client.p2p_server import P2PServerMode
+        from hsync_client.p2p.endpoints.core import P2PServerMode
+        from hsync_client.p2p.handler import _run_as_master
 
         config = _make_p2p_config(tmp_path)
         sync = self._mock_sync()
@@ -129,7 +130,7 @@ class TestRunAsMaster:
 
     def test_run_as_master_starts_the_local_pass(self, tmp_path):
         """The served share's invariants are repaired while the role is held."""
-        from hsync_client.p2p_handler import _run_as_master
+        from hsync_client.p2p.handler import _run_as_master
 
         config = _make_p2p_config(tmp_path)
         sync = self._mock_sync()
@@ -138,7 +139,7 @@ class TestRunAsMaster:
 
         with (
             patch("time.sleep"),
-            patch("hsync_client.p2p_handler.start_master_maintenance") as start,
+            patch("hsync_client.p2p.handler.start_master_maintenance") as start,
         ):
             _run_as_master(
                 config=config,
@@ -152,7 +153,7 @@ class TestRunAsMaster:
 
     def test_run_as_master_reports_connected_with_a_client(self, tmp_path):
         """Serving as master with a connected slave reports "connected"."""
-        from hsync_client.p2p_handler import _run_as_master
+        from hsync_client.p2p.handler import _run_as_master
 
         config = _make_p2p_config(tmp_path)
         sync = self._mock_sync()
@@ -162,7 +163,7 @@ class TestRunAsMaster:
 
         with (
             patch("time.sleep"),
-            patch("hsync_client.p2p_handler.set_link_status") as link,
+            patch("hsync_client.p2p.handler.set_link_status") as link,
         ):
             _run_as_master(
                 config=config,
@@ -176,7 +177,7 @@ class TestRunAsMaster:
 
     def test_run_as_master_waits_when_alone(self, tmp_path):
         """A lone serving master reports "waiting" — no peer link is up."""
-        from hsync_client.p2p_handler import _run_as_master
+        from hsync_client.p2p.handler import _run_as_master
 
         config = _make_p2p_config(tmp_path)
         sync = self._mock_sync()
@@ -186,7 +187,7 @@ class TestRunAsMaster:
 
         with (
             patch("time.sleep"),
-            patch("hsync_client.p2p_handler.set_link_status") as link,
+            patch("hsync_client.p2p.handler.set_link_status") as link,
         ):
             _run_as_master(
                 config=config,
@@ -211,7 +212,7 @@ class TestRunAsMaster:
         crash-failover could then never observe a *new* election, because the
         survivor had never stopped serving.
         """
-        from hsync_client.p2p_handler import _run_as_master
+        from hsync_client.p2p.handler import _run_as_master
 
         config = _make_p2p_config(tmp_path)
         sync = self._mock_sync()
@@ -237,7 +238,7 @@ class TestRunAsMaster:
 
     def test_run_as_master_loops_until_keyboard_interrupt(self, tmp_path):
         """Master runs indefinitely until keyboard interrupt."""
-        from hsync_client.p2p_handler import _run_as_master
+        from hsync_client.p2p.handler import _run_as_master
 
         config = _make_p2p_config(tmp_path, ONE_SHOT=False)
         sync = self._mock_sync()
@@ -265,7 +266,7 @@ class TestRunAsMaster:
 
     def test_run_as_master_with_auth_key(self, tmp_path):
         """Master logs authentication info when P2P_KEY is set."""
-        from hsync_client.p2p_handler import _run_as_master
+        from hsync_client.p2p.handler import _run_as_master
 
         config = _make_p2p_config(tmp_path, P2P_KEY="secret_key")
         log = MagicMock()
@@ -293,7 +294,7 @@ class TestRunAsMaster:
         The rendezvous loop re-enters _run_as_master every iteration while the
         client stays master; the one-shot startup messages must not repeat.
         """
-        from hsync_client.p2p_handler import _run_as_master
+        from hsync_client.p2p.handler import _run_as_master
 
         config = _make_p2p_config(tmp_path)
         log = MagicMock()
@@ -330,7 +331,7 @@ class TestRunAsMaster:
 
     def test_run_as_master_reinstalls_role_each_iteration(self, tmp_path):
         """The role context is (re)installed without re-creating any server."""
-        from hsync_client.p2p_handler import _run_as_master
+        from hsync_client.p2p.handler import _run_as_master
 
         config = _make_p2p_config(tmp_path)
         sync = self._mock_sync()
@@ -367,7 +368,7 @@ class TestRunAsMaster:
         stuck on ``relay_unavailable``. The one-second re-entry must re-assert it
         (``_start_master_relay`` is idempotent and backs off internally).
         """
-        from hsync_client.p2p_handler import _run_as_master
+        from hsync_client.p2p.handler import _run_as_master
 
         config = _make_p2p_config(tmp_path)
         sync = self._mock_sync()
@@ -376,7 +377,7 @@ class TestRunAsMaster:
 
         with (
             patch("time.sleep"),
-            patch("hsync_client.p2p_handler._start_master_relay") as start_relay,
+            patch("hsync_client.p2p.handler._start_master_relay") as start_relay,
         ):
             first = _run_as_master(
                 config=config,
@@ -404,7 +405,7 @@ class TestRunAsMaster:
         while the node stays master; recreating the store there would leak a
         SQLite handle and wipe the live inventory sessions with ``activate()``.
         """
-        from hsync_client.p2p_handler import _run_as_master
+        from hsync_client.p2p.handler import _run_as_master
 
         config = _make_p2p_config(
             tmp_path, P2P_SERVE_BLOCKS=True, P2P_FETCH_FROM_PEERS=True, P2P_PUBLISH_INVENTORY=True
@@ -415,7 +416,7 @@ class TestRunAsMaster:
         server.source_service = MagicMock()
 
         with (
-            patch("hsync_client.p2p_handler.P2PInventoryStore") as store_cls,
+            patch("hsync_client.p2p.handler.P2PInventoryStore") as store_cls,
             patch("time.sleep"),
         ):
             _run_as_master(
@@ -454,7 +455,7 @@ class TestRunAsMasterContinuousSemantics:
 
     def test_master_returns_after_single_sleep(self, tmp_path):
         """Master must not block forever: it returns after one sleep."""
-        from hsync_client.p2p_handler import _run_as_master
+        from hsync_client.p2p.handler import _run_as_master
 
         config = _make_p2p_config(tmp_path, ONE_SHOT=True)
         sync = MagicMock()
@@ -493,7 +494,7 @@ class TestRunLanModeOuterLoopMasterPath:
 
     def test_master_loop_does_not_exit_on_one_shot(self, tmp_path):
         """Outer loop on master path must keep iterating even with ONE_SHOT=True."""
-        from hsync_client.p2p_handler import run_p2p_mode
+        from hsync_client.p2p.handler import run_p2p_mode
 
         config = _make_p2p_config(tmp_path, ONE_SHOT=True)
         mock_log = MagicMock()
@@ -518,9 +519,9 @@ class TestRunLanModeOuterLoopMasterPath:
 
         listener_server, listener_ws = _patch_p2p_listener()
         with (
-            patch("hsync_client.p2p_rendezvous_mdns.MdnsRendezvous", return_value=mock_p2p_sync),
-            patch("hsync_client.p2p_handler.P2PServer", return_value=listener_server),
-            patch("hsync_client.p2p_handler.P2PWebSocketServer", return_value=listener_ws),
+            patch("hsync_client.p2p.rendezvous.mdns.MdnsRendezvous", return_value=mock_p2p_sync),
+            patch("hsync_client.p2p.handler.P2PServer", return_value=listener_server),
+            patch("hsync_client.p2p.handler.P2PWebSocketServer", return_value=listener_ws),
             patch("time.sleep", side_effect=_sleep_then_interrupt_after_three),
         ):
             run_p2p_mode(config, mock_log)
@@ -544,8 +545,8 @@ class TestRunLanModeOuterLoopMasterPath:
         serve, so `--once` exits with the documented no-peer code instead of
         serving forever.
         """
-        from hsync_client import p2p_handler
-        from hsync_client.exitcodes import ExitCode
+        from hsync_client.cli.exitcodes import ExitCode
+        from hsync_client.p2p import handler as p2p_handler
 
         config = _make_p2p_config(tmp_path, PEER_RENDEZVOUS_TIMEOUT=10, ONE_SHOT=True)
         mock_log = MagicMock()
@@ -563,12 +564,12 @@ class TestRunLanModeOuterLoopMasterPath:
 
         listener_server, listener_ws = _patch_p2p_listener()
         with (
-            patch("hsync_client.p2p_rendezvous_mdns.MdnsRendezvous", return_value=mock_p2p_sync),
-            patch("hsync_client.p2p_handler.P2PServer", return_value=listener_server),
-            patch("hsync_client.p2p_handler.P2PWebSocketServer", return_value=listener_ws),
-            patch("hsync_client.p2p_handler.time.monotonic", side_effect=lambda: next(monotonic)),
-            patch("hsync_client.timesync.start_ntp_clock_offset_probe", return_value=None),
-            patch("hsync_client.p2p_handler.emit_event") as emit,
+            patch("hsync_client.p2p.rendezvous.mdns.MdnsRendezvous", return_value=mock_p2p_sync),
+            patch("hsync_client.p2p.handler.P2PServer", return_value=listener_server),
+            patch("hsync_client.p2p.handler.P2PWebSocketServer", return_value=listener_ws),
+            patch("hsync_client.p2p.handler.time.monotonic", side_effect=lambda: next(monotonic)),
+            patch("hsync_client.net.timesync.start_ntp_clock_offset_probe", return_value=None),
+            patch("hsync_client.p2p.handler.emit_event") as emit,
         ):
             exit_code = p2p_handler.run_p2p_mode(config, mock_log)
 
@@ -576,7 +577,7 @@ class TestRunLanModeOuterLoopMasterPath:
         assert mock_p2p_sync.wait_for_rendezvous.call_count == 1
         assert any("this client is alone" in str(c) for c in mock_log.warning.call_args_list)
         # The GUI needs a typed signal to say "no devices to send to".
-        from hsync_client.events import UiEventName
+        from hsync_client.telemetry.events import UiEventName
 
         assert any(c.args and c.args[0] is UiEventName.no_peers for c in emit.call_args_list)
 
@@ -590,8 +591,8 @@ class TestRunLanModeNoMasterWarning:
 
     def test_no_master_warning_after_timeout(self, tmp_path):
         """A parsable [NO MASTER] warning is logged once after the timeout."""
-        from hsync_client import p2p_handler
-        from hsync_client.p2p_handler import NO_MASTER_WARNING_TIMEOUT, run_p2p_mode
+        from hsync_client.p2p import handler as p2p_handler
+        from hsync_client.p2p.handler import NO_MASTER_WARNING_TIMEOUT, run_p2p_mode
 
         config = _make_p2p_config(tmp_path, ONE_SHOT=False)
         mock_log = MagicMock()
@@ -617,16 +618,16 @@ class TestRunLanModeNoMasterWarning:
 
         listener_server, listener_ws = _patch_p2p_listener()
         with (
-            patch("hsync_client.p2p_rendezvous_mdns.MdnsRendezvous", return_value=mock_p2p_sync),
-            patch("hsync_client.p2p_handler.P2PServer", return_value=listener_server),
-            patch("hsync_client.p2p_handler.P2PWebSocketServer", return_value=listener_ws),
+            patch("hsync_client.p2p.rendezvous.mdns.MdnsRendezvous", return_value=mock_p2p_sync),
+            patch("hsync_client.p2p.handler.P2PServer", return_value=listener_server),
+            patch("hsync_client.p2p.handler.P2PWebSocketServer", return_value=listener_ws),
             patch.object(p2p_handler, "_run_as_slave", side_effect=_slave),
             patch("time.time", side_effect=lambda: next(times)),
             # The startup NTP offset probe (ADR-0023) is orthogonal to the
             # [NO MASTER] warning timed by ``time.time``: stub the async
             # launcher so no probe thread is spawned (it would otherwise
             # consume the finite time iterator and touch the network).
-            patch("hsync_client.timesync.start_ntp_clock_offset_probe", return_value=None),
+            patch("hsync_client.net.timesync.start_ntp_clock_offset_probe", return_value=None),
         ):
             run_p2p_mode(config, mock_log)
 
@@ -642,7 +643,7 @@ class TestRunLanModeRendezvousTimeout:
 
     def test_timeout_zero_uses_poll_interval_not_busy_spin(self, tmp_path):
         """PEER_RENDEZVOUS_TIMEOUT=0 keeps waiting but still sleeps in finite polling windows."""
-        from hsync_client.p2p_handler import run_p2p_mode
+        from hsync_client.p2p.handler import run_p2p_mode
 
         config = _make_p2p_config(tmp_path, PEER_RENDEZVOUS_TIMEOUT=0, ONE_SHOT=True)
         mock_log = MagicMock()
@@ -659,9 +660,9 @@ class TestRunLanModeRendezvousTimeout:
 
         listener_server, listener_ws = _patch_p2p_listener()
         with (
-            patch("hsync_client.p2p_rendezvous_mdns.MdnsRendezvous", return_value=mock_p2p_sync),
-            patch("hsync_client.p2p_handler.P2PServer", return_value=listener_server),
-            patch("hsync_client.p2p_handler.P2PWebSocketServer", return_value=listener_ws),
+            patch("hsync_client.p2p.rendezvous.mdns.MdnsRendezvous", return_value=mock_p2p_sync),
+            patch("hsync_client.p2p.handler.P2PServer", return_value=listener_server),
+            patch("hsync_client.p2p.handler.P2PWebSocketServer", return_value=listener_ws),
         ):
             run_p2p_mode(config, mock_log)
 
@@ -676,8 +677,8 @@ class TestRunLanModeRendezvousTimeout:
         ``wait_for_rendezvous``, which ended the whole p2p run with
         ``ExitCode.FATAL`` even when the local network had peers to sync with.
         """
-        from hsync_client.exitcodes import ExitCode
-        from hsync_client.p2p_handler import run_p2p_mode
+        from hsync_client.cli.exitcodes import ExitCode
+        from hsync_client.p2p.handler import run_p2p_mode
 
         config = _make_p2p_config(tmp_path, PEER_RENDEZVOUS_TIMEOUT=0, ONE_SHOT=True)
         mock_log = MagicMock()
@@ -691,9 +692,9 @@ class TestRunLanModeRendezvousTimeout:
 
         listener_server, listener_ws = _patch_p2p_listener()
         with (
-            patch("hsync_client.p2p_rendezvous_mdns.MdnsRendezvous", return_value=mock_p2p_sync),
-            patch("hsync_client.p2p_handler.P2PServer", return_value=listener_server),
-            patch("hsync_client.p2p_handler.P2PWebSocketServer", return_value=listener_ws),
+            patch("hsync_client.p2p.rendezvous.mdns.MdnsRendezvous", return_value=mock_p2p_sync),
+            patch("hsync_client.p2p.handler.P2PServer", return_value=listener_server),
+            patch("hsync_client.p2p.handler.P2PWebSocketServer", return_value=listener_ws),
         ):
             assert run_p2p_mode(config, mock_log) == int(ExitCode.OK)
 
@@ -703,7 +704,7 @@ class TestRunLanModeRendezvousTimeout:
 
     def test_one_shot_ignores_early_ineligible_peer_until_deadline(self, tmp_path):
         """A seeder wakeup must not end rendezvous before a master appears."""
-        from hsync_client import p2p_handler
+        from hsync_client.p2p import handler as p2p_handler
 
         config = _make_p2p_config(tmp_path, PEER_RENDEZVOUS_TIMEOUT=10, ONE_SHOT=True)
         mock_log = MagicMock()
@@ -719,12 +720,12 @@ class TestRunLanModeRendezvousTimeout:
 
         listener_server, listener_ws = _patch_p2p_listener()
         with (
-            patch("hsync_client.p2p_rendezvous_mdns.MdnsRendezvous", return_value=mock_p2p_sync),
-            patch("hsync_client.p2p_handler.P2PServer", return_value=listener_server),
-            patch("hsync_client.p2p_handler.P2PWebSocketServer", return_value=listener_ws),
+            patch("hsync_client.p2p.rendezvous.mdns.MdnsRendezvous", return_value=mock_p2p_sync),
+            patch("hsync_client.p2p.handler.P2PServer", return_value=listener_server),
+            patch("hsync_client.p2p.handler.P2PWebSocketServer", return_value=listener_ws),
             patch.object(p2p_handler, "_run_as_slave", return_value=(False, 5)) as run_slave,
-            patch("hsync_client.p2p_handler.time.monotonic", side_effect=lambda: next(monotonic)),
-            patch("hsync_client.timesync.start_ntp_clock_offset_probe", return_value=None),
+            patch("hsync_client.p2p.handler.time.monotonic", side_effect=lambda: next(monotonic)),
+            patch("hsync_client.net.timesync.start_ntp_clock_offset_probe", return_value=None),
         ):
             assert p2p_handler.run_p2p_mode(config, mock_log) == 5
 
@@ -761,7 +762,7 @@ class TestRunAsSlave:
 
     def test_one_shot_uses_peer_requester_without_starting_publisher(self, tmp_path):
         """One-shot slaves can consume peers even though they never seed."""
-        from hsync_client.p2p_handler import _run_as_slave
+        from hsync_client.p2p.handler import _run_as_slave
 
         config = _make_p2p_config(
             tmp_path,
@@ -780,14 +781,14 @@ class TestRunAsSlave:
             return None
 
         with (
-            patch("hsync_client.p2p_handler.set_config"),
-            patch("hsync_client.p2p_handler._evaluate_master_pin", return_value=True),
-            patch("hsync_client.p2p_handler._refresh_p2p_network_tuning"),
+            patch("hsync_client.p2p.handler.set_config"),
+            patch("hsync_client.p2p.handler._evaluate_master_pin", return_value=True),
+            patch("hsync_client.p2p.handler._refresh_p2p_network_tuning"),
             patch(
-                "hsync_client.p2p_handler.P2PSourceResolver",
+                "hsync_client.p2p.handler.P2PSourceResolver",
                 return_value=resolver,
             ) as resolver_cls,
-            patch("hsync_client.p2p_handler.sync", new=fake_sync),
+            patch("hsync_client.p2p.handler.sync", new=fake_sync),
         ):
             result = _run_as_slave(
                 config,
@@ -813,7 +814,7 @@ class TestRunAsSlave:
 
     def test_https_sets_fingerprint_and_bearer(self, tmp_path, monkeypatch):
         """HTTPS master with P2P_KEY stores fingerprint and sends a Bearer token."""
-        from hsync_client.p2p_handler import _run_as_slave
+        from hsync_client.p2p.handler import _run_as_slave
 
         monkeypatch.setenv("HSYNC_P2P_PIN_FILE", str(tmp_path / "pins.json"))
         config = _make_p2p_config(tmp_path, P2P_KEY="secret")
@@ -827,8 +828,8 @@ class TestRunAsSlave:
         peer_mgr.get_master.return_value = master
 
         with (
-            patch("hsync_client.p2p_handler.set_config"),
-            patch("hsync_client.p2p_handler.sync", new=MagicMock()),
+            patch("hsync_client.p2p.handler.set_config"),
+            patch("hsync_client.p2p.handler.sync", new=MagicMock()),
             patch("asyncio.run"),
         ):
             result = _run_as_slave(config, MagicMock(), True, peer_mgr)
@@ -841,8 +842,8 @@ class TestRunAsSlave:
 
     def test_first_https_sighting_pins_fingerprint(self, tmp_path, monkeypatch):
         """First time a master's HTTPS cert is seen it is pinned (TOFU)."""
-        from hsync_client.p2p_handler import _run_as_slave
-        from hsync_client.pinning import PinStore
+        from hsync_client.p2p.handler import _run_as_slave
+        from hsync_client.trust.pinning import PinStore
 
         pin_file = tmp_path / "pins.json"
         monkeypatch.setenv("HSYNC_P2P_PIN_FILE", str(pin_file))
@@ -856,8 +857,8 @@ class TestRunAsSlave:
         peer_mgr.get_master.return_value = master
 
         with (
-            patch("hsync_client.p2p_handler.set_config"),
-            patch("hsync_client.p2p_handler.sync", new=MagicMock()),
+            patch("hsync_client.p2p.handler.set_config"),
+            patch("hsync_client.p2p.handler.sync", new=MagicMock()),
             patch("asyncio.run"),
         ):
             _run_as_slave(config, MagicMock(), True, peer_mgr)
@@ -866,7 +867,7 @@ class TestRunAsSlave:
 
     def test_non_sha256_master_fingerprint_is_not_persisted(self, tmp_path, monkeypatch):
         """Malformed rendezvous fingerprint material fails closed before TOFU."""
-        from hsync_client.p2p_handler import _evaluate_master_pin
+        from hsync_client.p2p.handler import _evaluate_master_pin
 
         pin_file = tmp_path / "pins.json"
         monkeypatch.setenv("HSYNC_P2P_PIN_FILE", str(pin_file))
@@ -887,8 +888,8 @@ class TestRunAsSlave:
 
     def test_changed_fingerprint_is_refused(self, tmp_path, monkeypatch):
         """A master whose cert no longer matches the pin is refused (no connect)."""
-        from hsync_client.p2p_handler import _run_as_slave
-        from hsync_client.pinning import PinStore
+        from hsync_client.p2p.handler import _run_as_slave
+        from hsync_client.trust.pinning import PinStore
 
         pin_file = tmp_path / "pins.json"
         monkeypatch.setenv("HSYNC_P2P_PIN_FILE", str(pin_file))
@@ -906,8 +907,8 @@ class TestRunAsSlave:
         mock_sync = MagicMock()
 
         with (
-            patch("hsync_client.p2p_handler.set_config"),
-            patch("hsync_client.p2p_handler.sync", new=mock_sync),
+            patch("hsync_client.p2p.handler.set_config"),
+            patch("hsync_client.p2p.handler.sync", new=mock_sync),
             patch("asyncio.run") as mock_run,
         ):
             result = _run_as_slave(config, mock_log, True, peer_mgr)
@@ -919,8 +920,8 @@ class TestRunAsSlave:
 
     def test_strict_pairing_refuses_unpinned_first_sighting(self, tmp_path, monkeypatch):
         """With strict pairing a first-seen cert is refused and never pinned."""
-        from hsync_client.p2p_handler import _run_as_slave
-        from hsync_client.pinning import PinStore
+        from hsync_client.p2p.handler import _run_as_slave
+        from hsync_client.trust.pinning import PinStore
 
         pin_file = tmp_path / "pins.json"
         monkeypatch.setenv("HSYNC_P2P_PIN_FILE", str(pin_file))
@@ -936,8 +937,8 @@ class TestRunAsSlave:
         mock_log = MagicMock()
 
         with (
-            patch("hsync_client.p2p_handler.set_config"),
-            patch("hsync_client.p2p_handler.sync", new=MagicMock()),
+            patch("hsync_client.p2p.handler.set_config"),
+            patch("hsync_client.p2p.handler.sync", new=MagicMock()),
             patch("asyncio.run") as mock_run,
         ):
             result = _run_as_slave(config, mock_log, True, peer_mgr)
@@ -950,7 +951,7 @@ class TestRunAsSlave:
 
     def test_insecure_master_is_refused(self, tmp_path):
         """A plain-HTTP master is refused (secure-only P2P); the key is never sent."""
-        from hsync_client.p2p_handler import _run_as_slave
+        from hsync_client.p2p.handler import _run_as_slave
 
         config = _make_p2p_config(tmp_path, P2P_KEY="secret")
         master = _make_master(use_https=False, cert_fingerprint=None)
@@ -959,8 +960,8 @@ class TestRunAsSlave:
         mock_log = MagicMock()
 
         with (
-            patch("hsync_client.p2p_handler.set_config"),
-            patch("hsync_client.p2p_handler.sync", new=MagicMock()),
+            patch("hsync_client.p2p.handler.set_config"),
+            patch("hsync_client.p2p.handler.sync", new=MagicMock()),
             patch("asyncio.run") as mock_run,
         ):
             result = _run_as_slave(config, mock_log, True, peer_mgr)
@@ -972,7 +973,7 @@ class TestRunAsSlave:
 
     def test_no_master_one_shot_wait_indefinitely_keeps_looping(self, tmp_path):
         """One-shot mode can still wait indefinitely for the first peer."""
-        from hsync_client.p2p_handler import _run_as_slave
+        from hsync_client.p2p.handler import _run_as_slave
 
         config = _make_p2p_config(tmp_path, ONE_SHOT=True)
         peer_mgr = MagicMock()
@@ -992,18 +993,18 @@ class TestRunAsSlave:
 
     def test_continuous_connects_websocket(self, tmp_path):
         """Continuous slave connects via WebSocket and returns True to loop again."""
-        from hsync_client.p2p_handler import _run_as_slave
+        from hsync_client.p2p.handler import _run_as_slave
 
         config = _make_p2p_config(tmp_path, ONE_SHOT=False)
         peer_mgr = MagicMock()
         peer_mgr.get_master.return_value = _make_master()
 
         with (
-            patch("hsync_client.p2p_handler.set_config"),
-            patch("hsync_client.p2p_handler._evaluate_master_pin", return_value=True),
-            patch("hsync_client.p2p_handler.sync", new=MagicMock()),
-            patch("hsync_client.p2p_handler.p2p_websocket_client", new=MagicMock()),
-            patch("hsync_client.p2p_handler._with_stdin_commands", new=MagicMock()) as mock_wsc,
+            patch("hsync_client.p2p.handler.set_config"),
+            patch("hsync_client.p2p.handler._evaluate_master_pin", return_value=True),
+            patch("hsync_client.p2p.handler.sync", new=MagicMock()),
+            patch("hsync_client.p2p.handler.p2p_websocket_client", new=MagicMock()),
+            patch("hsync_client.p2p.handler._with_stdin_commands", new=MagicMock()) as mock_wsc,
             patch("asyncio.run"),
         ):
             result = _run_as_slave(config, MagicMock(), False, peer_mgr)
@@ -1013,7 +1014,7 @@ class TestRunAsSlave:
 
     def test_continuous_websocket_error_is_swallowed(self, tmp_path):
         """A WebSocket failure is logged but still re-enters the rendezvous loop."""
-        from hsync_client.p2p_handler import _run_as_slave
+        from hsync_client.p2p.handler import _run_as_slave
 
         config = _make_p2p_config(tmp_path, ONE_SHOT=False)
         peer_mgr = MagicMock()
@@ -1022,11 +1023,11 @@ class TestRunAsSlave:
 
         # First run() is the initial sync (ok); second is the WebSocket (boom).
         with (
-            patch("hsync_client.p2p_handler.set_config"),
-            patch("hsync_client.p2p_handler._evaluate_master_pin", return_value=True),
-            patch("hsync_client.p2p_handler.sync", new=MagicMock()),
-            patch("hsync_client.p2p_handler.p2p_websocket_client", new=MagicMock()),
-            patch("hsync_client.p2p_handler._with_stdin_commands", new=MagicMock()),
+            patch("hsync_client.p2p.handler.set_config"),
+            patch("hsync_client.p2p.handler._evaluate_master_pin", return_value=True),
+            patch("hsync_client.p2p.handler.sync", new=MagicMock()),
+            patch("hsync_client.p2p.handler.p2p_websocket_client", new=MagicMock()),
+            patch("hsync_client.p2p.handler._with_stdin_commands", new=MagicMock()),
             patch("asyncio.run", side_effect=[None, RuntimeError("boom")]),
         ):
             result = _run_as_slave(config, mock_log, False, peer_mgr)
@@ -1042,18 +1043,18 @@ class TestRunAsSlave:
         elect the successor instead of waiting for the next rendezvous wake. A
         master whose record is still fresh is left untouched (no split-brain).
         """
-        from hsync_client.p2p_handler import _run_as_slave
+        from hsync_client.p2p.handler import _run_as_slave
 
         config = _make_p2p_config(tmp_path, ONE_SHOT=False)
         peer_mgr = MagicMock()
         peer_mgr.get_master.return_value = _make_master()
 
         with (
-            patch("hsync_client.p2p_handler.set_config"),
-            patch("hsync_client.p2p_handler._evaluate_master_pin", return_value=True),
-            patch("hsync_client.p2p_handler.sync", new=MagicMock()),
-            patch("hsync_client.p2p_handler.p2p_websocket_client", new=MagicMock()),
-            patch("hsync_client.p2p_handler._with_stdin_commands", new=MagicMock()),
+            patch("hsync_client.p2p.handler.set_config"),
+            patch("hsync_client.p2p.handler._evaluate_master_pin", return_value=True),
+            patch("hsync_client.p2p.handler.sync", new=MagicMock()),
+            patch("hsync_client.p2p.handler.p2p_websocket_client", new=MagicMock()),
+            patch("hsync_client.p2p.handler._with_stdin_commands", new=MagicMock()),
             patch("asyncio.run", side_effect=[None, RuntimeError("boom")]),
         ):
             result = _run_as_slave(config, MagicMock(), False, peer_mgr)
@@ -1069,17 +1070,17 @@ class TestRunAsSlave:
         so the peer stays alive and re-detects the master (or a newly elected
         one) on the next iteration instead of exiting with "P2P mode stopped".
         """
-        from hsync_client.exceptions import NetworkError
-        from hsync_client.p2p_handler import _run_as_slave
+        from hsync_client.p2p.handler import _run_as_slave
+        from hsync_client.runtime.errors import NetworkError
 
         config = _make_p2p_config(tmp_path, ONE_SHOT=False)
         peer_mgr = MagicMock()
         peer_mgr.get_master.return_value = _make_master()
 
         with (
-            patch("hsync_client.p2p_handler.set_config"),
-            patch("hsync_client.p2p_handler._evaluate_master_pin", return_value=True),
-            patch("hsync_client.p2p_handler.sync", new=MagicMock()),
+            patch("hsync_client.p2p.handler.set_config"),
+            patch("hsync_client.p2p.handler._evaluate_master_pin", return_value=True),
+            patch("hsync_client.p2p.handler.sync", new=MagicMock()),
             patch("asyncio.run", side_effect=NetworkError("boom")),
         ):
             result = _run_as_slave(config, MagicMock(), False, peer_mgr)
@@ -1088,17 +1089,17 @@ class TestRunAsSlave:
 
     def test_one_shot_sync_exception_is_fatal(self, tmp_path):
         """A transport failure in one-shot mode still maps to a fatal exit."""
-        from hsync_client.exceptions import NetworkError
-        from hsync_client.p2p_handler import _run_as_slave
+        from hsync_client.p2p.handler import _run_as_slave
+        from hsync_client.runtime.errors import NetworkError
 
         config = _make_p2p_config(tmp_path, ONE_SHOT=True)
         peer_mgr = MagicMock()
         peer_mgr.get_master.return_value = _make_master()
 
         with (
-            patch("hsync_client.p2p_handler.set_config"),
-            patch("hsync_client.p2p_handler._evaluate_master_pin", return_value=True),
-            patch("hsync_client.p2p_handler.sync", new=MagicMock()),
+            patch("hsync_client.p2p.handler.set_config"),
+            patch("hsync_client.p2p.handler._evaluate_master_pin", return_value=True),
+            patch("hsync_client.p2p.handler.sync", new=MagicMock()),
             patch("asyncio.run", side_effect=NetworkError("boom")),
         ):
             result = _run_as_slave(config, MagicMock(), True, peer_mgr)
@@ -1111,16 +1112,16 @@ class TestRunAsSlave:
         A genuine programming bug must surface as a fatal exit rather than be
         masked into an endless retry loop.
         """
-        from hsync_client.p2p_handler import _run_as_slave
+        from hsync_client.p2p.handler import _run_as_slave
 
         config = _make_p2p_config(tmp_path, ONE_SHOT=False)
         peer_mgr = MagicMock()
         peer_mgr.get_master.return_value = _make_master()
 
         with (
-            patch("hsync_client.p2p_handler.set_config"),
-            patch("hsync_client.p2p_handler._evaluate_master_pin", return_value=True),
-            patch("hsync_client.p2p_handler.sync", new=MagicMock()),
+            patch("hsync_client.p2p.handler.set_config"),
+            patch("hsync_client.p2p.handler._evaluate_master_pin", return_value=True),
+            patch("hsync_client.p2p.handler.sync", new=MagicMock()),
             patch("asyncio.run", side_effect=RuntimeError("boom")),
         ):
             result = _run_as_slave(config, MagicMock(), False, peer_mgr)
@@ -1129,20 +1130,20 @@ class TestRunAsSlave:
 
     def test_dryrun_continuous_runs_preview_and_stdin_wait(self, tmp_path):
         """Dry-run continuous slave shows a preview then waits on stdin."""
-        from hsync_client.p2p_handler import _run_as_slave
+        from hsync_client.p2p.handler import _run_as_slave
 
         config = _make_p2p_config(tmp_path, ONE_SHOT=False, DRYRUN=True)
         peer_mgr = MagicMock()
         peer_mgr.get_master.return_value = _make_master()
 
         with (
-            patch("hsync_client.p2p_handler.set_config"),
-            patch("hsync_client.p2p_handler._evaluate_master_pin", return_value=True),
-            patch("hsync_client.p2p_handler._master_endpoint_reachable", return_value=True),
-            patch("hsync_client.p2p_handler._run_preview") as mock_preview,
-            patch("hsync_client.p2p_handler._run_stdin_wait", new=MagicMock()),
-            patch("hsync_client.p2p_handler.p2p_websocket_client", new=MagicMock()),
-            patch("hsync_client.p2p_handler._with_stdin_commands", new=MagicMock()),
+            patch("hsync_client.p2p.handler.set_config"),
+            patch("hsync_client.p2p.handler._evaluate_master_pin", return_value=True),
+            patch("hsync_client.p2p.handler._master_endpoint_reachable", return_value=True),
+            patch("hsync_client.p2p.handler._run_preview") as mock_preview,
+            patch("hsync_client.p2p.handler._run_stdin_wait", new=MagicMock()),
+            patch("hsync_client.p2p.handler.p2p_websocket_client", new=MagicMock()),
+            patch("hsync_client.p2p.handler._with_stdin_commands", new=MagicMock()),
             patch("asyncio.run"),
         ):
             result = _run_as_slave(config, MagicMock(), False, peer_mgr)
@@ -1152,7 +1153,7 @@ class TestRunAsSlave:
 
     def test_no_master_continuous_waits(self, tmp_path):
         """No master and continuous: keep looping, logging a wait message."""
-        from hsync_client.p2p_handler import _run_as_slave
+        from hsync_client.p2p.handler import _run_as_slave
 
         config = _make_p2p_config(tmp_path, ONE_SHOT=False)
         peer_mgr = MagicMock()
@@ -1178,7 +1179,7 @@ class TestStdinCommands:
 
     def test_with_stdin_commands_registers_and_dispatches(self, tmp_path):
         """_with_stdin_commands registers PREVIEW/SYNC/SET_SYNC_DIRECTION/SET_BANDWIDTH and runs them."""
-        from hsync_client.p2p_handler import _with_stdin_commands
+        from hsync_client.p2p.handler import _with_stdin_commands
 
         handler, registered = self._capture_handler()
         fake_config = {
@@ -1191,10 +1192,10 @@ class TestStdinCommands:
             return None
 
         with (
-            patch("hsync_client.preview.StdinCommandHandler", return_value=handler),
-            patch("hsync_client.preview.CONFIG", fake_config),
-            patch("hsync_client.preview.sync", new=AsyncMock()) as mock_sync,
-            patch("hsync_client.preview._run_preview") as mock_preview,
+            patch_sync("StdinCommandHandler", return_value=handler),
+            patch_sync("CONFIG", fake_config),
+            patch_sync("sync", new=AsyncMock()) as mock_sync,
+            patch_sync("_run_preview") as mock_preview,
         ):
             asyncio.run(_with_stdin_commands(MagicMock(), _coro()))
 
@@ -1219,7 +1220,7 @@ class TestStdinCommands:
 
             # The operator's confirmation arms the one-shot guard override and
             # syncs immediately instead of waiting for the resync interval.
-            with patch("hsync_client.preview.allow_empty_folder_deletion_once") as arm:
+            with patch_sync("allow_empty_folder_deletion_once") as arm:
                 asyncio.run(registered["ALLOW_EMPTY_FOLDER_DELETION"]())
             arm.assert_called_once()
             assert mock_sync.await_count == 2
@@ -1232,18 +1233,18 @@ class TestStdinCommands:
 
     def test_run_stdin_wait_sync_disables_dryrun_and_stops(self, tmp_path):
         """_run_stdin_wait's SYNC handler clears dry-run, syncs and stops the handler."""
-        from hsync_client.p2p_handler import _run_stdin_wait
+        from hsync_client.p2p.handler import _run_stdin_wait
 
         handler, registered = self._capture_handler()
         fake_config = {"P2P_MODE": False, "DRYRUN": True}
         started = MagicMock()
 
         with (
-            patch("hsync_client.preview.StdinCommandHandler", return_value=handler),
-            patch("hsync_client.preview.CONFIG", fake_config),
-            patch("hsync_client.preview.sync", new=AsyncMock()) as mock_sync,
-            patch("hsync_client.preview.log_initial_sync_start") as mock_phase,
-            patch("hsync_client.preview._run_preview"),
+            patch_sync("StdinCommandHandler", return_value=handler),
+            patch_sync("CONFIG", fake_config),
+            patch_sync("sync", new=AsyncMock()) as mock_sync,
+            patch_sync("log_initial_sync_start") as mock_phase,
+            patch_sync("_run_preview"),
         ):
             asyncio.run(_run_stdin_wait(MagicMock(), on_sync_start=started))
 
@@ -1265,7 +1266,7 @@ class TestStdinCommands:
 
     def test_runtime_direction_refuses_unauthenticated_p2p_write(self):
         """A stdin direction change cannot bypass the startup P2P-key policy."""
-        from hsync_client.p2p_handler import _with_stdin_commands
+        from hsync_client.p2p.handler import _with_stdin_commands
 
         handler, registered = self._capture_handler()
         fake_config = {
@@ -1279,10 +1280,10 @@ class TestStdinCommands:
             return None
 
         with (
-            patch("hsync_client.preview.StdinCommandHandler", return_value=handler),
-            patch("hsync_client.preview.CONFIG", fake_config),
-            patch("hsync_client.preview.sync", new=AsyncMock()) as mock_sync,
-            patch("hsync_client.preview.emit_event") as mock_emit,
+            patch_sync("StdinCommandHandler", return_value=handler),
+            patch_sync("CONFIG", fake_config),
+            patch_sync("sync", new=AsyncMock()) as mock_sync,
+            patch_sync("emit_event") as mock_emit,
         ):
             asyncio.run(_with_stdin_commands(MagicMock(), _coro()))
             asyncio.run(registered["SET_SYNC_DIRECTION"](direction="bidirectional"))
@@ -1293,7 +1294,7 @@ class TestStdinCommands:
 
     def test_dryrun_sync_refuses_unauthenticated_p2p_write(self):
         """SYNC keeps dry-run active when the selected P2P direction would write."""
-        from hsync_client.p2p_handler import _run_stdin_wait
+        from hsync_client.p2p.handler import _run_stdin_wait
 
         handler, registered = self._capture_handler()
         fake_config = {
@@ -1304,9 +1305,9 @@ class TestStdinCommands:
             "DRYRUN": True,
         }
         with (
-            patch("hsync_client.preview.StdinCommandHandler", return_value=handler),
-            patch("hsync_client.preview.CONFIG", fake_config),
-            patch("hsync_client.preview.sync", new=AsyncMock()) as mock_sync,
+            patch_sync("StdinCommandHandler", return_value=handler),
+            patch_sync("CONFIG", fake_config),
+            patch_sync("sync", new=AsyncMock()) as mock_sync,
         ):
             asyncio.run(_run_stdin_wait(MagicMock()))
             asyncio.run(registered["SYNC"]())
@@ -1320,8 +1321,8 @@ class TestSlaveInventoryLifecycle:
     """A slave always publishes its inventory; block serving is optional."""
 
     def test_continuous_slave_configures_seeder_role_then_publishes_endpoint_ready(self, tmp_path):
-        from hsync_client.p2p_handler import _start_slave_inventory
-        from hsync_client.p2p_server import P2PServerMode
+        from hsync_client.p2p.endpoints.core import P2PServerMode
+        from hsync_client.p2p.handler import _start_slave_inventory
 
         config = _make_p2p_config(
             tmp_path,
@@ -1336,10 +1337,10 @@ class TestSlaveInventoryLifecycle:
         publisher = MagicMock()
         with (
             patch(
-                "hsync_client.p2p_serving.P2PInventoryPublisher",
+                "hsync_client.p2p.serving.P2PInventoryPublisher",
                 return_value=publisher,
             ) as publisher_cls,
-            patch("hsync_client.p2p_serving.set_active_inventory_publisher") as set_active,
+            patch("hsync_client.p2p.serving.set_active_inventory_publisher") as set_active,
         ):
             result = _start_slave_inventory(config, p2p_sync, MagicMock(), server)
 
@@ -1361,7 +1362,7 @@ class TestSlaveInventoryLifecycle:
 
     def test_inventory_only_slave_publishes_without_serving(self, tmp_path):
         """Block serving off still publishes the read-only inventory."""
-        from hsync_client.p2p_handler import _start_slave_inventory
+        from hsync_client.p2p.handler import _start_slave_inventory
 
         config = _make_p2p_config(
             tmp_path,
@@ -1374,8 +1375,8 @@ class TestSlaveInventoryLifecycle:
         server = MagicMock()
         publisher = MagicMock()
         with (
-            patch("hsync_client.p2p_serving.P2PInventoryPublisher", return_value=publisher),
-            patch("hsync_client.p2p_serving.set_active_inventory_publisher") as set_active,
+            patch("hsync_client.p2p.serving.P2PInventoryPublisher", return_value=publisher),
+            patch("hsync_client.p2p.serving.set_active_inventory_publisher") as set_active,
         ):
             assert _start_slave_inventory(config, p2p_sync, MagicMock(), server) is publisher
 
@@ -1385,8 +1386,8 @@ class TestSlaveInventoryLifecycle:
 
     def test_serving_only_slave_takes_the_role_without_publishing(self, tmp_path):
         """Publishing off stops the inventory, never the block serving."""
-        from hsync_client.p2p_handler import _start_slave_inventory
-        from hsync_client.p2p_server import P2PServerMode
+        from hsync_client.p2p.endpoints.core import P2PServerMode
+        from hsync_client.p2p.handler import _start_slave_inventory
 
         config = _make_p2p_config(
             tmp_path,
@@ -1399,8 +1400,8 @@ class TestSlaveInventoryLifecycle:
         server = MagicMock()
 
         with (
-            patch("hsync_client.p2p_serving.P2PInventoryPublisher") as publisher_cls,
-            patch("hsync_client.p2p_serving.set_active_inventory_publisher") as set_active,
+            patch("hsync_client.p2p.serving.P2PInventoryPublisher") as publisher_cls,
+            patch("hsync_client.p2p.serving.set_active_inventory_publisher") as set_active,
         ):
             assert _start_slave_inventory(config, p2p_sync, MagicMock(), server) is None
 
@@ -1413,7 +1414,7 @@ class TestSlaveInventoryLifecycle:
 
     def test_dry_run_and_one_shot_still_publish(self, tmp_path):
         """The dry-run preview phase must not hide the node from the master."""
-        from hsync_client.p2p_handler import _start_slave_inventory
+        from hsync_client.p2p.handler import _start_slave_inventory
 
         for overrides in ({"ONE_SHOT": True}, {"ONE_SHOT": False, "DRYRUN": True}):
             config = _make_p2p_config(
@@ -1428,8 +1429,8 @@ class TestSlaveInventoryLifecycle:
             server = MagicMock()
             publisher = MagicMock()
             with (
-                patch("hsync_client.p2p_serving.P2PInventoryPublisher", return_value=publisher),
-                patch("hsync_client.p2p_serving.set_active_inventory_publisher"),
+                patch("hsync_client.p2p.serving.P2PInventoryPublisher", return_value=publisher),
+                patch("hsync_client.p2p.serving.set_active_inventory_publisher"),
             ):
                 assert _start_slave_inventory(config, p2p_sync, MagicMock(), server) is publisher
             server.configure_role.assert_called_once()
@@ -1439,7 +1440,7 @@ class TestSlaveInventoryLifecycle:
 
     def test_readiness_publish_failure_disables_seeding_only(self, tmp_path):
         """A failed publication withdraws the seeder role, not the publisher."""
-        from hsync_client.p2p_handler import _start_slave_inventory
+        from hsync_client.p2p.handler import _start_slave_inventory
 
         config = _make_p2p_config(tmp_path, ONE_SHOT=False)
         p2p_sync = MagicMock(port=9443)
@@ -1448,8 +1449,8 @@ class TestSlaveInventoryLifecycle:
         publisher = MagicMock()
 
         with (
-            patch("hsync_client.p2p_serving.P2PInventoryPublisher", return_value=publisher),
-            patch("hsync_client.p2p_serving.set_active_inventory_publisher"),
+            patch("hsync_client.p2p.serving.P2PInventoryPublisher", return_value=publisher),
+            patch("hsync_client.p2p.serving.set_active_inventory_publisher"),
         ):
             assert _start_slave_inventory(config, p2p_sync, MagicMock(), server) is publisher
 
@@ -1460,13 +1461,13 @@ class TestSlaveInventoryLifecycle:
         ]
 
     def test_stop_withdraws_txt_even_if_withdraw_fails(self):
-        from hsync_client.p2p_handler import _stop_slave_inventory
+        from hsync_client.p2p.handler import _stop_slave_inventory
 
         p2p_sync = MagicMock()
         publisher = MagicMock()
         p2p_sync.update_endpoint_ready.side_effect = RuntimeError("mdns unavailable")
 
-        with patch("hsync_client.p2p_serving.set_active_inventory_publisher") as set_active:
+        with patch("hsync_client.p2p.serving.set_active_inventory_publisher") as set_active:
             _stop_slave_inventory(p2p_sync, publisher, serving=True)
 
         p2p_sync.update_endpoint_ready.assert_called_once_with(False)
@@ -1474,10 +1475,10 @@ class TestSlaveInventoryLifecycle:
 
     def test_stop_inventory_only_does_not_touch_readiness(self):
         """An inventory-only publisher never advertised readiness to withdraw."""
-        from hsync_client.p2p_handler import _stop_slave_inventory
+        from hsync_client.p2p.handler import _stop_slave_inventory
 
         p2p_sync = MagicMock()
-        with patch("hsync_client.p2p_serving.set_active_inventory_publisher") as set_active:
+        with patch("hsync_client.p2p.serving.set_active_inventory_publisher") as set_active:
             _stop_slave_inventory(p2p_sync, MagicMock(), serving=False)
 
         p2p_sync.update_endpoint_ready.assert_not_called()
@@ -1486,10 +1487,10 @@ class TestSlaveInventoryLifecycle:
     def test_stop_without_publisher_is_noop(self):
         """The master calls this every iteration; without a seeder it must not
         re-register mDNS and clear the master's own ``server_ready``."""
-        from hsync_client.p2p_handler import _stop_slave_inventory
+        from hsync_client.p2p.handler import _stop_slave_inventory
 
         p2p_sync = MagicMock()
-        with patch("hsync_client.p2p_serving.set_active_inventory_publisher") as set_active:
+        with patch("hsync_client.p2p.serving.set_active_inventory_publisher") as set_active:
             _stop_slave_inventory(p2p_sync, None)
 
         p2p_sync.update_endpoint_ready.assert_not_called()
@@ -1501,7 +1502,7 @@ class TestMasterElection:
 
     def test_master_transition_from_slave(self, tmp_path):
         """Test scenario where client transitions from client to master."""
-        from hsync_client.p2p_handler import run_p2p_mode
+        from hsync_client.p2p.handler import run_p2p_mode
 
         config = _make_p2p_config(tmp_path, ONE_SHOT=False)
         mock_log = MagicMock()
@@ -1525,24 +1526,24 @@ class TestMasterElection:
         mock_ws_server.connected_clients = 0
 
         with (
-            patch("hsync_client.p2p_rendezvous_mdns.MdnsRendezvous", return_value=mock_p2p_sync),
-            patch("hsync_client.p2p_handler.P2PServer", return_value=mock_p2p_server),
-            patch("hsync_client.p2p_handler.P2PWebSocketServer", return_value=mock_ws_server),
+            patch("hsync_client.p2p.rendezvous.mdns.MdnsRendezvous", return_value=mock_p2p_sync),
+            patch("hsync_client.p2p.handler.P2PServer", return_value=mock_p2p_server),
+            patch("hsync_client.p2p.handler.P2PWebSocketServer", return_value=mock_ws_server),
             patch(
-                "hsync_client.identity.load_or_create_device_identity",
+                "hsync_client.runtime.identity.load_or_create_device_identity",
                 return_value=DeviceIdentity(
                     device_id="TestDevice1234567890ab", cert_info=_make_cert_info()
                 ),
             ),
-            patch("hsync_client.p2p_handler.set_config"),
-            patch("hsync_client.p2p_handler._evaluate_master_pin", return_value=True),
-            patch("hsync_client.p2p_handler.sync", new=MagicMock()),
+            patch("hsync_client.p2p.handler.set_config"),
+            patch("hsync_client.p2p.handler._evaluate_master_pin", return_value=True),
+            patch("hsync_client.p2p.handler.sync", new=MagicMock()),
             # Mocked asyncio.run must not receive real coroutines: the
             # continuous slave path would create un-awaited _with_stdin_commands
             # / p2p_websocket_client coroutine objects that trigger
             # "coroutine was never awaited" RuntimeWarnings at GC time.
-            patch("hsync_client.p2p_handler._with_stdin_commands", new=MagicMock()),
-            patch("hsync_client.p2p_handler.p2p_websocket_client", new=MagicMock()),
+            patch("hsync_client.p2p.handler._with_stdin_commands", new=MagicMock()),
+            patch("hsync_client.p2p.handler.p2p_websocket_client", new=MagicMock()),
             patch("asyncio.run"),
             patch("time.sleep", side_effect=KeyboardInterrupt),
         ):
@@ -1563,7 +1564,7 @@ class TestMasterPinMessaging:
 
     def test_tofu_announcement_names_the_store_path(self, tmp_path, monkeypatch):
         """The first-sighting pin reports the effective known-peers store."""
-        from hsync_client.p2p_handler import _evaluate_master_pin
+        from hsync_client.p2p.handler import _evaluate_master_pin
 
         pin_file = tmp_path / "pins.json"
         monkeypatch.setenv("HSYNC_P2P_PIN_FILE", str(pin_file))
@@ -1580,8 +1581,8 @@ class TestMasterPinMessaging:
 
     def test_changed_block_has_store_path_commands_and_normalized_fp(self, tmp_path, monkeypatch):
         """A changed pin logs the SSH-style recovery block with a copy-paste command."""
-        from hsync_client.p2p_handler import _evaluate_master_pin
-        from hsync_client.pinning import PinStore
+        from hsync_client.p2p.handler import _evaluate_master_pin
+        from hsync_client.trust.pinning import PinStore
 
         pin_file = tmp_path / "pins.json"
         monkeypatch.setenv("HSYNC_P2P_PIN_FILE", str(pin_file))
@@ -1600,7 +1601,7 @@ class TestMasterPinMessaging:
 
     def test_strict_pairing_block_has_the_pin_command(self, tmp_path, monkeypatch):
         """Strict pairing logs the pairing block with the out-of-band pin command."""
-        from hsync_client.p2p_handler import _evaluate_master_pin
+        from hsync_client.p2p.handler import _evaluate_master_pin
 
         pin_file = tmp_path / "pins.json"
         monkeypatch.setenv("HSYNC_P2P_PIN_FILE", str(pin_file))
@@ -1619,8 +1620,8 @@ class TestMasterPinMessaging:
 
     def test_refusal_is_deduped_and_reset_on_connect(self, tmp_path, monkeypatch):
         """The block and event fire once per fingerprint, and reset after connecting."""
-        from hsync_client.p2p_handler import _evaluate_master_pin
-        from hsync_client.pinning import PinStore
+        from hsync_client.p2p.handler import _evaluate_master_pin
+        from hsync_client.trust.pinning import PinStore
 
         pin_file = tmp_path / "pins.json"
         monkeypatch.setenv("HSYNC_P2P_PIN_FILE", str(pin_file))
@@ -1629,7 +1630,7 @@ class TestMasterPinMessaging:
         log = MagicMock()
         notified: dict[tuple[str, str], str] = {}
 
-        with patch("hsync_client.p2p_master_connect.emit_event") as emit:
+        with patch("hsync_client.p2p.transport.master_connect.emit_event") as emit:
             assert _evaluate_master_pin(self._config(tmp_path), master, log, notified) is False
             assert _evaluate_master_pin(self._config(tmp_path), master, log, notified) is False
 
@@ -1644,7 +1645,7 @@ class TestMasterPinMessaging:
 
         # A later flip re-notifies.
         PinStore(pin_file).set("master-1", "test-bucket", "b" * 64)
-        with patch("hsync_client.p2p_master_connect.emit_event") as emit2:
+        with patch("hsync_client.p2p.transport.master_connect.emit_event") as emit2:
             assert _evaluate_master_pin(self._config(tmp_path), master, log, notified) is False
         assert emit2.call_count == 1
         assert len(log.error.call_args_list) == 2
@@ -1654,12 +1655,12 @@ class TestP2PStatus:
     """Only an active peer link is "connected"; a lone master is "waiting"."""
 
     def test_lone_master_is_waiting(self):
-        from hsync_client.p2p_handler import _p2p_status
+        from hsync_client.p2p.handler import _p2p_status
 
         assert _p2p_status(0) == "waiting"
 
     def test_connected_with_a_client(self):
-        from hsync_client.p2p_handler import _p2p_status
+        from hsync_client.p2p.handler import _p2p_status
 
         assert _p2p_status(1) == "connected"
         assert _p2p_status(3) == "connected"
@@ -1674,11 +1675,11 @@ class TestP2PStatus:
         """
         import time
 
-        from hsync_client import p2p_link
-        from hsync_client.p2p_handler import _p2p_status
+        from hsync_client.p2p import link as p2p_link
+        from hsync_client.p2p.handler import _p2p_status
 
         now = time.monotonic()
-        with patch("hsync_client.p2p_link.set_link_status"):
+        with patch("hsync_client.p2p.link.set_link_status"):
             p2p_link.note_master_datapath_activity(now=now)
 
         # ``_p2p_status`` reads the real clock, which is ~now.
@@ -1701,7 +1702,7 @@ class TestDryRunRecovery:
 
     def test_applying_the_plan_clears_the_local_dry_run_flag(self, tmp_path):
         """The local config must agree with the global one after a SYNC."""
-        from hsync_client.config import CONFIG, set_config
+        from hsync_client.config.model import CONFIG, set_config
 
         config = {"DRYRUN": True, "P2P_MODE": True}
         set_config(config)
@@ -1717,18 +1718,18 @@ class TestDryRunRecovery:
 
     def test_a_wait_that_ends_without_sync_does_not_report_applied(self):
         """The command channel ending is not a confirmation."""
-        from hsync_client.p2p_handler import _run_stdin_wait
+        from hsync_client.p2p.handler import _run_stdin_wait
 
         handler = MagicMock()
         handler.run = AsyncMock(return_value=None)
 
-        with patch("hsync_client.preview.StdinCommandHandler", return_value=handler):
+        with patch_sync("StdinCommandHandler", return_value=handler):
             applied = asyncio.run(_run_stdin_wait(MagicMock()))
 
         assert applied is False
 
     def test_a_sync_command_reports_applied(self):
-        from hsync_client.p2p_handler import _run_stdin_wait
+        from hsync_client.p2p.handler import _run_stdin_wait
 
         handler = MagicMock()
         registered: dict[str, object] = {}
@@ -1748,10 +1749,10 @@ class TestDryRunRecovery:
         fake_config = {"P2P_MODE": False, "DRYRUN": True}
 
         with (
-            patch("hsync_client.preview.StdinCommandHandler", return_value=handler),
-            patch("hsync_client.preview.CONFIG", fake_config),
-            patch("hsync_client.preview.sync", new=AsyncMock()),
-            patch("hsync_client.preview.log_initial_sync_start"),
+            patch_sync("StdinCommandHandler", return_value=handler),
+            patch_sync("CONFIG", fake_config),
+            patch_sync("sync", new=AsyncMock()),
+            patch_sync("log_initial_sync_start"),
         ):
             applied = asyncio.run(_run_stdin_wait(MagicMock()))
 
@@ -1768,7 +1769,7 @@ class TestOfflineEndpointRepublish:
 
     @staticmethod
     def _plan(monkeypatch, source_ip):
-        import hsync_client.p2p_rendezvous_rdv as rdv
+        import hsync_client.p2p.rendezvous.rdv as rdv
 
         # ``get_local_ip`` is the seam the module samples; loopback is its
         # documented offline fallback.

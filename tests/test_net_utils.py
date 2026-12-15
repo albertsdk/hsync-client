@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-import hsync_client.net_utils as net_utils
+import hsync_client.net.utils as net_utils
 
 
 class _IP:

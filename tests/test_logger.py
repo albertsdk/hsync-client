@@ -1,5 +1,5 @@
 """
-Tests for hsync_client.logger module.
+Tests for hsync_client.telemetry.logger module.
 
 Tests the loguru-based logging configuration.
 """
@@ -26,7 +26,7 @@ from hsync_common.logger import (
     json_payload as _get_json_data,
 )
 
-from hsync_client.logger import (
+from hsync_client.telemetry.logger import (
     InterceptHandler,
     _format_record_colored,
     _format_record_plain,
@@ -337,7 +337,7 @@ class TestSetupLogging:
         stream is torn down before the writer thread flushes). ``flush_logs``
         is the contract every exit path relies on.
         """
-        from hsync_client.logger import flush_logs
+        from hsync_client.telemetry.logger import flush_logs
 
         with tempfile.NamedTemporaryFile(mode="w", suffix=".log", delete=False) as f:
             logfile = f.name
@@ -354,11 +354,13 @@ class TestSetupLogging:
 
     def test_flush_logs_never_raises(self):
         """Flushing is best-effort: it must never break an exit path."""
-        from hsync_client.logger import flush_logs
+        from hsync_client.telemetry.logger import flush_logs
 
         # No handler configured for this sink, and a closed sink: still silent.
         flush_logs()
-        with patch("hsync_client.logger.logger.complete", side_effect=RuntimeError("boom")):
+        with patch(
+            "hsync_client.telemetry.logger.logger.complete", side_effect=RuntimeError("boom")
+        ):
             flush_logs()
 
     def test_shutdown_logging_flushes_then_closes_every_sink(self):
@@ -372,8 +374,8 @@ class TestSetupLogging:
         to produce on every shutdown. Closing the handlers unregisters them, and
         the queued record must still reach the file.
         """
-        from hsync_client.logger import logger as loguru_logger
-        from hsync_client.logger import shutdown_logging
+        from hsync_client.telemetry.logger import logger as loguru_logger
+        from hsync_client.telemetry.logger import shutdown_logging
 
         with tempfile.NamedTemporaryFile(mode="w", suffix=".log", delete=False) as f:
             logfile = f.name
@@ -391,7 +393,7 @@ class TestSetupLogging:
 
     def test_shutdown_logging_is_idempotent_and_never_raises(self):
         """Closing twice is silent: the exit path must never fail on cleanup."""
-        from hsync_client.logger import shutdown_logging
+        from hsync_client.telemetry.logger import shutdown_logging
 
         shutdown_logging()
         shutdown_logging()

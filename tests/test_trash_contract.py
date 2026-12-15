@@ -23,7 +23,7 @@ from hsync_common.models.trash import (
     build_trash_contract,
 )
 
-from hsync_client import trash as trash_mod
+from hsync_client.sync import trash as trash_mod
 
 _FOLDER_ID = "5f2a1c3e-1234-4abc-9def-0123456789ab"
 

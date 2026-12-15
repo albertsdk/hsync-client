@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import pytest
 
-from hsync_client.p2p_server import P2P_REQ_RATE_REFILL, _env_number
+from hsync_client.p2p.endpoints.core import P2P_REQ_RATE_REFILL, _env_number
 
 
 class TestEnvNumber:

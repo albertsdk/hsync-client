@@ -11,9 +11,9 @@ from unittest.mock import patch
 
 import pytest
 
-from hsync_client.p2p_peers import get_free_port
-from hsync_client.p2p_server import P2PServer
-from hsync_client.p2p_websocket import SlaveCidRegistry
+from hsync_client.p2p.peers import get_free_port
+from hsync_client.p2p.server import P2PServer
+from hsync_client.p2p.ws.server import SlaveCidRegistry
 
 from .p2p_helpers import unauth_write_config
 
@@ -35,7 +35,7 @@ class TestLANRequestHandler:
         """Test health check endpoint."""
         srv, port = server
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             conn = HTTPConnection("localhost", port, timeout=5)
             conn.request("GET", "/api/v1/health")
             response = conn.getresponse()
@@ -51,7 +51,7 @@ class TestLANRequestHandler:
         srv, port = server
 
         with patch(
-            "hsync_client.p2p_server.CONFIG",
+            "hsync_client.p2p.endpoints.core.CONFIG",
             {
                 "LOCAL_BUCKET": str(tmp_path),
                 "P2P_KEY": "secret123",
@@ -82,7 +82,7 @@ class TestLANRequestHandler:
         """No-key mode is read-only unless the dangerous opt-in is explicit."""
         _, port = server
         with patch(
-            "hsync_client.p2p_server.CONFIG",
+            "hsync_client.p2p.endpoints.core.CONFIG",
             {
                 "LOCAL_BUCKET": str(tmp_path),
                 "P2P_KEY": None,
@@ -115,7 +115,7 @@ class TestLANRequestHandler:
         (tmp_path / "subdir").mkdir()
         (tmp_path / "subdir" / "file3.txt").write_text("content3")
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             conn = HTTPConnection("localhost", port, timeout=5)
             conn.request("GET", "/api/v1/buckets/test/files")
             response = conn.getresponse()
@@ -134,7 +134,7 @@ class TestLANRequestHandler:
         test_file = tmp_path / "download_test.txt"
         test_file.write_text("download content")
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             conn = HTTPConnection("localhost", port, timeout=5)
             conn.request("GET", "/api/v1/buckets/test/files/download?filename=download_test.txt")
             response = conn.getresponse()
@@ -152,11 +152,11 @@ class TestLANRequestHandler:
         events: list[tuple[str, dict]] = []
         monkeypatch.setattr(
             # The terminal event is published by the shared progress helpers.
-            "hsync_client.progress.emit_event",
+            "hsync_client.telemetry.progress.emit_event",
             lambda event, **payload: events.append((str(event), payload)),
         )
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             conn = HTTPConnection("localhost", port, timeout=5)
             conn.request("GET", "/api/v1/buckets/test/files/download?filename=served.txt")
             response = conn.getresponse()
@@ -175,7 +175,7 @@ class TestLANRequestHandler:
         """Test download of non-existent file."""
         srv, port = server
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             conn = HTTPConnection("localhost", port, timeout=5)
             conn.request("GET", "/api/v1/buckets/test/files/download?filename=nonexistent.txt")
             response = conn.getresponse()
@@ -187,7 +187,7 @@ class TestLANRequestHandler:
         """Test 404 for unknown endpoints."""
         srv, port = server
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             conn = HTTPConnection("localhost", port, timeout=5)
             conn.request("GET", "/unknown/path")
             response = conn.getresponse()
@@ -201,7 +201,7 @@ class TestLANRequestHandler:
 
         srv, port = server
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             # Simulate upload like transfer.py does
             url = f"http://127.0.0.1:{port}/api/v1/buckets/test/files"
             data = {
@@ -232,7 +232,7 @@ class TestLANRequestHandler:
         srv, port = server
 
         with patch(
-            "hsync_client.p2p_server.CONFIG",
+            "hsync_client.p2p.endpoints.core.CONFIG",
             {
                 "LOCAL_BUCKET": str(tmp_path),
                 "P2P_KEY": "secret123",
@@ -264,7 +264,7 @@ class TestLANSyncIntegration:
     @pytest.fixture
     def master_server(self, tmp_path):
         """Create a P2P server acting as master with test files."""
-        from hsync_client.p2p_server import P2PServer
+        from hsync_client.p2p.server import P2PServer
 
         # Create master bucket with files
         master_bucket = tmp_path / "master"
@@ -292,7 +292,9 @@ class TestLANSyncIntegration:
         client_bucket = tmp_path / "client"
         client_bucket.mkdir()
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(master_bucket))):
+        with patch(
+            "hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(master_bucket))
+        ):
             # Simulate what sync.get_files_remote() does
             url = f"http://127.0.0.1:{port}/api/v1/buckets/test/files"
             response = requests.get(url, timeout=5)
@@ -313,7 +315,9 @@ class TestLANSyncIntegration:
 
         srv, port, master_bucket = master_server
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(master_bucket))):
+        with patch(
+            "hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(master_bucket))
+        ):
             # Simulate upload like transfer.py does
             url = f"http://127.0.0.1:{port}/api/v1/buckets/test/files"
             data = {
@@ -345,7 +349,7 @@ class TestLANSyncIntegration:
         import requests
         from hsync_common.hashing import compute_sha256
 
-        from hsync_client.transfer import _build_multipart_streaming
+        from hsync_client.transfer.common import _build_multipart_streaming
 
         srv, port, master_bucket = master_server
 
@@ -356,7 +360,9 @@ class TestLANSyncIntegration:
 
         sha = compute_sha256(str(test_file))
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(master_bucket))):
+        with patch(
+            "hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(master_bucket))
+        ):
             url = f"http://127.0.0.1:{port}/api/v1/buckets/test/files"
             fields = {
                 "cid": "test-client",
@@ -393,8 +399,10 @@ class TestLANSyncIntegration:
         import requests
         from hsync_common.hashing import compute_sha256
 
-        from hsync_client import p2p_websocket
-        from hsync_client.transfer import _build_multipart_streaming
+        from hsync_client.p2p.ws.events import (
+            mark_inbound_origin as p2p_websocket_mark_inbound_origin,
+        )
+        from hsync_client.transfer.common import _build_multipart_streaming
 
         srv, port, master_bucket = master_server
         master_bucket.mkdir(parents=True, exist_ok=True)
@@ -405,7 +413,7 @@ class TestLANSyncIntegration:
         test_file.write_bytes(file_data)
         sha = compute_sha256(str(test_file))
 
-        real_mark = p2p_websocket.mark_inbound_origin
+        real_mark = p2p_websocket_mark_inbound_origin
 
         def _mark_then_remove(*args, **kwargs):
             # The destination disappears while the upload is being processed
@@ -413,9 +421,13 @@ class TestLANSyncIntegration:
             target.unlink()
             return real_mark(*args, **kwargs)
 
+        from hsync_client.p2p.ws import events as p2p_websocket
+
         monkeypatch.setattr(p2p_websocket, "mark_inbound_origin", _mark_then_remove)
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(master_bucket))):
+        with patch(
+            "hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(master_bucket))
+        ):
             url = f"http://127.0.0.1:{port}/api/v1/buckets/test/files"
             fields = {
                 "cid": "TestClientX1234567890",
@@ -449,8 +461,8 @@ class TestLANSyncIntegration:
         """
         from hsync_common.models.file import File
 
-        from hsync_client.p2p_sources import P2PPeerSource
-        from hsync_client.transfer import download_file
+        from hsync_client.p2p.sources import P2PPeerSource
+        from hsync_client.transfer.download import download_file
 
         srv, port, master_bucket = master_server
         content = os.urandom(2000)
@@ -499,9 +511,11 @@ class TestLANSyncIntegration:
         )
 
         with (
-            patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(master_bucket))),
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(master_bucket))
+            ),
+            patch(
+                "hsync_client.transfer.download.CONFIG",
                 {
                     "API": {"buckets": f"http://127.0.0.1:{port}/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -517,7 +531,7 @@ class TestLANSyncIntegration:
                     "P2P_PEER_SOURCES_MAX": 1,
                 },
             ),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
         ):
             download_file(file, source_resolver=_Resolver())
 
@@ -553,7 +567,7 @@ class TestLANDuplicateCidGuard:
             "permissions": "644",
         }
         files = {"file": ("uploaded.txt", b"test content")}
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             return requests.post(url, data=data, files=files, timeout=5).status_code
 
     def test_upload_with_master_cid_is_refused(self, guarded_server, tmp_path):

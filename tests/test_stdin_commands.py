@@ -1,5 +1,5 @@
 """
-Tests for hsync_client.stdin_commands module.
+Tests for hsync_client.cli.stdin module.
 
 Tests the StdinCommandHandler: registration, dispatch, stop mechanism,
 JSON parsing, and error handling.
@@ -18,8 +18,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-import hsync_client.stdin_commands as stdin_commands
-from hsync_client.stdin_commands import StdinCommandHandler
+import hsync_client.cli.stdin as stdin_commands
+from hsync_client.cli.stdin import StdinCommandHandler
 
 
 def _wait_for(predicate, timeout: float = 5.0) -> bool:
@@ -471,7 +471,7 @@ class TestStopCommand:
         """
         script = (
             "import logging, signal, time\n"
-            "from hsync_client.stdin_commands import StdinCommandHandler\n"
+            "from hsync_client.cli.stdin import StdinCommandHandler\n"
             # A runner may start its jobs with SIGINT ignored (a background job
             # in a shell without job control): this process delivers it the
             # default way, so the check does not depend on the harness.

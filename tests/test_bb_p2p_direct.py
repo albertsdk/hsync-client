@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pytest
 
-from hsync_client.net_utils import get_local_ip
+from hsync_client.net.utils import get_local_ip
 
 from .p2p_helpers import (
     _p2p_start,
@@ -43,7 +43,7 @@ _P2P_ENABLED = os.environ.get("HSYNC_BB_P2P") == "1"
 _P2P_REASON = (
     "direct-tier e2e needs the sibling rendezvous + two live clients; set HSYNC_BB_P2P=1 to enable"
 )
-# Test-only seams (see hsync_client/p2p_rendezvous_rdv.py): a file the master
+# Test-only seams (see hsync_client/p2p/rendezvous/rdv.py): a file the master
 # re-reads on every publish, so the test can advertise the udp port it just bound.
 _SEAM_FILE_ENV = "HSYNC_P2P_TEST_ADVERTISED_ENDPOINTS_FILE"
 _PUBLISHED = re.compile(r"\[P2P QUIC\] publishing udp candidate \S+:(\d+)")

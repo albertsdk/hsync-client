@@ -15,7 +15,7 @@ from ipaddress import IPv4Address, IPv6Address
 
 import pytest
 
-from hsync_client.stun import (
+from hsync_client.net.stun import (
     STUN_HEADER_BYTES,
     ObservedAddress,
     binding_request,

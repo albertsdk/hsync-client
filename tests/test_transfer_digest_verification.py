@@ -7,8 +7,8 @@ import pytest
 from hsync_common.models.file import File
 from requests import RequestException
 
-from hsync_client.exceptions import RemoteVersionChangedError
-from hsync_client.transfer import _verify_download_digests
+from hsync_client.runtime.errors import RemoteVersionChangedError
+from hsync_client.transfer.download import _verify_download_digests
 
 _EXPECTED = hashlib.sha256(b"payload").hexdigest()
 _OTHER = "0" * 64
@@ -35,7 +35,7 @@ def _call(file: File, **overrides):
         "source": None,
     }
     kwargs.update(overrides)
-    with patch("hsync_client.transfer._peer_only_failure") as peer_failure:
+    with patch("hsync_client.transfer.download._peer_only_failure") as peer_failure:
         result = _verify_download_digests(file, **kwargs)
     return result, peer_failure
 

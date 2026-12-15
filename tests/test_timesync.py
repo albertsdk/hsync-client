@@ -10,7 +10,7 @@ from unittest.mock import patch
 import pytest
 from hsync_common.clock import CLOCK_OFFSET_MAX_AGE_SECONDS, ClockSource, offset_store
 
-from hsync_client import timesync
+from hsync_client.net import timesync
 
 
 class TestRendezvousClockOffset:
@@ -171,7 +171,7 @@ def _patch_authority(
     master trust path; ``payload`` builds a trusted 200 body, while ``response``/
     ``raises`` inject a raw response or a transport error.
     """
-    from hsync_client.config import CONFIG
+    from hsync_client.config.model import CONFIG
 
     if master:
         monkeypatch.setitem(CONFIG, "MASTER_CERT_FINGERPRINT", "f" * 64)
@@ -353,7 +353,7 @@ class TestAuthorityClockOffset:
         must carry the bearer the client already holds: without it the master
         answers 401 and its exact measurement never refines the coarse
         rendezvous anchor."""
-        from hsync_client.config import CONFIG
+        from hsync_client.config.model import CONFIG
 
         offset_store.clear()
         monkeypatch.setitem(CONFIG, "MASTER_CERT_FINGERPRINT", "f" * 64)
@@ -630,7 +630,7 @@ class TestLocalBasis:
     def test_a_basis_outside_the_tie_break_resolution_is_rejected(self, monkeypatch):
         calls: list[tuple[str, dict]] = []
         monkeypatch.setattr(
-            "hsync_client.timesync.emit_warning",
+            "hsync_client.net.timesync.emit_warning",
             lambda message, **kwargs: calls.append((message, kwargs)),
         )
         _patch_authority(
@@ -648,7 +648,7 @@ class TestLocalBasis:
         assert calls[0][1]["reason"] == "clock_mismatch"
 
     def test_a_mismatch_is_not_followed_by_a_local_ntp_fallback(self, monkeypatch):
-        from hsync_client.config import CONFIG
+        from hsync_client.config.model import CONFIG
 
         monkeypatch.setitem(CONFIG, "MASTER_CERT_FINGERPRINT", "f" * 64)
         monkeypatch.setenv("HSYNC_NTP_HOSTS", "ntp.local")
@@ -848,7 +848,7 @@ class TestStructuredClockWarning:
     def test_losing_the_anchor_is_reported_as_a_clock_warning(self, monkeypatch):
         calls: list[tuple[str, dict]] = []
         monkeypatch.setattr(
-            "hsync_client.timesync.emit_warning",
+            "hsync_client.net.timesync.emit_warning",
             lambda message, **kwargs: calls.append((message, kwargs)),
         )
         offset_store.clear()
@@ -864,7 +864,7 @@ class TestStructuredClockWarning:
 
     def test_recovering_retracts_the_warning(self, monkeypatch):
         cleared: list[str] = []
-        monkeypatch.setattr("hsync_client.events.emit_warning_cleared", cleared.append)
+        monkeypatch.setattr("hsync_client.telemetry.events.emit_warning_cleared", cleared.append)
         offset_store.clear()
         _patch_authority(
             monkeypatch,

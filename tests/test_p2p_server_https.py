@@ -4,7 +4,7 @@ Tests for P2P embedded HTTP server HTTPS functionality.
 
 import pytest
 
-from hsync_client.p2p_server import P2PServer
+from hsync_client.p2p.server import P2PServer
 
 
 class TestLANServerHTTPS:

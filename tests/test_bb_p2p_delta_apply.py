@@ -8,7 +8,7 @@ observable delta-apply lifecycle (reconstruct + missing-base 404), which today
 is covered only on the FastAPI server
 (``hsync-server/tests/test_bb_delta_transfer.py`` — ``TestDeltaApplyHappy`` /
 ``TestDeltaApplyNegative``). The P2P master re-implements the endpoint in
-``hsync_client.p2p_delta`` over the same shared ``hsync_common.delta`` core.
+``hsync_client.p2p.delta`` over the same shared ``hsync_common.delta`` core.
 
 Requires HSYNC_BB_P2P=1 to run.
 """

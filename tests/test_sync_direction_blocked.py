@@ -8,10 +8,10 @@ must surface it as a distinct diagnostic state (``to_download_blocked`` /
 ``to_upload_blocked``) so a front-end does not show it as "to sync".
 """
 
-from unittest.mock import patch
-
 from hsync_common.models.sync_action import SyncActionName
 from hsync_common.models.tombstone import tombstone_key
+
+from tests.sync_owner import patch_sync
 
 _DIGEST = "R" * 64
 _CID_LOCAL = "PeerL1234567890ABCDEF"
@@ -49,13 +49,14 @@ def _dominating_tombstone(relpath: str, digest: str = _DIGEST) -> dict[str, dict
 
 class TestGetSyncActionsBlockedOut:
     def _run(self, direction, remote, local, bucket="/share"):
-        from hsync_client import sync as sync_mod
+        from hsync_client.sync.reconcile import get_sync_actions as sync_mod_get_sync_actions
 
         blocked = []
-        with patch.object(
-            sync_mod, "CONFIG", {"SYNC_DIRECTION": direction, "LOCAL_BUCKET": bucket}
+        with patch_sync(
+            "CONFIG",
+            {"SYNC_DIRECTION": direction, "LOCAL_BUCKET": bucket},
         ):
-            actions = sync_mod.get_sync_actions(
+            actions = sync_mod_get_sync_actions(
                 remote_files=remote,
                 local_files=local,
                 persist_state=False,
@@ -84,7 +85,7 @@ class TestUploadOnlyPropagatesDeletions:
     """
 
     def _run(self, direction, remote, local, *, tombstones, config=None, bucket="/share"):
-        from hsync_client import sync as sync_mod
+        from hsync_client.sync.reconcile import get_sync_actions as sync_mod_get_sync_actions
 
         blocked = []
         cfg = {
@@ -92,8 +93,8 @@ class TestUploadOnlyPropagatesDeletions:
             "LOCAL_BUCKET": bucket,
             **(config or {}),
         }
-        with patch.object(sync_mod, "CONFIG", cfg):
-            actions = sync_mod.get_sync_actions(
+        with patch_sync("CONFIG", cfg):
+            actions = sync_mod_get_sync_actions(
                 remote_files=remote,
                 local_files=local,
                 tombstones=tombstones,
@@ -158,7 +159,7 @@ class TestUploadOnlyPropagatesDeletions:
 
 class TestClassifyBlocked:
     def _classify(self, direction, held, local, bucket="/share"):
-        from hsync_client.master_status import classify
+        from hsync_client.p2p.master_status import classify
 
         states, _ = classify(held, local, bucket, None, direction)
         return {path: state for state, path, _size, _c in states}

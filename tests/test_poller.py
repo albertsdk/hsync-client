@@ -8,7 +8,7 @@ import time
 
 from watchdog.events import FileSystemEventHandler
 
-from hsync_client.poller import ActivityTracker, AdaptivePoller
+from hsync_client.sync.poller import ActivityTracker, AdaptivePoller
 
 
 class _Recorder(FileSystemEventHandler):
@@ -147,9 +147,9 @@ class TestAdaptivePollerDetection:
 
 class TestPollBudget:
     def test_scales_with_storage_type(self):
-        from hsync_client.autotune import StorageType
-        from hsync_client.constants import POLL_MAX_DIRS_PER_TICK
-        from hsync_client.poller import poll_budget_for_storage
+        from hsync_client.config.constants import POLL_MAX_DIRS_PER_TICK
+        from hsync_client.net.autotune import StorageType
+        from hsync_client.sync.poller import poll_budget_for_storage
 
         assert poll_budget_for_storage(StorageType.HDD) < poll_budget_for_storage(StorageType.SSD)
         assert poll_budget_for_storage(StorageType.SSD) < poll_budget_for_storage(StorageType.NVME)

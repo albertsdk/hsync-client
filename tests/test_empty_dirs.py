@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from hsync_client.empty_dirs import empty_dir_states, file_identities
+from hsync_client.sync.empty_dirs import empty_dir_states, file_identities
 
 BUCKET = "/share"
 EMPTY_SHA = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"

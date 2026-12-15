@@ -3,7 +3,7 @@
 
 """L1 — P2P upload-arbitration micro-benchmark (temp bucket + temp state dir).
 
-Measures :func:`hsync_client.arbitration.arbitrate_upload` — the causal gate the
+Measures :func:`hsync_client.sync.arbitration.arbitrate_upload` — the causal gate the
 P2P master runs on every slave upload before touching the filesystem (ADR-0022).
 The pure decision (``resolve_three_way``) lives in ``hsync-common``; this
 benchmark measures the **client-side binding** around it: the in-bucket relpath
@@ -40,14 +40,14 @@ from common import (
     print_table,
 )
 
-from hsync_client import sync_state
-from hsync_client.arbitration import (
+from hsync_client.config.model import set_config
+from hsync_client.state import sync_state
+from hsync_client.state.backend import reset_bucket_folder_cache
+from hsync_client.sync.arbitration import (
     ArbitrationOutcome,
     arbitrate_upload,
     conflicted_copy_name,
 )
-from hsync_client.config import set_config
-from hsync_client.state_backend import reset_bucket_folder_cache
 
 
 def main() -> None:

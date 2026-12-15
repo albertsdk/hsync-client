@@ -8,7 +8,9 @@ from unittest.mock import MagicMock, patch
 from hsync_common.models.file import File
 from requests import RequestException
 
-from hsync_client.transfer import is_file_stable
+from hsync_client.transfer import upload as transfer_mod
+from hsync_client.transfer.common import is_file_stable
+from hsync_client.transfer.upload import _upload_file_attempt as transfer_mod__upload_file_attempt
 
 
 class TestGetUploadStatus:
@@ -16,7 +18,7 @@ class TestGetUploadStatus:
 
     def test_get_upload_status_complete(self, tmp_path):
         """Test getting upload status returns complete."""
-        from hsync_client.transfer import _get_upload_status
+        from hsync_client.transfer.upload import _get_upload_status
 
         mock_response = MagicMock()
         mock_response.status_code = 200
@@ -24,15 +26,15 @@ class TestGetUploadStatus:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
                     "REQUEST_HEADERS": {"X-API-Key": "test"},
                 },
             ),
-            patch("hsync_client.transfer.get", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=True),
+            patch("hsync_client.transfer.upload.get", return_value=mock_response),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=True),
         ):
             status, offset = _get_upload_status("file.txt", "abc123", 1000)
             assert status == "complete"
@@ -40,7 +42,7 @@ class TestGetUploadStatus:
 
     def test_get_upload_status_invalid_offsets_fall_back_to_new(self, tmp_path):
         """Hostile/garbage resumable offsets are clamped back to a fresh upload."""
-        from hsync_client.transfer import _get_upload_status
+        from hsync_client.transfer.upload import _get_upload_status
 
         config = {
             "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
@@ -53,16 +55,16 @@ class TestGetUploadStatus:
             mock_response.json.return_value = {"status": "resumable", "offset": bad_offset}
 
             with (
-                patch("hsync_client.transfer.CONFIG", config),
-                patch("hsync_client.transfer.get", return_value=mock_response),
-                patch("hsync_client.transfer.get_ssl_verify", return_value=True),
+                patch("hsync_client.transfer.upload.CONFIG", config),
+                patch("hsync_client.transfer.upload.get", return_value=mock_response),
+                patch("hsync_client.transfer.upload.get_ssl_verify", return_value=True),
             ):
                 status, offset = _get_upload_status("file.txt", "abc123", 1000)
                 assert (status, offset) == ("new", 0), f"offset {bad_offset!r}"
 
     def test_get_upload_status_resumable(self, tmp_path):
         """Test getting upload status returns resumable."""
-        from hsync_client.transfer import _get_upload_status
+        from hsync_client.transfer.upload import _get_upload_status
 
         mock_response = MagicMock()
         mock_response.status_code = 200
@@ -70,15 +72,15 @@ class TestGetUploadStatus:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
                     "REQUEST_HEADERS": {"X-API-Key": "test"},
                 },
             ),
-            patch("hsync_client.transfer.get", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=True),
+            patch("hsync_client.transfer.upload.get", return_value=mock_response),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=True),
         ):
             status, offset = _get_upload_status("file.txt", "abc123", 1000)
             assert status == "resumable"
@@ -87,19 +89,19 @@ class TestGetUploadStatus:
     def test_get_upload_status_network_error(self, tmp_path):
         """Test getting upload status returns new on network error."""
 
-        from hsync_client.transfer import _get_upload_status
+        from hsync_client.transfer.upload import _get_upload_status
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
                     "REQUEST_HEADERS": {"X-API-Key": "test"},
                 },
             ),
-            patch("hsync_client.transfer.get", side_effect=RequestException()),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=True),
+            patch("hsync_client.transfer.upload.get", side_effect=RequestException()),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=True),
         ):
             status, offset = _get_upload_status("file.txt", "abc123", 1000)
             assert status == "new"
@@ -157,28 +159,28 @@ class TestUploadStatusPreflightShortCircuit:
             ),
         ):
             mock_build.return_value = (b"body", "multipart/form-data; boundary=x")
-            transfer_mod._upload_file_attempt(file, permissions_only=permissions_only)
+            transfer_mod__upload_file_attempt(file, permissions_only=permissions_only)
 
     def test_small_file_skips_probe(self):
-        from hsync_client import transfer as transfer_mod
 
         probe = MagicMock(return_value=("new", 0))
         self._run(transfer_mod, self._file(1024), probe)
         probe.assert_not_called()
 
     def test_file_at_threshold_still_probes(self):
-        from hsync_client import transfer as transfer_mod
+        from hsync_client.transfer.upload import (
+            UPLOAD_STATUS_PREFLIGHT_MIN_SIZE as transfer_mod_UPLOAD_STATUS_PREFLIGHT_MIN_SIZE,
+        )
 
         probe = MagicMock(return_value=("new", 0))
         self._run(
             transfer_mod,
-            self._file(transfer_mod.UPLOAD_STATUS_PREFLIGHT_MIN_SIZE),
+            self._file(transfer_mod_UPLOAD_STATUS_PREFLIGHT_MIN_SIZE),
             probe,
         )
         probe.assert_called_once()
 
     def test_permission_only_probes_even_when_small(self):
-        from hsync_client import transfer as transfer_mod
 
         probe = MagicMock(return_value=("complete", 0))
         with patch.object(transfer_mod, "_patch_permissions_only", return_value=True):
@@ -201,6 +203,6 @@ class TestIsFileStable:
 
         file = File(filepath=str(test_file), sha256sum="abc123", size=12)
 
-        with patch("hsync_client.transfer.time_sleep"):  # Skip waiting
+        with patch("hsync_client.transfer.common.time_sleep"):  # Skip waiting
             result = is_file_stable(file, interval=0)
             assert result is True

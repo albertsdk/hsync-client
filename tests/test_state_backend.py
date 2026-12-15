@@ -13,8 +13,8 @@ from hsync_common.constants import (
 from hsync_common.models.folder import read_folder_marker, write_folder_marker
 from hsync_common.path_validation import is_internal_name
 
-from hsync_client import sync_state, tombstones
-from hsync_client.state_backend import (
+from hsync_client.state import sync_state, tombstones
+from hsync_client.state.backend import (
     FolderAvailability,
     folder_availability,
     reset_bucket_folder_cache,
@@ -31,10 +31,10 @@ class TestBucketContainsOnlyMarker:
         bucket = tmp_path / "bucket"
         bucket.mkdir()
         (bucket / "note.txt").write_text("hi")
-        with patch("hsync_client.state_backend.CONFIG", _cfg(bucket)):
+        with patch("hsync_client.state.backend.CONFIG", _cfg(bucket)):
             sync_state.record_base(str(bucket / "note.txt"), "ab" * 32)
             sync_state.flush()
-        with patch("hsync_client.state_backend.CONFIG", _cfg(bucket)):
+        with patch("hsync_client.state.backend.CONFIG", _cfg(bucket)):
             tombstones.record_deletion(str(bucket / "gone.txt"), sha256sum="cd" * 32)
         names = {p.name for p in bucket.iterdir()}
         assert HSYNCFOLDER_FILENAME in names
@@ -49,14 +49,14 @@ class TestFolderMovePreservesState:
         src.mkdir()
         target = src / "keep.txt"
         target.write_text("same")
-        with patch("hsync_client.state_backend.CONFIG", _cfg(src)):
+        with patch("hsync_client.state.backend.CONFIG", _cfg(src)):
             sync_state.record_base(str(target), "ab" * 32)
             sync_state.flush()
             folder_id = read_folder_marker(src)
             sync_state._registry.clear()
         dest = tmp_path / "dest"
         shutil.move(str(src), str(dest))
-        with patch("hsync_client.state_backend.CONFIG", _cfg(dest)):
+        with patch("hsync_client.state.backend.CONFIG", _cfg(dest)):
             assert read_folder_marker(dest) == folder_id
             assert sync_state.get_base_hash(str(dest / "keep.txt")) == "ab" * 32
 
@@ -66,7 +66,7 @@ class TestFolderCopyGetsNewId:
         src = tmp_path / "orig"
         src.mkdir()
         (src / "keep.txt").write_text("same")
-        with patch("hsync_client.state_backend.CONFIG", _cfg(src)):
+        with patch("hsync_client.state.backend.CONFIG", _cfg(src)):
             sync_state.record_base(str(src / "keep.txt"), "ab" * 32)
             sync_state.flush()
             orig_id = read_folder_marker(src)
@@ -74,7 +74,7 @@ class TestFolderCopyGetsNewId:
             sync_state._registry.clear()
         copy = tmp_path / "copy"
         shutil.copytree(src, copy)
-        with patch("hsync_client.state_backend.CONFIG", _cfg(copy)):
+        with patch("hsync_client.state.backend.CONFIG", _cfg(copy)):
             resolved = resolve_bucket_folder(str(copy))
             assert resolved is not None
             new_id, _ = resolved
@@ -88,7 +88,7 @@ class TestRetainChunking:
         bucket = tmp_path / "big"
         bucket.mkdir()
         keep = []
-        with patch("hsync_client.state_backend.CONFIG", _cfg(bucket)):
+        with patch("hsync_client.state.backend.CONFIG", _cfg(bucket)):
             for i in range(1200):
                 path = bucket / f"keep-{i}.txt"
                 path.write_text("x")
@@ -115,7 +115,7 @@ class TestStateLayoutIsolation:
         """The same folder resolves to a DB under each client's own device dir."""
         from hsync_common.models.sqlstore import reset_state_db_cache
 
-        from hsync_client.state_backend import reset_bucket_folder_cache
+        from hsync_client.state.backend import reset_bucket_folder_cache
 
         bucket = tmp_path / "bucket"
         bucket.mkdir()
@@ -126,7 +126,7 @@ class TestStateLayoutIsolation:
             reset_bucket_folder_cache()
             reset_state_db_cache()
             with patch(
-                "hsync_client.state_backend.default_device_dir",
+                "hsync_client.state.backend.default_device_dir",
                 return_value=tmp_path / device,
             ):
                 _folder_id, db_path = resolve_bucket_folder(str(bucket))
@@ -156,7 +156,7 @@ class TestFolderAvailability:
         bucket.mkdir()
         (bucket / "a.txt").write_text("x")
         reset_bucket_folder_cache()
-        with patch("hsync_client.state_backend.CONFIG", _cfg(bucket)):
+        with patch("hsync_client.state.backend.CONFIG", _cfg(bucket)):
             sync_state.record_base(str(bucket / "a.txt"), "ab" * 32)
             sync_state.flush()
             sync_state._registry.clear()
@@ -167,7 +167,7 @@ class TestFolderAvailability:
         bucket = self._tracked_bucket(tmp_path)
         (bucket / HSYNCFOLDER_FILENAME).unlink()
 
-        with patch("hsync_client.state_backend.CONFIG", _cfg(bucket)):
+        with patch("hsync_client.state.backend.CONFIG", _cfg(bucket)):
             assert folder_availability(str(bucket)) is FolderAvailability.marker_missing
             assert resolve_bucket_folder(str(bucket)) is None
 
@@ -179,13 +179,13 @@ class TestFolderAvailability:
         bucket.mkdir()
         (bucket / "a.txt").write_text("x")
         reset_bucket_folder_cache()
-        with patch("hsync_client.state_backend.CONFIG", _cfg(bucket)):
+        with patch("hsync_client.state.backend.CONFIG", _cfg(bucket)):
             original = resolve_bucket_folder(str(bucket))
         assert original is not None
         reset_bucket_folder_cache()
         (bucket / HSYNCFOLDER_FILENAME).unlink()
 
-        with patch("hsync_client.state_backend.CONFIG", _cfg(bucket)):
+        with patch("hsync_client.state.backend.CONFIG", _cfg(bucket)):
             assert folder_availability(str(bucket)) is FolderAvailability.available
             restored = resolve_bucket_folder(str(bucket))
 
@@ -198,7 +198,7 @@ class TestFolderAvailability:
         bucket.mkdir()
         (bucket / "a.txt").write_text("x")
         reset_bucket_folder_cache()
-        with patch("hsync_client.state_backend.CONFIG", _cfg(bucket)):
+        with patch("hsync_client.state.backend.CONFIG", _cfg(bucket)):
             first = resolve_bucket_folder(str(bucket))
             assert first is not None
             swapped = str(uuid.uuid4())
@@ -216,14 +216,14 @@ class TestFolderAvailability:
         bucket.mkdir()
         (bucket / "a.txt").write_text("x")
         reset_bucket_folder_cache()
-        with patch("hsync_client.state_backend.CONFIG", _cfg(bucket)):
+        with patch("hsync_client.state.backend.CONFIG", _cfg(bucket)):
             sync_state.record_base(str(bucket / "a.txt"), "ab" * 32)
             sync_state.flush()
             sync_state._registry.clear()
         reset_bucket_folder_cache()
         (bucket / HSYNCFOLDER_FILENAME).unlink()
 
-        with patch("hsync_client.state_backend.CONFIG", _cfg(bucket)):
+        with patch("hsync_client.state.backend.CONFIG", _cfg(bucket)):
             assert folder_availability(str(bucket)) is FolderAvailability.marker_missing
             assert resolve_bucket_folder(str(bucket)) is None
 

@@ -37,7 +37,7 @@ from common import (
     scaled_warmup,
 )
 
-from hsync_client.p2p_inventory import P2PInventoryStore
+from hsync_client.p2p.inventory import P2PInventoryStore
 
 _BUCKET = "bench"
 _GEN = 1

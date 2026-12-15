@@ -13,8 +13,8 @@ from unittest.mock import patch
 
 import pytest
 
-from hsync_client.p2p_peers import get_free_port
-from hsync_client.p2p_server import P2PServer
+from hsync_client.p2p.peers import get_free_port
+from hsync_client.p2p.server import P2PServer
 
 
 @pytest.fixture
@@ -44,7 +44,7 @@ class TestKeepAlive:
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
         try:
             with patch(
-                "hsync_client.p2p_server.CONFIG",
+                "hsync_client.p2p.endpoints.core.CONFIG",
                 {"LOCAL_BUCKET": "/tmp", "P2P_KEY": None},
             ):
                 response1 = _health(conn)
@@ -65,7 +65,7 @@ class TestKeepAlive:
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
         try:
             with patch(
-                "hsync_client.p2p_server.CONFIG",
+                "hsync_client.p2p.endpoints.core.CONFIG",
                 {"LOCAL_BUCKET": "/tmp", "P2P_KEY": None},
             ):
                 response = _health(conn)
@@ -83,7 +83,7 @@ class TestKeepAlive:
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
         try:
             with patch(
-                "hsync_client.p2p_server.CONFIG",
+                "hsync_client.p2p.endpoints.core.CONFIG",
                 {"LOCAL_BUCKET": "/tmp", "P2P_KEY": None},
             ):
                 conn.request("GET", "/api/v1/definitely-not-an-endpoint")
@@ -103,12 +103,12 @@ class TestKeepAlive:
         worker slot forever and eventually starve the bounded executor.
         """
         port = get_free_port()
-        with patch("hsync_client.p2p_server.P2P_HANDLER_IDLE_TIMEOUT_S", 0.3):
+        with patch("hsync_client.p2p.endpoints.core.P2P_HANDLER_IDLE_TIMEOUT_S", 0.3):
             srv = P2PServer(port=port)
             srv.start()
             try:
                 with patch(
-                    "hsync_client.p2p_server.CONFIG",
+                    "hsync_client.p2p.endpoints.core.CONFIG",
                     {"LOCAL_BUCKET": "/tmp", "P2P_KEY": None},
                 ):
                     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
@@ -155,7 +155,7 @@ class TestRoleHandover:
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
         try:
             with patch(
-                "hsync_client.p2p_server.CONFIG",
+                "hsync_client.p2p.endpoints.core.CONFIG",
                 {"LOCAL_BUCKET": "/tmp", "P2P_KEY": None, "REMOTE_BUCKET": "b"},
             ):
                 first = _health(conn)

@@ -3,7 +3,7 @@
 
 """L1 — autotune policy micro-benchmark (pure, no I/O).
 
-The policy layer of :mod:`hsync_client.autotune` converts environment probes
+The policy layer of :mod:`hsync_client.net.autotune` converts environment probes
 into the adaptive timeout/retry/concurrency values used every sync cycle. It is
 deliberately pure (the probes perform the I/O; the ``derive_*``/``classify_*``
 functions do not) so it is fully micro-benchmarkable:
@@ -42,7 +42,15 @@ from common import (
 )
 from hsync_common.models.file import File
 
-from hsync_client.autotune import (
+from hsync_client.config.constants import (
+    HTTP_TIMEOUT_MAX,
+    HTTP_TIMEOUT_MIN,
+    MAX_CONCURRENT_TRANSFERS_MAX,
+    MAX_CONCURRENT_TRANSFERS_MIN,
+    RECONNECT_DELAY_MAX,
+    RECONNECT_DELAY_MIN,
+)
+from hsync_client.net.autotune import (
     SAFE,
     BwClass,
     NetClass,
@@ -57,14 +65,6 @@ from hsync_client.autotune import (
     derive_retry,
     derive_timeout,
     profile_transfer_queue,
-)
-from hsync_client.constants import (
-    HTTP_TIMEOUT_MAX,
-    HTTP_TIMEOUT_MIN,
-    MAX_CONCURRENT_TRANSFERS_MAX,
-    MAX_CONCURRENT_TRANSFERS_MIN,
-    RECONNECT_DELAY_MAX,
-    RECONNECT_DELAY_MIN,
 )
 
 

@@ -15,20 +15,22 @@ from hsync_common.models.sync_action import SyncActionName
 from hsync_common.models.tombstone import tombstone_key
 from hsync_common.models.version import VClockOrder, compare_vclocks, merge_vclocks
 
-from hsync_client import sync as sync_module
-from hsync_client import sync_state as ss_mod
-from hsync_client import tombstones as ts_mod
-from hsync_client.sync import (
+from hsync_client.state import sync_state as ss_mod
+from hsync_client.state import tombstones as ts_mod
+from hsync_client.sync.deletions import (
     OfflineDeletionPlan,
     _mass_deletion_blocked,
-    _save_conflict_copy,
-    _tombstone_deletes_local,
     allow_empty_folder_deletion_once,
-    get_files_local,
-    get_sync_actions,
     mint_missing_base_deletions,
-    push_tombstones_remote,
 )
+from hsync_client.sync.deletions import (
+    _consume_emptied_deletion_override as sync_module__consume_emptied_deletion_override,
+)
+from hsync_client.sync.listings import get_files_local, push_tombstones_remote
+from hsync_client.sync.paths import _tombstone_deletes_local
+from hsync_client.sync.reconcile import get_sync_actions
+from hsync_client.sync.update import _save_conflict_copy
+from tests.sync_owner import patch_sync, sync_module_for
 
 
 @pytest.fixture(autouse=True)
@@ -62,7 +64,7 @@ class TestEnsureSentinel:
     """Tests for the shared ``ensure_sentinel`` / ``ensure_hsynckeep_files``."""
 
     def test_creates_sentinel_in_empty_dir(self, tmp_path):
-        from hsync_client.sync import ensure_sentinel
+        from hsync_client.sync.sentinels import ensure_sentinel
 
         d = tmp_path / "empty"
         d.mkdir()
@@ -70,7 +72,7 @@ class TestEnsureSentinel:
         assert (d / ".hsynckeep").exists()
 
     def test_no_sentinel_in_dir_with_file(self, tmp_path):
-        from hsync_client.sync import ensure_sentinel
+        from hsync_client.sync.sentinels import ensure_sentinel
 
         d = tmp_path / "nonempty"
         d.mkdir()
@@ -79,7 +81,7 @@ class TestEnsureSentinel:
         assert not (d / ".hsynckeep").exists()
 
     def test_no_sentinel_in_dir_with_subdir(self, tmp_path):
-        from hsync_client.sync import ensure_sentinel
+        from hsync_client.sync.sentinels import ensure_sentinel
 
         d = tmp_path / "withsub"
         d.mkdir()
@@ -88,44 +90,44 @@ class TestEnsureSentinel:
         assert not (d / ".hsynckeep").exists()
 
     def test_missing_dir_returns_false(self, tmp_path):
-        from hsync_client.sync import ensure_sentinel
+        from hsync_client.sync.sentinels import ensure_sentinel
 
         assert ensure_sentinel(str(tmp_path / "nope")) is False
 
     def test_walk_creates_sentinels_only_in_empty_subdirs(self, tmp_path):
-        from hsync_client.sync import ensure_hsynckeep_files
+        from hsync_client.sync.sentinels import ensure_hsynckeep_files
 
         (tmp_path / "empty_sub").mkdir()
         (tmp_path / "full_sub").mkdir()
         (tmp_path / "full_sub" / "f.txt").write_text("x")
-        with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             ensure_hsynckeep_files()
         assert (tmp_path / "empty_sub" / ".hsynckeep").exists()
         assert not (tmp_path / "full_sub" / ".hsynckeep").exists()
 
     def test_walk_drops_a_marker_left_by_a_momentary_emptiness(self, tmp_path):
         """A marker created while the directory was empty is not content."""
-        from hsync_client.sync import ensure_hsynckeep_files
+        from hsync_client.sync.sentinels import ensure_hsynckeep_files
 
         (tmp_path / "filled").mkdir()
         (tmp_path / "filled" / ".hsynckeep").touch()
         (tmp_path / "filled" / "track.txt").write_text("x")
-        with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             ensure_hsynckeep_files()
         assert not (tmp_path / "filled" / ".hsynckeep").exists()
 
     def test_walk_keeps_the_marker_of_a_dir_with_only_hidden_entries(self, tmp_path):
-        from hsync_client.sync import ensure_hsynckeep_files
+        from hsync_client.sync.sentinels import ensure_hsynckeep_files
 
         (tmp_path / "hidden_only").mkdir()
         (tmp_path / "hidden_only" / ".hsynckeep").touch()
         (tmp_path / "hidden_only" / "f.part").write_text("x")
-        with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             ensure_hsynckeep_files()
         assert (tmp_path / "hidden_only" / ".hsynckeep").exists()
 
     def test_prune_sentinel_removes_the_marker_once_content_lands(self, tmp_path):
-        from hsync_client.sync import prune_sentinel
+        from hsync_client.sync.sentinels import prune_sentinel
 
         (tmp_path / "album").mkdir()
         marker = tmp_path / "album" / ".hsynckeep"
@@ -142,7 +144,7 @@ class TestGetFilesLocal:
 
     def test_returns_empty_list_for_empty_directory(self, tmp_path):
         """Empty directory returns empty list."""
-        with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             result = get_files_local()
             assert result == []
 
@@ -152,7 +154,7 @@ class TestGetFilesLocal:
         (tmp_path / "file1.txt").write_text("content1")
         (tmp_path / "file2.txt").write_text("content2")
 
-        with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             result = get_files_local()
             assert len(result) == 2
             filepaths = [f["filepath"] for f in result]
@@ -169,8 +171,8 @@ class TestGetFilesLocal:
         (tmp_path / "other" / "c.txt").write_text("c")
         (tmp_path / "keep2.txt").write_text("keep2")  # shares the "keep" prefix
 
-        with patch(
-            "hsync_client.sync.CONFIG",
+        with patch_sync(
+            "CONFIG",
             {"LOCAL_BUCKET": str(tmp_path), "FILTER_PATH": "keep"},
         ):
             result = get_files_local()
@@ -188,7 +190,7 @@ class TestGetFilesLocal:
         (tmp_path / ".DS_Store").write_text("cache")
         (tmp_path / "Thumbs.db").write_text("cache")
 
-        with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             result = get_files_local()
             assert len(result) == 1
             assert "visible.txt" in result[0]["filepath"]
@@ -199,7 +201,7 @@ class TestGetFilesLocal:
         (tmp_path / ".env").write_text("env")
         (tmp_path / ".gitignore").write_text("git")
 
-        with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             result = get_files_local()
             assert len(result) == 3
 
@@ -213,7 +215,7 @@ class TestGetFilesLocal:
         dot_dir.mkdir()
         (dot_dir / "file.txt").write_text("config")
 
-        with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             result = get_files_local()
             assert len(result) == 2
 
@@ -223,7 +225,7 @@ class TestGetFilesLocal:
         nested.mkdir(parents=True)
         (nested / "deep_file.txt").write_text("deep content")
 
-        with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             result = get_files_local()
             assert len(result) == 1
             assert "deep_file.txt" in result[0]["filepath"]
@@ -237,7 +239,7 @@ class TestGetFilesLocal:
             (tmp_path / "visible.txt").write_text("ok")
             (tmp_path / "secret").symlink_to(outside)
 
-            with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+            with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
                 result = get_files_local()
 
             filepaths = [f["filepath"] for f in result]
@@ -262,7 +264,7 @@ class TestGetFilesLocal:
             # Climbs two levels up from sub/ -> out of the bucket root.
             (tmp_path / "sub" / "escape").symlink_to("../../" + outside.name)
 
-            with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+            with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
                 result = get_files_local()
 
             filepaths = [f["filepath"] for f in result]
@@ -277,7 +279,7 @@ class TestGetFilesLocal:
         real.write_text("inside")
         (tmp_path / "alias").symlink_to(real)
 
-        with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             result = get_files_local()
 
         filepaths = [f["filepath"] for f in result]
@@ -290,13 +292,13 @@ class TestGetSyncActions:
 
     def test_returns_empty_list_for_no_files(self):
         """No files returns empty list."""
-        with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": "/tmp"}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": "/tmp"}):
             result = get_sync_actions([], [])
             assert result == []
 
     def test_returns_empty_list_for_none_inputs(self):
         """None inputs returns empty list."""
-        with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": "/tmp"}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": "/tmp"}):
             result = get_sync_actions(None, None)
             assert result == []
 
@@ -314,7 +316,7 @@ class TestGetSyncActions:
             }
         ]
 
-        with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             result = get_sync_actions(remote_files, [])
             assert len(result) == 1
             assert result[0].name == SyncActionName.download
@@ -329,7 +331,7 @@ class TestGetSyncActions:
         assert file is not None
         local_files = [file.to_dict()]
 
-        with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             result = get_sync_actions([], local_files)
             assert len(result) == 1
             assert result[0].name == SyncActionName.upload
@@ -356,7 +358,7 @@ class TestGetSyncActions:
             }
         ]
 
-        with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             result = get_sync_actions(remote_files, [local_file_dict])
             assert len(result) == 1
             assert result[0].name == SyncActionName.nothing
@@ -387,8 +389,8 @@ class TestGetSyncActions:
             }
         ]
 
-        with patch(
-            "hsync_client.sync.CONFIG",
+        with patch_sync(
+            "CONFIG",
             {"LOCAL_BUCKET": str(tmp_path), "CID": "TestClientA1234567890"},
         ):
             result = get_sync_actions(remote_files, [local_file_dict])
@@ -416,7 +418,7 @@ class TestGetSyncActions:
             }
         ]
 
-        with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             result = get_sync_actions(remote_files, [local_file_dict])
             assert len(result) == 1
             assert result[0].name == SyncActionName.upload
@@ -427,7 +429,7 @@ class TestGetSyncActions:
         Regression test for the bug where deleting a remote .hsynckeep also wiped
         the local bucket parent directory (cascading into the watchdog crash).
         """
-        from hsync_client.constants import HSYNCKEEP_FILENAME
+        from hsync_client.config.constants import HSYNCKEEP_FILENAME
 
         # Create a local .hsynckeep so File.get returns a real object
         local_keep = tmp_path / HSYNCKEEP_FILENAME
@@ -449,7 +451,7 @@ class TestGetSyncActions:
             }
         ]
 
-        with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             # Server mode and P2P mode must both ignore the sentinel completely
             for p2p_mode in (False, True):
                 result = get_sync_actions(remote_files, local_files, p2p_mode=p2p_mode)
@@ -471,8 +473,8 @@ class TestGetSyncActionsLanMode:
         assert file is not None
         local_files = [file.to_dict()]
 
-        with patch(
-            "hsync_client.sync.CONFIG",
+        with patch_sync(
+            "CONFIG",
             {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "download-only"},
         ):
             result = get_sync_actions([], local_files, p2p_mode=True)
@@ -488,8 +490,8 @@ class TestGetSyncActionsLanMode:
         assert file is not None
         local_files = [file.to_dict()]
 
-        with patch(
-            "hsync_client.sync.CONFIG",
+        with patch_sync(
+            "CONFIG",
             {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "bidirectional"},
         ):
             result = get_sync_actions([], local_files, p2p_mode=True)
@@ -505,8 +507,8 @@ class TestGetSyncActionsLanMode:
         assert file is not None
         local_files = [file.to_dict()]
 
-        with patch(
-            "hsync_client.sync.CONFIG",
+        with patch_sync(
+            "CONFIG",
             {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "upload-only"},
         ):
             result = get_sync_actions([], local_files, p2p_mode=True)
@@ -522,7 +524,7 @@ class TestGetSyncActionsLanMode:
         assert file is not None
         local_files = [file.to_dict()]
 
-        with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             result = get_sync_actions([], local_files, p2p_mode=False)
             assert len(result) == 1
             assert result[0].name == SyncActionName.upload
@@ -541,7 +543,7 @@ class TestGetSyncActionsLanMode:
             }
         ]
 
-        with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             result = get_sync_actions(remote_files, [], p2p_mode=True)
             assert len(result) == 1
             assert result[0].name == SyncActionName.download
@@ -569,7 +571,7 @@ class TestGetSyncActionsLanMode:
             }
         ]
 
-        with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             result = get_sync_actions(remote_files, [local_file_dict], p2p_mode=True)
             assert len(result) == 1
             assert result[0].name == SyncActionName.nothing
@@ -597,7 +599,7 @@ class TestGetSyncActionsLanMode:
             }
         ]
 
-        with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             result = get_sync_actions(remote_files, [local_file_dict], p2p_mode=True)
             assert len(result) == 1
             assert result[0].name == SyncActionName.download
@@ -629,7 +631,7 @@ class TestConflictResolution:
             }
         ]
 
-        with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             result = get_sync_actions(remote_files, [local_file_dict])
             assert len(result) == 1
             assert result[0].name == SyncActionName.download
@@ -663,8 +665,8 @@ class TestConflictResolution:
             }
         ]
 
-        with patch(
-            "hsync_client.sync.CONFIG",
+        with patch_sync(
+            "CONFIG",
             {"LOCAL_BUCKET": str(tmp_path), "CID": "TestClientA1234567890"},
         ):
             result = get_sync_actions(remote_files, [local_file_dict])
@@ -700,7 +702,6 @@ class TestConflictResolution:
 
     def test_save_conflict_copy_emits_ui_event(self, tmp_path):
         """_save_conflict_copy emits a conflict_resolved UI event with file and conflict_copy paths."""
-        from unittest.mock import patch
 
         from hsync_common.protocol.events import UiEventName
 
@@ -710,7 +711,7 @@ class TestConflictResolution:
         file_obj = File.get(str(local_file))
         assert file_obj is not None
 
-        with patch("hsync_client.sync.emit_event") as mock_emit:
+        with patch_sync("emit_event") as mock_emit:
             conflict_path = _save_conflict_copy(file_obj)
             assert conflict_path is not None
             mock_emit.assert_called_once_with(
@@ -756,7 +757,7 @@ class TestConflictResolution:
 
         # Record a base so the file is "in sync" — the path that previously
         # mutated the store via merge_and_record.
-        with patch("hsync_client.state_backend.CONFIG", cfg):
+        with patch("hsync_client.state.backend.CONFIG", cfg):
             ss_mod.record_base(str(local_file), file_obj.sha256sum)
             ss_mod.flush()
             before = dict(ss_mod.get_sync_state_store()._data)
@@ -776,8 +777,8 @@ class TestConflictResolution:
         ]
 
         with (
-            patch("hsync_client.sync.CONFIG", cfg),
-            patch("hsync_client.state_backend.CONFIG", cfg),
+            patch_sync("CONFIG", cfg),
+            patch("hsync_client.state.backend.CONFIG", cfg),
         ):
             result = get_sync_actions(remote_files, [file_obj.to_dict()], persist_state=False)
             assert all(a.name == SyncActionName.nothing for a in result)
@@ -792,7 +793,7 @@ class TestSyncCycleFlag:
 
     def test_flag_clear_when_idle(self):
         """The flag must be clear when no sync is running."""
-        from hsync_client.sync import _sync_cycle_active, is_sync_cycle_active
+        from hsync_client.sync.cycle_state import _sync_cycle_active, is_sync_cycle_active
 
         _sync_cycle_active.clear()
         assert is_sync_cycle_active() is False
@@ -800,9 +801,9 @@ class TestSyncCycleFlag:
     def test_flag_set_during_sync(self, tmp_path):
         """The flag is set while sync() is running and cleared on exit."""
         import asyncio
-        from unittest.mock import patch
 
-        from hsync_client.sync import _sync_cycle_active, is_sync_cycle_active, sync
+        from hsync_client.sync.cycle import sync
+        from hsync_client.sync.cycle_state import _sync_cycle_active, is_sync_cycle_active
 
         async def _check_flag_mid_sync():
             """Run sync() with a mocked scan that checks the flag while running."""
@@ -813,14 +814,17 @@ class TestSyncCycleFlag:
                 return []
 
             with (
-                patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-                patch("hsync_client.sync.get_files_local", return_value=[]),
-                patch("hsync_client.sync.get_files_remote", side_effect=capturing_get_files_remote),
-                patch("hsync_client.sync.get_tombstones_remote", return_value={}),
-                patch("hsync_client.sync.push_tombstones_remote"),
-                patch("hsync_client.sync._cleanup_partial_files"),
-                patch("hsync_client.sync.ensure_hsynckeep_files"),
-                patch("hsync_client.sync.sync_state"),
+                patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+                patch_sync("get_files_local", return_value=[]),
+                patch_sync(
+                    "get_files_remote",
+                    side_effect=capturing_get_files_remote,
+                ),
+                patch_sync("get_tombstones_remote", return_value={}),
+                patch_sync("push_tombstones_remote"),
+                patch_sync("_cleanup_partial_files"),
+                patch_sync("ensure_hsynckeep_files"),
+                patch_sync("sync_state"),
             ):
                 await sync()
 
@@ -835,17 +839,17 @@ class TestSyncCycleFlag:
     def test_flag_cleared_on_sync_error(self):
         """The flag is cleared even if sync() raises an exception."""
         import asyncio
-        from unittest.mock import patch
 
-        from hsync_client.sync import _sync_cycle_active, is_sync_cycle_active, sync
+        from hsync_client.sync.cycle import sync
+        from hsync_client.sync.cycle_state import _sync_cycle_active, is_sync_cycle_active
 
         async def _check_flag_after_error():
             with (
-                patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": "/tmp"}),
-                patch("hsync_client.sync.get_files_local", return_value=[]),
-                patch("hsync_client.sync.get_files_remote", side_effect=RuntimeError("boom")),
-                patch("hsync_client.sync._cleanup_partial_files"),
-                patch("hsync_client.sync.ensure_hsynckeep_files"),
+                patch_sync("CONFIG", {"LOCAL_BUCKET": "/tmp"}),
+                patch_sync("get_files_local", return_value=[]),
+                patch_sync("get_files_remote", side_effect=RuntimeError("boom")),
+                patch_sync("_cleanup_partial_files"),
+                patch_sync("ensure_hsynckeep_files"),
             ):
                 with pytest.raises(RuntimeError, match="boom"):
                     await sync()
@@ -857,12 +861,16 @@ class TestSyncCycleFlag:
 
     def test_cycle_age_is_none_when_idle(self):
         """No cycle running → no age (the watchdog must not report a phantom)."""
-        from hsync_client import sync as sync_mod
+        from hsync_client.sync.cycle_state import (
+            _cycle_bookkeeping_lock as sync_mod__cycle_bookkeeping_lock,
+        )
+        from hsync_client.sync.cycle_state import _sync_cycle_active as sync_mod__sync_cycle_active
+        from hsync_client.sync.cycle_state import sync_cycle_age as sync_mod_sync_cycle_age
 
-        sync_mod._sync_cycle_active.clear()
-        with sync_mod._cycle_bookkeeping_lock:
-            sync_mod._sync_cycle_started_at = None
-        assert sync_mod.sync_cycle_age() is None
+        sync_mod__sync_cycle_active.clear()
+        with sync_mod__cycle_bookkeeping_lock:
+            sync_module_for("cycle_state")._sync_cycle_started_at = None
+        assert sync_mod_sync_cycle_age() is None
 
     def test_cycle_bookkeeping_tracks_a_real_cycle(self, tmp_path):
         """A completed cycle leaves no age behind.
@@ -873,58 +881,64 @@ class TestSyncCycleFlag:
         which is exactly the case it exists to detect.
         """
         import asyncio
-        from unittest.mock import patch
 
-        from hsync_client import sync as sync_mod
+        from hsync_client.sync.cycle import sync as sync_mod_sync
+        from hsync_client.sync.cycle_state import (
+            _cycle_bookkeeping_lock as sync_mod__cycle_bookkeeping_lock,
+        )
+        from hsync_client.sync.cycle_state import _sync_cycle_active as sync_mod__sync_cycle_active
+        from hsync_client.sync.cycle_state import sync_cycle_age as sync_mod_sync_cycle_age
 
         seen: list[float | None] = []
 
         def capturing_get_files_remote():
-            seen.append(sync_mod.sync_cycle_age())
+            seen.append(sync_mod_sync_cycle_age())
             return []
 
         async def _run():
             with (
-                patch.object(sync_mod, "CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-                patch.object(sync_mod, "get_files_local", return_value=[]),
-                patch.object(sync_mod, "get_files_remote", side_effect=capturing_get_files_remote),
-                patch.object(sync_mod, "get_tombstones_remote", return_value={}),
-                patch.object(sync_mod, "push_tombstones_remote"),
-                patch.object(sync_mod, "_cleanup_partial_files"),
-                patch.object(sync_mod, "ensure_hsynckeep_files"),
-                patch.object(sync_mod, "sync_state"),
+                patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+                patch_sync("get_files_local", return_value=[]),
+                patch_sync(
+                    "get_files_remote",
+                    side_effect=capturing_get_files_remote,
+                ),
+                patch_sync("get_tombstones_remote", return_value={}),
+                patch_sync("push_tombstones_remote"),
+                patch_sync("_cleanup_partial_files"),
+                patch_sync("ensure_hsynckeep_files"),
+                patch_sync("sync_state"),
             ):
-                await sync_mod.sync()
+                await sync_mod_sync()
 
-        sync_mod._sync_cycle_active.clear()
-        with sync_mod._cycle_bookkeeping_lock:
-            sync_mod._sync_cycle_started_at = None
+        sync_mod__sync_cycle_active.clear()
+        with sync_mod__cycle_bookkeeping_lock:
+            sync_module_for("cycle_state")._sync_cycle_started_at = None
 
         asyncio.run(_run())
 
         assert seen and seen[0] is not None, "cycle age was not visible mid-cycle"
-        assert sync_mod.sync_cycle_age() is None
+        assert sync_mod_sync_cycle_age() is None
 
     def test_a_reachable_folder_retracts_the_missing_folder_warning(self, tmp_path):
         """The folder is back: the warning it raised no longer holds."""
         import asyncio
-        from unittest.mock import patch
 
-        from hsync_client import sync as sync_mod
+        from hsync_client.sync.cycle import sync as sync_mod_sync
 
         async def _run():
             with (
-                patch.object(sync_mod, "CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-                patch.object(sync_mod, "get_files_local", return_value=[]),
-                patch.object(sync_mod, "get_files_remote", return_value=[]),
-                patch.object(sync_mod, "get_tombstones_remote", return_value={}),
-                patch.object(sync_mod, "push_tombstones_remote"),
-                patch.object(sync_mod, "_cleanup_partial_files"),
-                patch.object(sync_mod, "ensure_hsynckeep_files"),
-                patch.object(sync_mod, "sync_state"),
-                patch.object(sync_mod, "emit_warning_cleared") as cleared,
+                patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+                patch_sync("get_files_local", return_value=[]),
+                patch_sync("get_files_remote", return_value=[]),
+                patch_sync("get_tombstones_remote", return_value={}),
+                patch_sync("push_tombstones_remote"),
+                patch_sync("_cleanup_partial_files"),
+                patch_sync("ensure_hsynckeep_files"),
+                patch_sync("sync_state"),
+                patch_sync("emit_warning_cleared") as cleared,
             ):
-                await sync_mod.sync()
+                await sync_mod_sync()
             return cleared
 
         cleared = asyncio.run(_run())
@@ -941,12 +955,15 @@ class TestSyncCycleFlag:
         import asyncio as aio
         from contextlib import suppress
         from time import monotonic
-        from unittest.mock import patch
 
         from loguru import logger
 
-        from hsync_client import sync as sync_mod
-        from hsync_client.logger import _format_record_plain
+        from hsync_client.sync.cycle import periodic_resync as sync_mod_periodic_resync
+        from hsync_client.sync.cycle_state import (
+            _cycle_bookkeeping_lock as sync_mod__cycle_bookkeeping_lock,
+        )
+        from hsync_client.sync.cycle_state import _sync_cycle_active as sync_mod__sync_cycle_active
+        from hsync_client.telemetry.logger import _format_record_plain
 
         captured: list[str] = []
         handler_id = logger.add(
@@ -956,19 +973,19 @@ class TestSyncCycleFlag:
             catch=False,
         )
         try:
-            with patch.object(sync_mod, "CONFIG", {"RESYNC": 0.01}):
-                sync_mod._sync_cycle_active.set()
-                with sync_mod._cycle_bookkeeping_lock:
-                    sync_mod._sync_cycle_started_at = monotonic() - 60.0
-                task = aio.create_task(sync_mod.periodic_resync())
+            with patch_sync("CONFIG", {"RESYNC": 0.01}):
+                sync_mod__sync_cycle_active.set()
+                with sync_mod__cycle_bookkeeping_lock:
+                    sync_module_for("cycle_state")._sync_cycle_started_at = monotonic() - 60.0
+                task = aio.create_task(sync_mod_periodic_resync())
                 await aio.sleep(0.1)
                 task.cancel()
                 with suppress(aio.CancelledError):
                     await task
         finally:
-            sync_mod._sync_cycle_active.clear()
-            with sync_mod._cycle_bookkeeping_lock:
-                sync_mod._sync_cycle_started_at = None
+            sync_mod__sync_cycle_active.clear()
+            with sync_mod__cycle_bookkeeping_lock:
+                sync_module_for("cycle_state")._sync_cycle_started_at = None
             logger.remove(handler_id)
 
         assert any("safety net is NOT running" in line for line in captured), captured
@@ -978,12 +995,15 @@ class TestSyncCycleFlag:
         import asyncio as aio
         from contextlib import suppress
         from time import monotonic
-        from unittest.mock import patch
 
         from loguru import logger
 
-        from hsync_client import sync as sync_mod
-        from hsync_client.logger import _format_record_plain
+        from hsync_client.sync.cycle import periodic_resync as sync_mod_periodic_resync
+        from hsync_client.sync.cycle_state import (
+            _cycle_bookkeeping_lock as sync_mod__cycle_bookkeeping_lock,
+        )
+        from hsync_client.sync.cycle_state import _sync_cycle_active as sync_mod__sync_cycle_active
+        from hsync_client.telemetry.logger import _format_record_plain
 
         captured: list[str] = []
         handler_id = logger.add(
@@ -993,20 +1013,20 @@ class TestSyncCycleFlag:
             catch=False,
         )
         try:
-            with patch.object(sync_mod, "CONFIG", {"RESYNC": 30}):
-                sync_mod._sync_cycle_active.set()
+            with patch_sync("CONFIG", {"RESYNC": 30}):
+                sync_mod__sync_cycle_active.set()
                 # Younger than the 30 s interval: still a healthy long cycle.
-                with sync_mod._cycle_bookkeeping_lock:
-                    sync_mod._sync_cycle_started_at = monotonic() - 1.0
-                task = aio.create_task(sync_mod.periodic_resync())
+                with sync_mod__cycle_bookkeeping_lock:
+                    sync_module_for("cycle_state")._sync_cycle_started_at = monotonic() - 1.0
+                task = aio.create_task(sync_mod_periodic_resync())
                 await aio.sleep(0.15)
                 task.cancel()
                 with suppress(aio.CancelledError):
                     await task
         finally:
-            sync_mod._sync_cycle_active.clear()
-            with sync_mod._cycle_bookkeeping_lock:
-                sync_mod._sync_cycle_started_at = None
+            sync_mod__sync_cycle_active.clear()
+            with sync_mod__cycle_bookkeeping_lock:
+                sync_module_for("cycle_state")._sync_cycle_started_at = None
             logger.remove(handler_id)
 
         assert captured == [], captured
@@ -1020,19 +1040,18 @@ class TestSyncCycleFlag:
         """
         import asyncio as aio
         from contextlib import suppress
-        from unittest.mock import patch
 
-        from hsync_client import sync as sync_mod
+        from hsync_client.sync.cycle import periodic_resync as sync_mod_periodic_resync
 
         async def _never(**_kwargs):
             raise AssertionError("a disabled safety net must not run a cycle")
 
         for disabled in (0, None):
             with (
-                patch.object(sync_mod, "CONFIG", {"RESYNC": disabled}),
-                patch.object(sync_mod, "sync", _never),
+                patch_sync("CONFIG", {"RESYNC": disabled}),
+                patch_sync("sync", _never),
             ):
-                task = aio.create_task(sync_mod.periodic_resync(p2p_mode=True))
+                task = aio.create_task(sync_mod_periodic_resync(p2p_mode=True))
                 await aio.sleep(0.05)
                 assert task.done(), "the loop must return instead of sleeping"
                 task.cancel()  # no-op on a finished task, kept for symmetry
@@ -1090,14 +1109,14 @@ class TestMassDeletionGuard:
 
     def test_below_thresholds_allows(self):
         """A handful of deletions on a large bucket proceeds normally."""
-        with patch("hsync_client.sync.CONFIG", self._CONFIG):
+        with patch_sync("CONFIG", self._CONFIG):
             blocked, reason = _mass_deletion_blocked(5, population=1000, observed=995, side="local")
         assert blocked is False
         assert reason == ""
 
     def test_absolute_threshold_trips(self):
         """Reaching the absolute deletion count trips the guard."""
-        with patch("hsync_client.sync.CONFIG", self._CONFIG):
+        with patch_sync("CONFIG", self._CONFIG):
             blocked, reason = _mass_deletion_blocked(
                 50, population=1000, observed=950, side="local"
             )
@@ -1106,35 +1125,35 @@ class TestMassDeletionGuard:
 
     def test_percentage_threshold_trips(self):
         """Deleting at least the configured percentage of local files trips."""
-        with patch("hsync_client.sync.CONFIG", self._CONFIG):
+        with patch_sync("CONFIG", self._CONFIG):
             blocked, reason = _mass_deletion_blocked(10, population=20, observed=10, side="local")
         assert blocked is True
         assert "%" in reason
 
     def test_empty_master_always_suspect(self):
         """An empty master trips the guard regardless of thresholds."""
-        with patch("hsync_client.sync.CONFIG", self._CONFIG):
+        with patch_sync("CONFIG", self._CONFIG):
             blocked, reason = _mass_deletion_blocked(1, population=1, observed=0, side="local")
         assert blocked is True
         assert "empty bucket" in reason
 
     def test_empty_folder_always_suspect(self):
         """The outgoing side names the emptied folder, not the master."""
-        with patch("hsync_client.sync.CONFIG", self._CONFIG):
+        with patch_sync("CONFIG", self._CONFIG):
             blocked, reason = _mass_deletion_blocked(1, population=1, observed=0, side="remote")
         assert blocked is True
         assert "local folder is empty" in reason
 
     def test_no_deletions_allows(self):
         """A cycle with no deletions never trips, even with an empty master."""
-        with patch("hsync_client.sync.CONFIG", self._CONFIG):
+        with patch_sync("CONFIG", self._CONFIG):
             blocked, _ = _mass_deletion_blocked(0, population=0, observed=0, side="local")
         assert blocked is False
 
     def test_disabled_guard_allows(self):
         """When the guard is disabled, even an empty master proceeds."""
         config = {**self._CONFIG, "MASS_DELETE_GUARD": False}
-        with patch("hsync_client.sync.CONFIG", config):
+        with patch_sync("CONFIG", config):
             blocked, _ = _mass_deletion_blocked(100, population=100, observed=0, side="local")
         assert blocked is False
 
@@ -1160,9 +1179,9 @@ class TestEmptiedFolderDeletionOverride:
     @pytest.fixture(autouse=True)
     def _clean_override(self):
         """Never inherit a confirmation armed by another test."""
-        sync_module._consume_emptied_deletion_override()
+        sync_module__consume_emptied_deletion_override()
         yield
-        sync_module._consume_emptied_deletion_override()
+        sync_module__consume_emptied_deletion_override()
 
     @staticmethod
     def _plan(entries: int = 1) -> OfflineDeletionPlan:
@@ -1177,10 +1196,10 @@ class TestEmptiedFolderDeletionOverride:
     def _mint(self, plan: OfflineDeletionPlan, recorder):
         """Run the mint with the plan and the recorders patched out."""
         with (
-            patch.object(sync_module, "CONFIG", self._CONFIG),
-            patch.object(sync_module, "plan_offline_deletions", return_value=plan),
-            patch("hsync_client.tombstones.record_deletions_by_key", recorder),
-            patch("hsync_client.tombstones.flush"),
+            patch_sync("CONFIG", self._CONFIG),
+            patch_sync("plan_offline_deletions", return_value=plan),
+            patch("hsync_client.state.tombstones.record_deletions_by_key", recorder),
+            patch("hsync_client.state.tombstones.flush"),
         ):
             return mint_missing_base_deletions()
 
@@ -1227,7 +1246,7 @@ class TestHsyncignoreDoesNotDelete:
 
         from hsync_common.ignore import IgnoreMatcher, set_active_matcher
 
-        from hsync_client.sync import sync
+        from hsync_client.sync.cycle import sync
 
         # Track the file in the sync-state store: without the exclusion fix the
         # offline-deletion loop would treat it as deleted because the local
@@ -1235,7 +1254,7 @@ class TestHsyncignoreDoesNotDelete:
         f = tmp_path / "keep.txt"
         f.write_text("content")
         cfg = {"LOCAL_BUCKET": str(tmp_path), "CID": "clientcid000000000000"}
-        with patch("hsync_client.state_backend.CONFIG", cfg):
+        with patch("hsync_client.state.backend.CONFIG", cfg):
             file_obj = File.get(str(f))
             assert file_obj is not None
             ss_mod.record_base(str(f), file_obj.sha256sum)
@@ -1250,14 +1269,14 @@ class TestHsyncignoreDoesNotDelete:
 
             async def _run():
                 with (
-                    patch("hsync_client.sync.CONFIG", cfg),
-                    patch("hsync_client.state_backend.CONFIG", cfg),
-                    patch("hsync_client.state_backend.CONFIG", cfg),
-                    patch("hsync_client.sync.get_files_remote", return_value=[]),
-                    patch("hsync_client.sync.get_tombstones_remote", return_value={}),
-                    patch("hsync_client.sync.get_dirs_remote", return_value=[]),
-                    patch("hsync_client.sync.push_tombstones_remote") as mock_push,
-                    patch("hsync_client.sync.get_sync_actions", return_value=[]),
+                    patch_sync("CONFIG", cfg),
+                    patch("hsync_client.state.backend.CONFIG", cfg),
+                    patch("hsync_client.state.backend.CONFIG", cfg),
+                    patch_sync("get_files_remote", return_value=[]),
+                    patch_sync("get_tombstones_remote", return_value={}),
+                    patch_sync("get_dirs_remote", return_value=[]),
+                    patch_sync("push_tombstones_remote") as mock_push,
+                    patch_sync("get_sync_actions", return_value=[]),
                 ):
                     await sync(p2p_mode=True)
                     return mock_push
@@ -1275,14 +1294,14 @@ class TestHsyncignoreDoesNotDelete:
             )
 
             # The deletion store for this peer also never saw the marker.
-            with patch("hsync_client.state_backend.CONFIG", cfg):
+            with patch("hsync_client.state.backend.CONFIG", cfg):
                 ts_mod._registry.clear()
                 assert tombstone_key("keep.txt") not in ts_mod.get_payload()
 
             # The merge base survives retain: re-including the file later
             # reconciles with full causal history instead of a false conflict.
-            with patch("hsync_client.state_backend.CONFIG", cfg):
-                from hsync_client.sync_state import get_sync_state_store
+            with patch("hsync_client.state.backend.CONFIG", cfg):
+                from hsync_client.state.sync_state import get_sync_state_store
 
                 ss_mod._registry.clear()
                 assert get_sync_state_store().base_hash("keep.txt") is not None
@@ -1306,7 +1325,7 @@ class TestSyncPreservesSha256Cache:
 
         from hsync_common.models.file import File, clear_sha256_cache
 
-        from hsync_client.sync import sync
+        from hsync_client.sync.cycle import sync
 
         clear_sha256_cache()
         stable = tmp_path / "stable.txt"
@@ -1318,14 +1337,14 @@ class TestSyncPreservesSha256Cache:
 
         async def _run() -> None:
             with (
-                patch("hsync_client.sync.CONFIG", cfg),
-                patch("hsync_client.state_backend.CONFIG", cfg),
-                patch("hsync_client.sync.get_files_local", return_value=[]),
-                patch("hsync_client.sync.get_files_remote", return_value=[]),
-                patch("hsync_client.sync.get_tombstones_remote", return_value={}),
-                patch("hsync_client.sync.push_tombstones_remote"),
-                patch("hsync_client.sync.get_sync_actions", return_value=[]),
-                patch("hsync_client.sync.get_dirs_remote", return_value=[]),
+                patch_sync("CONFIG", cfg),
+                patch("hsync_client.state.backend.CONFIG", cfg),
+                patch_sync("get_files_local", return_value=[]),
+                patch_sync("get_files_remote", return_value=[]),
+                patch_sync("get_tombstones_remote", return_value={}),
+                patch_sync("push_tombstones_remote"),
+                patch_sync("get_sync_actions", return_value=[]),
+                patch_sync("get_dirs_remote", return_value=[]),
             ):
                 await sync(p2p_mode=True)
 
@@ -1371,8 +1390,8 @@ class TestGetSyncActionsTombstones:
 
         cfg = {"LOCAL_BUCKET": str(tmp_path), "CID": cid_local, "SYNC_DIRECTION": "bidirectional"}
         with (
-            patch("hsync_client.sync.CONFIG", cfg),
-            patch("hsync_client.state_backend.CONFIG", cfg),
+            patch_sync("CONFIG", cfg),
+            patch("hsync_client.state.backend.CONFIG", cfg),
         ):
             result = get_sync_actions([], local_files, tombstones=tombstones)
             assert len(result) == 1
@@ -1394,8 +1413,8 @@ class TestGetSyncActionsTombstones:
 
         cfg = {"LOCAL_BUCKET": str(tmp_path), "CID": cid_local, "SYNC_DIRECTION": "bidirectional"}
         with (
-            patch("hsync_client.sync.CONFIG", cfg),
-            patch("hsync_client.state_backend.CONFIG", cfg),
+            patch_sync("CONFIG", cfg),
+            patch("hsync_client.state.backend.CONFIG", cfg),
         ):
             result = get_sync_actions([], local_files, tombstones=tombstones)
             assert len(result) == 1
@@ -1413,15 +1432,15 @@ class TestGetSyncActionsTombstones:
         cid_local = _peer_cid("L")
         # Record a base so the local effective clock advances past the tombstone.
         cfg = {"LOCAL_BUCKET": str(tmp_path), "CID": cid_local, "SYNC_DIRECTION": "bidirectional"}
-        with patch("hsync_client.state_backend.CONFIG", cfg):
+        with patch("hsync_client.state.backend.CONFIG", cfg):
             ss_mod.record_base(str(local_file), file.sha256sum or "", vclock={cid_local: 1})
             ss_mod.flush()
             ss_mod._registry.clear()
         tombstones = {tombstone_key("gone.txt"): self._tomb_entry(file.sha256sum, {cid_local: 1})}
 
         with (
-            patch("hsync_client.sync.CONFIG", cfg),
-            patch("hsync_client.state_backend.CONFIG", cfg),
+            patch_sync("CONFIG", cfg),
+            patch("hsync_client.state.backend.CONFIG", cfg),
         ):
             result = get_sync_actions([], local_files, tombstones=tombstones)
             assert len(result) == 1
@@ -1436,7 +1455,7 @@ class TestGetSyncActionsTombstones:
         assert file is not None
         local_files = [file.to_dict()]
 
-        with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             result = get_sync_actions([], local_files, tombstones={})
             assert len(result) == 1
             assert result[0].name == SyncActionName.upload
@@ -1461,8 +1480,8 @@ class TestGetSyncActionsTombstones:
 
         cfg = {"LOCAL_BUCKET": str(tmp_path), "CID": cid_local, "SYNC_DIRECTION": "bidirectional"}
         with (
-            patch("hsync_client.sync.CONFIG", cfg),
-            patch("hsync_client.state_backend.CONFIG", cfg),
+            patch_sync("CONFIG", cfg),
+            patch("hsync_client.state.backend.CONFIG", cfg),
         ):
             result = get_sync_actions([], local_files, tombstones=tombstones)
             assert len(result) == 1
@@ -1530,8 +1549,8 @@ class TestGetSyncActionsRemoteOnlyTombstones:
 
         cfg = {"LOCAL_BUCKET": str(tmp_path), "CID": cid_local, "SYNC_DIRECTION": "bidirectional"}
         with (
-            patch("hsync_client.sync.CONFIG", cfg),
-            patch("hsync_client.state_backend.CONFIG", cfg),
+            patch_sync("CONFIG", cfg),
+            patch("hsync_client.state.backend.CONFIG", cfg),
         ):
             result = get_sync_actions(remote_files, [], tombstones=tombstones)
 
@@ -1549,8 +1568,8 @@ class TestGetSyncActionsRemoteOnlyTombstones:
 
         cfg = {"LOCAL_BUCKET": str(tmp_path), "CID": cid_local, "SYNC_DIRECTION": "bidirectional"}
         with (
-            patch("hsync_client.sync.CONFIG", cfg),
-            patch("hsync_client.state_backend.CONFIG", cfg),
+            patch_sync("CONFIG", cfg),
+            patch("hsync_client.state.backend.CONFIG", cfg),
         ):
             result = get_sync_actions(remote_files, [], tombstones=tombstones)
 
@@ -1571,8 +1590,8 @@ class TestGetSyncActionsRemoteOnlyTombstones:
 
         cfg = {"LOCAL_BUCKET": str(tmp_path), "CID": cid_local, "SYNC_DIRECTION": "bidirectional"}
         with (
-            patch("hsync_client.sync.CONFIG", cfg),
-            patch("hsync_client.state_backend.CONFIG", cfg),
+            patch_sync("CONFIG", cfg),
+            patch("hsync_client.state.backend.CONFIG", cfg),
         ):
             result = get_sync_actions(remote_files, [], tombstones=tombstones)
 
@@ -1597,8 +1616,8 @@ class TestGetSyncActionsRemoteOnlyTombstones:
             "DELETION_POLICY": "keep",
         }
         with (
-            patch("hsync_client.sync.CONFIG", cfg),
-            patch("hsync_client.state_backend.CONFIG", cfg),
+            patch_sync("CONFIG", cfg),
+            patch("hsync_client.state.backend.CONFIG", cfg),
         ):
             result = get_sync_actions(remote_files, [], tombstones=tombstones)
 
@@ -1615,8 +1634,8 @@ class TestGetSyncActionsRemoteOnlyTombstones:
 
         cfg = {"LOCAL_BUCKET": str(tmp_path), "CID": cid_local, "SYNC_DIRECTION": "bidirectional"}
         with (
-            patch("hsync_client.sync.CONFIG", cfg),
-            patch("hsync_client.state_backend.CONFIG", cfg),
+            patch_sync("CONFIG", cfg),
+            patch("hsync_client.state.backend.CONFIG", cfg),
         ):
             result = get_sync_actions(remote_files, [], tombstones=tombstones)
 
@@ -1634,8 +1653,8 @@ class TestGetSyncActionsRemoteOnlyTombstones:
             "SYNC_DIRECTION": "bidirectional",
         }
         with (
-            patch("hsync_client.sync.CONFIG", cfg),
-            patch("hsync_client.state_backend.CONFIG", cfg),
+            patch_sync("CONFIG", cfg),
+            patch("hsync_client.state.backend.CONFIG", cfg),
         ):
             result = get_sync_actions(remote_files, [], tombstones={})
 
@@ -1657,7 +1676,7 @@ class TestDeletionWithNoLiveWatcher:
         import asyncio
         import contextlib
 
-        from hsync_client.sync import sync
+        from hsync_client.sync.cycle import sync
 
         cid_local = _peer_cid("L")
         cid_remote = _peer_cid("R")
@@ -1671,7 +1690,7 @@ class TestDeletionWithNoLiveWatcher:
             "CID": cid_local,
             "SYNC_DIRECTION": "bidirectional",
         }
-        with patch("hsync_client.state_backend.CONFIG", cfg):
+        with patch("hsync_client.state.backend.CONFIG", cfg):
             ss_mod.record_base(str(path), file_obj.sha256sum)
             ss_mod.flush()
             ss_mod._registry.clear()
@@ -1707,24 +1726,24 @@ class TestDeletionWithNoLiveWatcher:
 
         async def _run() -> None:
             with (
-                patch("hsync_client.sync.CONFIG", cfg),
-                patch("hsync_client.state_backend.CONFIG", cfg),
-                patch("hsync_client.sync.get_files_remote", return_value=remote_files),
-                patch("hsync_client.sync.get_tombstones_remote", return_value={}),
-                patch("hsync_client.sync.push_tombstones_remote"),
-                patch("hsync_client.sync.get_dirs_remote", return_value=None),
-                patch("hsync_client.sync.emit_folder_size"),
-                patch("hsync_client.sync.emit_event"),
-                patch("hsync_client.sync._cleanup_partial_files"),
-                patch("hsync_client.sync.ensure_hsynckeep_files"),
-                patch("hsync_client.sync.update_file"),
-                patch("hsync_client.transfer.upload_file"),
+                patch_sync("CONFIG", cfg),
+                patch("hsync_client.state.backend.CONFIG", cfg),
+                patch_sync("get_files_remote", return_value=remote_files),
+                patch_sync("get_tombstones_remote", return_value={}),
+                patch_sync("push_tombstones_remote"),
+                patch_sync("get_dirs_remote", return_value=None),
+                patch_sync("emit_folder_size"),
+                patch_sync("emit_event"),
+                patch_sync("_cleanup_partial_files"),
+                patch_sync("ensure_hsynckeep_files"),
+                patch_sync("update_file"),
+                patch("hsync_client.transfer.upload.upload_file"),
                 patch(
-                    "hsync_client.transfer.delete_file_remote",
+                    "hsync_client.transfer.upload.delete_file_remote",
                     side_effect=lambda f: deleted.append(f.filepath),
                 ),
                 patch(
-                    "hsync_client.transfer.download_file",
+                    "hsync_client.transfer.download.download_file",
                     side_effect=lambda f, **kw: downloads.append(f.filepath),
                 ),
             ):
@@ -1734,7 +1753,7 @@ class TestDeletionWithNoLiveWatcher:
             asyncio.run(_run())
         finally:
             with contextlib.suppress(Exception):
-                with patch("hsync_client.state_backend.CONFIG", cfg):
+                with patch("hsync_client.state.backend.CONFIG", cfg):
                     ts_mod._registry.clear()
                     ss_mod._registry.clear()
 
@@ -1772,31 +1791,31 @@ class TestRemovalDuringTheCycle:
     def _run_cycle(cfg, *, listing, remote, deleted, downloads) -> None:
         import asyncio
 
-        from hsync_client.sync import sync
+        from hsync_client.sync.cycle import sync
 
         async def _run() -> None:
             with (
-                patch("hsync_client.sync.CONFIG", cfg),
-                patch("hsync_client.state_backend.CONFIG", cfg),
-                patch("hsync_client.sync.get_files_local", return_value=list(listing)),
-                patch("hsync_client.sync.get_files_remote", return_value=list(remote)),
-                patch("hsync_client.sync.get_tombstones_remote", return_value={}),
-                patch("hsync_client.sync.push_tombstones_remote"),
-                patch("hsync_client.sync.get_dirs_remote", return_value=None),
-                patch("hsync_client.sync.emit_folder_size"),
-                patch("hsync_client.sync.emit_event"),
-                patch("hsync_client.sync._cleanup_partial_files"),
-                patch("hsync_client.sync.ensure_hsynckeep_files"),
+                patch_sync("CONFIG", cfg),
+                patch("hsync_client.state.backend.CONFIG", cfg),
+                patch_sync("get_files_local", return_value=list(listing)),
+                patch_sync("get_files_remote", return_value=list(remote)),
+                patch_sync("get_tombstones_remote", return_value={}),
+                patch_sync("push_tombstones_remote"),
+                patch_sync("get_dirs_remote", return_value=None),
+                patch_sync("emit_folder_size"),
+                patch_sync("emit_event"),
+                patch_sync("_cleanup_partial_files"),
+                patch_sync("ensure_hsynckeep_files"),
                 patch(
-                    "hsync_client.transfer.delete_file_remote",
+                    "hsync_client.transfer.upload.delete_file_remote",
                     side_effect=lambda f: deleted.append(f.filepath),
                 ),
                 patch(
-                    "hsync_client.transfer.download_file",
+                    "hsync_client.transfer.download.download_file",
                     side_effect=lambda f, **kw: downloads.append(f.filepath),
                 ),
-                patch("hsync_client.transfer.upload_file"),
-                patch("hsync_client.sync.update_file"),
+                patch("hsync_client.transfer.upload.upload_file"),
+                patch_sync("update_file"),
             ):
                 await sync(p2p_mode=True)
 
@@ -1811,8 +1830,8 @@ class TestRemovalDuringTheCycle:
 
     def test_a_file_removed_after_the_listing_is_deleted_remotely(self, tmp_path):
         """The listing names the peer's content at the moment the file went away."""
-        from hsync_client.config import CONFIG as global_config
-        from hsync_client.sync import get_files_local
+        from hsync_client.config.model import CONFIG as global_config
+        from hsync_client.sync.listings import get_files_local
 
         cid_local, cid_remote = _peer_cid("L"), _peer_cid("R")
         path = tmp_path / "a.txt"
@@ -1846,7 +1865,7 @@ class TestRemovalDuringTheCycle:
 
         assert downloads == [], "the removed file must not be downloaded back"
         assert deleted == ["a.txt"]
-        with patch("hsync_client.state_backend.CONFIG", cfg):
+        with patch("hsync_client.state.backend.CONFIG", cfg):
             ts_mod._registry.clear()
             assert tombstone_key("a.txt") in ts_mod.get_payload()
 
@@ -1867,7 +1886,7 @@ class TestRemovalDuringTheCycle:
             "CID": cid_local,
             "SYNC_DIRECTION": "bidirectional",
         }
-        with patch("hsync_client.state_backend.CONFIG", cfg):
+        with patch("hsync_client.state.backend.CONFIG", cfg):
             ss_mod._registry.clear()
             ts_mod._registry.clear()
         # Two tracked files stay on disk, so the later removal does not empty the
@@ -1878,7 +1897,7 @@ class TestRemovalDuringTheCycle:
         downloads: list[str] = []
         self._run_cycle(cfg, listing=[], remote=remote, deleted=deleted, downloads=downloads)
 
-        with patch("hsync_client.state_backend.CONFIG", cfg):
+        with patch("hsync_client.state.backend.CONFIG", cfg):
             ss_mod._registry.clear()
             assert ss_mod.get_sync_state_store().base_hash("a.txt") is not None
 
@@ -1893,7 +1912,7 @@ class TestCycleResultCounters:
     """The cycle result reports every applied action, not only transferred bytes."""
 
     def test_applied_sums_transfers_renames_and_deletes(self):
-        from hsync_client.sync import SyncCycleResult
+        from hsync_client.sync.cycle import SyncCycleResult
 
         result = SyncCycleResult(
             completed=True,
@@ -1912,7 +1931,7 @@ class TestCycleResultCounters:
         assert result.skipped == 5 and result.failed == 1
 
     def test_a_rename_only_cycle_applies_one_action(self):
-        from hsync_client.sync import SyncCycleResult
+        from hsync_client.sync.cycle import SyncCycleResult
 
         result = SyncCycleResult(
             completed=True,
@@ -1933,7 +1952,7 @@ class TestRenameShortcut:
     """A remote rename moves the local file instead of re-transferring it."""
 
     def test_a_delete_and_a_download_of_the_same_content_pair_up(self):
-        from hsync_client.sync import split_rename_pairs
+        from hsync_client.sync.tombstones import split_rename_pairs
 
         digest = "a" * 64
         old = File(filepath="/bucket/x.jpg", size=10, sha256sum=digest)
@@ -1947,7 +1966,7 @@ class TestRenameShortcut:
         assert deletes == []
 
     def test_different_content_keeps_the_plain_actions(self):
-        from hsync_client.sync import split_rename_pairs
+        from hsync_client.sync.tombstones import split_rename_pairs
 
         old = File(filepath="/bucket/x.jpg", size=10, sha256sum="a" * 64)
         new = File(filepath="/bucket/x_2.jpg", size=10, sha256sum="b" * 64)
@@ -1960,7 +1979,7 @@ class TestRenameShortcut:
 
     def test_empty_files_never_pair(self):
         """Every empty file shares a SHA-256: pair on content would be a guess."""
-        from hsync_client.sync import split_rename_pairs
+        from hsync_client.sync.tombstones import split_rename_pairs
 
         old = File(filepath="/bucket/a", size=0, sha256sum="e" * 64)
         new = File(filepath="/bucket/b", size=0, sha256sum="e" * 64)
@@ -1968,7 +1987,7 @@ class TestRenameShortcut:
         assert split_rename_pairs([new], [old]) == ([], [new], [old])
 
     def test_a_file_without_a_hash_never_pairs(self):
-        from hsync_client.sync import split_rename_pairs
+        from hsync_client.sync.tombstones import split_rename_pairs
 
         old = File(filepath="/bucket/x.jpg", size=10, sha256sum=None)
         new = File(filepath="/bucket/x_2.jpg", size=10, sha256sum=None)
@@ -1976,9 +1995,8 @@ class TestRenameShortcut:
         assert split_rename_pairs([new], [old]) == ([], [new], [old])
 
     def test_applying_the_rename_moves_the_file_and_records_the_new_path(self, tmp_path):
-        from unittest.mock import patch
 
-        from hsync_client.sync import _apply_local_rename
+        from hsync_client.sync.tombstones import _apply_local_rename
 
         digest = "a" * 64
         old_path = tmp_path / "x.jpg"
@@ -1993,8 +2011,8 @@ class TestRenameShortcut:
         )
 
         with (
-            patch("hsync_client.sync.sync_state") as state,
-            patch("hsync_client.sync.emit_event") as emitted,
+            patch_sync("sync_state") as state,
+            patch_sync("emit_event") as emitted,
         ):
             assert _apply_local_rename(old, new) is True
 
@@ -2008,7 +2026,7 @@ class TestRenameShortcut:
         assert emitted.call_args.kwargs["dst"] == str(new_path)
 
     def test_a_failed_move_reports_false_so_the_caller_falls_back(self, tmp_path):
-        from hsync_client.sync import _apply_local_rename
+        from hsync_client.sync.tombstones import _apply_local_rename
 
         missing = tmp_path / "missing.jpg"
         old = File(filepath=str(missing), size=1, sha256sum="a" * 64)
@@ -2018,7 +2036,7 @@ class TestRenameShortcut:
 
     def test_an_upload_and_a_remote_delete_of_the_same_content_pair_up(self):
         """The mirror case: a rename performed here while the peer was offline."""
-        from hsync_client.sync import split_rename_pairs
+        from hsync_client.sync.tombstones import split_rename_pairs
 
         digest = "c" * 64
         stale_remote = File(filepath="/bucket/old.jpg", size=10, sha256sum=digest)
@@ -2032,7 +2050,7 @@ class TestRenameShortcut:
 
     def test_only_as_many_pairs_as_there_are_candidates(self):
         """Three identical copies cannot all pair with one vacated path."""
-        from hsync_client.sync import split_rename_pairs
+        from hsync_client.sync.tombstones import split_rename_pairs
 
         digest = "d" * 64
         old = File(filepath="/bucket/old.jpg", size=10, sha256sum=digest)
@@ -2046,7 +2064,7 @@ class TestRenameShortcut:
         assert delete_remotes == []
 
     def test_the_remote_rename_records_the_advertised_version(self, tmp_path):
-        from hsync_client.sync import _apply_remote_rename
+        from hsync_client.sync.tombstones import _apply_remote_rename
 
         content = b"content"
         digest = hashlib.sha256(content).hexdigest()
@@ -2059,11 +2077,11 @@ class TestRenameShortcut:
 
         with (
             patch(
-                "hsync_client.transfer.rename_file_remote",
+                "hsync_client.transfer.upload.rename_file_remote",
                 return_value={"version": advertised},
             ) as move,
-            patch("hsync_client.sync.sync_state") as state,
-            patch("hsync_client.sync.emit_event") as emitted,
+            patch_sync("sync_state") as state,
+            patch_sync("emit_event") as emitted,
         ):
             assert _apply_remote_rename(old, new) is True
 
@@ -2077,7 +2095,7 @@ class TestRenameShortcut:
 
     def test_a_file_edited_since_the_scan_is_not_moved_remotely(self, tmp_path):
         """Moving stale remote bytes would publish the pre-edit content."""
-        from hsync_client.sync import _apply_remote_rename
+        from hsync_client.sync.tombstones import _apply_remote_rename
 
         new_path = tmp_path / "new.jpg"
         new_path.write_bytes(b"edited after the scan")
@@ -2085,13 +2103,13 @@ class TestRenameShortcut:
         old = File(filepath=str(tmp_path / "old.jpg"), size=1, sha256sum=planned)
         new = File(filepath=str(new_path), size=1, sha256sum=planned)
 
-        with patch("hsync_client.transfer.rename_file_remote") as move:
+        with patch("hsync_client.transfer.upload.rename_file_remote") as move:
             assert _apply_remote_rename(old, new) is False
 
         move.assert_not_called()
 
     def test_a_refused_remote_move_reports_false(self, tmp_path):
-        from hsync_client.sync import _apply_remote_rename
+        from hsync_client.sync.tombstones import _apply_remote_rename
 
         content = b"content"
         digest = hashlib.sha256(content).hexdigest()
@@ -2100,7 +2118,7 @@ class TestRenameShortcut:
         old = File(filepath=str(tmp_path / "old.jpg"), size=len(content), sha256sum=digest)
         new = File(filepath=str(new_path), size=len(content), sha256sum=digest)
 
-        with patch("hsync_client.transfer.rename_file_remote", return_value=None):
+        with patch("hsync_client.transfer.upload.rename_file_remote", return_value=None):
             assert _apply_remote_rename(old, new) is False
 
 
@@ -2112,7 +2130,7 @@ class TestRemoteRenameInCycle:
 
         from hsync_common.models.sync_action import SyncAction
 
-        from hsync_client.sync import sync
+        from hsync_client.sync.cycle import sync
 
         content = b"payload"
         new_path = tmp_path / "new.txt"
@@ -2144,19 +2162,19 @@ class TestRemoteRenameInCycle:
 
         async def _run():
             with (
-                patch("hsync_client.sync.CONFIG", cfg),
-                patch("hsync_client.state_backend.CONFIG", cfg),
-                patch("hsync_client.sync.get_files_remote", return_value=[]),
-                patch("hsync_client.sync.get_tombstones_remote", return_value={}),
-                patch("hsync_client.sync.push_tombstones_remote"),
-                patch("hsync_client.sync.get_dirs_remote", return_value=[]),
-                patch("hsync_client.sync.get_sync_actions", return_value=actions),
-                patch("hsync_client.sync.sync_state.iter_merge_bases", return_value=[]),
-                patch("hsync_client.sync.sync_state.clear_base") as clear_base,
-                patch("hsync_client.sync.sync_state.merge_and_record") as merge,
-                patch("hsync_client.transfer.rename_file_remote", return_value={}) as move,
-                patch("hsync_client.transfer.upload_file") as upload,
-                patch("hsync_client.transfer.delete_file_remote") as delete,
+                patch_sync("CONFIG", cfg),
+                patch("hsync_client.state.backend.CONFIG", cfg),
+                patch_sync("get_files_remote", return_value=[]),
+                patch_sync("get_tombstones_remote", return_value={}),
+                patch_sync("push_tombstones_remote"),
+                patch_sync("get_dirs_remote", return_value=[]),
+                patch_sync("get_sync_actions", return_value=actions),
+                patch("hsync_client.state.sync_state.iter_merge_bases", return_value=[]),
+                patch("hsync_client.state.sync_state.clear_base") as clear_base,
+                patch("hsync_client.state.sync_state.merge_and_record") as merge,
+                patch("hsync_client.transfer.upload.rename_file_remote", return_value={}) as move,
+                patch("hsync_client.transfer.upload.upload_file") as upload,
+                patch("hsync_client.transfer.upload.delete_file_remote") as delete,
             ):
                 result = await sync()
                 return result, move, upload, delete, clear_base, merge
@@ -2175,14 +2193,14 @@ class TestRemoteRenameInCycle:
 
 
 class TestClientTombstonesModule:
-    """Tests for the per-peer tombstone store (hsync_client.tombstones)."""
+    """Tests for the per-peer tombstone store (hsync_client.state.tombstones)."""
 
     def test_record_then_payload_uses_hashed_key(self, tmp_path):
         """A recorded causal deletion appears in the payload under its hashed key."""
         ts = int(time.time())
         cid = _peer_cid("L")
         with patch(
-            "hsync_client.state_backend.CONFIG",
+            "hsync_client.state.backend.CONFIG",
             {"LOCAL_BUCKET": str(tmp_path), "CID": cid},
         ):
             ts_mod.record_deletion(
@@ -2205,7 +2223,7 @@ class TestClientTombstonesModule:
     def test_record_persists_and_reloads(self, tmp_path):
         """The marker survives a cache reset by being read back from the side-car."""
         ts = int(time.time())
-        with patch("hsync_client.state_backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch("hsync_client.state.backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             ts_mod.record_deletion(str(tmp_path / "gone.txt"), sha256sum="a" * 64, timestamp=ts)
             # Drop the in-memory cache so the next access loads from disk.
             ts_mod._registry.clear()
@@ -2215,7 +2233,7 @@ class TestClientTombstonesModule:
         """``persist=False`` + one ``flush`` persists the markers exactly once."""
         key = tombstone_key("gone.txt")
         with patch(
-            "hsync_client.state_backend.CONFIG",
+            "hsync_client.state.backend.CONFIG",
             {"LOCAL_BUCKET": str(tmp_path), "CID": _peer_cid("L")},
         ):
             ts_mod.record_deletion_by_key(key, origin_cid=_peer_cid("L"), persist=False)
@@ -2232,7 +2250,7 @@ class TestClientTombstonesModule:
         """The batch wrapper records every marker and persists on the single flush."""
         keys = [tombstone_key(f"gone-{i}.txt") for i in range(3)]
         with patch(
-            "hsync_client.state_backend.CONFIG",
+            "hsync_client.state.backend.CONFIG",
             {"LOCAL_BUCKET": str(tmp_path), "CID": _peer_cid("L")},
         ):
             count = ts_mod.record_deletions_by_key(
@@ -2246,7 +2264,7 @@ class TestClientTombstonesModule:
 
     def test_clear_removes_marker(self, tmp_path):
         """clear_deletion drops a previously recorded marker."""
-        with patch("hsync_client.state_backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch("hsync_client.state.backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             ts_mod.record_deletion(str(tmp_path / "gone.txt"), sha256sum="abc", timestamp=1000)
             ts_mod.clear_deletion(str(tmp_path / "gone.txt"))
 
@@ -2255,7 +2273,7 @@ class TestClientTombstonesModule:
     def test_marker_vclock_returns_the_marker_clock(self, tmp_path):
         """marker_vclock exposes the marker clock for a bucket-relative path."""
         cid = _peer_cid("R")
-        with patch("hsync_client.state_backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch("hsync_client.state.backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             assert ts_mod.marker_vclock("gone.txt") is None
             ts_mod.record_deletion(
                 str(tmp_path / "gone.txt"),
@@ -2272,7 +2290,7 @@ class TestClientTombstonesModule:
         cid_a = _peer_cid("A")
         cid_b = _peer_cid("B")
         with patch(
-            "hsync_client.state_backend.CONFIG",
+            "hsync_client.state.backend.CONFIG",
             {"LOCAL_BUCKET": str(tmp_path), "CID": cid_a},
         ):
             ts_mod.record_deletion(
@@ -2320,7 +2338,7 @@ class TestClientTombstonesModule:
 
     def test_record_outside_bucket_is_noop(self, tmp_path):
         """A path that does not resolve inside the bucket records nothing."""
-        with patch("hsync_client.state_backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch("hsync_client.state.backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             # The bucket root itself has an empty relative path.
             ts_mod.record_deletion(str(tmp_path), sha256sum="abc", timestamp=1000)
 
@@ -2339,8 +2357,8 @@ class TestPushTombstonesRemote:
     def test_empty_payload_does_not_post(self):
         """An empty payload short-circuits without any network call."""
         with (
-            patch("hsync_client.sync.CONFIG", self._CONFIG),
-            patch("hsync_client.sync.remote_post") as mock_post,
+            patch_sync("CONFIG", self._CONFIG),
+            patch_sync("remote_post") as mock_post,
         ):
             push_tombstones_remote({})
             mock_post.assert_not_called()
@@ -2349,9 +2367,9 @@ class TestPushTombstonesRemote:
         """A non-empty payload is POSTed to the master tombstones endpoint."""
         payload = {tombstone_key("a.txt"): {"ts": 1, "sha256": "a"}}
         with (
-            patch("hsync_client.sync.CONFIG", self._CONFIG),
+            patch_sync("CONFIG", self._CONFIG),
             patch("hsync_client.utils.http.get_ssl_verify", return_value=True),
-            patch("hsync_client.sync.remote_post") as mock_post,
+            patch_sync("remote_post") as mock_post,
         ):
             push_tombstones_remote(payload)
 
@@ -2366,9 +2384,9 @@ class TestPushTombstonesRemote:
 
         payload = {tombstone_key("a.txt"): {"ts": 1, "sha256": "a"}}
         with (
-            patch("hsync_client.sync.CONFIG", self._CONFIG),
+            patch_sync("CONFIG", self._CONFIG),
             patch("hsync_client.utils.http.get_ssl_verify", return_value=True),
-            patch("hsync_client.sync.remote_post", side_effect=RequestException("boom")),
+            patch_sync("remote_post", side_effect=RequestException("boom")),
         ):
             # Must not raise.
             push_tombstones_remote(payload)
@@ -2434,19 +2452,19 @@ class TestThreeWayMerge:
         if version:
             remote["version"] = version
         patches = [
-            patch(
-                "hsync_client.sync.CONFIG",
+            patch_sync(
+                "CONFIG",
                 {"LOCAL_BUCKET": str(tmp_path), "CID": "TestClientA1234567890"},
             ),
             patch(
-                "hsync_client.state_backend.CONFIG",
+                "hsync_client.state.backend.CONFIG",
                 {"LOCAL_BUCKET": str(tmp_path), "CID": "TestClientA1234567890"},
             ),
         ]
         if local_corrected_mtime is not None:
             patches.append(
                 patch(
-                    "hsync_client.sync_state._corrected_mtime_of",
+                    "hsync_client.state.sync_state._corrected_mtime_of",
                     return_value=local_corrected_mtime,
                 )
             )
@@ -2509,8 +2527,8 @@ class TestThreeWayMerge:
         assert lf is not None
         remote = self._remote("f.txt", lf.sha256sum or "", lf.mtime or 0)
         with (
-            patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-            patch("hsync_client.state_backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch("hsync_client.state.backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
         ):
             result = get_sync_actions([remote], [lf.to_dict()], tombstones={})
             base_after = ss_mod.get_base_hash(str(local_file))
@@ -2610,31 +2628,31 @@ class TestThreeWayMerge:
 
 
 class TestClientSyncStateModule:
-    """Tests for the per-peer sync-state store (hsync_client.sync_state)."""
+    """Tests for the per-peer sync-state store (hsync_client.state.sync_state)."""
 
     def test_record_then_get_base_hash(self, tmp_path):
-        with patch("hsync_client.state_backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch("hsync_client.state.backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             ss_mod.record_base(str(tmp_path / "a.txt"), "hh")
             assert ss_mod.get_base_hash(str(tmp_path / "a.txt")) == "hh"
 
     def test_record_empty_hash_is_noop(self, tmp_path):
-        with patch("hsync_client.state_backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch("hsync_client.state.backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             ss_mod.record_base(str(tmp_path / "a.txt"), "")
             assert ss_mod.get_base_hash(str(tmp_path / "a.txt")) is None
 
     def test_record_outside_bucket_is_noop(self, tmp_path):
-        with patch("hsync_client.state_backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch("hsync_client.state.backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             ss_mod.record_base(str(tmp_path), "hh")  # bucket root -> empty relpath
             assert ss_mod.get_base_hash(str(tmp_path)) is None
 
     def test_clear_base_removes_entry(self, tmp_path):
-        with patch("hsync_client.state_backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch("hsync_client.state.backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             ss_mod.record_base(str(tmp_path / "a.txt"), "hh")
             ss_mod.clear_base(str(tmp_path / "a.txt"))
             assert ss_mod.get_base_hash(str(tmp_path / "a.txt")) is None
 
     def test_retain_drops_absent_paths(self, tmp_path):
-        with patch("hsync_client.state_backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch("hsync_client.state.backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             ss_mod.record_base(str(tmp_path / "keep.txt"), "h1")
             ss_mod.record_base(str(tmp_path / "drop.txt"), "h2")
             dropped = ss_mod.retain([str(tmp_path / "keep.txt")])
@@ -2643,7 +2661,7 @@ class TestClientSyncStateModule:
             assert ss_mod.get_base_hash(str(tmp_path / "drop.txt")) is None
 
     def test_flush_persists_and_reloads(self, tmp_path):
-        with patch("hsync_client.state_backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch("hsync_client.state.backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             ss_mod.record_base(str(tmp_path / "a.txt"), "hh")
             ss_mod.flush()
             # Drop the in-memory cache so the next access loads from the side-car.
@@ -2661,7 +2679,7 @@ class TestClientSyncStateModule:
         target = tmp_path / "recreated.txt"
         cid = _peer_cid("M")
         with patch(
-            "hsync_client.state_backend.CONFIG",
+            "hsync_client.state.backend.CONFIG",
             {"LOCAL_BUCKET": str(tmp_path), "CID": cid},
         ):
             ts_mod.record_deletion(
@@ -2693,8 +2711,8 @@ class TestClientSyncStateModule:
         cid = _peer_cid("M")
         cfg = {"LOCAL_BUCKET": str(tmp_path), "CID": cid}
         with (
-            patch("hsync_client.state_backend.CONFIG", cfg),
-            patch("hsync_client.sync.CONFIG", {**cfg, "SYNC_DIRECTION": "bidirectional"}),
+            patch("hsync_client.state.backend.CONFIG", cfg),
+            patch_sync("CONFIG", {**cfg, "SYNC_DIRECTION": "bidirectional"}),
         ):
             digest = hashlib.sha256(b"same").hexdigest()
             assert ss_mod.note_local_edit(str(target), digest) is True
@@ -2722,8 +2740,8 @@ class TestClientSyncStateModule:
         cid = _peer_cid("M")
         cfg = {"LOCAL_BUCKET": str(tmp_path), "CID": cid}
         with (
-            patch("hsync_client.state_backend.CONFIG", cfg),
-            patch("hsync_client.sync.CONFIG", {**cfg, "SYNC_DIRECTION": "bidirectional"}),
+            patch("hsync_client.state.backend.CONFIG", cfg),
+            patch_sync("CONFIG", {**cfg, "SYNC_DIRECTION": "bidirectional"}),
         ):
             digest = hashlib.sha256(b"content").hexdigest()
             changed, version = ss_mod.note_local_edit_and_version(str(target), digest)
@@ -2747,8 +2765,8 @@ class TestClientSyncStateModule:
         cid = _peer_cid("M")
         cfg = {"LOCAL_BUCKET": str(tmp_path), "CID": cid}
         with (
-            patch("hsync_client.state_backend.CONFIG", cfg),
-            patch("hsync_client.sync.CONFIG", {**cfg, "SYNC_DIRECTION": "bidirectional"}),
+            patch("hsync_client.state.backend.CONFIG", cfg),
+            patch_sync("CONFIG", {**cfg, "SYNC_DIRECTION": "bidirectional"}),
         ):
             target.write_text("v1")
             ss_mod.note_local_edit(str(target), "a" * 64)
@@ -2785,10 +2803,10 @@ class TestClientSyncStateModule:
         cid = _peer_cid("M")
         with (
             patch(
-                "hsync_client.state_backend.CONFIG",
+                "hsync_client.state.backend.CONFIG",
                 {"LOCAL_BUCKET": str(tmp_path), "CID": cid},
             ),
-            patch("hsync_client.sync_state.get_sync_state_store") as store,
+            patch("hsync_client.state.sync_state.get_sync_state_store") as store,
         ):
             store.return_value.next_clock_counter.side_effect = AssertionError(
                 "the pure compare path must not reserve a counter"
@@ -2807,7 +2825,7 @@ class TestClientSyncStateModule:
         target = tmp_path / "recreated.txt"
         cid = _peer_cid("M")
         with patch(
-            "hsync_client.state_backend.CONFIG",
+            "hsync_client.state.backend.CONFIG",
             {"LOCAL_BUCKET": str(tmp_path), "CID": cid},
         ):
             ts_mod.record_deletion(
@@ -2850,7 +2868,7 @@ def _seed_present_bases(tmp_path, cfg, *, count: int) -> list[dict]:
         path.write_bytes(b"keep")
         info = File.get(str(path))
         assert info is not None
-        with patch("hsync_client.state_backend.CONFIG", cfg):
+        with patch("hsync_client.state.backend.CONFIG", cfg):
             ss_mod.record_base(str(path), info.sha256sum)
             vclock = ss_mod.get_vclock(str(path)) or {}
         stat = path.stat()
@@ -2965,11 +2983,11 @@ class TestThreeWayMergeEndToEnd:
         if cid:
             cfg["CID"] = cid
         with (
-            patch("hsync_client.sync.CONFIG", cfg),
-            patch("hsync_client.state_backend.CONFIG", cfg),
+            patch_sync("CONFIG", cfg),
+            patch("hsync_client.state.backend.CONFIG", cfg),
             # _save_conflict_copy resolves relative paths via transfer._local_dest_path,
             # which reads its own CONFIG.
-            patch("hsync_client.transfer.CONFIG", cfg),
+            patch("hsync_client.transfer.download.CONFIG", cfg),
         ):
             # fresh process: base is loaded from state DB
             clear_sha256_cache()  # mtimes are pinned, so re-hash content each round
@@ -3206,8 +3224,8 @@ class TestPermissionModelProjection:
         if remote_lossy:
             config["REMOTE_READONLY_PERMISSIONS"] = True
         if monkeypatch is not None:
-            monkeypatch.setattr("hsync_client.sync.local_permissions_are_lossy", lambda: True)
-        with patch("hsync_client.sync.CONFIG", config):
+            monkeypatch.setattr("hsync_client.sync.paths.local_permissions_are_lossy", lambda: True)
+        with patch_sync("CONFIG", config):
             return target, get_sync_actions([remote], [local_dict])
 
     def test_posix_peers_compare_the_full_mode(self, tmp_path):

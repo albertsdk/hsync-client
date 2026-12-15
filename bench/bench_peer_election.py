@@ -32,8 +32,8 @@ from common import (
     print_table,
 )
 
-from hsync_client.p2p_peer_models import Peer
-from hsync_client.p2p_peers import PeerManager
+from hsync_client.p2p.peer_models import Peer
+from hsync_client.p2p.peers import PeerManager
 
 _BUCKET = "bench"
 

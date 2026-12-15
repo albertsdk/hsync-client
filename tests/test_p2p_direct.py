@@ -21,13 +21,13 @@ import pytest
 from hsync_common.stun import is_binding_request
 from loguru import logger as log
 
-from hsync_client import p2p_master_connect
-from hsync_client.nat_traversal import TCP_PROTO, UDP_PROTO, CandidateEndpoint
-from hsync_client.p2p_direct import DirectAcceptor, DirectDialer, DirectTunnel
-from hsync_client.p2p_tunnel import LoopbackTunnel
-from hsync_client.p2p_udp import P2pUdpSocket
-from hsync_client.ssl_utils import load_or_create_master_cert
-from hsync_client.stun import binding_request, parse_xor_mapped_address
+from hsync_client.net.nat import TCP_PROTO, UDP_PROTO, CandidateEndpoint
+from hsync_client.net.stun import binding_request, parse_xor_mapped_address
+from hsync_client.net.tls import load_or_create_master_cert
+from hsync_client.p2p.transport import master_connect as p2p_master_connect
+from hsync_client.p2p.transport.direct import DirectAcceptor, DirectDialer, DirectTunnel
+from hsync_client.p2p.transport.tunnel import LoopbackTunnel
+from hsync_client.p2p.transport.udp import P2pUdpSocket
 
 
 def _udp_candidate(port: int) -> CandidateEndpoint:

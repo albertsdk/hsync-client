@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from hsync_client import temporary
+from hsync_client.sync import temporary
 
 
 class TestPolicyTable:

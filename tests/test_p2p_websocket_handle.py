@@ -6,8 +6,10 @@ from unittest.mock import patch
 
 import pytest
 
-from hsync_client.event_dispatch import apply_inbound_event
-from hsync_client.p2p_websocket import P2PSlaveFileEventHandler, _build_p2p_dispatch_ctx
+from hsync_client.p2p.ws.client import _build_p2p_dispatch_ctx
+from hsync_client.p2p.ws.handlers import P2PSlaveFileEventHandler
+from hsync_client.sync.event_dispatch import apply_inbound_event
+from tests.sync_owner import patch_sync
 
 
 class TestHandleLanEvent:
@@ -34,8 +36,8 @@ class TestHandleLanEvent:
         }
 
         with (
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.event_dispatch.update_file") as mock_update,
+            patch_sync("CONFIG", config),
+            patch_sync("update_file") as mock_update,
         ):
             await apply_inbound_event(event_data, _build_p2p_dispatch_ctx(None))
 
@@ -58,8 +60,8 @@ class TestHandleLanEvent:
         }
 
         with (
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.event_dispatch.update_dir") as mock_update,
+            patch_sync("CONFIG", config),
+            patch_sync("update_dir") as mock_update,
         ):
             await apply_inbound_event(event_data, _build_p2p_dispatch_ctx(None))
 
@@ -77,8 +79,8 @@ class TestHandleLanEvent:
         """
         from loguru import logger
 
-        from hsync_client.event_dispatch import EventDispatchContext
-        from hsync_client.logger import _format_record_plain
+        from hsync_client.sync.event_dispatch import EventDispatchContext
+        from hsync_client.telemetry.logger import _format_record_plain
 
         ctx = EventDispatchContext()  # the per-connection context
 
@@ -91,8 +93,8 @@ class TestHandleLanEvent:
         try:
             config = {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "bidirectional"}
             with (
-                patch("hsync_client.event_dispatch.CONFIG", config),
-                patch("hsync_client.sync.CONFIG", config),
+                patch_sync("CONFIG", config),
+                patch_sync("CONFIG", config),
             ):
                 event = {"name": "added", "src": {"path": "d", "permissions": "755"}}
                 await apply_inbound_event(event, ctx)  # first: applied + logged
@@ -117,8 +119,8 @@ class TestHandleLanEvent:
         from hsync_common.permissions import mode_to_octal
         from loguru import logger
 
-        from hsync_client.event_dispatch import EventDispatchContext
-        from hsync_client.logger import _format_record_plain
+        from hsync_client.sync.event_dispatch import EventDispatchContext
+        from hsync_client.telemetry.logger import _format_record_plain
 
         ctx = EventDispatchContext()
         captured: list[str] = []
@@ -131,9 +133,9 @@ class TestHandleLanEvent:
         try:
             config = {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "bidirectional"}
             with (
-                patch("hsync_client.event_dispatch.CONFIG", config),
-                patch("hsync_client.sync.CONFIG", config),
-                patch("hsync_client.event_dispatch.emit_event") as mock_emit,
+                patch_sync("CONFIG", config),
+                patch_sync("CONFIG", config),
+                patch_sync("emit_event") as mock_emit,
             ):
                 # Pre-create the directory as our own local mkdir would, and
                 # send an added event carrying its actual permissions.
@@ -152,7 +154,7 @@ class TestHandleLanEvent:
         # No *transfer* event (that would fake an operation that never happened),
         # but the directory verdict is reported: the peer announced a directory
         # this node already holds, so the folder row can settle.
-        from hsync_client.events import UiEventName
+        from hsync_client.telemetry.events import UiEventName
 
         emitted = [(call.args[0], call.kwargs) for call in mock_emit.call_args_list]
         assert emitted == [(UiEventName.dir_status, {"path": str(echo_dir), "state": "synced"})], (
@@ -180,8 +182,8 @@ class TestHandleLanEvent:
         }
 
         with (
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.event_dispatch.update_file") as mock_update,
+            patch_sync("CONFIG", config),
+            patch_sync("update_file") as mock_update,
         ):
             await apply_inbound_event(event_data, _build_p2p_dispatch_ctx(None))
 
@@ -219,7 +221,7 @@ class TestHandleLanEvent:
             "SYNC_DIRECTION": "bidirectional",
         }
 
-        with patch("hsync_client.event_dispatch.CONFIG", config):
+        with patch_sync("CONFIG", config):
             await apply_inbound_event(event_data, _build_p2p_dispatch_ctx(None))
 
         # File should be renamed
@@ -251,7 +253,7 @@ class TestHandleLanEvent:
             "DELETION_POLICY": "propagate",
         }
 
-        with patch("hsync_client.event_dispatch.CONFIG", config):
+        with patch_sync("CONFIG", config):
             await apply_inbound_event(event_data, _build_p2p_dispatch_ctx(None))
 
         # File should be deleted
@@ -282,7 +284,7 @@ class TestHandleLanEvent:
             "DELETION_POLICY": "keep",
         }
 
-        with patch("hsync_client.event_dispatch.CONFIG", config):
+        with patch_sync("CONFIG", config):
             await apply_inbound_event(event_data, _build_p2p_dispatch_ctx(None))
 
         # File should still exist
@@ -309,8 +311,8 @@ class TestHandleLanEvent:
         }
 
         with (
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.event_dispatch.update_file") as mock_update,
+            patch_sync("CONFIG", config),
+            patch_sync("update_file") as mock_update,
         ):
             await apply_inbound_event(event_data, _build_p2p_dispatch_ctx(None))
 
@@ -331,8 +333,8 @@ class TestHandleLanEvent:
         }
 
         with (
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.event_dispatch.update_file") as mock_update,
+            patch_sync("CONFIG", config),
+            patch_sync("update_file") as mock_update,
         ):
             await apply_inbound_event(event_data, _build_p2p_dispatch_ctx(None))
 
@@ -359,7 +361,7 @@ class TestHandleLanEvent:
             "SYNC_DIRECTION": "bidirectional",
         }
 
-        with patch("hsync_client.event_dispatch.CONFIG", config):
+        with patch_sync("CONFIG", config):
             await apply_inbound_event(event_data, _build_p2p_dispatch_ctx(None))
 
         link = tmp_path / "link.txt"
@@ -383,7 +385,7 @@ class TestHandleLanEvent:
             "SYNC_DIRECTION": "bidirectional",
         }
 
-        with patch("hsync_client.event_dispatch.CONFIG", config):
+        with patch_sync("CONFIG", config):
             await apply_inbound_event(event_data, _build_p2p_dispatch_ctx(None))
 
         assert not src_dir.exists()
@@ -410,7 +412,7 @@ class TestHandleLanEvent:
             "SYNC_DIRECTION": "bidirectional",
         }
 
-        with patch("hsync_client.event_dispatch.CONFIG", config):
+        with patch_sync("CONFIG", config):
             await apply_inbound_event(event_data, _build_p2p_dispatch_ctx(None))
         # Should not crash – just logs a warning
 
@@ -442,7 +444,7 @@ class TestHandleLanEvent:
             "SYNC_DIRECTION": "bidirectional",
         }
 
-        with patch("hsync_client.event_dispatch.CONFIG", config):
+        with patch_sync("CONFIG", config):
             await apply_inbound_event(event_data, _build_p2p_dispatch_ctx(None))
 
         # Neither file exists – no crash
@@ -466,7 +468,7 @@ class TestHandleLanEvent:
             "DELETION_POLICY": "propagate",
         }
 
-        with patch("hsync_client.event_dispatch.CONFIG", config):
+        with patch_sync("CONFIG", config):
             await apply_inbound_event(event_data, _build_p2p_dispatch_ctx(None))
 
         assert not target.exists()
@@ -497,7 +499,7 @@ class TestHandleLanEvent:
             "DELETION_POLICY": "propagate",
         }
 
-        with patch("hsync_client.event_dispatch.CONFIG", config):
+        with patch_sync("CONFIG", config):
             await apply_inbound_event(event_data, _build_p2p_dispatch_ctx(None))
 
         assert not sentinel.exists()
@@ -526,8 +528,8 @@ class TestHandleLanEvent:
         handler = P2PSlaveFileEventHandler("host", 9753, use_https=False)
 
         with (
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.event_dispatch.update_file"),
+            patch_sync("CONFIG", config),
+            patch_sync("update_file"),
         ):
             await apply_inbound_event(event_data, _build_p2p_dispatch_ctx(handler))
 
@@ -548,7 +550,7 @@ class TestHandleLanEvent:
             "DELETION_POLICY": "propagate",
         }
 
-        with patch("hsync_client.event_dispatch.CONFIG", config):
+        with patch_sync("CONFIG", config):
             await apply_inbound_event(event_data, _build_p2p_dispatch_ctx(None))
         # Should not crash
 
@@ -565,7 +567,7 @@ class TestHandleLanEvent:
         }
         config = {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "bidirectional"}
         handler = P2PSlaveFileEventHandler("host", 9753, use_https=False)
-        with patch("hsync_client.event_dispatch.CONFIG", config):
+        with patch_sync("CONFIG", config):
             await apply_inbound_event(event_data, _build_p2p_dispatch_ctx(handler))
         src_abs = str(tmp_path / "old.txt")
         dst_abs = str(tmp_path / "new.txt")
@@ -593,7 +595,7 @@ class TestHandleLanEvent:
             "DELETION_POLICY": "propagate",
         }
         handler = P2PSlaveFileEventHandler("host", 9753, use_https=False)
-        with patch("hsync_client.event_dispatch.CONFIG", config):
+        with patch_sync("CONFIG", config):
             await apply_inbound_event(event_data, _build_p2p_dispatch_ctx(handler))
 
         root_abs = str(tmp_path / "deldir")
@@ -620,7 +622,7 @@ class TestHandleLanEvent:
             "DELETION_POLICY": "propagate",
         }
 
-        with patch("hsync_client.event_dispatch.CONFIG", config):
+        with patch_sync("CONFIG", config):
             await apply_inbound_event(event_data, _build_p2p_dispatch_ctx(None))
         # Should not crash
 
@@ -647,8 +649,8 @@ class TestHandleLanEvent:
         }
 
         with (
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.event_dispatch.update_file") as mock_update,
+            patch_sync("CONFIG", config),
+            patch_sync("update_file") as mock_update,
         ):
             await apply_inbound_event(event_data, _build_p2p_dispatch_ctx(None))
             mock_update.assert_not_called()
@@ -676,8 +678,8 @@ class TestHandleLanEvent:
         }
 
         with (
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.event_dispatch.update_file") as mock_update,
+            patch_sync("CONFIG", config),
+            patch_sync("update_file") as mock_update,
         ):
             await apply_inbound_event(event_data, _build_p2p_dispatch_ctx(None))
             mock_update.assert_called_once()
@@ -690,13 +692,13 @@ class TestInboundOriginTracker:
         pass
 
     def test_mark_and_consume_returns_cid(self):
-        from hsync_client.p2p_websocket import consume_inbound_origin, mark_inbound_origin
+        from hsync_client.p2p.ws.events import consume_inbound_origin, mark_inbound_origin
 
         mark_inbound_origin("/bucket/a.txt", "slave-1")
         assert consume_inbound_origin("/bucket/a.txt") == "slave-1"
 
     def test_consume_is_one_shot(self):
-        from hsync_client.p2p_websocket import consume_inbound_origin, mark_inbound_origin
+        from hsync_client.p2p.ws.events import consume_inbound_origin, mark_inbound_origin
 
         mark_inbound_origin("/bucket/a.txt", "slave-1")
         assert consume_inbound_origin("/bucket/a.txt") == "slave-1"
@@ -704,12 +706,12 @@ class TestInboundOriginTracker:
         assert consume_inbound_origin("/bucket/a.txt") is None
 
     def test_consume_unknown_path_returns_none(self):
-        from hsync_client.p2p_websocket import consume_inbound_origin
+        from hsync_client.p2p.ws.events import consume_inbound_origin
 
         assert consume_inbound_origin("/bucket/never_marked.txt") is None
 
     def test_mark_empty_inputs_noop(self):
-        from hsync_client.p2p_websocket import consume_inbound_origin, mark_inbound_origin
+        from hsync_client.p2p.ws.events import consume_inbound_origin, mark_inbound_origin
 
         mark_inbound_origin("", "slave-1")
         mark_inbound_origin("/bucket/x", "")
@@ -717,7 +719,7 @@ class TestInboundOriginTracker:
         assert consume_inbound_origin("/bucket/x") is None
 
     def test_expired_entry_returns_none(self):
-        from hsync_client.p2p_websocket import consume_inbound_origin, mark_inbound_origin
+        from hsync_client.p2p.ws.events import consume_inbound_origin, mark_inbound_origin
 
         mark_inbound_origin("/bucket/a.txt", "slave-1", ttl=-1.0)
         assert consume_inbound_origin("/bucket/a.txt") is None
@@ -738,8 +740,8 @@ class TestSlaveRecordsLocalDeletionMarker:
         from hsync_common.models.file import File as FileModel
         from hsync_common.models.tombstone import tombstone_key
 
-        from hsync_client import sync_state as ss_mod
-        from hsync_client import tombstones as ts_mod
+        from hsync_client.state import sync_state as ss_mod
+        from hsync_client.state import tombstones as ts_mod
 
         target = tmp_path / "gone.txt"
         target.write_text("content")
@@ -756,7 +758,7 @@ class TestSlaveRecordsLocalDeletionMarker:
         }
 
         # A tracked file: the marker must inherit the recorded hash + clock.
-        with patch("hsync_client.state_backend.CONFIG", cfg):
+        with patch("hsync_client.state.backend.CONFIG", cfg):
             ss_mod.record_base(str(target), base_hash or "")
             ss_mod.flush()
             ss_mod._registry.clear()
@@ -773,14 +775,14 @@ class TestSlaveRecordsLocalDeletionMarker:
             # No real thread toward a fake master: the HTTP DELETE is
             # irrelevant to the tombstone guarantee under test.
             patch.object(handler, "_start_operation"),
-            patch("hsync_client.p2p_websocket.CONFIG", cfg),
-            patch("hsync_client.state_backend.CONFIG", cfg),
-            patch("hsync_client.state_backend.CONFIG", cfg),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", cfg),
+            patch("hsync_client.state.backend.CONFIG", cfg),
+            patch("hsync_client.state.backend.CONFIG", cfg),
         ):
             handler.on_deleted(event)
             handler._flush_pending_deletes()
 
-        with patch("hsync_client.state_backend.CONFIG", cfg):
+        with patch("hsync_client.state.backend.CONFIG", cfg):
             payload = ts_mod.get_payload()
             key = tombstone_key("gone.txt")
             assert key in payload, "slave did not record a local deletion marker"
@@ -788,7 +790,7 @@ class TestSlaveRecordsLocalDeletionMarker:
             # The inherited clock is ticked by the local cid (causal provenance).
             assert payload[key]["vclock"] == {cid: 1}
 
-        with patch("hsync_client.state_backend.CONFIG", cfg):
+        with patch("hsync_client.state.backend.CONFIG", cfg):
             # The merge base is dropped: a re-created path starts fresh.
             assert ss_mod.get_base_hash(str(target)) is None
 
@@ -798,8 +800,8 @@ class TestSlaveRecordsLocalDeletionMarker:
         from hsync_common.models.file import File as FileModel
         from hsync_common.models.tombstone import tombstone_key
 
-        from hsync_client import sync_state as ss_mod
-        from hsync_client import tombstones as ts_mod
+        from hsync_client.state import sync_state as ss_mod
+        from hsync_client.state import tombstones as ts_mod
 
         target = tmp_path / "data.txt"
         hidden_dest = tmp_path / ".goutputstream-data.txt"
@@ -816,7 +818,7 @@ class TestSlaveRecordsLocalDeletionMarker:
             "DELETION_POLICY": "propagate",
         }
 
-        with patch("hsync_client.state_backend.CONFIG", cfg):
+        with patch("hsync_client.state.backend.CONFIG", cfg):
             ss_mod.record_base(str(target), base_hash or "")
             ss_mod.flush()
             ss_mod._registry.clear()
@@ -834,14 +836,14 @@ class TestSlaveRecordsLocalDeletionMarker:
 
         with (
             patch.object(handler, "_start_operation"),
-            patch("hsync_client.p2p_websocket.CONFIG", cfg),
-            patch("hsync_client.state_backend.CONFIG", cfg),
-            patch("hsync_client.state_backend.CONFIG", cfg),
-            patch("hsync_client.p2p_websocket.is_hidden_file", side_effect=_fake_hidden),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", cfg),
+            patch("hsync_client.state.backend.CONFIG", cfg),
+            patch("hsync_client.state.backend.CONFIG", cfg),
+            patch("hsync_client.p2p.ws.handlers.is_hidden_file", side_effect=_fake_hidden),
         ):
             handler.on_moved(event)
 
-        with patch("hsync_client.state_backend.CONFIG", cfg):
+        with patch("hsync_client.state.backend.CONFIG", cfg):
             key = tombstone_key("data.txt")
             assert key in ts_mod.get_payload(), (
                 "visible→hidden move did not record a local deletion marker"
@@ -890,8 +892,8 @@ class TestEventLoopRemainsResponsive:
                 ticks.append(_time.monotonic())
 
         with (
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.event_dispatch.update_file", side_effect=slow_update),
+            patch_sync("CONFIG", config),
+            patch_sync("update_file", side_effect=slow_update),
         ):
             await asyncio.gather(
                 apply_inbound_event(event_data, _build_p2p_dispatch_ctx(None)), ticker()

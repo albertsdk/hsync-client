@@ -27,15 +27,16 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from hsync_client.config import HsyncConfig
-from hsync_client.constants import (
+from hsync_client.config.constants import (
     WATCHER_START_RETRY_DELAY_S,
     WATCHER_UPGRADE_BACKOFF_FACTOR,
     WATCHER_UPGRADE_PROBE_INITIAL_S,
 )
-from hsync_client.exceptions import WatcherStartError
+from hsync_client.config.model import HsyncConfig
+from hsync_client.runtime.errors import WatcherStartError
+from hsync_client.sync.watcher import WatcherLimit, WatcherManager, watcher_oserror_class
 from hsync_client.utils.resources import WatchBudget
-from hsync_client.watcher import WatcherLimit, WatcherManager, watcher_oserror_class
+from tests.sync_owner import patch_sync
 
 
 @pytest.fixture(autouse=True)
@@ -69,7 +70,7 @@ class TestInotifyEventFilter:
             FileOpenedEvent,
         )
 
-        from hsync_client.watcher import _INOTIFY_EVENT_FILTER
+        from hsync_client.sync.watcher import _INOTIFY_EVENT_FILTER
 
         filter_set = set(_INOTIFY_EVENT_FILTER)
         assert FileOpenedEvent not in filter_set, "open events must be excluded"
@@ -91,7 +92,7 @@ class TestInotifyEventFilter:
         manager = WatcherManager("/tmp/fake-bucket")
         manager._registrations.append((object(), "/tmp/fake-bucket", True))  # type: ignore[attr-defined]
         with patch(
-            "hsync_client.watcher.WatcherManager._new_observer", return_value=_FakeObserver()
+            "hsync_client.sync.watcher.WatcherManager._new_observer", return_value=_FakeObserver()
         ):
             manager._build_and_start("inotify")
 
@@ -107,14 +108,14 @@ class TestInotifyEventFilter:
         """
         from watchdog.events import DirAttribEvent, FileAttribEvent
 
-        from hsync_client.watcher import _INOTIFY_EVENT_FILTER
+        from hsync_client.sync.watcher import _INOTIFY_EVENT_FILTER
 
         filter_set = set(_INOTIFY_EVENT_FILTER)
         assert FileAttribEvent in filter_set, "file attrib events must be kept"
         assert DirAttribEvent in filter_set, "directory attrib events must be kept"
 
     def test_polling_schedule_carries_no_filter(self):
-        from hsync_client.watcher import _INOTIFY_EVENT_FILTER
+        from hsync_client.sync.watcher import _INOTIFY_EVENT_FILTER
 
         captured: dict[str, Any] = {}
 
@@ -131,7 +132,7 @@ class TestInotifyEventFilter:
         manager = WatcherManager("/tmp/fake-bucket")
         manager._registrations.append((object(), "/tmp/fake-bucket", True))  # type: ignore[attr-defined]
         with patch(
-            "hsync_client.watcher.WatcherManager._new_observer", return_value=_FakeObserver()
+            "hsync_client.sync.watcher.WatcherManager._new_observer", return_value=_FakeObserver()
         ):
             manager._build_and_start("polling")
 
@@ -150,7 +151,7 @@ class TestNativeObserverKwarg:
     """
 
     def test_native_observer_built_without_generate_full_events(self, monkeypatch):
-        import hsync_client.watcher as watcher
+        import hsync_client.sync.watcher as watcher
 
         captured: list[dict[str, Any]] = []
 
@@ -165,7 +166,7 @@ class TestNativeObserverKwarg:
         assert captured == [{}], "the native observer must be built without the kwarg"
 
     def test_inotify_observer_requests_full_events(self, monkeypatch):
-        import hsync_client.watcher as watcher
+        import hsync_client.sync.watcher as watcher
 
         captured: list[dict[str, Any]] = []
 
@@ -239,8 +240,8 @@ class TestWatcherManagerStart:
         manager = _manager_with_build(tmp_path)
         handler = MagicMock()
         with (
-            patch("hsync_client.watcher.warn_if_inotify_watch_limit_low", return_value=None),
-            patch("hsync_client.watcher.warn_if_open_fds_high"),
+            patch_sync("warn_if_inotify_watch_limit_low", return_value=None),
+            patch_sync("warn_if_open_fds_high"),
             patch.object(WatcherManager, "_schedule_supervisor") as schedule,
         ):
             manager.start(handler)
@@ -252,10 +253,10 @@ class TestWatcherManagerStart:
     def test_inotify_watch_limit_downgrades_to_polling(self, tmp_path):
         manager = _manager_with_build(tmp_path, inotify_exc=_WATCH_ERRNO)
         with (
-            patch("hsync_client.watcher.warn_if_inotify_watch_limit_low", return_value=None),
-            patch("hsync_client.watcher.warn_if_open_fds_high"),
+            patch_sync("warn_if_inotify_watch_limit_low", return_value=None),
+            patch_sync("warn_if_open_fds_high"),
             patch.object(WatcherManager, "_schedule_supervisor") as schedule,
-            patch("hsync_client.watcher.log.warning") as warn,
+            patch("hsync_client.sync.watcher.log.warning") as warn,
         ):
             manager.start(MagicMock())
         assert manager._backend == "polling"
@@ -265,10 +266,10 @@ class TestWatcherManagerStart:
     def test_fd_exhaustion_downgrades_to_polling(self, tmp_path):
         manager = _manager_with_build(tmp_path, inotify_exc=_FD_ERRNO)
         with (
-            patch("hsync_client.watcher.warn_if_inotify_watch_limit_low", return_value=None),
-            patch("hsync_client.watcher.warn_if_open_fds_high"),
+            patch_sync("warn_if_inotify_watch_limit_low", return_value=None),
+            patch_sync("warn_if_open_fds_high"),
             patch.object(WatcherManager, "_schedule_supervisor"),
-            patch("hsync_client.watcher.log.warning") as warn,
+            patch("hsync_client.sync.watcher.log.warning") as warn,
         ):
             manager.start(MagicMock())
         assert manager._backend == "polling"
@@ -277,9 +278,9 @@ class TestWatcherManagerStart:
     def test_polling_also_fails_raises_watcher_start_error(self, tmp_path):
         manager = _manager_with_build(tmp_path, inotify_exc=_WATCH_ERRNO, poll_exc=_FD_ERRNO)
         with (
-            patch("hsync_client.watcher.warn_if_inotify_watch_limit_low", return_value=None),
-            patch("hsync_client.watcher.warn_if_open_fds_high"),
-            patch("hsync_client.watcher.log.error") as err,
+            patch_sync("warn_if_inotify_watch_limit_low", return_value=None),
+            patch_sync("warn_if_open_fds_high"),
+            patch("hsync_client.sync.watcher.log.error") as err,
         ):
             with pytest.raises(WatcherStartError) as excinfo:
                 manager.start(MagicMock())
@@ -292,8 +293,8 @@ class TestWatcherManagerStart:
             tmp_path, inotify_exc=OSError(errno.EACCES, "Permission denied")
         )
         with (
-            patch("hsync_client.watcher.warn_if_inotify_watch_limit_low", return_value=None),
-            patch("hsync_client.watcher.warn_if_open_fds_high"),
+            patch_sync("warn_if_inotify_watch_limit_low", return_value=None),
+            patch_sync("warn_if_open_fds_high"),
         ):
             with pytest.raises(OSError) as excinfo:
                 manager.start(MagicMock())
@@ -314,11 +315,11 @@ class TestWatchBudgetStartup:
         manager._build_and_start = _build  # type: ignore[method-assign]
         budget = WatchBudget(dirs=9000, max_watches=8192, capped=False)
         with (
-            patch(
-                "hsync_client.watcher.warn_if_inotify_watch_limit_low",
+            patch_sync(
+                "warn_if_inotify_watch_limit_low",
                 return_value=budget,
             ),
-            patch("hsync_client.watcher.warn_if_open_fds_high"),
+            patch_sync("warn_if_open_fds_high"),
             patch.object(WatcherManager, "_schedule_supervisor"),
         ):
             manager.start(MagicMock())
@@ -336,11 +337,11 @@ class TestWatchBudgetStartup:
         manager._build_and_start = _build  # type: ignore[method-assign]
         budget = WatchBudget(dirs=7000, max_watches=8192, capped=False)
         with (
-            patch(
-                "hsync_client.watcher.warn_if_inotify_watch_limit_low",
+            patch_sync(
+                "warn_if_inotify_watch_limit_low",
                 return_value=budget,
             ),
-            patch("hsync_client.watcher.warn_if_open_fds_high"),
+            patch_sync("warn_if_open_fds_high"),
             patch.object(WatcherManager, "_schedule_supervisor"),
         ):
             manager.start(MagicMock())
@@ -351,11 +352,11 @@ class TestWatchBudgetStartup:
         manager = _manager_with_build(tmp_path, poll_exc=_FD_ERRNO)
         budget = WatchBudget(dirs=9000, max_watches=8192, capped=False)
         with (
-            patch(
-                "hsync_client.watcher.warn_if_inotify_watch_limit_low",
+            patch_sync(
+                "warn_if_inotify_watch_limit_low",
                 return_value=budget,
             ),
-            patch("hsync_client.watcher.warn_if_open_fds_high"),
+            patch_sync("warn_if_open_fds_high"),
         ):
             with pytest.raises(WatcherStartError):
                 manager.start(MagicMock())
@@ -363,7 +364,7 @@ class TestWatchBudgetStartup:
     def test_runtime_downgrade_reports_the_triggering_limit(self, tmp_path):
         manager = _manager_with_build(tmp_path)
         manager._observer = MagicMock()
-        with patch("hsync_client.watcher.emit_warning") as warn:
+        with patch_sync("emit_warning") as warn:
             manager._request_downgrade(WatcherLimit.INOTIFY_WATCHES)
             manager._downgrade()
         assert warn.call_args.kwargs["reason"] == "inotify_watches_exceeded"
@@ -372,7 +373,7 @@ class TestWatchBudgetStartup:
     def test_runtime_downgrade_without_a_known_cause_stays_generic(self, tmp_path):
         manager = _manager_with_build(tmp_path)
         manager._observer = MagicMock()
-        with patch("hsync_client.watcher.emit_warning") as warn:
+        with patch_sync("emit_warning") as warn:
             manager._downgrade()
         assert warn.call_args.kwargs["reason"] == "polling_fallback"
 
@@ -381,7 +382,7 @@ class TestWatcherManagerScheduleDirectory:
     """Runtime dynamic watch: schedule, skip on a limit, re-raise otherwise."""
 
     def test_success_schedules_on_observer(self, tmp_path):
-        from hsync_client.watcher import _INOTIFY_EVENT_FILTER
+        from hsync_client.sync.watcher import _INOTIFY_EVENT_FILTER
 
         manager = WatcherManager(str(tmp_path))
         observer = MagicMock()
@@ -400,7 +401,7 @@ class TestWatcherManagerScheduleDirectory:
         manager._observer = observer
         with (
             patch.object(WatcherManager, "_request_downgrade") as request,
-            patch("hsync_client.watcher.log.warning") as warn,
+            patch("hsync_client.sync.watcher.log.warning") as warn,
         ):
             manager.schedule_directory(MagicMock(), "/new/dir")
         request.assert_called_once()
@@ -427,7 +428,7 @@ class TestWatcherManagerDowngrade:
         manager._backend = "inotify"
         manager._pending_downgrade = True
         manager._build_and_start = lambda backend: polling  # type: ignore[method-assign]
-        with patch("hsync_client.watcher.log.warning") as warn:
+        with patch("hsync_client.sync.watcher.log.warning") as warn:
             manager._downgrade()
         assert manager._observer is polling
         assert manager._backend == "polling"
@@ -442,7 +443,7 @@ class TestWatcherManagerDowngrade:
         manager._backend = "inotify"
         manager._pending_downgrade = True
         manager._build_and_start = _build_raising(OSError(errno.ENFILE, "nope"))  # type: ignore[method-assign]
-        with patch("hsync_client.watcher.log.error") as err:
+        with patch("hsync_client.sync.watcher.log.error") as err:
             manager._downgrade()
         assert manager._observer is old
         assert manager._backend == "inotify"
@@ -460,7 +461,7 @@ class TestWatcherManagerUpgrade:
         manager._backend = "polling"
         manager._probe_interval = 60.0
         manager._build_and_start = lambda backend: inotify  # type: ignore[method-assign]
-        with patch("hsync_client.watcher.log.warning") as warn:
+        with patch("hsync_client.sync.watcher.log.warning") as warn:
             manager._try_upgrade()
         assert manager._observer is inotify
         assert manager._backend == "inotify"
@@ -488,7 +489,7 @@ class TestWatcherManagerUpgrade:
         manager._pending_downgrade = True
         inotify = MagicMock()
         manager._build_and_start = lambda backend: inotify  # type: ignore[method-assign]
-        with patch("hsync_client.watcher.log.warning"):
+        with patch("hsync_client.sync.watcher.log.warning"):
             manager._try_upgrade()
         assert manager._backend == "inotify"
         # A downgrade request that landed while polling is stale once the
@@ -515,7 +516,7 @@ class TestWatcherManagerStopRace:
             return candidate
 
         manager._build_and_start = _build  # type: ignore[method-assign]
-        with patch("hsync_client.watcher.log.warning") as warn:
+        with patch("hsync_client.sync.watcher.log.warning") as warn:
             manager._downgrade()
         assert manager._observer is None, "stop() must not be overridden by the swap"
         candidate.stop.assert_called_once()
@@ -535,7 +536,7 @@ class TestWatcherManagerStopRace:
             return candidate
 
         manager._build_and_start = _build  # type: ignore[method-assign]
-        with patch("hsync_client.watcher.log.warning") as warn:
+        with patch("hsync_client.sync.watcher.log.warning") as warn:
             manager._try_upgrade()
         assert manager._observer is None, "stop() must not be overridden by the swap"
         candidate.stop.assert_called_once()
@@ -555,7 +556,7 @@ class TestWatcherManagerDowngradeBackoff:
         manager._probe_interval = WATCHER_UPGRADE_PROBE_INITIAL_S
         manager._build_and_start = _build_raising(OSError(errno.ENFILE, "nope"))  # type: ignore[method-assign]
         with (
-            patch("hsync_client.watcher.log.error") as err,
+            patch("hsync_client.sync.watcher.log.error") as err,
             patch.object(WatcherManager, "_schedule_supervisor"),
         ):
             manager._downgrade()
@@ -609,7 +610,7 @@ class TestRunAsMasterWatcherBackoff:
     """A watcher that cannot start tears the half-started WSS server and backs off."""
 
     def test_master_watcher_failure_stops_ws_and_backs_off(self, tmp_path):
-        from hsync_client.p2p_handler import _run_as_master
+        from hsync_client.p2p.handler import _run_as_master
 
         config = _p2p_config(tmp_path)
         p2p_sync = MagicMock()
@@ -642,7 +643,7 @@ class TestRunAsMasterWatcherBackoff:
 
     def test_watcher_failure_retires_http_role_before_ws_stop(self, tmp_path):
         """The HTTP role is retired before the control plane clears the registry."""
-        from hsync_client.p2p_handler import _run_as_master
+        from hsync_client.p2p.handler import _run_as_master
 
         config = _p2p_config(tmp_path)
         p2p_sync = MagicMock()
@@ -670,7 +671,7 @@ class TestRunAsMasterWatcherBackoff:
 
     def test_master_ready_signal_skipped_on_watcher_failure(self, tmp_path):
         """server_ready is not advertised when the watcher could not start."""
-        from hsync_client.p2p_handler import _run_as_master
+        from hsync_client.p2p.handler import _run_as_master
 
         config = _p2p_config(tmp_path)
         p2p_sync = MagicMock()
@@ -693,7 +694,7 @@ class TestRunAsMasterWatcherBackoff:
 
     def test_master_does_not_rebind_the_listener(self, tmp_path):
         """The listener is bound once at startup; the master only installs its role."""
-        from hsync_client.p2p_handler import _run_as_master
+        from hsync_client.p2p.handler import _run_as_master
 
         config = _p2p_config(tmp_path)
         p2p_sync = MagicMock()
@@ -721,7 +722,7 @@ class TestRunAsSlaveWatcherBackoff:
     """A slave whose watcher cannot start backs off before re-entering rendezvous."""
 
     def test_slave_watcher_failure_backs_off_and_loops(self, tmp_path):
-        from hsync_client.p2p_handler import _run_as_slave
+        from hsync_client.p2p.handler import _run_as_slave
 
         config = _p2p_config(tmp_path, ONE_SHOT=False)
         peer_mgr = MagicMock()
@@ -730,13 +731,13 @@ class TestRunAsSlaveWatcherBackoff:
 
         sleep_calls: list[float] = []
         with (
-            patch("hsync_client.p2p_handler.set_config"),
-            patch("hsync_client.p2p_handler._evaluate_master_pin", return_value=True),
-            patch("hsync_client.p2p_handler.sync", new=MagicMock()),
+            patch("hsync_client.p2p.handler.set_config"),
+            patch("hsync_client.p2p.handler._evaluate_master_pin", return_value=True),
+            patch("hsync_client.p2p.handler.sync", new=MagicMock()),
             # Mocked asyncio.run must not receive real coroutines: patched as
             # MagicMocks, no un-awaited coroutine objects are created.
-            patch("hsync_client.p2p_handler.p2p_websocket_client", new=MagicMock()),
-            patch("hsync_client.p2p_handler._with_stdin_commands", new=MagicMock()),
+            patch("hsync_client.p2p.handler.p2p_websocket_client", new=MagicMock()),
+            patch("hsync_client.p2p.handler._with_stdin_commands", new=MagicMock()),
             patch("asyncio.run", side_effect=[None, WatcherStartError("inotify")]),
             patch("time.sleep", side_effect=lambda s: sleep_calls.append(s)),
         ):
@@ -753,18 +754,18 @@ class TestRunAsSlaveWatcherBackoff:
 
     def test_slave_generic_ws_error_keeps_old_fast_loop(self, tmp_path):
         """Non-watcher WebSocket failures keep the pre-existing generic retry."""
-        from hsync_client.p2p_handler import _run_as_slave
+        from hsync_client.p2p.handler import _run_as_slave
 
         config = _p2p_config(tmp_path, ONE_SHOT=False)
         peer_mgr = MagicMock()
         peer_mgr.get_master.return_value = _master_peer()
 
         with (
-            patch("hsync_client.p2p_handler.set_config"),
-            patch("hsync_client.p2p_handler._evaluate_master_pin", return_value=True),
-            patch("hsync_client.p2p_handler.sync", new=MagicMock()),
-            patch("hsync_client.p2p_handler.p2p_websocket_client", new=MagicMock()),
-            patch("hsync_client.p2p_handler._with_stdin_commands", new=MagicMock()),
+            patch("hsync_client.p2p.handler.set_config"),
+            patch("hsync_client.p2p.handler._evaluate_master_pin", return_value=True),
+            patch("hsync_client.p2p.handler.sync", new=MagicMock()),
+            patch("hsync_client.p2p.handler.p2p_websocket_client", new=MagicMock()),
+            patch("hsync_client.p2p.handler._with_stdin_commands", new=MagicMock()),
             patch("asyncio.run", side_effect=[None, RuntimeError("boom")]),
             patch("time.sleep") as mock_sleep,
         ):
@@ -779,7 +780,7 @@ class TestRemoteConnectWatcherBackoff:
 
     @pytest.mark.asyncio
     async def test_remote_watcher_failure_reconnects_with_backoff(self):
-        from hsync_client.remote_websocket import remote_connect
+        from hsync_client.remote.websocket import remote_connect
 
         config = {"RESYNC": None, "RECONNECT_DELAY": 0.01}
 
@@ -795,10 +796,10 @@ class TestRemoteConnectWatcherBackoff:
             raise KeyboardInterrupt("stop loop")
 
         with (
-            patch("hsync_client.remote_websocket.CONFIG", config),
-            patch("hsync_client.remote_websocket.sync", mock_sync),
-            patch("hsync_client.remote_websocket.remote_events", mock_remote_events),
-            patch("hsync_client.remote_websocket.emit_event"),
+            patch("hsync_client.remote.websocket.CONFIG", config),
+            patch("hsync_client.remote.websocket.sync", mock_sync),
+            patch("hsync_client.remote.websocket.remote_events", mock_remote_events),
+            patch("hsync_client.remote.websocket.emit_event"),
         ):
             import contextlib
 

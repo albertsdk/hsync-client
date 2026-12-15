@@ -5,8 +5,8 @@
 Tests for process exit codes and one-shot cycle statistics.
 
 Covers:
-- ``hsync_client.exitcodes``: the code table and its priority order.
-- ``hsync_client.sync._execute_parallel_transfers``: failed-transfer counting.
+- ``hsync_client.cli.exitcodes``: the code table and its priority order.
+- ``hsync_client.sync.transfers._execute_parallel_transfers``: failed-transfer counting.
 - ``run_sync`` mapping from a cycle verdict to a process exit code
   (automation contract documented in ``docs/scheduling.md``).
 """
@@ -16,8 +16,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from hsync_client.exitcodes import ExitCode, exit_code_for_result
-from hsync_client.sync import SyncCycleResult
+from hsync_client.cli.exitcodes import ExitCode, exit_code_for_result
+from hsync_client.sync.cycle import SyncCycleResult
 
 
 class TestExitCodes:
@@ -84,10 +84,10 @@ class TestParallelTransferFailureCounting:
 
         async def _run() -> None:
             with (
-                patch("hsync_client.transfer.download_file"),
-                patch("hsync_client.transfer.upload_file"),
+                patch("hsync_client.transfer.download.download_file"),
+                patch("hsync_client.transfer.upload.upload_file"),
             ):
-                from hsync_client.sync import _execute_parallel_transfers
+                from hsync_client.sync.transfers import _execute_parallel_transfers
 
                 await _execute_parallel_transfers(
                     [self._file("a.txt")], [self._file("b.txt")], counters
@@ -104,10 +104,10 @@ class TestParallelTransferFailureCounting:
 
         async def _run() -> None:
             with (
-                patch("hsync_client.transfer.download_file", side_effect=_boom),
-                patch("hsync_client.transfer.upload_file"),
+                patch("hsync_client.transfer.download.download_file", side_effect=_boom),
+                patch("hsync_client.transfer.upload.upload_file"),
             ):
-                from hsync_client.sync import _execute_parallel_transfers
+                from hsync_client.sync.transfers import _execute_parallel_transfers
 
                 await _execute_parallel_transfers(
                     [self._file("a.txt"), self._file("c.txt")], [], counters
@@ -127,10 +127,10 @@ class TestParallelTransferFailureCounting:
 
         async def _run() -> None:
             with (
-                patch("hsync_client.transfer.download_file"),
-                patch("hsync_client.transfer.upload_file", return_value=False),
+                patch("hsync_client.transfer.download.download_file"),
+                patch("hsync_client.transfer.upload.upload_file", return_value=False),
             ):
-                from hsync_client.sync import _execute_parallel_transfers
+                from hsync_client.sync.transfers import _execute_parallel_transfers
 
                 await _execute_parallel_transfers([], [self._file("b.txt")], counters)
 
@@ -143,10 +143,10 @@ class TestParallelTransferFailureCounting:
 
         async def _run() -> None:
             with (
-                patch("hsync_client.transfer.download_file"),
-                patch("hsync_client.transfer.upload_file"),
+                patch("hsync_client.transfer.download.download_file"),
+                patch("hsync_client.transfer.upload.upload_file"),
             ):
-                from hsync_client.sync import _execute_parallel_transfers
+                from hsync_client.sync.transfers import _execute_parallel_transfers
 
                 await _execute_parallel_transfers([self._file("a.txt")], [])
 
@@ -167,7 +167,7 @@ class TestOneShotExitCodeMapping:
         kwargs = self._kwargs(tmp_path)
         with (
             patch("hsync_client.main_logic.setup_logging", return_value=MagicMock()),
-            patch("hsync_client.runtime_resolvers.get_api_key", return_value="test-key"),
+            patch("hsync_client.config.runtime_resolvers.get_api_key", return_value="test-key"),
             patch("hsync_client.main_logic._check_server_connectivity", return_value=True),
             patch("hsync_client.main_logic.set_config"),
             patch("hsync_client.main_logic.set_debug"),
@@ -217,14 +217,14 @@ class TestSyncFatalMapsToExitOne:
     """A fatal sync failure is reported as exit code 1 without a traceback."""
 
     def test_network_error_exits_one(self, tmp_path):
-        from hsync_client.exceptions import NetworkError
         from hsync_client.main_logic import run_sync
+        from hsync_client.runtime.errors import NetworkError
         from tests.test_main_logic_sync import _default_run_sync_kwargs
 
         kwargs = _default_run_sync_kwargs(tmp_path, server_url="https://localhost:8000")
         with (
             patch("hsync_client.main_logic.setup_logging", return_value=MagicMock()),
-            patch("hsync_client.runtime_resolvers.get_api_key", return_value="test-key"),
+            patch("hsync_client.config.runtime_resolvers.get_api_key", return_value="test-key"),
             patch("hsync_client.main_logic._check_server_connectivity", return_value=True),
             patch("hsync_client.main_logic.set_config"),
             patch("hsync_client.main_logic.set_debug"),

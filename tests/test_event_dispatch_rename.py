@@ -4,11 +4,11 @@
 """Tests for rename handling in the unified ``event_dispatch`` module."""
 
 import os
-from unittest.mock import patch
 
-from hsync_client.event_dispatch import _same_local_entry, apply_inbound_event
-from hsync_client.events import UiEventName
-from hsync_client.remote_websocket import REMOTE_DISPATCH_CTX
+from hsync_client.remote.websocket import REMOTE_DISPATCH_CTX
+from hsync_client.sync.event_dispatch import _same_local_entry, apply_inbound_event
+from hsync_client.telemetry.events import UiEventName
+from tests.sync_owner import patch_sync
 
 
 class TestApplyInboundRenameEvent:
@@ -32,7 +32,7 @@ class TestApplyInboundRenameEvent:
         }
         config = {"LOCAL_BUCKET": str(bucket)}
 
-        with patch("hsync_client.event_dispatch.CONFIG", config):
+        with patch_sync("CONFIG", config):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
 
         assert src_file.exists()
@@ -51,7 +51,7 @@ class TestApplyInboundRenameEvent:
         }
         config = {"LOCAL_BUCKET": str(tmp_path)}
 
-        with patch("hsync_client.event_dispatch.CONFIG", config):
+        with patch_sync("CONFIG", config):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
 
         assert dst_dir.exists()
@@ -67,8 +67,8 @@ class TestApplyInboundRenameEvent:
         config = {"LOCAL_BUCKET": str(tmp_path)}
 
         with (
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.event_dispatch.update_dir") as mock_update,
+            patch_sync("CONFIG", config),
+            patch_sync("update_dir") as mock_update,
         ):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
             mock_update.assert_called_once_with(event["dst"])
@@ -93,7 +93,7 @@ class TestApplyInboundRenameEvent:
         }
         config = {"LOCAL_BUCKET": str(tmp_path)}
 
-        with patch("hsync_client.event_dispatch.CONFIG", config):
+        with patch_sync("CONFIG", config):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
 
         assert dst_file.exists()
@@ -123,8 +123,8 @@ class TestApplyInboundRenameEvent:
                 seen["dst_exists"] = (tmp_path / "dest.txt").exists()
 
         with (
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.event_dispatch.emit_event", side_effect=_capture),
+            patch_sync("CONFIG", config),
+            patch_sync("emit_event", side_effect=_capture),
         ):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
 
@@ -147,8 +147,8 @@ class TestApplyInboundRenameEvent:
         config = {"LOCAL_BUCKET": str(tmp_path)}
 
         with (
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.event_dispatch.download_file") as mock_dl,
+            patch_sync("CONFIG", config),
+            patch_sync("download_file") as mock_dl,
         ):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
             mock_dl.assert_called_once()
@@ -170,7 +170,7 @@ class TestRenameDestinationGuard:
         }
         config = {"LOCAL_BUCKET": str(bucket)}
 
-        with patch("hsync_client.event_dispatch.CONFIG", config):
+        with patch_sync("CONFIG", config):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
 
         assert (bucket / "a.txt").read_text() == "local a"

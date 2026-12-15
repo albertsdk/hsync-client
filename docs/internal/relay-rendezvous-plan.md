@@ -37,11 +37,11 @@ must replace with cryptography or accept losing.
 | # | Requirement | Where it lives today |
 |---|---|---|
 | 1 | A record per `(cid, bucket, group)`: `endpoints[]`, `cert_fp`, `version`, `capacity`, `connected`, `server_ready`, `prefer_master`, `never_master`, `sync_direction` | `hsync_common/protocol/rendezvous.py::RdvRegister`, `::RdvPeer` |
-| 2 | Random-sample query (`limit` 1–50), TTL 60 s, client refresh 30 s | `hsync-rendezvous/protocol-spec/rdv-1.md`; `hsync_client/p2p_rendezvous_rdv.py::RdvRendezvous` |
-| 3 | Echo of the observed public address (`ack.observed_endpoint`) — the STUN-equivalent answer | `hsync_client/stun.py::observed_address`, `hsync_client/nat_traversal.py::candidate_endpoints` |
+| 2 | Random-sample query (`limit` 1–50), TTL 60 s, client refresh 30 s | `hsync-rendezvous/protocol-spec/rdv-1.md`; `hsync_client/p2p/rendezvous/rdv.py::RdvRendezvous` |
+| 3 | Echo of the observed public address (`ack.observed_endpoint`) — the STUN-equivalent answer | `hsync_client/net/stun.py::observed_address`, `hsync_client/net/nat.py::candidate_endpoints` |
 | 4 | Bucket authentication: `HMAC-SHA256(key, "rdv/1" \|\| bucket)[:32]` | `hsync_common/protocol/rendezvous.py::derive_bucket_token` |
 | 5 | Record ownership / anti-hijack (only the source that registered a record may replace or renew it) | `hsync-rendezvous` daemon only (`routing.py`) |
-| 6 | Transport encryption **and node identity** via certificate pinning / TOFU | `hsync_client/rendezvous_trust.py::RendezvousTrustStore`, `hsync_client/rdv_client.py::RendezvousClient`, ADR-0034 / ADR-0035 |
+| 6 | Transport encryption **and node identity** via certificate pinning / TOFU | `hsync_client/trust/rendezvous.py::RendezvousTrustStore`, `hsync_client/p2p/rendezvous/rdv_client.py::RendezvousClient`, ADR-0034 / ADR-0035 |
 | 7 | A **no-log, RAM-only** operator, with `--private` authenticating every frame | `hsync-rendezvous` invariants |
 
 Consequences for the design: with an untrusted public relay, (5) becomes
@@ -52,29 +52,29 @@ on its own", and (7) is **lost** and must be documented.
 
 The client is already structured for a new source — the seam exists:
 
-* `hsync_client/p2p_rendezvous.py::RendezvousPlan` — the `Protocol` the sync core
+* `hsync_client/p2p/rendezvous/base.py::RendezvousPlan` — the `Protocol` the sync core
   consumes; `p2p_handler.run_p2p_mode` never branches on the plan.
-* `hsync_client/p2p_rendezvous.py::build_rendezvous_plan` — the **single decision
+* `hsync_client/p2p/rendezvous/base.py::build_rendezvous_plan` — the **single decision
   point**: no rendezvous → `MdnsRendezvous`; rendezvous configured →
   `HybridRendezvous(mdns, rendezvous)`.
-* `hsync_client/p2p_rendezvous.py::RendezvousPlanState` — shared trivial state
+* `hsync_client/p2p/rendezvous/base.py::RendezvousPlanState` — shared trivial state
   (port, `PeerManager`, connected-clients provider, election advertisement), the
   single construction point for the peer manager.
-* `hsync_client/p2p_rendezvous_hybrid.py::HybridRendezvous` — two children only,
+* `hsync_client/p2p/rendezvous/hybrid.py::HybridRendezvous` — two children only,
   **hardcoded** to mDNS + rendezvous (ADR-0039); a third source needs it
   generalised to N children.
-* `hsync_client/p2p_peers.py::Peer` — already carries `endpoints`,
+* `hsync_client/p2p/peers.py::Peer` — already carries `endpoints`,
   `cert_fingerprint`, `capabilities_known`, election flags: a relay record maps
   onto it without model changes.
-* `hsync_client/rdv_client.py::RendezvousClient` — QUIC/TLS client with the trust
+* `hsync_client/p2p/rendezvous/rdv_client.py::RendezvousClient` — QUIC/TLS client with the trust
   gate; `build_register_frame` / `build_query_frame` / `build_refresh_frame` /
   `build_leave_frame` build the `rdv/1` frames.
-* `hsync_client/p2p_rendezvous_rdv.py` — the `RdvPeer` → `Peer` mapping
+* `hsync_client/p2p/rendezvous/rdv.py` — the `RdvPeer` → `Peer` mapping
   lives **inside this module**; a second network backend must reuse it, not copy
   it (DRY, see §8.1).
 * Identity material for signing records already exists with no new dependency:
   the device keeps a persistent ECDSA P-256 key + self-signed certificate
-  (`hsync_client/ssl_utils.py::load_or_create_master_cert`, stored under
+  (`hsync_client/net/tls.py::load_or_create_master_cert`, stored under
   `$HSYNC_DEVICE_DIR`; `cryptography` is already a dependency of both
   `hsync-client` and `hsync-common`).
 
@@ -372,7 +372,7 @@ happen once regardless of which option wins.
 ### 8.1 Shared enablers (needed by both A and C)
 
 1. **Generalise `HybridRendezvous` to N children.**
-   `hsync_client/p2p_rendezvous_hybrid.py::HybridRendezvous` hardcodes
+   `hsync_client/p2p/rendezvous/hybrid.py::HybridRendezvous` hardcodes
    `mdns` + `rendezvous`. Replace with a list of child plans, keeping the ADR-0039
    and ADR-0045 semantics: one shared `PeerManager`, presence emitted once, a
    disabled child source skipped (never fatal), `endpoint_published()` = AND of
@@ -392,9 +392,9 @@ happen once regardless of which option wins.
 |---|---|---|
 | A1 | `hsync-common/hsync_common/protocol/rendezvous.py` | `rv/1` record: strict `TypedDict` + hand-written validators (same style as `protocol/rendezvous.py`, no pydantic), `derive_bucket_namespace`, `sign_record`, `verify_record`; the docstring must declare its consumers (public-API traceability rule) |
 | A2 | `hsync-common/tests/test_protocol_rendezvous.py` + `protocol/fixtures/rendezvous-*.json` | Golden fixtures; tampered signature, stale `seq`, expired `ttl`, foreign namespace |
-| A3 | `hsync-client/hsync_client/stun.py` | RFC 5389 binding client (replaces the ack-only path **for this backend**); keep `observed_address` for the rendezvous; `HSYNC_STUN_SERVERS` override |
+| A3 | `hsync-client/hsync_client/net/stun.py` | RFC 5389 binding client (replaces the ack-only path **for this backend**); keep `observed_address` for the rendezvous; `HSYNC_STUN_SERVERS` override |
 | A4 | `hsync-client/hsync_client/p2p_rendezvous_relay.py` | New `RendezvousPlan`: publish/refresh on the relay, subscribe/long-poll (or MQTT), verify → map via §8.1.2 → `PeerManager` |
-| A5 | `hsync-client/hsync_client/config.py`, `cli.py` | Endpoint schema (`ntfy://…`, `mqtts://…`) or a dedicated `HSYNC_RENDEZVOUS_RELAY`; reject `--rendezvous-fingerprint/-tofu/-trust`; validate next to `_build_rendezvous_servers` without changing its rendezvous semantics |
+| A5 | `hsync-client/hsync_client/config/model.py`, `cli.py` | Endpoint schema (`ntfy://…`, `mqtts://…`) or a dedicated `HSYNC_RENDEZVOUS_RELAY`; reject `--rendezvous-fingerprint/-tofu/-trust`; validate next to `_build_rendezvous_servers` without changing its rendezvous semantics |
 | A6 | Events | The `rendezvous` event `plan` value becomes `"mdns+relay"`; verify the events schema in `hsync-common` and the desktop consumer |
 | A7 | Tests | `tests/test_p2p_rendezvous_relay.py` with a fake local relay (deterministic), signature/replay/namespace cases; `test_bb_*` only against the local fake relay — never against `ntfy.sh` in CI |
 | A8 | Desktop | `hsync_desktop/engine/endpoints.py::normalize_rendezvous_server_endpoints` + settings/wizard + **12 locales** |
@@ -408,7 +408,7 @@ are a protocol contract — independent review plus fixtures, not only unit test
 
 | Step | Artifact | Notes |
 |---|---|---|
-| C1 | `hsync_client/constants.py` | `RENDEZVOUS_SEEDS_DEFAULT: tuple[str, ...]` (≥ 2 seeds) + docstring naming the consumers |
+| C1 | `hsync_client/config/constants.py` | `RENDEZVOUS_SEEDS_DEFAULT: tuple[str, ...]` (≥ 2 seeds) + docstring naming the consumers |
 | C2 | `build_rendezvous_plan` + §8.1.1 | Use the seeds when the user configured none; fall back across seeds so one dead node does not disable cross-network rendezvous |
 | C3 | Trust UX | Default nodes are still pinned/TOFU (ADR-0034/0035); decide whether a shipped seed may be `accept-new` by default (recommendation: keep `ask`, document the non-interactive path) |
 | C4 | Ops | Two tiny nodes (Oracle Always Free ARM, or Cloudflare Tunnel + a home host); fingerprints published out of band |
@@ -494,18 +494,18 @@ cd hsync-common && .venv/bin/python -m ruff check .
 
 **Code anchors**
 
-* `hsync_client/p2p_rendezvous.py::RendezvousPlan`, `::RendezvousPlanState`,
+* `hsync_client/p2p/rendezvous/base.py::RendezvousPlan`, `::RendezvousPlanState`,
   `::build_rendezvous_plan`
-* `hsync_client/p2p_rendezvous_rdv.py::RdvRendezvous`
-* `hsync_client/p2p_rendezvous_hybrid.py::HybridRendezvous`
-* `hsync_client/p2p_peers.py::Peer`, `::PeerManager`, `::dial_candidates`
-* `hsync_client/rdv_client.py::RendezvousClient`, `::build_register_frame`,
+* `hsync_client/p2p/rendezvous/rdv.py::RdvRendezvous`
+* `hsync_client/p2p/rendezvous/hybrid.py::HybridRendezvous`
+* `hsync_client/p2p/peers.py::Peer`, `::PeerManager`, `::dial_candidates`
+* `hsync_client/p2p/rendezvous/rdv_client.py::RendezvousClient`, `::build_register_frame`,
   `::build_query_frame`, `::build_refresh_frame`, `::build_leave_frame`
-* `hsync_client/rendezvous_trust.py::RendezvousTrustStore`
-* `hsync_client/stun.py::observed_address`,
-  `hsync_client/nat_traversal.py::candidate_endpoints`
-* `hsync_client/ssl_utils.py::load_or_create_master_cert`
-* `hsync_client/cli.py::_build_rendezvous`
+* `hsync_client/trust/rendezvous.py::RendezvousTrustStore`
+* `hsync_client/net/stun.py::observed_address`,
+  `hsync_client/net/nat.py::candidate_endpoints`
+* `hsync_client/net/tls.py::load_or_create_master_cert`
+* `hsync_client/cli/app.py::_build_rendezvous`
 * `hsync_common/protocol/rendezvous.py::RdvRegister`, `::RdvPeer`,
   `::derive_bucket_token`
 * `hsync_common/protocol/tls_trust.py::TrustPolicy`

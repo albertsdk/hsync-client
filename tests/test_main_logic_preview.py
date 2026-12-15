@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from hsync_client.main_logic import _run_preview
+from tests.sync_owner import patch_sync
 
 
 @pytest.fixture(autouse=True)
@@ -19,15 +20,14 @@ def _static_folder():
     would mint; the cases below model a healthy, already-tracked folder with
     nothing offline-deleted, so only the parts each test patches vary.
     """
-    from hsync_client.state_backend import FolderAvailability
+    from hsync_client.state.backend import FolderAvailability
 
     with (
-        patch(
-            "hsync_client.preview.bucket_availability",
+        patch_sync(
+            "bucket_availability",
             return_value=FolderAvailability.available,
         ),
-        patch("hsync_client.preview.plan_offline_deletions") as plan,
-        patch("hsync_client.preview.simulate_cycle_tombstones", return_value={}),
+        patch_sync("plan_offline_deletions") as plan,
     ):
         plan.return_value.entries = []
         plan.return_value.tracked = 0
@@ -45,10 +45,10 @@ class TestRunPreview:
             events.append((name, payload))
 
         with (
-            patch("hsync_client.preview.get_files_local", side_effect=RuntimeError("boom")),
-            patch("hsync_client.preview.clear_sha256_cache"),
-            patch("hsync_client.preview.ensure_hsynckeep_files"),
-            patch("hsync_client.preview.emit_event", side_effect=capture),
+            patch_sync("get_files_local", side_effect=RuntimeError("boom")),
+            patch_sync("clear_sha256_cache"),
+            patch_sync("ensure_hsynckeep_files"),
+            patch_sync("emit_event", side_effect=capture),
         ):
             assert _run_preview(MagicMock()) is True
 
@@ -65,12 +65,12 @@ class TestRunPreview:
         }
 
         with (
-            patch("hsync_client.preview.CONFIG", config),
-            patch("hsync_client.preview.ensure_hsynckeep_files"),
-            patch("hsync_client.preview.get_files_local", return_value=[]),
-            patch("hsync_client.preview.get_files_remote", return_value=[]),
-            patch("hsync_client.preview.get_tombstones_remote", return_value={}),
-            patch("hsync_client.preview.get_sync_actions", return_value=[]),
+            patch_sync("CONFIG", config),
+            patch_sync("ensure_hsynckeep_files"),
+            patch_sync("get_files_local", return_value=[]),
+            patch_sync("get_files_remote", return_value=[]),
+            patch_sync("get_tombstones_remote", return_value={}),
+            patch_sync("get_sync_actions", return_value=[]),
         ):
             _run_preview(mock_logger)
 
@@ -94,12 +94,12 @@ class TestRunPreview:
         download_action = SyncAction(file_obj, SyncActionName.download)
 
         with (
-            patch("hsync_client.preview.CONFIG", config),
-            patch("hsync_client.preview.ensure_hsynckeep_files"),
-            patch("hsync_client.preview.get_files_local", return_value=[]),
-            patch("hsync_client.preview.get_files_remote", return_value=[]),
-            patch("hsync_client.preview.get_tombstones_remote", return_value={}),
-            patch("hsync_client.preview.get_sync_actions", return_value=[download_action]),
+            patch_sync("CONFIG", config),
+            patch_sync("ensure_hsynckeep_files"),
+            patch_sync("get_files_local", return_value=[]),
+            patch_sync("get_files_remote", return_value=[]),
+            patch_sync("get_tombstones_remote", return_value={}),
+            patch_sync("get_sync_actions", return_value=[download_action]),
         ):
             _run_preview(mock_logger)
 
@@ -123,14 +123,14 @@ class TestRunPreview:
             events.append((str(getattr(event, "value", event)), payload))
 
         with (
-            patch("hsync_client.preview.CONFIG", config),
-            patch("hsync_client.preview.ensure_hsynckeep_files"),
-            patch("hsync_client.preview.get_files_local", return_value=[]),
-            patch("hsync_client.preview.get_files_remote", return_value=[]),
-            patch("hsync_client.preview.get_tombstones_remote", return_value={}),
-            patch("hsync_client.preview.get_sync_actions", return_value=[delete_action]),
-            patch("hsync_client.preview.emit_event", _emit),
-            patch("hsync_client.plan_events.emit_event", _emit),
+            patch_sync("CONFIG", config),
+            patch_sync("ensure_hsynckeep_files"),
+            patch_sync("get_files_local", return_value=[]),
+            patch_sync("get_files_remote", return_value=[]),
+            patch_sync("get_tombstones_remote", return_value={}),
+            patch_sync("get_sync_actions", return_value=[delete_action]),
+            patch_sync("emit_event", _emit),
+            patch("hsync_client.telemetry.plan_events.emit_event", _emit),
         ):
             _run_preview(mock_logger)
 
@@ -170,15 +170,15 @@ class TestRunPreview:
             events.append((str(getattr(event, "value", event)), payload))
 
         with (
-            patch("hsync_client.preview.CONFIG", config),
-            patch("hsync_client.sync.CONFIG", config),
-            patch("hsync_client.preview.ensure_hsynckeep_files"),
-            patch("hsync_client.preview.get_files_local", return_value=local),
-            patch("hsync_client.preview.get_files_remote", return_value=remote),
-            patch("hsync_client.preview.get_tombstones_remote", return_value={}),
-            patch("hsync_client.preview.get_sync_actions", return_value=[delete_action]),
-            patch("hsync_client.preview.emit_event", _emit),
-            patch("hsync_client.plan_events.emit_event", _emit),
+            patch_sync("CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch_sync("ensure_hsynckeep_files"),
+            patch_sync("get_files_local", return_value=local),
+            patch_sync("get_files_remote", return_value=remote),
+            patch_sync("get_tombstones_remote", return_value={}),
+            patch_sync("get_sync_actions", return_value=[delete_action]),
+            patch_sync("emit_event", _emit),
+            patch("hsync_client.telemetry.plan_events.emit_event", _emit),
         ):
             _run_preview(mock_logger)
 
@@ -210,15 +210,15 @@ class TestRunPreview:
             events.append((str(getattr(event, "value", event)), payload))
 
         with (
-            patch("hsync_client.preview.CONFIG", config),
-            patch("hsync_client.sync.CONFIG", config),
-            patch("hsync_client.preview.ensure_hsynckeep_files"),
-            patch("hsync_client.preview.get_files_local", return_value=local),
-            patch("hsync_client.preview.get_files_remote", return_value=remote),
-            patch("hsync_client.preview.get_tombstones_remote", return_value={}),
-            patch("hsync_client.preview.get_sync_actions", return_value=[delete_action]),
-            patch("hsync_client.preview.emit_event", _emit),
-            patch("hsync_client.plan_events.emit_event", _emit),
+            patch_sync("CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch_sync("ensure_hsynckeep_files"),
+            patch_sync("get_files_local", return_value=local),
+            patch_sync("get_files_remote", return_value=remote),
+            patch_sync("get_tombstones_remote", return_value={}),
+            patch_sync("get_sync_actions", return_value=[delete_action]),
+            patch_sync("emit_event", _emit),
+            patch("hsync_client.telemetry.plan_events.emit_event", _emit),
         ):
             _run_preview(mock_logger)
 
@@ -240,12 +240,12 @@ class TestRunPreview:
         delete_action = SyncAction(file_obj, SyncActionName.delete)
 
         with (
-            patch("hsync_client.preview.CONFIG", config),
-            patch("hsync_client.preview.ensure_hsynckeep_files"),
-            patch("hsync_client.preview.get_files_local", return_value=[]),
-            patch("hsync_client.preview.get_files_remote", return_value=[]),
-            patch("hsync_client.preview.get_tombstones_remote", return_value={}),
-            patch("hsync_client.preview.get_sync_actions", return_value=[delete_action]),
+            patch_sync("CONFIG", config),
+            patch_sync("ensure_hsynckeep_files"),
+            patch_sync("get_files_local", return_value=[]),
+            patch_sync("get_files_remote", return_value=[]),
+            patch_sync("get_tombstones_remote", return_value={}),
+            patch_sync("get_sync_actions", return_value=[delete_action]),
         ):
             _run_preview(mock_logger)
 
@@ -268,12 +268,12 @@ class TestRunPreview:
         upload_action = SyncAction(file_obj, SyncActionName.upload)
 
         with (
-            patch("hsync_client.preview.CONFIG", config),
-            patch("hsync_client.preview.ensure_hsynckeep_files"),
-            patch("hsync_client.preview.get_files_local", return_value=[]),
-            patch("hsync_client.preview.get_files_remote", return_value=[]),
-            patch("hsync_client.preview.get_tombstones_remote", return_value={}),
-            patch("hsync_client.preview.get_sync_actions", return_value=[upload_action]),
+            patch_sync("CONFIG", config),
+            patch_sync("ensure_hsynckeep_files"),
+            patch_sync("get_files_local", return_value=[]),
+            patch_sync("get_files_remote", return_value=[]),
+            patch_sync("get_tombstones_remote", return_value={}),
+            patch_sync("get_sync_actions", return_value=[upload_action]),
         ):
             _run_preview(mock_logger)
 
@@ -297,12 +297,12 @@ class TestRunPreview:
         delete_action = SyncAction(file_obj, SyncActionName.delete)
 
         with (
-            patch("hsync_client.preview.CONFIG", config),
-            patch("hsync_client.preview.ensure_hsynckeep_files"),
-            patch("hsync_client.preview.get_files_local", return_value=[]),
-            patch("hsync_client.preview.get_files_remote", return_value=[]),
-            patch("hsync_client.preview.get_tombstones_remote", return_value={}),
-            patch("hsync_client.preview.get_sync_actions", return_value=[delete_action]),
+            patch_sync("CONFIG", config),
+            patch_sync("ensure_hsynckeep_files"),
+            patch_sync("get_files_local", return_value=[]),
+            patch_sync("get_files_remote", return_value=[]),
+            patch_sync("get_tombstones_remote", return_value={}),
+            patch_sync("get_sync_actions", return_value=[delete_action]),
         ):
             _run_preview(mock_logger)
 
@@ -330,14 +330,14 @@ class TestRunPreview:
             events.append((str(getattr(event, "value", event)), payload))
 
         with (
-            patch("hsync_client.preview.CONFIG", config),
-            patch("hsync_client.preview.ensure_hsynckeep_files"),
-            patch("hsync_client.preview.get_files_local", return_value=[]),
-            patch("hsync_client.preview.get_files_remote", return_value=[]),
-            patch("hsync_client.preview.get_tombstones_remote", return_value={}),
-            patch("hsync_client.preview.get_sync_actions", return_value=[synced_action]),
-            patch("hsync_client.preview.emit_event", _emit),
-            patch("hsync_client.plan_events.emit_event", _emit),
+            patch_sync("CONFIG", config),
+            patch_sync("ensure_hsynckeep_files"),
+            patch_sync("get_files_local", return_value=[]),
+            patch_sync("get_files_remote", return_value=[]),
+            patch_sync("get_tombstones_remote", return_value={}),
+            patch_sync("get_sync_actions", return_value=[synced_action]),
+            patch_sync("emit_event", _emit),
+            patch("hsync_client.telemetry.plan_events.emit_event", _emit),
         ):
             _run_preview(mock_logger)
 
@@ -389,13 +389,13 @@ class TestRunPreview:
         download_action = SyncAction(new_file, SyncActionName.download)
 
         with (
-            patch("hsync_client.preview.CONFIG", config),
-            patch("hsync_client.preview.ensure_hsynckeep_files"),
-            patch("hsync_client.preview.get_files_local", return_value=[]),
-            patch("hsync_client.preview.get_files_remote", return_value=[]),
-            patch("hsync_client.preview.get_tombstones_remote", return_value={}),
-            patch(
-                "hsync_client.preview.get_sync_actions",
+            patch_sync("CONFIG", config),
+            patch_sync("ensure_hsynckeep_files"),
+            patch_sync("get_files_local", return_value=[]),
+            patch_sync("get_files_remote", return_value=[]),
+            patch_sync("get_tombstones_remote", return_value={}),
+            patch_sync(
+                "get_sync_actions",
                 return_value=[delete_action, download_action],
             ),
         ):
@@ -413,9 +413,9 @@ class TestRunPreview:
         }
 
         with (
-            patch("hsync_client.preview.CONFIG", config),
-            patch(
-                "hsync_client.preview.ensure_hsynckeep_files",
+            patch_sync("CONFIG", config),
+            patch_sync(
+                "ensure_hsynckeep_files",
                 side_effect=Exception("Test error"),
             ),
         ):
@@ -446,12 +446,12 @@ class TestRunPreview:
             action.file.size = 100
 
         with (
-            patch("hsync_client.preview.CONFIG", config),
-            patch("hsync_client.preview.ensure_hsynckeep_files"),
-            patch("hsync_client.preview.get_files_local", return_value=[]),
-            patch("hsync_client.preview.get_files_remote", return_value=[]),
-            patch("hsync_client.preview.get_tombstones_remote", return_value={}),
-            patch("hsync_client.preview.get_sync_actions", return_value=actions),
+            patch_sync("CONFIG", config),
+            patch_sync("ensure_hsynckeep_files"),
+            patch_sync("get_files_local", return_value=[]),
+            patch_sync("get_files_remote", return_value=[]),
+            patch_sync("get_tombstones_remote", return_value={}),
+            patch_sync("get_sync_actions", return_value=actions),
         ):
             _run_preview(mock_logger)
 
@@ -472,14 +472,14 @@ class TestRunPreviewAuthErrors:
         mock_logger = MagicMock()
         emitted: list[tuple] = []
         with (
-            patch("hsync_client.preview.CONFIG", {"P2P_MODE": True}),
-            patch("hsync_client.preview.ensure_hsynckeep_files"),
-            patch("hsync_client.preview.get_files_local", return_value=[]),
-            patch("hsync_client.preview.get_files_remote", side_effect=exc),
-            patch("hsync_client.preview.get_tombstones_remote", return_value={}),
-            patch("hsync_client.preview.get_sync_actions", return_value=[]),
-            patch(
-                "hsync_client.preview.emit_event",
+            patch_sync("CONFIG", {"P2P_MODE": True}),
+            patch_sync("ensure_hsynckeep_files"),
+            patch_sync("get_files_local", return_value=[]),
+            patch_sync("get_files_remote", side_effect=exc),
+            patch_sync("get_tombstones_remote", return_value={}),
+            patch_sync("get_sync_actions", return_value=[]),
+            patch_sync(
+                "emit_event",
                 side_effect=lambda name, **kw: emitted.append((name, kw)),
             ),
         ):
@@ -491,8 +491,8 @@ class TestRunPreviewAuthErrors:
         return [name for name, _kw in emitted]
 
     def test_authentication_error_emits_auth_error(self):
-        from hsync_client.events import UiEventName
-        from hsync_client.exceptions import AuthenticationError
+        from hsync_client.runtime.errors import AuthenticationError
+        from hsync_client.telemetry.events import UiEventName
 
         names = self._names(self._emitted(AuthenticationError(message="Invalid API key")))
 
@@ -500,7 +500,7 @@ class TestRunPreviewAuthErrors:
         assert UiEventName.error not in names
 
     def test_generic_error_stays_generic(self):
-        from hsync_client.events import UiEventName
+        from hsync_client.telemetry.events import UiEventName
 
         names = self._names(self._emitted(RuntimeError("boom")))
 
@@ -509,8 +509,8 @@ class TestRunPreviewAuthErrors:
 
     def test_connection_failure_is_tagged(self):
         """A connection-level failure is tagged so the GUI can name the cause."""
-        from hsync_client.events import UiEventName
-        from hsync_client.exceptions import NetworkError
+        from hsync_client.runtime.errors import NetworkError
+        from hsync_client.telemetry.events import UiEventName
 
         emitted = self._emitted(NetworkError("connection refused"))
         error_kw = next(kw for name, kw in emitted if name == UiEventName.error)
@@ -518,8 +518,8 @@ class TestRunPreviewAuthErrors:
         assert error_kw["reason"] == "connection"
 
     def test_server_error_is_not_tagged_as_a_connection_failure(self):
-        from hsync_client.events import UiEventName
-        from hsync_client.exceptions import ServerError
+        from hsync_client.runtime.errors import ServerError
+        from hsync_client.telemetry.events import UiEventName
 
         emitted = self._emitted(ServerError("500"))
         error_kw = next(kw for name, kw in emitted if name == UiEventName.error)
@@ -528,8 +528,8 @@ class TestRunPreviewAuthErrors:
 
     def test_a_missing_bucket_keeps_its_own_reason(self):
         """The preview fails first on a missing share: the GUI must localize it."""
-        from hsync_client.events import UiEventName
-        from hsync_client.exceptions import BucketMissingError
+        from hsync_client.runtime.errors import BucketMissingError
+        from hsync_client.telemetry.events import UiEventName
 
         emitted = self._emitted(BucketMissingError("Bucket 'barbara' does not exist"))
         error_kw = next(kw for name, kw in emitted if name == UiEventName.error)
@@ -555,7 +555,7 @@ class TestPreviewFailureLogging:
             self.calls.append(("debug", message))
 
     def test_the_same_failure_is_reported_once(self):
-        from hsync_client.preview import _log_preview_failure, _note_preview_success
+        from hsync_client.sync.preview import _log_preview_failure, _note_preview_success
 
         log = self._Log()
         _note_preview_success()
@@ -595,14 +595,14 @@ class TestEmptyDirectoryStatus:
             events.append((str(getattr(event, "value", event)), payload))
 
         with (
-            patch("hsync_client.preview.CONFIG", config),
-            patch("hsync_client.preview.ensure_hsynckeep_files"),
-            patch("hsync_client.preview.get_files_local", return_value=local),
-            patch("hsync_client.preview.get_files_remote", return_value=remote),
-            patch("hsync_client.preview.get_tombstones_remote", return_value={}),
-            patch("hsync_client.preview.get_sync_actions", return_value=[]),
-            patch("hsync_client.preview.emit_event", _emit),
-            patch("hsync_client.plan_events.emit_event", _emit),
+            patch_sync("CONFIG", config),
+            patch_sync("ensure_hsynckeep_files"),
+            patch_sync("get_files_local", return_value=local),
+            patch_sync("get_files_remote", return_value=remote),
+            patch_sync("get_tombstones_remote", return_value={}),
+            patch_sync("get_sync_actions", return_value=[]),
+            patch_sync("emit_event", _emit),
+            patch("hsync_client.telemetry.plan_events.emit_event", _emit),
         ):
             _run_preview(mock_logger)
 
@@ -675,25 +675,25 @@ class TestDeletionVerdicts:
         ]
 
         with (
-            patch(
-                "hsync_client.preview.CONFIG",
+            patch_sync(
+                "CONFIG",
                 {
                     "P2P_MODE": False,
                     "DELETION_POLICY": "propagate",
                     "LOCAL_BUCKET": str(tmp_path),
                 },
             ),
-            patch("hsync_client.preview.ensure_hsynckeep_files"),
-            patch("hsync_client.preview.get_files_local", return_value=[]),
-            patch("hsync_client.preview.get_files_remote", return_value=[]),
-            patch("hsync_client.preview.get_tombstones_remote", return_value={}),
-            patch("hsync_client.preview.get_sync_actions", return_value=actions),
-            patch(
-                "hsync_client.preview.emit_event",
+            patch_sync("ensure_hsynckeep_files"),
+            patch_sync("get_files_local", return_value=[]),
+            patch_sync("get_files_remote", return_value=[]),
+            patch_sync("get_tombstones_remote", return_value={}),
+            patch_sync("get_sync_actions", return_value=actions),
+            patch_sync(
+                "emit_event",
                 side_effect=lambda name, **kw: events.append((name, kw)),
             ),
             patch(
-                "hsync_client.plan_events.emit_event",
+                "hsync_client.telemetry.plan_events.emit_event",
                 side_effect=lambda name, **kw: events.append((name, kw)),
             ),
         ):
@@ -710,7 +710,7 @@ class TestPreviewPlansTheRunTombstones:
     """The preview must plan with the markers the run would converge to."""
 
     def test_the_simulated_markers_reach_the_planner(self):
-        from hsync_client.sync import OfflineDeletionPlan, simulate_cycle_tombstones
+        from hsync_client.sync.deletions import OfflineDeletionPlan, simulate_cycle_tombstones
 
         plan = OfflineDeletionPlan(
             existing_paths=[],
@@ -725,27 +725,27 @@ class TestPreviewPlansTheRunTombstones:
             return []
 
         with (
-            patch("hsync_client.preview.CONFIG", {"P2P_MODE": False}),
-            patch("hsync_client.preview.ensure_hsynckeep_files"),
-            patch("hsync_client.preview.get_files_local", return_value=[]),
-            patch("hsync_client.preview.get_files_remote", return_value=[]),
-            patch("hsync_client.preview.get_tombstones_remote", return_value={}),
-            patch("hsync_client.preview.plan_offline_deletions", return_value=plan),
-            patch("hsync_client.tombstones.get_payload", return_value={}),
+            patch_sync("CONFIG", {"P2P_MODE": False, "LOCAL_BUCKET": ""}),
+            patch_sync("ensure_hsynckeep_files"),
+            patch_sync("get_files_local", return_value=[]),
+            patch_sync("get_files_remote", return_value=[]),
+            patch_sync("get_tombstones_remote", return_value={}),
+            patch_sync("plan_offline_deletions", return_value=plan),
+            patch("hsync_client.state.tombstones.get_payload", return_value={}),
             # The autouse fixture replaces the simulator; this case needs the real
             # one to prove the run's markers reach the planner.
             patch(
-                "hsync_client.preview.simulate_cycle_tombstones",
+                "hsync_client.sync.preview.simulate_cycle_tombstones",
                 simulate_cycle_tombstones,
             ),
-            patch("hsync_client.preview.get_sync_actions", side_effect=_plan_actions),
+            patch("hsync_client.sync.preview.get_sync_actions", side_effect=_plan_actions),
         ):
             _run_preview(MagicMock())
 
         assert "deadbeef" in captured["tombstones"]
 
     def test_the_remote_guard_is_reported_before_the_rows(self):
-        from hsync_client.sync import OfflineDeletionPlan
+        from hsync_client.sync.deletions import OfflineDeletionPlan
 
         plan = OfflineDeletionPlan(
             existing_paths=[],
@@ -761,15 +761,15 @@ class TestPreviewPlansTheRunTombstones:
             return []
 
         with (
-            patch("hsync_client.preview.CONFIG", {"P2P_MODE": False}),
-            patch("hsync_client.preview.ensure_hsynckeep_files"),
-            patch("hsync_client.preview.get_files_local", return_value=[]),
-            patch("hsync_client.preview.get_files_remote", return_value=[]),
-            patch("hsync_client.preview.get_tombstones_remote", return_value={}),
-            patch("hsync_client.preview.plan_offline_deletions", return_value=plan),
-            patch("hsync_client.preview.get_sync_actions", side_effect=_plan_actions),
-            patch(
-                "hsync_client.preview.emit_event",
+            patch_sync("CONFIG", {"P2P_MODE": False}),
+            patch_sync("ensure_hsynckeep_files"),
+            patch_sync("get_files_local", return_value=[]),
+            patch_sync("get_files_remote", return_value=[]),
+            patch_sync("get_tombstones_remote", return_value={}),
+            patch_sync("plan_offline_deletions", return_value=plan),
+            patch_sync("get_sync_actions", side_effect=_plan_actions),
+            patch_sync(
+                "emit_event",
                 side_effect=lambda name, **kw: events.append((name, kw)),
             ),
         ):
@@ -789,15 +789,15 @@ class TestPreviewPlansTheRunTombstones:
 
 class TestUnavailableFolderPreview:
     def test_an_unavailable_folder_fails_before_writing_sentinels(self):
-        from hsync_client.state_backend import FolderAvailability
+        from hsync_client.state.backend import FolderAvailability
 
         sentinel = MagicMock()
         with (
-            patch(
-                "hsync_client.preview.bucket_availability",
+            patch_sync(
+                "bucket_availability",
                 return_value=FolderAvailability.marker_missing,
             ),
-            patch("hsync_client.preview.ensure_hsynckeep_files", sentinel),
+            patch_sync("ensure_hsynckeep_files", sentinel),
         ):
             available = _run_preview(MagicMock())
 

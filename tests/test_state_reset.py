@@ -15,8 +15,8 @@ from hsync_common.models.folder import client_state_db_path, client_state_index_
 from hsync_common.models.sqlstore import StateDb, get_state_db
 from typer.testing import CliRunner
 
-from hsync_client.identity import InstanceLockError, default_device_dir
-from hsync_client.state_reset import reset_folder_state, resolve_state_db
+from hsync_client.runtime.identity import InstanceLockError, default_device_dir
+from hsync_client.state.reset import reset_folder_state, resolve_state_db
 
 FOLDER_ID = "11111111-1111-4111-8111-111111111111"
 OTHER_FOLDER_ID = "22222222-2222-4222-8222-222222222222"
@@ -252,7 +252,7 @@ class TestResetFolderState:
         def _busy(_path: str):
             raise InstanceLockError("another hsync process is syncing this folder")
 
-        monkeypatch.setattr("hsync_client.state_reset.InstanceLock.acquire", _busy)
+        monkeypatch.setattr("hsync_client.state.reset.InstanceLock.acquire", _busy)
 
         with pytest.raises(InstanceLockError):
             reset_folder_state(folder)
@@ -290,7 +290,7 @@ class TestResetFolderState:
 
 class TestStateResetCli:
     def _run(self, *args: str):
-        from hsync_client.cli import app
+        from hsync_client.cli.app import app
 
         return CliRunner().invoke(app, ["state", "reset", *args])
 
@@ -353,7 +353,7 @@ class TestStateResetCli:
         def _busy(_path: str):
             raise InstanceLockError("another hsync process is syncing this folder")
 
-        monkeypatch.setattr("hsync_client.state_reset.InstanceLock.acquire", _busy)
+        monkeypatch.setattr("hsync_client.state.reset.InstanceLock.acquire", _busy)
 
         result = self._run("--folder", str(folder))
 

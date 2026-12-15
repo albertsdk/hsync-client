@@ -45,16 +45,15 @@ from common import (
 from hsync_common.models.file import File
 from hsync_common.models.sync_action import SyncActionName
 
-from hsync_client import sync_state
-from hsync_client.config import set_config
-from hsync_client.state_backend import reset_bucket_folder_cache
-from hsync_client.sync import (
-    _compare_files,
+from hsync_client.config.model import set_config
+from hsync_client.state import sync_state
+from hsync_client.state.backend import reset_bucket_folder_cache
+from hsync_client.sync.paths import (
     _parse_advertised_version,
     _tombstone_clock_dominates,
     _tombstone_deletes_local,
-    get_sync_actions,
 )
+from hsync_client.sync.reconcile import _compare_files, get_sync_actions
 
 _A = "a" * 64
 _B = "b" * 64

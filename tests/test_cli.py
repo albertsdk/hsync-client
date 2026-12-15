@@ -11,10 +11,10 @@ import pytest
 import typer
 from typer.testing import CliRunner
 
-from hsync_client.cli import app
-from hsync_client.config import get_env_settings
-from hsync_client.constants import RENDEZVOUS_DEFAULT_PORT
-from hsync_client.run_options import RunOptions
+from hsync_client.cli.app import app
+from hsync_client.cli.run_options import RunOptions
+from hsync_client.config.constants import RENDEZVOUS_DEFAULT_PORT
+from hsync_client.config.model import get_env_settings
 
 runner = CliRunner()
 
@@ -53,7 +53,7 @@ class TestEntryPoints:
                 "hsync_client.main._answer_display_flag",
                 side_effect=lambda: events.append("display_flag") or False,
             ),
-            patch("hsync_client.cli.run", side_effect=lambda: events.append("run")),
+            patch("hsync_client.cli.app.run", side_effect=lambda: events.append("run")),
         ):
             main()
 
@@ -77,14 +77,14 @@ class TestEntryPoints:
         tracker then reported as leaked — the ``8 leaked semaphore objects``
         warning printed on every stop (the desktop's Stop button sends SIGTERM).
         """
-        from hsync_client.cli import _raise_keyboard_interrupt
+        from hsync_client.cli.app import _raise_keyboard_interrupt
 
         with pytest.raises(KeyboardInterrupt):
             _raise_keyboard_interrupt(signal.SIGTERM, None)
 
     def test_run_installs_the_sigterm_handler(self):
         """The process entry point wires the handler before running the CLI."""
-        from hsync_client.cli import _install_sigterm_handler, _raise_keyboard_interrupt
+        from hsync_client.cli.app import _install_sigterm_handler, _raise_keyboard_interrupt
 
         previous = signal.getsignal(signal.SIGTERM)
         try:
@@ -95,12 +95,12 @@ class TestEntryPoints:
 
     def test_run_closes_the_log_sinks_on_every_exit_path(self):
         """``run`` drains and closes the sinks after the CLI returns or raises."""
-        from hsync_client.cli import run
+        from hsync_client.cli.app import run
 
         with (
-            patch("hsync_client.cli._install_sigterm_handler"),
-            patch("hsync_client.cli.app", side_effect=SystemExit(3)),
-            patch("hsync_client.logger.shutdown_logging") as mock_shutdown,
+            patch("hsync_client.cli.app._install_sigterm_handler"),
+            patch("hsync_client.cli.app.app", side_effect=SystemExit(3)),
+            patch("hsync_client.telemetry.logger.shutdown_logging") as mock_shutdown,
         ):
             with pytest.raises(SystemExit):
                 run()
@@ -115,23 +115,23 @@ class TestEntryPoints:
         handler: without this remap a service stop exited 130, which a service
         manager records as a failed stop.
         """
-        from hsync_client.cli import _INTERRUPTED_EXIT_CODE, run
+        from hsync_client.cli.app import _INTERRUPTED_EXIT_CODE, run
 
         with (
-            patch("hsync_client.cli._install_sigterm_handler"),
-            patch("hsync_client.cli.app", side_effect=SystemExit(_INTERRUPTED_EXIT_CODE)),
-            patch("hsync_client.logger.shutdown_logging"),
+            patch("hsync_client.cli.app._install_sigterm_handler"),
+            patch("hsync_client.cli.app.app", side_effect=SystemExit(_INTERRUPTED_EXIT_CODE)),
+            patch("hsync_client.telemetry.logger.shutdown_logging"),
         ):
             run()  # returns normally, so the process exits 0
 
     def test_run_keeps_every_other_exit_code(self):
         """Only the interruption code is remapped: real failures still exit."""
-        from hsync_client.cli import run
+        from hsync_client.cli.app import run
 
         with (
-            patch("hsync_client.cli._install_sigterm_handler"),
-            patch("hsync_client.cli.app", side_effect=SystemExit(1)),
-            patch("hsync_client.logger.shutdown_logging"),
+            patch("hsync_client.cli.app._install_sigterm_handler"),
+            patch("hsync_client.cli.app.app", side_effect=SystemExit(1)),
+            patch("hsync_client.telemetry.logger.shutdown_logging"),
         ):
             with pytest.raises(SystemExit) as excinfo:
                 run()
@@ -735,7 +735,7 @@ class TestCLIValidation:
 
     def test_rejects_http_timeout_above_max(self):
         """CLI rejects --http-timeout above maximum."""
-        from hsync_client.constants import HTTP_TIMEOUT_MAX
+        from hsync_client.config.constants import HTTP_TIMEOUT_MAX
 
         result = runner.invoke(
             app,
@@ -764,8 +764,8 @@ class TestCLIValidation:
         assert "Resync interval must be" not in result.output
 
     def test_the_resync_validator_accepts_zero_and_none_only(self):
-        from hsync_client.cli_options import _require_resync
-        from hsync_client.constants import RESYNC_MAX, RESYNC_MIN
+        from hsync_client.cli.options import _require_resync
+        from hsync_client.config.constants import RESYNC_MAX, RESYNC_MIN
 
         _require_resync(None)  # unset: the engine default applies
         _require_resync(0)  # explicit "disabled"
@@ -776,7 +776,7 @@ class TestCLIValidation:
 
     def test_rejects_an_interval_between_disable_and_min(self):
         """``0`` is off, the range starts at ``RESYNC_MIN``: nothing in between."""
-        from hsync_client.constants import RESYNC_MIN
+        from hsync_client.config.constants import RESYNC_MIN
 
         result = runner.invoke(
             app,
@@ -795,7 +795,7 @@ class TestCLIValidation:
 
     def test_rejects_resync_interval_above_max(self):
         """CLI rejects --interval above maximum."""
-        from hsync_client.constants import RESYNC_MAX
+        from hsync_client.config.constants import RESYNC_MAX
 
         result = runner.invoke(
             app,
@@ -822,7 +822,7 @@ class TestCLIValidation:
 
     def test_rejects_retry_delay_above_max(self):
         """CLI rejects --retry-delay above maximum."""
-        from hsync_client.constants import RECONNECT_DELAY_MAX
+        from hsync_client.config.constants import RECONNECT_DELAY_MAX
 
         result = runner.invoke(
             app,
@@ -850,7 +850,7 @@ class TestCLIValidation:
 
     def test_rejects_stability_delay_above_max(self):
         """CLI rejects --stability-delay above maximum."""
-        from hsync_client.constants import STABILITY_DELAY_MAX
+        from hsync_client.config.constants import STABILITY_DELAY_MAX
 
         result = runner.invoke(
             app,
@@ -878,7 +878,7 @@ class TestCLIValidation:
 
     def test_rejects_max_wait_timeout_above_max(self):
         """CLI rejects --max-wait-timeout above maximum."""
-        from hsync_client.constants import MAX_WAIT_TIMEOUT_MAX
+        from hsync_client.config.constants import MAX_WAIT_TIMEOUT_MAX
 
         result = runner.invoke(
             app,
@@ -1135,8 +1135,8 @@ class TestCapabilitiesJson:
 
     def test_collect_subcommand_options_introspects_commands(self):
         """collect_subcommand_options returns sorted long-form flags per subcommand."""
-        from hsync_client.cli import app as typer_app
-        from hsync_client.cli import collect_subcommand_options
+        from hsync_client.cli.app import app as typer_app
+        from hsync_client.cli.app import collect_subcommand_options
 
         options = collect_subcommand_options(typer_app)
         assert set(options) == {"p2p", "server", "trust", "state", "trash", "derive-group-key"}
@@ -1154,14 +1154,14 @@ class TestBuildRendezvousServers:
     """The rendezvous-server resolution rules: one option, one grammar."""
 
     def test_no_server_selects_the_mdns_plan(self):
-        from hsync_client.cli_options import _build_rendezvous_servers
+        from hsync_client.cli.options import _build_rendezvous_servers
 
         assert _build_rendezvous_servers(None) == ()
 
     def test_default_port_is_the_channel_default(self):
         from hsync_common.endpoint import HostPort
 
-        from hsync_client.cli_options import _build_rendezvous_servers
+        from hsync_client.cli.options import _build_rendezvous_servers
 
         assert _build_rendezvous_servers(["rdv.example.net"]) == (
             HostPort("rdv.example.net", RENDEZVOUS_DEFAULT_PORT),
@@ -1170,7 +1170,7 @@ class TestBuildRendezvousServers:
     def test_endpoint_port_is_preserved(self):
         from hsync_common.endpoint import HostPort
 
-        from hsync_client.cli_options import _build_rendezvous_servers
+        from hsync_client.cli.options import _build_rendezvous_servers
 
         assert _build_rendezvous_servers(["rdv.example.net:8443"]) == (
             HostPort("rdv.example.net", 8443),
@@ -1179,7 +1179,7 @@ class TestBuildRendezvousServers:
     def test_repeatable_option_lists_every_server_in_order(self):
         from hsync_common.endpoint import HostPort
 
-        from hsync_client.cli_options import _build_rendezvous_servers
+        from hsync_client.cli.options import _build_rendezvous_servers
 
         assert _build_rendezvous_servers(["a.example", "b.example:8443"]) == (
             HostPort("a.example", RENDEZVOUS_DEFAULT_PORT),
@@ -1189,7 +1189,7 @@ class TestBuildRendezvousServers:
     def test_a_value_may_carry_the_env_comma_list(self):
         from hsync_common.endpoint import HostPort
 
-        from hsync_client.cli_options import _build_rendezvous_servers
+        from hsync_client.cli.options import _build_rendezvous_servers
 
         assert _build_rendezvous_servers(["a.example,b.example:53"]) == (
             HostPort("a.example", RENDEZVOUS_DEFAULT_PORT),
@@ -1198,13 +1198,13 @@ class TestBuildRendezvousServers:
 
     def test_listing_the_same_endpoint_twice_is_refused(self):
         """One destination listed twice is a config error, not two leases."""
-        from hsync_client.cli_options import _build_rendezvous_servers
+        from hsync_client.cli.options import _build_rendezvous_servers
 
         with pytest.raises(typer.BadParameter):
             _build_rendezvous_servers(["a.example", "a.example:443"])
 
     def test_blank_value_is_ignored(self):
-        from hsync_client.cli_options import _build_rendezvous_servers
+        from hsync_client.cli.options import _build_rendezvous_servers
 
         assert _build_rendezvous_servers(["   "]) == ()
 
@@ -1218,7 +1218,7 @@ class TestBuildRendezvousServers:
         ],
     )
     def test_invalid_input_is_refused(self, bad):
-        from hsync_client.cli_options import _build_rendezvous_servers
+        from hsync_client.cli.options import _build_rendezvous_servers
 
         with pytest.raises(typer.BadParameter):
             _build_rendezvous_servers([bad])
@@ -1226,15 +1226,15 @@ class TestBuildRendezvousServers:
     def test_ipv6_bracketed_is_returned_unbracketed(self):
         from hsync_common.endpoint import HostPort
 
-        from hsync_client.cli_options import _build_rendezvous_servers
+        from hsync_client.cli.options import _build_rendezvous_servers
 
         assert _build_rendezvous_servers(["[::1]"]) == (HostPort("::1", RENDEZVOUS_DEFAULT_PORT),)
 
     def test_env_is_resolved_when_use_env(self, monkeypatch):
         from hsync_common.endpoint import HostPort
 
-        from hsync_client.cli_options import _build_rendezvous_servers
-        from hsync_client.config import get_env_settings
+        from hsync_client.cli.options import _build_rendezvous_servers
+        from hsync_client.config.model import get_env_settings
 
         monkeypatch.setenv("HSYNC_RENDEZVOUS_SERVER_ENDPOINTS", "a.example,b.example:8443")
         get_env_settings.cache_clear()
@@ -1247,8 +1247,8 @@ class TestBuildRendezvousServers:
             get_env_settings.cache_clear()
 
     def test_env_is_not_used_without_use_env(self, monkeypatch):
-        from hsync_client.cli_options import _build_rendezvous_servers
-        from hsync_client.config import get_env_settings
+        from hsync_client.cli.options import _build_rendezvous_servers
+        from hsync_client.config.model import get_env_settings
 
         monkeypatch.setenv(
             "HSYNC_RENDEZVOUS_SERVER_ENDPOINTS", "--rendezvous-server", "rdv.example.net"
@@ -1437,7 +1437,7 @@ class TestServerTrustCommands:
 
 def test_build_run_options_maps_and_normalizes_shared_options():
     """The shared CLI adapter maps the common options onto RunOptions."""
-    from hsync_client import cli
+    from hsync_client.cli import app as cli
 
     values = {
         "bucket": "bucket",

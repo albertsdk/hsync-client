@@ -6,8 +6,8 @@ from unittest.mock import patch
 
 import pytest
 
-from hsync_client.p2p_peers import get_free_port
-from hsync_client.p2p_server import P2PServer
+from hsync_client.p2p.peers import get_free_port
+from hsync_client.p2p.server import P2PServer
 
 from .p2p_helpers import unauth_write_config
 
@@ -39,15 +39,13 @@ class TestLANRequestHandlerCreateDir:
         """
         import requests
 
-        from hsync_client.p2p_websocket import (
-            _inbound_origin,
-            peek_inbound_origin,
-        )
+        from hsync_client.p2p.ws.events import peek_inbound_origin
+        from hsync_client.p2p.ws.runtime import _inbound_origin
 
         _inbound_origin.clear()
         srv, port = server
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/dirs"
             response = requests.post(url, params={"path": "a/b/c", "cid": VALID_CID}, timeout=5)
             assert response.status_code == 201
@@ -72,12 +70,12 @@ class TestLANRequestHandlerCreateDir:
         """A malformed cid must not reach the inbound-origin map."""
         import requests
 
-        from hsync_client.p2p_websocket import _inbound_origin
+        from hsync_client.p2p.ws.runtime import _inbound_origin
 
         _inbound_origin.clear()
         srv, port = server
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/dirs"
             response = requests.post(url, params={"path": "x", "cid": "not-a-valid-cid"}, timeout=5)
             assert response.status_code == 201
@@ -89,7 +87,7 @@ class TestLANRequestHandlerCreateDir:
         """An already-existing directory is an echo: no mark is recorded."""
         import requests
 
-        from hsync_client.p2p_websocket import _inbound_origin
+        from hsync_client.p2p.ws.runtime import _inbound_origin
 
         _inbound_origin.clear()
         target = tmp_path / "existing"
@@ -97,7 +95,7 @@ class TestLANRequestHandlerCreateDir:
 
         srv, port = server
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/dirs"
             response = requests.post(url, params={"path": "existing", "cid": VALID_CID}, timeout=5)
             assert response.status_code == 201
@@ -115,15 +113,15 @@ class TestLANRequestHandlerCreateDir:
         """
         import requests
 
-        from hsync_client import p2p_server as server_module
-        from hsync_client.constants import HSYNCKEEP_FILENAME
-        from hsync_client.events import UiEventName
+        from hsync_client.config.constants import HSYNCKEEP_FILENAME
+        from hsync_client.p2p.endpoints import mutation as server_module
+        from hsync_client.telemetry.events import UiEventName
 
         emitted: list[tuple[object, dict]] = []
         srv, port = server
 
         with (
-            patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))),
+            patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))),
             patch.object(
                 server_module,
                 "emit_event",
@@ -164,7 +162,7 @@ class TestLANRequestHandlerDELETE:
         test_file = tmp_path / "to_delete.txt"
         test_file.write_text("content to delete")
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
             response = requests.delete(url, params={"path": "to_delete.txt"}, timeout=5)
 
@@ -182,7 +180,7 @@ class TestLANRequestHandlerDELETE:
         test_dir.mkdir()
         (test_dir / "file.txt").write_text("content")
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
             response = requests.delete(
                 url, params={"path": "to_delete_dir", "is_dir": "true"}, timeout=5
@@ -197,7 +195,7 @@ class TestLANRequestHandlerDELETE:
 
         srv, port = server
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
             response = requests.delete(url, params={"path": "nonexistent.txt"}, timeout=5)
 
@@ -209,7 +207,7 @@ class TestLANRequestHandlerDELETE:
 
         srv, port = server
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
             response = requests.delete(url, timeout=5)
 
@@ -239,7 +237,7 @@ class TestLANRequestHandlerPATCH:
         test_file = tmp_path / "old_name.txt"
         test_file.write_text("content")
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
             response = requests.patch(
                 url, params={"src": "old_name.txt", "dst": "new_name.txt"}, timeout=5
@@ -260,7 +258,7 @@ class TestLANRequestHandlerPATCH:
         test_dir.mkdir()
         (test_dir / "file.txt").write_text("content")
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
             response = requests.patch(url, params={"src": "old_dir", "dst": "new_dir"}, timeout=5)
 
@@ -274,7 +272,7 @@ class TestLANRequestHandlerPATCH:
 
         srv, port = server
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
             response = requests.patch(
                 url, params={"src": "nonexistent.txt", "dst": "new.txt"}, timeout=5
@@ -288,7 +286,7 @@ class TestLANRequestHandlerPATCH:
 
         srv, port = server
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
             response = requests.patch(url, timeout=5)
 
@@ -311,7 +309,7 @@ class TestLANRequestHandlerPATCH:
         link = tmp_path / "link.txt"
         link.symlink_to("target.txt")
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
             response = requests.patch(
                 url, params={"src": "link.txt", "dst": "renamed-link.txt"}, timeout=5
@@ -354,7 +352,7 @@ class TestLANRequestHandlerSymlink:
         link = tmp_path / "link.txt"
         link.symlink_to("target.txt")
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
             response = requests.delete(url, params={"path": "link.txt"}, timeout=5)
 
@@ -377,7 +375,7 @@ class TestLANRequestHandlerSymlink:
         link = tmp_path / "dir-link"
         link.symlink_to("real-dir", target_is_directory=True)
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
             response = requests.delete(
                 url, params={"path": "dir-link", "is_dir": "true"}, timeout=5
@@ -406,7 +404,7 @@ class TestLANRequestHandlerSymlink:
         link = tmp_path / "link.txt"
         link.symlink_to("target.txt")
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/symlinks"
             inode_before = os.stat(link, follow_symlinks=False).st_ino
             response = requests.post(
@@ -429,7 +427,7 @@ class TestLANRequestHandlerSymlink:
         link = tmp_path / "link.txt"
         link.symlink_to("old-target.txt")
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/symlinks"
             response = requests.post(
                 url, params={"path": "link.txt", "target": "new-target.txt"}, timeout=5
@@ -444,7 +442,7 @@ class TestLANRequestHandlerSymlink:
 
         srv, port = server
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/symlinks"
             response = requests.post(url, params={"path": "link.txt"}, timeout=5)
 
@@ -455,7 +453,7 @@ class TestLANRequestHandlerSymlink:
 
         srv, port = server
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/symlinks"
             response = requests.post(
                 url, params={"path": "link.txt", "target": "../outside.txt"}, timeout=5
@@ -472,7 +470,7 @@ class TestLANRequestHandlerSymlink:
         srv, port = server
         (tmp_path / "target.txt").write_text("content")
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/symlinks"
             response = requests.post(
                 url,
@@ -493,7 +491,7 @@ class TestLANRequestHandlerSymlink:
         directory.mkdir()
         (directory / "keep.txt").write_text("keep")
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/symlinks"
             response = requests.post(
                 url, params={"path": "occupied", "target": "target.txt"}, timeout=5
@@ -508,7 +506,7 @@ class TestLANRequestHandlerSymlink:
         srv, port = server
 
         with (
-            patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))),
+            patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))),
             patch("hsync_common.symlink_fs.create_symlink_or_skip", return_value=False),
         ):
             url = f"http://localhost:{port}/api/v1/buckets/test/symlinks"
@@ -525,7 +523,7 @@ class TestLANRequestHandlerSymlink:
         srv, port = server
 
         with (
-            patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))),
+            patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))),
             patch(
                 "hsync_common.symlink_fs.create_symlink_or_skip",
                 side_effect=OSError("cannot link"),

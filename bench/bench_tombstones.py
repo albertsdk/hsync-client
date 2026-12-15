@@ -4,7 +4,7 @@
 """L1 — client tombstone wrapper micro-benchmark (temp bucket + temp state dir).
 
 Measures the client-side binding around the shared ``TombstoneStore``
-(:mod:`hsync_client.tombstones`), the deletion-propagation path of P2P mode:
+(:mod:`hsync_client.state.tombstones`), the deletion-propagation path of P2P mode:
 
 * ``get_tombstone_store`` — the cached store resolution;
 * ``get_payload`` — the JSON-serializable copy served/gossiped to the master;
@@ -46,9 +46,9 @@ from common import (
     print_table,
 )
 
-from hsync_client import tombstones
-from hsync_client.config import set_config
-from hsync_client.state_backend import reset_bucket_folder_cache
+from hsync_client.config.model import set_config
+from hsync_client.state import tombstones
+from hsync_client.state.backend import reset_bucket_folder_cache
 
 
 def main() -> None:

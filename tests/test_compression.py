@@ -1,5 +1,5 @@
 """
-Tests for hsync_client.compression module.
+Tests for hsync_client.transfer.compression module.
 
 Tests compression decision logic, compress/decompress functions, and file compression.
 """
@@ -15,7 +15,7 @@ from hsync_common.compression import (
     decompress_data,
 )
 
-from hsync_client.compression import compress_data, should_compress
+from hsync_client.transfer.compression import compress_data, should_compress
 
 
 class TestShouldCompress:

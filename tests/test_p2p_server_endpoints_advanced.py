@@ -11,9 +11,9 @@ from unittest.mock import patch
 import pytest
 from hsync_common.models.tombstone import tombstone_key
 
-from hsync_client import tombstones as ts_mod
-from hsync_client.p2p_peers import get_free_port
-from hsync_client.p2p_server import P2PServer
+from hsync_client.p2p.peers import get_free_port
+from hsync_client.p2p.server import P2PServer
+from hsync_client.state import tombstones as ts_mod
 
 from .p2p_helpers import unauth_write_config
 
@@ -32,7 +32,7 @@ class TestLANRequestHandlerInboundOriginMarking:
 
     @pytest.fixture
     def server(self):
-        from hsync_client.p2p_peers import get_free_port
+        from hsync_client.p2p.peers import get_free_port
 
         port = get_free_port()
         server = P2PServer(port=port)
@@ -43,14 +43,12 @@ class TestLANRequestHandlerInboundOriginMarking:
     def test_upload_marks_inbound_origin(self, server, tmp_path):
         import requests
 
-        from hsync_client.p2p_websocket import (
-            consume_inbound_origin,
-        )
+        from hsync_client.p2p.ws.events import consume_inbound_origin
 
         srv, port = server
 
         with patch(
-            "hsync_client.p2p_server.CONFIG",
+            "hsync_client.p2p.endpoints.core.CONFIG",
             {"LOCAL_BUCKET": str(tmp_path), "P2P_KEY": self._KEY},
         ):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
@@ -70,16 +68,14 @@ class TestLANRequestHandlerInboundOriginMarking:
     def test_delete_marks_inbound_origin(self, server, tmp_path):
         import requests
 
-        from hsync_client.p2p_websocket import (
-            consume_inbound_origin,
-        )
+        from hsync_client.p2p.ws.events import consume_inbound_origin
 
         srv, port = server
         target = tmp_path / "gone.txt"
         target.write_text("bye")
 
         with patch(
-            "hsync_client.p2p_server.CONFIG",
+            "hsync_client.p2p.endpoints.core.CONFIG",
             {"LOCAL_BUCKET": str(tmp_path), "P2P_KEY": self._KEY},
         ):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
@@ -96,9 +92,7 @@ class TestLANRequestHandlerInboundOriginMarking:
     def test_rename_marks_inbound_origin_for_both_paths(self, server, tmp_path):
         import requests
 
-        from hsync_client.p2p_websocket import (
-            consume_inbound_origin,
-        )
+        from hsync_client.p2p.ws.events import consume_inbound_origin
 
         srv, port = server
         src = tmp_path / "src.txt"
@@ -106,7 +100,7 @@ class TestLANRequestHandlerInboundOriginMarking:
         dst = tmp_path / "dst.txt"
 
         with patch(
-            "hsync_client.p2p_server.CONFIG",
+            "hsync_client.p2p.endpoints.core.CONFIG",
             {"LOCAL_BUCKET": str(tmp_path), "P2P_KEY": self._KEY},
         ):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
@@ -126,13 +120,11 @@ class TestLANRequestHandlerInboundOriginMarking:
         no inbound origin is recorded (spoofing mitigation)."""
         import requests
 
-        from hsync_client.p2p_websocket import (
-            consume_inbound_origin,
-        )
+        from hsync_client.p2p.ws.events import consume_inbound_origin
 
         srv, port = server
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
             data = {
                 "cid": "SpoofCid1234567890abc",
@@ -151,15 +143,13 @@ class TestLANRequestHandlerInboundOriginMarking:
         """Without P2P_KEY the delete still happens but the CID is not recorded."""
         import requests
 
-        from hsync_client.p2p_websocket import (
-            consume_inbound_origin,
-        )
+        from hsync_client.p2p.ws.events import consume_inbound_origin
 
         srv, port = server
         target = tmp_path / "gone.txt"
         target.write_text("bye")
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
             response = requests.delete(
                 url, params={"path": "gone.txt", "cid": "SpoofCid1234567890abc"}, timeout=5
@@ -172,16 +162,14 @@ class TestLANRequestHandlerInboundOriginMarking:
         """Without P2P_KEY the rename still happens but the CID is not recorded."""
         import requests
 
-        from hsync_client.p2p_websocket import (
-            consume_inbound_origin,
-        )
+        from hsync_client.p2p.ws.events import consume_inbound_origin
 
         srv, port = server
         src = tmp_path / "src.txt"
         src.write_text("x")
         dst = tmp_path / "dst.txt"
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
             response = requests.patch(
                 url,
@@ -200,7 +188,7 @@ class TestLANRequestHandlerRange:
     @pytest.fixture
     def server(self):
         """Create and start a test server."""
-        from hsync_client.p2p_peers import get_free_port
+        from hsync_client.p2p.peers import get_free_port
 
         port = get_free_port()
         server = P2PServer(port=port)
@@ -218,7 +206,7 @@ class TestLANRequestHandlerRange:
         test_file = tmp_path / "range_test.txt"
         test_file.write_text("0123456789")  # 10 bytes
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/files/download"
             response = requests.get(
                 url,
@@ -241,7 +229,7 @@ class TestLANRequestHandlerRange:
         test_file = tmp_path / "suffix_test.txt"
         test_file.write_text("0123456789")
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/files/download"
             response = requests.get(
                 url,
@@ -263,7 +251,7 @@ class TestLANRequestHandlerRange:
         test_file = tmp_path / "invalid_range.txt"
         test_file.write_text("0123456789")
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/files/download"
             response = requests.get(
                 url,
@@ -281,7 +269,7 @@ class TestLANRequestHandlerTime:
     @pytest.fixture
     def server(self):
         """Create and start a test server."""
-        from hsync_client.p2p_peers import get_free_port
+        from hsync_client.p2p.peers import get_free_port
 
         port = get_free_port()
         server = P2PServer(port=port)
@@ -295,7 +283,7 @@ class TestLANRequestHandlerTime:
 
         srv, port = server
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/time"
             response = requests.get(url, timeout=5)
 
@@ -315,7 +303,7 @@ class TestLANRequestHandlerListFilesFilter:
     @pytest.fixture
     def server(self):
         """Create and start a test server."""
-        from hsync_client.p2p_peers import get_free_port
+        from hsync_client.p2p.peers import get_free_port
 
         port = get_free_port()
         server = P2PServer(port=port)
@@ -334,7 +322,7 @@ class TestLANRequestHandlerListFilesFilter:
         (tmp_path / "subdir").mkdir()
         (tmp_path / "subdir" / "file2.txt").write_text("content2")
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
             response = requests.get(url, params={"path": "subdir/"}, timeout=5)
 
@@ -351,7 +339,7 @@ class TestLANRequestHandlerUpload:
     @pytest.fixture
     def server(self):
         """Create and start a test server."""
-        from hsync_client.p2p_peers import get_free_port
+        from hsync_client.p2p.peers import get_free_port
 
         port = get_free_port()
         server = P2PServer(port=port)
@@ -371,7 +359,7 @@ class TestLANRequestHandlerUpload:
         compressor = zstd.ZstdCompressor()
         compressed_content = compressor.compress(original_content)
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
             data = {
                 "cid": "test",
@@ -397,7 +385,7 @@ class TestLANRequestHandlerUpload:
 
         srv, port = server
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
             data = {"cid": "test", "path": "", "mtime": ""}
             files = {}
@@ -415,7 +403,7 @@ class TestLANServerEdgeCases:
         server = P2PServer(port=port)
         server.start()
 
-        with patch("hsync_client.p2p_server.log") as mock_log:
+        with patch("hsync_client.p2p.server.log") as mock_log:
             server.start()
             warning_calls = [
                 call
@@ -449,8 +437,8 @@ class TestLANRequestHandlerTombstones:
         srv, port = server
 
         with (
-            patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))),
-            patch("hsync_client.state_backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))),
+            patch("hsync_client.state.backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
         ):
             conn = HTTPConnection("localhost", port, timeout=5)
             conn.request("GET", "/api/v1/buckets/test/tombstones")
@@ -466,8 +454,8 @@ class TestLANRequestHandlerTombstones:
         ts = int(time.time())
 
         with (
-            patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))),
-            patch("hsync_client.state_backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))),
+            patch("hsync_client.state.backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
         ):
             ts_mod.record_deletion(str(tmp_path / "gone.txt"), sha256sum="a" * 64, timestamp=ts)
 
@@ -497,8 +485,8 @@ class TestLANRequestHandlerTombstones:
         ts = int(time.time())
 
         with (
-            patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))),
-            patch("hsync_client.state_backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))),
+            patch("hsync_client.state.backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
         ):
             url = f"http://localhost:{port}/api/v1/buckets/test/tombstones"
             payload = {
@@ -528,8 +516,8 @@ class TestLANRequestHandlerTombstones:
         srv, port = server
 
         with (
-            patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))),
-            patch("hsync_client.state_backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))),
+            patch("hsync_client.state.backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
         ):
             url = f"http://localhost:{port}/api/v1/buckets/test/tombstones"
             response = requests.post(url, data=b"", timeout=5)
@@ -544,8 +532,8 @@ class TestLANRequestHandlerTombstones:
         srv, port = server
 
         with (
-            patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))),
-            patch("hsync_client.state_backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))),
+            patch("hsync_client.state.backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
         ):
             url = f"http://localhost:{port}/api/v1/buckets/test/tombstones"
             response = requests.post(url, data=b"not-json", timeout=5)

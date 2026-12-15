@@ -4,12 +4,11 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from hsync_common.constants import HEADER_CHECKSUM_SHA256, HEADER_UNCOMPRESSED_SIZE
 from hsync_common.models.file import File
 
-from hsync_client.exceptions import RemoteVersionChangedError
-from hsync_client.transfer import (
-    HEADER_CHECKSUM_SHA256,
-    HEADER_UNCOMPRESSED_SIZE,
+from hsync_client.runtime.errors import RemoteVersionChangedError
+from hsync_client.transfer.download import (
     _accept_download_response,
     _RestartMasterDownload,
     _validate_download_headers,
@@ -35,10 +34,12 @@ def _file(size: int = 10, sha: str = _VALID) -> File:
 
 def _accept(response, *, resume: int = 0, discard: bool = True):
     with (
-        patch("hsync_client.transfer._discard_partial", return_value=discard) as discard_mock,
-        patch("hsync_client.transfer._valid_content_range", return_value=False),
-        patch("hsync_client.transfer._peer_only_failure") as peer_failure,
-        patch("hsync_client.transfer._emit_auth_error"),
+        patch(
+            "hsync_client.transfer.download._discard_partial", return_value=discard
+        ) as discard_mock,
+        patch("hsync_client.transfer.download._valid_content_range", return_value=False),
+        patch("hsync_client.transfer.download._peer_only_failure") as peer_failure,
+        patch("hsync_client.transfer.download._emit_auth_error"),
     ):
         result = _accept_download_response(response, _file(), None, resume, "file.bin.part")
     return result, discard_mock, peer_failure
@@ -100,7 +101,7 @@ def test_a_200_for_a_ranged_request_skips_when_the_partial_cannot_be_removed():
 
 
 def _validate(response, *, source=None, accept_encoding="identity", file=None):
-    with patch("hsync_client.transfer._peer_only_failure") as peer_failure:
+    with patch("hsync_client.transfer.download._peer_only_failure") as peer_failure:
         result = _validate_download_headers(
             response,
             file or _file(),

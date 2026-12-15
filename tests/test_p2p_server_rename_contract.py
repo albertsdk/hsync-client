@@ -15,8 +15,8 @@ from unittest.mock import patch
 import pytest
 from hsync_common.constants import HSYNCKEEP_FILENAME
 
-from hsync_client.p2p_peers import get_free_port
-from hsync_client.p2p_server import P2PServer
+from hsync_client.p2p.peers import get_free_port
+from hsync_client.p2p.server import P2PServer
 
 from .p2p_helpers import unauth_write_config
 
@@ -27,7 +27,7 @@ def server(tmp_path):
     port = get_free_port()
     srv = P2PServer(port=port)
     srv.start()
-    with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+    with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
         yield port
     srv.stop()
 
@@ -147,7 +147,7 @@ class TestMoveBase:
     """The stored merge base follows the content, without ticking a new clock."""
 
     def test_move_base_carries_the_entry(self, tmp_path):
-        from hsync_client import sync_state as state
+        from hsync_client.state import sync_state as state
 
         cfg = {"LOCAL_BUCKET": str(tmp_path), "CID": "PeerL1234567890ABCDEF"}
         src = tmp_path / "old.bin"
@@ -156,7 +156,7 @@ class TestMoveBase:
         dst = tmp_path / "new.bin"
         os.replace(src, dst)
 
-        with patch("hsync_client.state_backend.CONFIG", cfg):
+        with patch("hsync_client.state.backend.CONFIG", cfg):
             state.record_base(str(src), digest, vclock={"PeerL1234567890ABCDEF": 3})
             state.move_base(str(src), str(dst))
 

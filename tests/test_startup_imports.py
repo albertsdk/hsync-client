@@ -3,7 +3,7 @@
 
 """Startup import-surface guard for the CLI fast paths.
 
-Pins the invariant behind the startup optimization: importing ``hsync_client.cli``
+Pins the invariant behind the startup optimization: importing ``hsync_client.cli.app``
 (what ``hsync --version``/``--help``/``--help-symbols`` do) must **not** pull the
 sync engine or its heavy dependencies. Each check runs in a fresh subprocess so
 the pytest runner's own ``sys.modules`` cannot mask a regression.
@@ -71,7 +71,7 @@ def _loaded_forbidden_modules(import_stmt: str, forbidden: list[str]) -> list[st
 
 def test_import_cli_leaves_sync_engine_unimported() -> None:
     """The CLI module import must not load the sync engine or its heavy deps."""
-    assert _loaded_forbidden_modules("import hsync_client.cli", FORBIDDEN) == []
+    assert _loaded_forbidden_modules("import hsync_client.cli.app", FORBIDDEN) == []
 
 
 def test_import_main_logic_leaves_mode_stacks_unimported() -> None:
@@ -90,7 +90,7 @@ def _run_main(argv: list[str]) -> subprocess.CompletedProcess[str]:
         f"sys.argv = {argv!r}\n"
         "from hsync_client.main import main\n"
         "main()\n"
-        "loaded = [m for m in ('typer', 'hsync_client.cli') if m in sys.modules]\n"
+        "loaded = [m for m in ('typer', 'hsync_client.cli.app') if m in sys.modules]\n"
         "print(','.join(loaded), file=sys.stderr)\n"
     )
     return subprocess.run(
@@ -105,7 +105,7 @@ def test_version_fast_path_answers_without_importing_the_cli() -> None:
     """--version must print and exit without the CLI framework or the CLI module.
 
     The Desktop polls ``--version`` at startup, so the flag is answered in
-    ``main`` before ``hsync_client.cli`` (Typer + every option module) is
+    ``main`` before ``hsync_client.cli.app`` (Typer + every option module) is
     imported; the loaded-module probe pins that.
     """
     proc = _run_main(["hsync", "--version"])

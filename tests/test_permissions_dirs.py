@@ -15,29 +15,26 @@ import asyncio
 import os
 from contextlib import ExitStack
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from hsync_common.models.file import File
 from hsync_common.models.sync_action import SyncAction, SyncActionName
 
-from hsync_client.sync import (
-    _dir_converge_enabled,
-    converge_directory_permissions,
-    sync,
-)
+from hsync_client.sync.cycle import sync
+from hsync_client.sync.directories import _dir_converge_enabled, converge_directory_permissions
+from tests.sync_owner import patch_sync
 
 
 class TestConvergeDirectoryPermissions:
     def test_applies_remote_mode_on_divergence(self, tmp_path):
-        from hsync_client import sync as sync_mod
 
         sub = tmp_path / "sub" / "deep"
         sub.mkdir(parents=True)
         os.chmod(sub, 0o755)
 
-        with patch.object(sync_mod, "CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
-            with patch.object(sync_mod, "Dir") as mock_dir_cls:
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+            with patch_sync("Dir") as mock_dir_cls:
                 local_dir = MagicMock()
                 local_dir.path = str(sub)
                 local_dir.permissions = "755"
@@ -49,22 +46,24 @@ class TestConvergeDirectoryPermissions:
         assert oct(Path(sub).stat().st_mode & 0o777) == "0o700"
 
     def test_skips_matching_permissions(self, tmp_path):
-        from hsync_client import sync as sync_mod
 
         sub = tmp_path / "matching"
         sub.mkdir(parents=True)
         os.chmod(sub, 0o700)
 
-        with patch.object(sync_mod, "CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
-            with patch.object(sync_mod, "Dir") as mock_dir_cls:
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+            with patch_sync("Dir") as mock_dir_cls:
                 local_dir = MagicMock()
                 local_dir.path = str(sub)
                 local_dir.permissions = "700"
                 mock_dir_cls.get.return_value = local_dir
 
-                with patch.object(sync_mod, "validate_remote_relpath", return_value="matching"):
-                    with patch.object(sync_mod, "is_hidden_dir", return_value=False):
-                        with patch.object(sync_mod, "set_permissions_on_dir") as mock_set:
+                with patch_sync(
+                    "validate_remote_relpath",
+                    return_value="matching",
+                ):
+                    with patch_sync("is_hidden_dir", return_value=False):
+                        with patch_sync("set_permissions_on_dir") as mock_set:
                             converge_directory_permissions(
                                 [{"path": "matching", "permissions": "700"}]
                             )
@@ -72,14 +71,13 @@ class TestConvergeDirectoryPermissions:
         mock_set.assert_not_called()
 
     def test_strips_special_bits(self, tmp_path):
-        from hsync_client import sync as sync_mod
 
         sub = tmp_path / "special"
         sub.mkdir(parents=True)
         os.chmod(sub, 0o755)
 
-        with patch.object(sync_mod, "CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
-            with patch.object(sync_mod, "Dir") as mock_dir_cls:
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+            with patch_sync("Dir") as mock_dir_cls:
                 local_dir = MagicMock()
                 local_dir.path = str(sub)
                 local_dir.permissions = "755"
@@ -91,23 +89,21 @@ class TestConvergeDirectoryPermissions:
         assert oct(Path(sub).stat().st_mode & 0o7777) == "0o755"
 
     def test_missing_local_dir_is_skipped(self, tmp_path):
-        from hsync_client import sync as sync_mod
 
-        with patch.object(sync_mod, "CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
-            with patch.object(sync_mod, "Dir") as mock_dir_cls:
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+            with patch_sync("Dir") as mock_dir_cls:
                 mock_dir_cls.get.return_value = None
-                with patch.object(sync_mod, "set_permissions_on_dir") as mock_set:
+                with patch_sync("set_permissions_on_dir") as mock_set:
                     converge_directory_permissions([{"path": "ghost", "permissions": "700"}])
 
         mock_set.assert_not_called()
 
     def test_unsafe_path_entry_is_skipped(self, tmp_path):
-        from hsync_client import sync as sync_mod
 
-        with patch.object(sync_mod, "CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
-            with patch.object(sync_mod, "Dir") as mock_dir_cls:
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+            with patch_sync("Dir") as mock_dir_cls:
                 mock_dir_cls.get.return_value = None
-                with patch.object(sync_mod, "set_permissions_on_dir") as mock_set:
+                with patch_sync("set_permissions_on_dir") as mock_set:
                     converge_directory_permissions([{"path": "../escape", "permissions": "700"}])
 
         mock_set.assert_not_called()
@@ -117,7 +113,7 @@ class TestUpdateDirOwnerFloor:
     def test_update_dir_applies_owner_floor(self, tmp_path):
         """update_dir on an existing directory with divergent permissions must
         apply the mode with the owner rwx floor."""
-        from hsync_client import sync as sync_mod
+        from hsync_client.sync.update import update_dir as sync_mod_update_dir
 
         existing = tmp_path / "d"
         existing.mkdir()
@@ -125,19 +121,19 @@ class TestUpdateDirOwnerFloor:
 
         payload = {"path": "d", "permissions": "000"}
 
-        with patch.object(sync_mod, "CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
-            result = sync_mod.update_dir(payload)
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+            result = sync_mod_update_dir(payload)
 
         assert result is not None
         assert oct(Path(existing).stat().st_mode & 0o777) == "0o700"
 
     def test_update_dir_creation_applies_permissions(self, tmp_path):
-        from hsync_client import sync as sync_mod
+        from hsync_client.sync.update import update_dir as sync_mod_update_dir
 
         payload = {"path": "newdir", "permissions": "750"}
 
-        with patch.object(sync_mod, "CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
-            result = sync_mod.update_dir(payload)
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+            result = sync_mod_update_dir(payload)
 
         assert result is not None
         created = tmp_path / "newdir"
@@ -170,16 +166,14 @@ class TestDirConvergeGate:
         ],
     )
     def test_gate(self, p2p_mode, direction, expected):
-        from hsync_client import sync as sync_mod
 
-        with patch.object(sync_mod, "CONFIG", {"SYNC_DIRECTION": direction}):
+        with patch_sync("CONFIG", {"SYNC_DIRECTION": direction}):
             assert _dir_converge_enabled(p2p_mode) is expected
 
     def test_missing_direction_defaults_to_bidirectional(self):
         """An unset SYNC_DIRECTION must behave like the explicit default."""
-        from hsync_client import sync as sync_mod
 
-        with patch.object(sync_mod, "CONFIG", {}):
+        with patch_sync("CONFIG", {}):
             assert _dir_converge_enabled(False) is False
             assert _dir_converge_enabled(True) is True
 
@@ -202,7 +196,6 @@ class TestSyncRunsDirConverge:
         Returns the observed call order of ``_execute_parallel_transfers`` /
         ``converge_directory_permissions`` plus the converge mock.
         """
-        from hsync_client import sync as sync_mod
 
         order: list[str] = []
         action = SyncAction(File(str(tmp_path / "file.txt")), SyncActionName.download)
@@ -212,31 +205,27 @@ class TestSyncRunsDirConverge:
         async def _cycle() -> None:
             with ExitStack() as stack:
                 stack.enter_context(
-                    patch.object(
-                        sync_mod,
+                    patch_sync(
                         "CONFIG",
                         {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": direction},
                     )
                 )
-                stack.enter_context(patch.object(sync_mod, "get_files_local", return_value=[]))
-                stack.enter_context(patch.object(sync_mod, "get_files_remote", return_value=[]))
+                stack.enter_context(patch_sync("get_files_local", return_value=[]))
+                stack.enter_context(patch_sync("get_files_remote", return_value=[]))
+                stack.enter_context(patch_sync("get_tombstones_remote", return_value={}))
+                stack.enter_context(patch_sync("push_tombstones_remote"))
+                stack.enter_context(patch_sync("get_sync_actions", return_value=[action]))
+                stack.enter_context(patch_sync("_cleanup_partial_files"))
+                stack.enter_context(patch_sync("sync_state"))
+                stack.enter_context(patch_sync("ensure_hsynckeep_files"))
+                stack.enter_context(patch_sync("_execute_parallel_transfers", new=transfers))
                 stack.enter_context(
-                    patch.object(sync_mod, "get_tombstones_remote", return_value={})
+                    patch_sync(
+                        "converge_directory_permissions",
+                        new=converge,
+                    )
                 )
-                stack.enter_context(patch.object(sync_mod, "push_tombstones_remote"))
-                stack.enter_context(
-                    patch.object(sync_mod, "get_sync_actions", return_value=[action])
-                )
-                stack.enter_context(patch.object(sync_mod, "_cleanup_partial_files"))
-                stack.enter_context(patch.object(sync_mod, "sync_state"))
-                stack.enter_context(patch.object(sync_mod, "ensure_hsynckeep_files"))
-                stack.enter_context(
-                    patch.object(sync_mod, "_execute_parallel_transfers", new=transfers)
-                )
-                stack.enter_context(
-                    patch.object(sync_mod, "converge_directory_permissions", new=converge)
-                )
-                stack.enter_context(patch.object(sync_mod, "get_dirs_remote", return_value=[]))
+                stack.enter_context(patch_sync("get_dirs_remote", return_value=[]))
                 await sync(p2p_mode=p2p_mode)
 
         asyncio.run(_cycle())

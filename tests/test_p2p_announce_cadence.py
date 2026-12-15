@@ -16,15 +16,15 @@ import socket
 import threading
 import time
 
-import hsync_client.p2p_rendezvous_mdns as mdns_mod
-from hsync_client.constants import (
+import hsync_client.p2p.rendezvous.mdns as mdns_mod
+from hsync_client.config.constants import (
     RENDEZVOUS_QUERY_ACTIVE_INTERVAL,
     RENDEZVOUS_QUERY_BURST_COUNT,
     RENDEZVOUS_QUERY_BURST_INTERVAL,
 )
-from hsync_client.net_watch import NetworkSignature
-from hsync_client.p2p_peers import Peer, PeerManager
-from hsync_client.p2p_rendezvous_rdv import RdvRendezvous
+from hsync_client.net.watch import NetworkSignature
+from hsync_client.p2p.peers import Peer, PeerManager
+from hsync_client.p2p.rendezvous.rdv import RdvRendezvous
 
 
 class TestMdnsAnnounceBurst:

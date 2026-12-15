@@ -9,9 +9,9 @@ live link from the start, otherwise the UI sits on ``1/N`` for the entire
 initial sync (minutes for a large share).
 """
 
-import hsync_client.p2p_handler as handler
-from hsync_client.p2p_handler import _run_as_slave
-from hsync_client.p2p_peers import Peer, PeerManager
+import hsync_client.p2p.handler as handler
+from hsync_client.p2p.handler import _run_as_slave
+from hsync_client.p2p.peers import Peer, PeerManager
 
 LOCAL = "slave"
 MASTER = "master"

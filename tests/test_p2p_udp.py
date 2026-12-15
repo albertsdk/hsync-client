@@ -16,8 +16,8 @@ import struct
 import threading
 from ipaddress import IPv4Address
 
-from hsync_client.p2p_udp import P2pUdpSocket
-from hsync_client.stun import ObservedAddress
+from hsync_client.net.stun import ObservedAddress
+from hsync_client.p2p.transport.udp import P2pUdpSocket
 
 MAGIC = 0x2112A442
 COOKIE = MAGIC.to_bytes(4, "big")

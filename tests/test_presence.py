@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2025 Alberto Basso
 
-"""Tests for the shared presence sink (hsync_client.presence)."""
+"""Tests for the shared presence sink (hsync_client.telemetry.presence)."""
 
 from unittest.mock import patch
 
 from hsync_common.protocol.events import UiEventName
 
-from hsync_client.presence import record_presence, reemit_presence, reset_presence
+from hsync_client.telemetry.presence import record_presence, reemit_presence, reset_presence
 
 
 def _peers_calls(mock_emit):
@@ -22,7 +22,7 @@ def _peers_calls(mock_emit):
 class TestPresenceSink:
     def test_emits_only_on_change(self):
         reset_presence()
-        with patch("hsync_client.presence.emit_event") as mock_emit:
+        with patch("hsync_client.telemetry.presence.emit_event") as mock_emit:
             assert record_presence(2, 3) is True
             assert record_presence(2, 3) is False
             assert record_presence(3, 3) is True
@@ -30,13 +30,13 @@ class TestPresenceSink:
 
     def test_reemit_presence_before_record_is_silent(self):
         reset_presence()
-        with patch("hsync_client.presence.emit_event") as mock_emit:
+        with patch("hsync_client.telemetry.presence.emit_event") as mock_emit:
             assert reemit_presence() is False
         assert _peers_calls(mock_emit) == []
 
     def test_reemit_presence_replays_last_pair(self):
         reset_presence()
-        with patch("hsync_client.presence.emit_event") as mock_emit:
+        with patch("hsync_client.telemetry.presence.emit_event") as mock_emit:
             record_presence(1, 4)
             assert reemit_presence() is True
         assert _peers_calls(mock_emit) == [(1, 4), (1, 4)]

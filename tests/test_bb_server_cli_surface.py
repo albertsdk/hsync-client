@@ -17,7 +17,7 @@ import os
 import pytest
 from typer.testing import CliRunner
 
-from hsync_client.cli import app
+from hsync_client.cli.app import app
 
 
 def _combined(result) -> str:

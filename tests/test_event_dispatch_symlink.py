@@ -3,10 +3,9 @@
 
 """Tests for symlink handling in the unified ``event_dispatch`` module."""
 
-from unittest.mock import patch
-
-from hsync_client.event_dispatch import EventDispatchContext, apply_inbound_event
-from hsync_client.remote_websocket import REMOTE_DISPATCH_CTX
+from hsync_client.remote.websocket import REMOTE_DISPATCH_CTX
+from hsync_client.sync.event_dispatch import EventDispatchContext, apply_inbound_event
+from tests.sync_owner import patch_sync
 
 
 class TestApplyInboundSymlinkEvent:
@@ -33,7 +32,7 @@ class TestApplyInboundSymlinkEvent:
         }
         config = {"LOCAL_BUCKET": str(bucket)}
 
-        with patch("hsync_client.event_dispatch.CONFIG", config):
+        with patch_sync("CONFIG", config):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
 
         assert not (outside / "evil-link.txt").exists()
@@ -54,7 +53,7 @@ class TestApplyInboundSymlinkEvent:
         }
         config = {"LOCAL_BUCKET": str(tmp_path)}
 
-        with patch("hsync_client.event_dispatch.CONFIG", config):
+        with patch_sync("CONFIG", config):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
 
         assert (tmp_path / link_path).is_symlink()
@@ -68,8 +67,8 @@ class TestApplyInboundSymlinkEvent:
         config = {"LOCAL_BUCKET": str(tmp_path)}
 
         with (
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.event_dispatch.materialize_symlink") as mock_symlink,
+            patch_sync("CONFIG", config),
+            patch_sync("materialize_symlink") as mock_symlink,
         ):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
             mock_symlink.assert_not_called()
@@ -106,7 +105,7 @@ class TestApplyInboundSymlinkEvent:
         }
         config = {"LOCAL_BUCKET": str(tmp_path)}
 
-        with patch("hsync_client.event_dispatch.CONFIG", config):
+        with patch_sync("CONFIG", config):
             await apply_inbound_event(event, ctx)
 
         assert (tmp_path / "link.txt").is_symlink()
@@ -137,7 +136,7 @@ class TestApplyInboundSymlinkEvent:
         }
         config = {"LOCAL_BUCKET": str(tmp_path)}
 
-        with patch("hsync_client.event_dispatch.CONFIG", config):
+        with patch_sync("CONFIG", config):
             await apply_inbound_event(event, ctx)
 
         assert not (tmp_path / "link.txt").is_symlink()
@@ -175,7 +174,7 @@ class TestApplyInboundSymlinkEvent:
         }
         config = {"LOCAL_BUCKET": str(tmp_path)}
 
-        with patch("hsync_client.event_dispatch.CONFIG", config):
+        with patch_sync("CONFIG", config):
             await apply_inbound_event(event, ctx)
 
         assert Path(link_path).is_symlink()

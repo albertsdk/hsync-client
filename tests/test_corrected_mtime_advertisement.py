@@ -14,7 +14,7 @@ import os
 
 from hsync_common.clock import ClockSource, offset_store
 
-from hsync_client.sync_state import _corrected_mtime_of
+from hsync_client.state.sync_state import _corrected_mtime_of
 
 
 def test_untrusted_clock_advertises_unknown(tmp_path) -> None:

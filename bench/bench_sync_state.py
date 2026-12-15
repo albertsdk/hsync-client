@@ -4,7 +4,7 @@
 """L1 — client sync-state wrapper micro-benchmark (temp bucket + temp state dir).
 
 Measures the client-side binding around the shared ``SyncStateStore``
-(:mod:`hsync_client.sync_state`): every reconcile compares the local file
+(:mod:`hsync_client.state.sync_state`): every reconcile compares the local file
 against the recorded merge base, so these wrappers run per path per cycle:
 
 * ``get_sync_state_store`` — the cached store resolution (folder marker + lock);
@@ -44,9 +44,9 @@ from common import (
     print_table,
 )
 
-from hsync_client import sync_state
-from hsync_client.config import set_config
-from hsync_client.state_backend import reset_bucket_folder_cache
+from hsync_client.config.model import set_config
+from hsync_client.state import sync_state
+from hsync_client.state.backend import reset_bucket_folder_cache
 
 
 def main() -> None:

@@ -4,7 +4,7 @@
 """L1 — P2P TOFU pin-store micro-benchmark (disk-backed, temp file).
 
 Measures the per-connection trust checks in
-:class:`~hsync_client.pinning.PinStore`, the durable Trust-On-First-Use store the
+:class:`~hsync_client.trust.pinning.PinStore`, the durable Trust-On-First-Use store the
 P2P slave consults before every master connection:
 
 * ``get`` (hit) / (miss) — read + advisory flock + JSON load, on a present and
@@ -44,7 +44,7 @@ from common import (
 )
 from hsync_common.protocol.pairing import PinDecision
 
-from hsync_client.pinning import PinStore
+from hsync_client.trust.pinning import PinStore
 
 
 def main() -> None:

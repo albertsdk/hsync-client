@@ -14,8 +14,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 from hsync_common.models.file import File
 
-from hsync_client.exceptions import ServerError
-from hsync_client.transfer import rename_file_remote, wire_relpath
+from hsync_client.runtime.errors import ServerError
+from hsync_client.transfer.upload import rename_file_remote, wire_relpath
 
 
 def _config(tmp_path):
@@ -46,12 +46,12 @@ class TestWireRelpath:
 
     def test_absolute_local_path_is_relativised(self, tmp_path):
         file = File(filepath=str(tmp_path / "sub" / "a.bin"), size=1, sha256sum="a" * 64)
-        with patch("hsync_client.transfer.CONFIG", _config(tmp_path)):
+        with patch("hsync_client.transfer.upload.CONFIG", _config(tmp_path)):
             assert wire_relpath(file) == "sub/a.bin"
 
     def test_relative_path_is_kept(self, tmp_path):
         file = File(filepath="sub/a.bin", size=1, sha256sum="a" * 64)
-        with patch("hsync_client.transfer.CONFIG", _config(tmp_path)):
+        with patch("hsync_client.transfer.upload.CONFIG", _config(tmp_path)):
             assert wire_relpath(file) == "sub/a.bin"
 
     def test_windows_mixed_separators_are_relativised(self, monkeypatch):
@@ -65,7 +65,7 @@ class TestWireRelpath:
         config = _config("/unused")
         config["LOCAL_BUCKET"] = bucket
         file = File(filepath=f"{bucket}\\sub\\Dieta.docx", size=1, sha256sum="a" * 64)
-        with patch("hsync_client.transfer.CONFIG", config):
+        with patch("hsync_client.transfer.upload.CONFIG", config):
             assert wire_relpath(file) == "sub/Dieta.docx"
 
 
@@ -85,9 +85,11 @@ class TestRenameFileRemote:
         payload = {"file": {"filepath": "new.bin"}, "version": {"vclock": {"X" * 21: 1}}}
 
         with (
-            patch("hsync_client.transfer.CONFIG", _config(tmp_path)),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=True),
-            patch("hsync_client.transfer.patch", return_value=_response(200, payload)) as move,
+            patch("hsync_client.transfer.upload.CONFIG", _config(tmp_path)),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=True),
+            patch(
+                "hsync_client.transfer.upload.patch", return_value=_response(200, payload)
+            ) as move,
         ):
             result = rename_file_remote(old, new)
 
@@ -108,9 +110,9 @@ class TestRenameFileRemote:
         new = File(filepath=str(tmp_path / "new.bin"), size=1, sha256sum="c" * 64)
 
         with (
-            patch("hsync_client.transfer.CONFIG", _config(tmp_path)),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=True),
-            patch("hsync_client.transfer.patch", return_value=_response(409)),
+            patch("hsync_client.transfer.upload.CONFIG", _config(tmp_path)),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=True),
+            patch("hsync_client.transfer.upload.patch", return_value=_response(409)),
         ):
             assert rename_file_remote(old, new) is None
 
@@ -119,9 +121,9 @@ class TestRenameFileRemote:
         new = File(filepath=str(tmp_path / "new.bin"), size=1, sha256sum="d" * 64)
 
         with (
-            patch("hsync_client.transfer.CONFIG", _config(tmp_path)),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=True),
-            patch("hsync_client.transfer.patch", return_value=_response(405)),
+            patch("hsync_client.transfer.upload.CONFIG", _config(tmp_path)),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=True),
+            patch("hsync_client.transfer.upload.patch", return_value=_response(405)),
         ):
             assert rename_file_remote(old, new) is None
 
@@ -130,9 +132,9 @@ class TestRenameFileRemote:
         new = File(filepath=str(tmp_path / "new.bin"), size=1, sha256sum="e" * 64)
 
         with (
-            patch("hsync_client.transfer.CONFIG", _config(tmp_path)),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=True),
-            patch("hsync_client.transfer.patch", return_value=_response(500)),
+            patch("hsync_client.transfer.upload.CONFIG", _config(tmp_path)),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=True),
+            patch("hsync_client.transfer.upload.patch", return_value=_response(500)),
             pytest.raises(ServerError),
         ):
             rename_file_remote(old, new)
@@ -142,8 +144,8 @@ class TestRenameFileRemote:
         new = File(filepath=str(tmp_path / "new.bin"), size=1, sha256sum="f" * 64)
 
         with (
-            patch("hsync_client.transfer.CONFIG", _config(tmp_path)),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=True),
-            patch("hsync_client.transfer.patch", return_value=_response(200)),
+            patch("hsync_client.transfer.upload.CONFIG", _config(tmp_path)),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=True),
+            patch("hsync_client.transfer.upload.patch", return_value=_response(200)),
         ):
             assert rename_file_remote(old, new) == {}

@@ -14,13 +14,13 @@ from collections.abc import Generator
 
 import pytest
 
-from hsync_client.config import CONFIG
+from hsync_client.config.model import CONFIG
 
 
 @pytest.fixture()
 def share(tmp_path, monkeypatch) -> Generator[str]:
     """A share with its own state store, isolated from the developer's host."""
-    from hsync_client import sync_state
+    from hsync_client.state import sync_state
 
     monkeypatch.setitem(CONFIG, "LOCAL_BUCKET", str(tmp_path))
     sync_state._registry.clear()
@@ -29,31 +29,31 @@ def share(tmp_path, monkeypatch) -> Generator[str]:
 
 
 def _record(relpath: str, timestamp: int) -> None:
-    from hsync_client.sync_state import get_sync_state_store
+    from hsync_client.state.sync_state import get_sync_state_store
 
     get_sync_state_store().record(relpath, "a" * 64, timestamp=timestamp)
 
 
 class TestSyncedAtStamp:
     def test_a_path_without_an_agreement_has_no_stamp(self, share):
-        from hsync_client.sync_state import synced_at_for_relpath
+        from hsync_client.state.sync_state import synced_at_for_relpath
 
         assert synced_at_for_relpath("never-seen.txt") == 0
 
     def test_an_empty_path_has_no_stamp(self, share):
-        from hsync_client.sync_state import synced_at_for_relpath
+        from hsync_client.state.sync_state import synced_at_for_relpath
 
         assert synced_at_for_relpath("") == 0
 
     def test_the_recorded_agreement_is_the_stamp(self, share):
-        from hsync_client.sync_state import synced_at_for_relpath
+        from hsync_client.state.sync_state import synced_at_for_relpath
 
         _record("docs/a.txt", 1_700_000_000)
 
         assert synced_at_for_relpath("docs/a.txt") == 1_700_000_000
 
     def test_dropping_the_agreement_drops_the_stamp(self, share):
-        from hsync_client.sync_state import clear_base, synced_at_for_relpath
+        from hsync_client.state.sync_state import clear_base, synced_at_for_relpath
 
         _record("docs/a.txt", 1_700_000_000)
         clear_base(f"{share}/docs/a.txt")

@@ -11,6 +11,8 @@ from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 
+from tests.sync_owner import patch_sync
+
 
 class _StopLoop(Exception):
     """Sentinel exception used to break out of event loops under test.
@@ -49,7 +51,7 @@ class TestProcessWebsocketEvents:
         """Processes added directory event correctly."""
         from json import dumps
 
-        from hsync_client.remote_websocket import _process_remote_events
+        from hsync_client.remote.websocket import _process_remote_events
 
         message = {
             "name": "added",
@@ -64,9 +66,9 @@ class TestProcessWebsocketEvents:
         config = {"CID": "my_client"}
 
         with (
-            patch("hsync_client.remote_websocket.CONFIG", config),
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.event_dispatch.update_dir") as mock_update,
+            patch("hsync_client.remote.websocket.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch_sync("update_dir") as mock_update,
         ):
             with contextlib.suppress(_StopLoop):
                 await _process_remote_events(websocket, "testbucket")
@@ -77,7 +79,7 @@ class TestProcessWebsocketEvents:
         """Processes added file event correctly."""
         from json import dumps
 
-        from hsync_client.remote_websocket import _process_remote_events
+        from hsync_client.remote.websocket import _process_remote_events
 
         message = {
             "name": "added",
@@ -99,9 +101,9 @@ class TestProcessWebsocketEvents:
         config = {"CID": "my_client"}
 
         with (
-            patch("hsync_client.remote_websocket.CONFIG", config),
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.event_dispatch.update_file") as mock_update,
+            patch("hsync_client.remote.websocket.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch_sync("update_file") as mock_update,
         ):
             with contextlib.suppress(_StopLoop):
                 await _process_remote_events(websocket, "testbucket")
@@ -114,7 +116,7 @@ class TestProcessWebsocketEvents:
         """Skips events from the same client (echo prevention)."""
         from json import dumps
 
-        from hsync_client.remote_websocket import _process_remote_events
+        from hsync_client.remote.websocket import _process_remote_events
 
         message = {
             "name": "added",
@@ -129,9 +131,9 @@ class TestProcessWebsocketEvents:
         config = {"CID": "my_client"}
 
         with (
-            patch("hsync_client.remote_websocket.CONFIG", config),
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.event_dispatch.update_dir") as mock_update,
+            patch("hsync_client.remote.websocket.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch_sync("update_dir") as mock_update,
         ):
             with contextlib.suppress(_StopLoop):
                 await _process_remote_events(websocket, "testbucket")
@@ -142,7 +144,7 @@ class TestProcessWebsocketEvents:
         """Skips events from different buckets."""
         from json import dumps
 
-        from hsync_client.remote_websocket import _process_remote_events
+        from hsync_client.remote.websocket import _process_remote_events
 
         message = {
             "name": "added",
@@ -157,9 +159,9 @@ class TestProcessWebsocketEvents:
         config = {"CID": "my_client"}
 
         with (
-            patch("hsync_client.remote_websocket.CONFIG", config),
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.event_dispatch.update_dir") as mock_update,
+            patch("hsync_client.remote.websocket.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch_sync("update_dir") as mock_update,
         ):
             with contextlib.suppress(_StopLoop):
                 await _process_remote_events(websocket, "testbucket")
@@ -170,7 +172,7 @@ class TestProcessWebsocketEvents:
         """Skips events with invalid event type."""
         from json import dumps
 
-        from hsync_client.remote_websocket import _process_remote_events
+        from hsync_client.remote.websocket import _process_remote_events
 
         message = {
             "name": "invalid_event",
@@ -185,9 +187,9 @@ class TestProcessWebsocketEvents:
         config = {"CID": "my_client"}
 
         with (
-            patch("hsync_client.remote_websocket.CONFIG", config),
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.event_dispatch.update_dir") as mock_update,
+            patch("hsync_client.remote.websocket.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch_sync("update_dir") as mock_update,
         ):
             with contextlib.suppress(_StopLoop):
                 await _process_remote_events(websocket, "testbucket")
@@ -198,7 +200,7 @@ class TestProcessWebsocketEvents:
         """Processes renamed event correctly."""
         from json import dumps
 
-        from hsync_client.remote_websocket import _process_remote_events
+        from hsync_client.remote.websocket import _process_remote_events
 
         message = {
             "name": "renamed",
@@ -214,9 +216,9 @@ class TestProcessWebsocketEvents:
         config = {"CID": "my_client"}
 
         with (
-            patch("hsync_client.remote_websocket.CONFIG", config),
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.event_dispatch._apply_rename", new=AsyncMock()) as mock_rename,
+            patch("hsync_client.remote.websocket.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch_sync("_apply_rename", new=AsyncMock()) as mock_rename,
         ):
             with contextlib.suppress(_StopLoop):
                 await _process_remote_events(websocket, "testbucket")
@@ -230,7 +232,7 @@ class TestProcessWebsocketEvents:
         """Processes deleted event correctly."""
         from json import dumps
 
-        from hsync_client.remote_websocket import _process_remote_events
+        from hsync_client.remote.websocket import _process_remote_events
 
         message = {
             "name": "deleted",
@@ -245,9 +247,9 @@ class TestProcessWebsocketEvents:
         config = {"CID": "my_client"}
 
         with (
-            patch("hsync_client.remote_websocket.CONFIG", config),
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.event_dispatch._apply_delete", new=AsyncMock()) as mock_delete,
+            patch("hsync_client.remote.websocket.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch_sync("_apply_delete", new=AsyncMock()) as mock_delete,
         ):
             with contextlib.suppress(_StopLoop):
                 await _process_remote_events(websocket, "testbucket")
@@ -259,7 +261,7 @@ class TestProcessWebsocketEvents:
         """Processes modified directory event correctly."""
         from json import dumps
 
-        from hsync_client.remote_websocket import _process_remote_events
+        from hsync_client.remote.websocket import _process_remote_events
 
         message = {
             "name": "modified",
@@ -274,9 +276,9 @@ class TestProcessWebsocketEvents:
         config = {"CID": "my_client"}
 
         with (
-            patch("hsync_client.remote_websocket.CONFIG", config),
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.event_dispatch.update_dir") as mock_update,
+            patch("hsync_client.remote.websocket.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch_sync("update_dir") as mock_update,
         ):
             with contextlib.suppress(_StopLoop):
                 await _process_remote_events(websocket, "testbucket")
@@ -287,7 +289,7 @@ class TestProcessWebsocketEvents:
         """Processes modified file event correctly."""
         from json import dumps
 
-        from hsync_client.remote_websocket import _process_remote_events
+        from hsync_client.remote.websocket import _process_remote_events
 
         message = {
             "name": "modified",
@@ -309,9 +311,9 @@ class TestProcessWebsocketEvents:
         config = {"CID": "my_client"}
 
         with (
-            patch("hsync_client.remote_websocket.CONFIG", config),
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.event_dispatch.update_file") as mock_update,
+            patch("hsync_client.remote.websocket.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch_sync("update_file") as mock_update,
         ):
             with contextlib.suppress(_StopLoop):
                 await _process_remote_events(websocket, "testbucket")
@@ -331,7 +333,7 @@ class TestProcessWebsocketEvents:
         """
         from json import dumps
 
-        from hsync_client.remote_websocket import _process_remote_events
+        from hsync_client.remote.websocket import _process_remote_events
 
         message = {
             "name": "symlink",
@@ -346,9 +348,9 @@ class TestProcessWebsocketEvents:
         config = {"CID": "my_client"}
 
         with (
-            patch("hsync_client.remote_websocket.CONFIG", config),
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.event_dispatch._apply_symlink", new=AsyncMock()) as mock_symlink,
+            patch("hsync_client.remote.websocket.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch_sync("_apply_symlink", new=AsyncMock()) as mock_symlink,
         ):
             with contextlib.suppress(_StopLoop):
                 await _process_remote_events(websocket, "testbucket")
@@ -360,7 +362,7 @@ class TestProcessWebsocketEvents:
         """Skips remote events when SYNC_DIRECTION is upload-only."""
         from json import dumps
 
-        from hsync_client.remote_websocket import _process_remote_events
+        from hsync_client.remote.websocket import _process_remote_events
 
         message = {
             "name": "added",
@@ -375,9 +377,9 @@ class TestProcessWebsocketEvents:
         config = {"CID": "my_client", "SYNC_DIRECTION": "upload-only"}
 
         with (
-            patch("hsync_client.remote_websocket.CONFIG", config),
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.event_dispatch.update_dir") as mock_update,
+            patch("hsync_client.remote.websocket.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch_sync("update_dir") as mock_update,
         ):
             with contextlib.suppress(_StopLoop):
                 await _process_remote_events(websocket, "testbucket")
@@ -393,7 +395,7 @@ class TestProcessWebsocketEvents:
         """
         from json import dumps
 
-        from hsync_client.remote_websocket import _process_remote_events
+        from hsync_client.remote.websocket import _process_remote_events
 
         message = {
             "name": "added",
@@ -414,9 +416,9 @@ class TestProcessWebsocketEvents:
         config = {"CID": "my_client"}
 
         with (
-            patch("hsync_client.remote_websocket.CONFIG", config),
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.event_dispatch.update_dir") as mock_update,
+            patch("hsync_client.remote.websocket.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch_sync("update_dir") as mock_update,
         ):
             with contextlib.suppress(_StopLoop):
                 await _process_remote_events(websocket, "testbucket")
@@ -432,7 +434,7 @@ class TestResync:
     @pytest.mark.asyncio
     async def test_resync_calls_sync_periodically(self):
         """resync calls sync after configured delay."""
-        from hsync_client.remote_websocket import resync
+        from hsync_client.remote.websocket import resync
 
         config = {"RESYNC": 0.01}  # Very short delay for testing
 
@@ -445,10 +447,10 @@ class TestResync:
                 raise _StopLoop("Stop after 2 calls")
 
         with (
-            patch("hsync_client.remote_websocket.CONFIG", config),
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.sync.CONFIG", config),
-            patch("hsync_client.sync.sync", mock_sync),
+            patch("hsync_client.remote.websocket.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch_sync("sync", mock_sync),
         ):
             with contextlib.suppress(_StopLoop):
                 await resync()
@@ -459,28 +461,28 @@ class TestReconnectDelay:
     """Full-jitter exponential backoff helper used by remote_connect."""
 
     def _delay(self):
-        from hsync_client.remote_websocket import _reconnect_delay
+        from hsync_client.remote.websocket import _reconnect_delay
 
         return _reconnect_delay
 
     def test_zero_attempts_is_small_sniff(self, monkeypatch):
         """Attempt 0 returns a uniform value in (0, base] — a quick retry."""
         delay = self._delay()
-        monkeypatch.setattr("hsync_client.remote_websocket.uniform", lambda lo, hi: hi)
+        monkeypatch.setattr("hsync_client.remote.websocket.uniform", lambda lo, hi: hi)
         assert delay(5, 0) == 5
 
     def test_capped_by_reconnect_delay_max(self, monkeypatch):
         """Deep backoff never exceeds RECONNECT_DELAY_MAX."""
-        from hsync_client.constants import RECONNECT_DELAY_MAX
+        from hsync_client.config.constants import RECONNECT_DELAY_MAX
 
         delay = self._delay()
-        monkeypatch.setattr("hsync_client.remote_websocket.uniform", lambda lo, hi: hi)
+        monkeypatch.setattr("hsync_client.remote.websocket.uniform", lambda lo, hi: hi)
         assert delay(5, 100) == float(RECONNECT_DELAY_MAX)
 
     def test_backoff_grows_with_attempts(self, monkeypatch):
         """Successive attempts expand the upper bound (until the cap)."""
         delay = self._delay()
-        monkeypatch.setattr("hsync_client.remote_websocket.uniform", lambda lo, hi: hi)
+        monkeypatch.setattr("hsync_client.remote.websocket.uniform", lambda lo, hi: hi)
         first = delay(2, 0)
         second = delay(2, 1)
         third = delay(2, 2)
@@ -504,19 +506,19 @@ class TestReconnectBackoffWaker:
                 self.callbacks.remove(callback)
 
     def _waker(self, monkeypatch):
-        from hsync_client.remote_websocket import _ReconnectWaker
+        from hsync_client.remote.websocket import _ReconnectWaker
 
         monitor = self._Monitor()
-        monkeypatch.setattr("hsync_client.remote_websocket.get_network_monitor", lambda: monitor)
+        monkeypatch.setattr("hsync_client.remote.websocket.get_network_monitor", lambda: monitor)
         return _ReconnectWaker(asyncio.get_running_loop()), monitor
 
     @pytest.mark.asyncio
     async def test_a_network_change_ends_the_wait_at_once(self, monkeypatch):
-        from hsync_client.remote_websocket import _reconnect_backoff
+        from hsync_client.remote.websocket import _reconnect_backoff
 
-        monkeypatch.setattr("hsync_client.remote_websocket.CONFIG", {"RECONNECT_DELAY": 300.0})
+        monkeypatch.setattr("hsync_client.remote.websocket.CONFIG", {"RECONNECT_DELAY": 300.0})
         monkeypatch.setattr(
-            "hsync_client.remote_websocket._reconnect_delay", lambda base, attempts: 300.0
+            "hsync_client.remote.websocket._reconnect_delay", lambda base, attempts: 300.0
         )
         waker, _monitor = self._waker(monkeypatch)
         try:
@@ -542,7 +544,7 @@ class TestReconnectBackoffWaker:
 
     @pytest.mark.asyncio
     async def test_only_an_online_change_wakes_the_loop(self, monkeypatch):
-        from hsync_client.net_watch import NetworkSignature
+        from hsync_client.net.watch import NetworkSignature
 
         waker, monitor = self._waker(monkeypatch)
         try:
@@ -563,7 +565,7 @@ class TestReconnectBackoffWaker:
         Without the reset, a reconnect that succeeds after a long outage keeps the
         delay earned during it for the next, unrelated failure.
         """
-        from hsync_client.remote_websocket import remote_connect
+        from hsync_client.remote.websocket import remote_connect
 
         attempts_seen = []
         sync_calls = {"n": 0}
@@ -585,13 +587,13 @@ class TestReconnectBackoffWaker:
         monitor = self._Monitor()
         with (
             patch(
-                "hsync_client.remote_websocket.CONFIG",
+                "hsync_client.remote.websocket.CONFIG",
                 {"RESYNC": None, "RECONNECT_DELAY": 0.01},
             ),
-            patch("hsync_client.remote_websocket.sync", mock_sync),
-            patch("hsync_client.remote_websocket.remote_events", mock_remote_events),
-            patch("hsync_client.remote_websocket._reconnect_backoff", mock_backoff),
-            patch("hsync_client.remote_websocket.get_network_monitor", lambda: monitor),
+            patch("hsync_client.remote.websocket.sync", mock_sync),
+            patch("hsync_client.remote.websocket.remote_events", mock_remote_events),
+            patch("hsync_client.remote.websocket._reconnect_backoff", mock_backoff),
+            patch("hsync_client.remote.websocket.get_network_monitor", lambda: monitor),
         ):
             with contextlib.suppress(KeyboardInterrupt):
                 await remote_connect()
@@ -608,8 +610,8 @@ class TestReconnectBackoffWaker:
         retry would sit at the base delay, hammering a server that keeps
         refusing.
         """
-        from hsync_client.exceptions import WebSocketHandshakeError
-        from hsync_client.remote_websocket import remote_connect
+        from hsync_client.remote.websocket import remote_connect
+        from hsync_client.runtime.errors import WebSocketHandshakeError
 
         attempts_seen: list[int] = []
 
@@ -628,13 +630,13 @@ class TestReconnectBackoffWaker:
         monitor = self._Monitor()
         with (
             patch(
-                "hsync_client.remote_websocket.CONFIG",
+                "hsync_client.remote.websocket.CONFIG",
                 {"RESYNC": None, "RECONNECT_DELAY": 0.01},
             ),
-            patch("hsync_client.remote_websocket.sync", mock_sync),
-            patch("hsync_client.remote_websocket.remote_events", mock_remote_events),
-            patch("hsync_client.remote_websocket._reconnect_backoff", mock_backoff),
-            patch("hsync_client.remote_websocket.get_network_monitor", lambda: monitor),
+            patch("hsync_client.remote.websocket.sync", mock_sync),
+            patch("hsync_client.remote.websocket.remote_events", mock_remote_events),
+            patch("hsync_client.remote.websocket._reconnect_backoff", mock_backoff),
+            patch("hsync_client.remote.websocket.get_network_monitor", lambda: monitor),
         ):
             with contextlib.suppress(KeyboardInterrupt):
                 await remote_connect()
@@ -648,7 +650,7 @@ class TestRemoteConnect:
     @pytest.mark.asyncio
     async def test_remote_connect_performs_initial_sync(self):
         """remote_connect performs initial sync before entering event loop."""
-        from hsync_client.remote_websocket import remote_connect
+        from hsync_client.remote.websocket import remote_connect
 
         config = {"RESYNC": None, "RECONNECT_DELAY": 0.01}
 
@@ -666,10 +668,10 @@ class TestRemoteConnect:
             raise _StopLoop("Stop after first iteration")
 
         with (
-            patch("hsync_client.remote_websocket.CONFIG", config),
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.remote_websocket.sync", mock_sync),
-            patch("hsync_client.remote_websocket.remote_events", mock_remote_events),
+            patch("hsync_client.remote.websocket.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch("hsync_client.remote.websocket.sync", mock_sync),
+            patch("hsync_client.remote.websocket.remote_events", mock_remote_events),
         ):
             with contextlib.suppress(TimeoutError, KeyboardInterrupt, _StopLoop):
                 await asyncio.wait_for(remote_connect(), timeout=1.0)
@@ -678,7 +680,7 @@ class TestRemoteConnect:
     @pytest.mark.asyncio
     async def test_remote_connect_refreshes_tuning_before_initial_sync(self):
         """remote_connect re-measures RTT before the initial sync (cold start)."""
-        from hsync_client.remote_websocket import remote_connect
+        from hsync_client.remote.websocket import remote_connect
 
         config = {"RESYNC": None, "RECONNECT_DELAY": 0.01, "AUTOTUNE_ENABLED": True}
 
@@ -695,11 +697,11 @@ class TestRemoteConnect:
             raise _StopLoop("Stop")
 
         with (
-            patch("hsync_client.remote_websocket.CONFIG", config),
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.remote_websocket.sync", mock_sync),
-            patch("hsync_client.remote_websocket.remote_events", mock_remote_events),
-            patch("hsync_client.remote_websocket._refresh_network_tuning", mock_refresh),
+            patch("hsync_client.remote.websocket.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch("hsync_client.remote.websocket.sync", mock_sync),
+            patch("hsync_client.remote.websocket.remote_events", mock_remote_events),
+            patch("hsync_client.remote.websocket._refresh_network_tuning", mock_refresh),
         ):
             with contextlib.suppress(TimeoutError, KeyboardInterrupt, _StopLoop):
                 await asyncio.wait_for(remote_connect(), timeout=1.0)
@@ -708,8 +710,8 @@ class TestRemoteConnect:
     @pytest.mark.asyncio
     async def test_remote_connect_starts_resync_task_when_configured(self):
         """remote_connect starts resync task when RESYNC is configured."""
-        import hsync_client.remote_websocket as ws_module
-        from hsync_client.remote_websocket import remote_connect
+        import hsync_client.remote.websocket as ws_module
+        from hsync_client.remote.websocket import remote_connect
 
         config = {"RESYNC": 60, "RECONNECT_DELAY": 0.01}
 
@@ -732,11 +734,11 @@ class TestRemoteConnect:
             await asyncio.sleep(10)  # Long sleep to keep task alive
 
         with (
-            patch("hsync_client.remote_websocket.CONFIG", config),
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.remote_websocket.sync", mock_sync),
-            patch("hsync_client.remote_websocket.remote_events", mock_remote_events),
-            patch("hsync_client.remote_websocket.resync", mock_resync),
+            patch("hsync_client.remote.websocket.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch("hsync_client.remote.websocket.sync", mock_sync),
+            patch("hsync_client.remote.websocket.remote_events", mock_remote_events),
+            patch("hsync_client.remote.websocket.resync", mock_resync),
         ):
             # Reset global task
             ws_module._resync_task = None
@@ -750,7 +752,7 @@ class TestRemoteConnect:
         """remote_connect handles ConnectionClosed and reconnects."""
         from websockets.exceptions import ConnectionClosed
 
-        from hsync_client.remote_websocket import remote_connect
+        from hsync_client.remote.websocket import remote_connect
 
         config = {"RESYNC": None, "RECONNECT_DELAY": 0.01}
 
@@ -767,10 +769,10 @@ class TestRemoteConnect:
             raise KeyboardInterrupt("Stop after reconnect")
 
         with (
-            patch("hsync_client.remote_websocket.CONFIG", config),
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.remote_websocket.sync", mock_sync),
-            patch("hsync_client.remote_websocket.remote_events", mock_remote_events),
+            patch("hsync_client.remote.websocket.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch("hsync_client.remote.websocket.sync", mock_sync),
+            patch("hsync_client.remote.websocket.remote_events", mock_remote_events),
         ):
             with contextlib.suppress(TimeoutError, KeyboardInterrupt, _StopLoop):
                 await asyncio.wait_for(remote_connect(), timeout=2.0)
@@ -781,8 +783,8 @@ class TestRemoteConnect:
         """remote_connect cancels previous resync task on reconnect."""
         from websockets.exceptions import ConnectionClosed
 
-        import hsync_client.remote_websocket as ws_module
-        from hsync_client.remote_websocket import remote_connect
+        import hsync_client.remote.websocket as ws_module
+        from hsync_client.remote.websocket import remote_connect
 
         config = {"RESYNC": 60, "RECONNECT_DELAY": 0.01}
 
@@ -808,11 +810,11 @@ class TestRemoteConnect:
                 raise  # let cancellation propagate cleanly
 
         with (
-            patch("hsync_client.remote_websocket.CONFIG", config),
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.remote_websocket.sync", mock_sync),
-            patch("hsync_client.remote_websocket.remote_events", mock_remote_events),
-            patch("hsync_client.remote_websocket.resync", mock_resync),
+            patch("hsync_client.remote.websocket.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch("hsync_client.remote.websocket.sync", mock_sync),
+            patch("hsync_client.remote.websocket.remote_events", mock_remote_events),
+            patch("hsync_client.remote.websocket.resync", mock_resync),
         ):
             ws_module._resync_task = None
             with contextlib.suppress(
@@ -830,7 +832,7 @@ class TestRefreshNetworkTuning:
     @pytest.mark.asyncio
     async def test_seeds_bandwidth_when_ema_empty(self):
         """Re-seeds the bandwidth EMA from the active probe when it is empty."""
-        from hsync_client.remote_websocket import _refresh_network_tuning
+        from hsync_client.remote.websocket import _refresh_network_tuning
 
         config = {
             "AUTOTUNE_ENABLED": True,
@@ -838,11 +840,11 @@ class TestRefreshNetworkTuning:
             "API": {"buckets": "https://localhost:9753/api/v1/buckets"},
         }
         with (
-            patch("hsync_client.remote_websocket.CONFIG", config),
-            patch("hsync_client.autotune.measure_rtt", return_value=5.0),
-            patch("hsync_client.autotune.measure_bandwidth_active", return_value=900.0),
-            patch("hsync_client.autotune._bw_ema", None),
-            patch("hsync_client.autotune.seed_bw_ema") as mock_seed,
+            patch("hsync_client.remote.websocket.CONFIG", config),
+            patch("hsync_client.net.autotune.measure_rtt", return_value=5.0),
+            patch("hsync_client.net.autotune.measure_bandwidth_active", return_value=900.0),
+            patch("hsync_client.net.autotune._bw_ema", None),
+            patch("hsync_client.net.autotune.seed_bw_ema") as mock_seed,
         ):
             await _refresh_network_tuning()
             mock_seed.assert_called_once_with(900.0)
@@ -850,7 +852,7 @@ class TestRefreshNetworkTuning:
     @pytest.mark.asyncio
     async def test_skips_bandwidth_when_ema_populated(self):
         """No active bandwidth probe once the passive EMA already has data."""
-        from hsync_client.remote_websocket import _refresh_network_tuning
+        from hsync_client.remote.websocket import _refresh_network_tuning
 
         config = {
             "AUTOTUNE_ENABLED": True,
@@ -858,11 +860,11 @@ class TestRefreshNetworkTuning:
             "API": {"buckets": "https://localhost:9753/api/v1/buckets"},
         }
         with (
-            patch("hsync_client.remote_websocket.CONFIG", config),
-            patch("hsync_client.autotune.measure_rtt", return_value=5.0),
-            patch("hsync_client.autotune.measure_bandwidth_active") as mock_bw,
-            patch("hsync_client.autotune._bw_ema", 500.0),
-            patch("hsync_client.autotune.seed_bw_ema") as mock_seed,
+            patch("hsync_client.remote.websocket.CONFIG", config),
+            patch("hsync_client.net.autotune.measure_rtt", return_value=5.0),
+            patch("hsync_client.net.autotune.measure_bandwidth_active") as mock_bw,
+            patch("hsync_client.net.autotune._bw_ema", 500.0),
+            patch("hsync_client.net.autotune.seed_bw_ema") as mock_seed,
         ):
             await _refresh_network_tuning()
             mock_bw.assert_not_called()
@@ -871,7 +873,7 @@ class TestRefreshNetworkTuning:
     @pytest.mark.asyncio
     async def test_skips_bandwidth_when_concurrency_not_managed(self):
         """No active bandwidth probe when concurrency is not autotune-managed."""
-        from hsync_client.remote_websocket import _refresh_network_tuning
+        from hsync_client.remote.websocket import _refresh_network_tuning
 
         config = {
             "AUTOTUNE_ENABLED": True,
@@ -879,11 +881,11 @@ class TestRefreshNetworkTuning:
             "API": {"buckets": "https://localhost:9753/api/v1/buckets"},
         }
         with (
-            patch("hsync_client.remote_websocket.CONFIG", config),
-            patch("hsync_client.autotune.measure_rtt", return_value=5.0),
-            patch("hsync_client.autotune.measure_bandwidth_active") as mock_bw,
-            patch("hsync_client.autotune._bw_ema", None),
-            patch("hsync_client.autotune.seed_bw_ema") as mock_seed,
+            patch("hsync_client.remote.websocket.CONFIG", config),
+            patch("hsync_client.net.autotune.measure_rtt", return_value=5.0),
+            patch("hsync_client.net.autotune.measure_bandwidth_active") as mock_bw,
+            patch("hsync_client.net.autotune._bw_ema", None),
+            patch("hsync_client.net.autotune.seed_bw_ema") as mock_seed,
         ):
             await _refresh_network_tuning()
             mock_bw.assert_not_called()
@@ -898,7 +900,7 @@ class TestRemoteEvents:
         """remote_events authenticates successfully and processes events."""
         from json import dumps
 
-        from hsync_client.remote_websocket import remote_events
+        from hsync_client.remote.websocket import remote_events
 
         # Mock auth response
         auth_response = {
@@ -947,13 +949,13 @@ class TestRemoteEvents:
         mock_observer.join = MagicMock()
 
         with (
-            patch("hsync_client.remote_websocket.connect", return_value=mock_websocket),
-            patch("hsync_client.remote_websocket.CONFIG", config),
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.remote_websocket.EventQueue") as MockEventQueue,
-            patch("hsync_client.remote_websocket.RemoteFileEventHandler"),
-            patch("hsync_client.remote_websocket.WatcherManager", return_value=mock_observer),
-            patch("hsync_client.remote_websocket._process_remote_events") as mock_process,
+            patch("hsync_client.remote.websocket.connect", return_value=mock_websocket),
+            patch("hsync_client.remote.websocket.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch("hsync_client.remote.websocket.EventQueue") as MockEventQueue,
+            patch("hsync_client.remote.websocket.RemoteFileEventHandler"),
+            patch("hsync_client.remote.websocket.WatcherManager", return_value=mock_observer),
+            patch("hsync_client.remote.websocket._process_remote_events") as mock_process,
         ):
             MockEventQueue.return_value = MagicMock()
             MockEventQueue.return_value.process = AsyncMock()
@@ -975,7 +977,7 @@ class TestRemoteEvents:
         """
         from json import dumps
 
-        from hsync_client.remote_websocket import remote_events
+        from hsync_client.remote.websocket import remote_events
 
         auth_response = {
             "type": "auth",
@@ -1009,14 +1011,14 @@ class TestRemoteEvents:
         mock_observer.join = MagicMock()
 
         with (
-            patch("hsync_client.remote_websocket.connect", return_value=mock_websocket),
-            patch("hsync_client.remote_websocket.CONFIG", config),
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.remote_websocket.log") as mock_log,
-            patch("hsync_client.remote_websocket.EventQueue") as MockEventQueue,
-            patch("hsync_client.remote_websocket.RemoteFileEventHandler"),
-            patch("hsync_client.remote_websocket.WatcherManager", return_value=mock_observer),
-            patch("hsync_client.remote_websocket._process_remote_events") as mock_process,
+            patch("hsync_client.remote.websocket.connect", return_value=mock_websocket),
+            patch("hsync_client.remote.websocket.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch("hsync_client.remote.websocket.log") as mock_log,
+            patch("hsync_client.remote.websocket.EventQueue") as MockEventQueue,
+            patch("hsync_client.remote.websocket.RemoteFileEventHandler"),
+            patch("hsync_client.remote.websocket.WatcherManager", return_value=mock_observer),
+            patch("hsync_client.remote.websocket._process_remote_events") as mock_process,
         ):
             MockEventQueue.return_value = MagicMock()
             MockEventQueue.return_value.process = AsyncMock()
@@ -1039,8 +1041,8 @@ class TestRemoteEvents:
         """remote_events ends the attempt when authentication fails."""
         from json import dumps
 
-        from hsync_client.exceptions import WebSocketHandshakeError
-        from hsync_client.remote_websocket import remote_events
+        from hsync_client.remote.websocket import remote_events
+        from hsync_client.runtime.errors import WebSocketHandshakeError
 
         # Mock failed auth response
         auth_response = {
@@ -1065,10 +1067,10 @@ class TestRemoteEvents:
         mock_websocket.recv = AsyncMock(return_value=dumps(auth_response))
 
         with (
-            patch("hsync_client.remote_websocket.connect", return_value=mock_websocket),
-            patch("hsync_client.remote_websocket.CONFIG", config),
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.remote_websocket.log") as mock_log,
+            patch("hsync_client.remote.websocket.connect", return_value=mock_websocket),
+            patch("hsync_client.remote.websocket.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch("hsync_client.remote.websocket.log") as mock_log,
             pytest.raises(WebSocketHandshakeError),
         ):
             await remote_events()
@@ -1089,8 +1091,8 @@ class TestRemoteEvents:
         """remote_events ends the attempt when the server protocol mismatches."""
         from json import dumps
 
-        from hsync_client.exceptions import WebSocketHandshakeError
-        from hsync_client.remote_websocket import remote_events
+        from hsync_client.remote.websocket import remote_events
+        from hsync_client.runtime.errors import WebSocketHandshakeError
 
         # Auth accepted but the server speaks a different wire protocol.
         auth_response = {
@@ -1117,9 +1119,9 @@ class TestRemoteEvents:
         mock_websocket.recv = AsyncMock(return_value=dumps(auth_response))
 
         with (
-            patch("hsync_client.remote_websocket.connect", return_value=mock_websocket),
-            patch("hsync_client.remote_websocket.CONFIG", config),
-            patch("hsync_client.event_dispatch.CONFIG", config),
+            patch("hsync_client.remote.websocket.connect", return_value=mock_websocket),
+            patch("hsync_client.remote.websocket.CONFIG", config),
+            patch_sync("CONFIG", config),
             pytest.raises(WebSocketHandshakeError),
         ):
             await remote_events()
@@ -1132,7 +1134,7 @@ class TestRemoteEvents:
         """remote_events configures SSL with no verification when configured."""
         from json import dumps
 
-        from hsync_client.remote_websocket import remote_events
+        from hsync_client.remote.websocket import remote_events
 
         auth_response = {
             "type": "auth",
@@ -1182,12 +1184,12 @@ class TestRemoteEvents:
             return mock_websocket
 
         with (
-            patch("hsync_client.remote_websocket.connect", side_effect=mock_connect),
-            patch("hsync_client.remote_websocket.CONFIG", config),
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.remote_websocket.EventQueue") as MockEventQueue,
-            patch("hsync_client.remote_websocket.WatcherManager", return_value=mock_observer),
-            patch("hsync_client.remote_websocket._process_remote_events") as mock_process,
+            patch("hsync_client.remote.websocket.connect", side_effect=mock_connect),
+            patch("hsync_client.remote.websocket.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch("hsync_client.remote.websocket.EventQueue") as MockEventQueue,
+            patch("hsync_client.remote.websocket.WatcherManager", return_value=mock_observer),
+            patch("hsync_client.remote.websocket._process_remote_events") as mock_process,
         ):
             MockEventQueue.return_value = MagicMock()
             MockEventQueue.return_value.process = AsyncMock()
@@ -1206,7 +1208,7 @@ class TestRemoteEvents:
         """remote_events handles unexpected exceptions gracefully."""
         from json import dumps
 
-        from hsync_client.remote_websocket import remote_events
+        from hsync_client.remote.websocket import remote_events
 
         auth_response = {
             "type": "auth",
@@ -1244,20 +1246,20 @@ class TestRemoteEvents:
         queue_mock.stop = MagicMock()
 
         with (
-            patch("hsync_client.remote_websocket.connect", return_value=mock_websocket),
-            patch("hsync_client.remote_websocket.CONFIG", config),
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.remote_websocket.EventQueue", return_value=queue_mock),
-            patch("hsync_client.remote_websocket.RemoteFileEventHandler"),
-            patch("hsync_client.remote_websocket.WatcherManager", return_value=mock_observer),
+            patch("hsync_client.remote.websocket.connect", return_value=mock_websocket),
+            patch("hsync_client.remote.websocket.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch("hsync_client.remote.websocket.EventQueue", return_value=queue_mock),
+            patch("hsync_client.remote.websocket.RemoteFileEventHandler"),
+            patch("hsync_client.remote.websocket.WatcherManager", return_value=mock_observer),
             patch(
-                "hsync_client.remote_websocket.create_task", side_effect=_close_coro_and_return_task
+                "hsync_client.remote.websocket.create_task", side_effect=_close_coro_and_return_task
             ),
             patch(
-                "hsync_client.remote_websocket._process_remote_events",
+                "hsync_client.remote.websocket._process_remote_events",
                 side_effect=Exception("Unexpected error"),
             ),
-            patch("hsync_client.remote_websocket.log") as mock_log,
+            patch("hsync_client.remote.websocket.log") as mock_log,
         ):
             await remote_events()
 
@@ -1277,7 +1279,7 @@ class TestRemoteEvents:
         from websockets.exceptions import ConnectionClosed
         from websockets.frames import Close as CloseFrame
 
-        from hsync_client.remote_websocket import remote_events
+        from hsync_client.remote.websocket import remote_events
 
         auth_response = {
             "type": "auth",
@@ -1318,17 +1320,17 @@ class TestRemoteEvents:
         )
 
         with (
-            patch("hsync_client.remote_websocket.connect", return_value=mock_websocket),
-            patch("hsync_client.remote_websocket.CONFIG", config),
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.remote_websocket.EventQueue", return_value=queue_mock),
-            patch("hsync_client.remote_websocket.RemoteFileEventHandler"),
-            patch("hsync_client.remote_websocket.WatcherManager", return_value=mock_observer),
+            patch("hsync_client.remote.websocket.connect", return_value=mock_websocket),
+            patch("hsync_client.remote.websocket.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch("hsync_client.remote.websocket.EventQueue", return_value=queue_mock),
+            patch("hsync_client.remote.websocket.RemoteFileEventHandler"),
+            patch("hsync_client.remote.websocket.WatcherManager", return_value=mock_observer),
             patch(
-                "hsync_client.remote_websocket.create_task", side_effect=_close_coro_and_return_task
+                "hsync_client.remote.websocket.create_task", side_effect=_close_coro_and_return_task
             ),
-            patch("hsync_client.remote_websocket._process_remote_events", side_effect=closed),
-            patch("hsync_client.remote_websocket.log") as mock_log,
+            patch("hsync_client.remote.websocket._process_remote_events", side_effect=closed),
+            patch("hsync_client.remote.websocket.log") as mock_log,
         ):
             # When the close surfaces out of the event loop
             with warnings.catch_warnings(record=True) as recorded:
@@ -1351,7 +1353,7 @@ class TestRemoteEvents:
         """remote_events cleans up queue task on exit."""
         from json import dumps
 
-        from hsync_client.remote_websocket import remote_events
+        from hsync_client.remote.websocket import remote_events
 
         auth_response = {
             "type": "auth",
@@ -1391,17 +1393,17 @@ class TestRemoteEvents:
             return _close_coro_and_return_task(coro, mock_task)
 
         with (
-            patch("hsync_client.remote_websocket.connect", return_value=mock_websocket),
-            patch("hsync_client.remote_websocket.CONFIG", config),
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.remote_websocket.EventQueue", return_value=queue_mock),
-            patch("hsync_client.remote_websocket.RemoteFileEventHandler"),
-            patch("hsync_client.remote_websocket.WatcherManager", return_value=mock_observer),
+            patch("hsync_client.remote.websocket.connect", return_value=mock_websocket),
+            patch("hsync_client.remote.websocket.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch("hsync_client.remote.websocket.EventQueue", return_value=queue_mock),
+            patch("hsync_client.remote.websocket.RemoteFileEventHandler"),
+            patch("hsync_client.remote.websocket.WatcherManager", return_value=mock_observer),
             patch(
-                "hsync_client.remote_websocket._process_remote_events",
+                "hsync_client.remote.websocket._process_remote_events",
                 side_effect=_StopLoop("Stop"),
             ),
-            patch("hsync_client.remote_websocket.create_task", side_effect=mock_create_task),
+            patch("hsync_client.remote.websocket.create_task", side_effect=mock_create_task),
         ):
             with contextlib.suppress(_StopLoop):
                 await remote_events()
@@ -1423,7 +1425,7 @@ class TestRemoteEventsAuthToken:
         """
         from json import dumps, loads
 
-        from hsync_client.remote_websocket import remote_events
+        from hsync_client.remote.websocket import remote_events
 
         auth_response = {
             "type": "auth",
@@ -1455,14 +1457,14 @@ class TestRemoteEventsAuthToken:
         mock_observer = MagicMock()
 
         with (
-            patch("hsync_client.remote_websocket.connect", return_value=mock_websocket),
-            patch("hsync_client.remote_websocket.CONFIG", config),
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.remote_websocket.EventQueue") as MockEventQueue,
-            patch("hsync_client.remote_websocket.RemoteFileEventHandler"),
-            patch("hsync_client.remote_websocket.WatcherManager", return_value=mock_observer),
-            patch("hsync_client.remote_websocket._process_remote_events") as mock_process,
-            patch("hsync_client.remote_websocket.get_api_key", return_value="env-fallback"),
+            patch("hsync_client.remote.websocket.connect", return_value=mock_websocket),
+            patch("hsync_client.remote.websocket.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch("hsync_client.remote.websocket.EventQueue") as MockEventQueue,
+            patch("hsync_client.remote.websocket.RemoteFileEventHandler"),
+            patch("hsync_client.remote.websocket.WatcherManager", return_value=mock_observer),
+            patch("hsync_client.remote.websocket._process_remote_events") as mock_process,
+            patch("hsync_client.remote.websocket.get_api_key", return_value="env-fallback"),
         ):
             MockEventQueue.return_value = MagicMock()
             MockEventQueue.return_value.process = AsyncMock()
@@ -1482,7 +1484,7 @@ class TestRemoteEventsAuthToken:
         """When CONFIG['API_KEY'] is absent or empty, get_api_key() is used."""
         from json import dumps, loads
 
-        from hsync_client.remote_websocket import remote_events
+        from hsync_client.remote.websocket import remote_events
 
         auth_response = {
             "type": "auth",
@@ -1514,15 +1516,15 @@ class TestRemoteEventsAuthToken:
         mock_observer = MagicMock()
 
         with (
-            patch("hsync_client.remote_websocket.connect", return_value=mock_websocket),
-            patch("hsync_client.remote_websocket.CONFIG", config),
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.remote_websocket.EventQueue") as MockEventQueue,
-            patch("hsync_client.remote_websocket.RemoteFileEventHandler"),
-            patch("hsync_client.remote_websocket.WatcherManager", return_value=mock_observer),
-            patch("hsync_client.remote_websocket._process_remote_events") as mock_process,
+            patch("hsync_client.remote.websocket.connect", return_value=mock_websocket),
+            patch("hsync_client.remote.websocket.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch("hsync_client.remote.websocket.EventQueue") as MockEventQueue,
+            patch("hsync_client.remote.websocket.RemoteFileEventHandler"),
+            patch("hsync_client.remote.websocket.WatcherManager", return_value=mock_observer),
+            patch("hsync_client.remote.websocket._process_remote_events") as mock_process,
             patch(
-                "hsync_client.remote_websocket.get_api_key",
+                "hsync_client.remote.websocket.get_api_key",
                 return_value="env-var-token",
             ),
         ):
@@ -1578,20 +1580,20 @@ class TestRemoteEventsLinkStatus:
     @pytest.mark.asyncio
     async def test_a_refused_handshake_reports_waiting(self):
         """An auth refusal leaves the channel unusable and ends the attempt."""
-        from hsync_client.exceptions import WebSocketHandshakeError
-        from hsync_client.remote_websocket import remote_events
+        from hsync_client.remote.websocket import remote_events
+        from hsync_client.runtime.errors import WebSocketHandshakeError
 
         mock_websocket = self._socket({"type": "auth", "status": "failed", "reason": "bad key"})
         statuses: list[str] = []
         ready: list[bool] = []
 
         with (
-            patch("hsync_client.remote_websocket.connect", return_value=mock_websocket),
-            patch("hsync_client.remote_websocket.CONFIG", self._config()),
-            patch("hsync_client.event_dispatch.CONFIG", self._config()),
-            patch("hsync_client.remote_websocket.set_link_status", side_effect=statuses.append),
+            patch("hsync_client.remote.websocket.connect", return_value=mock_websocket),
+            patch("hsync_client.remote.websocket.CONFIG", self._config()),
+            patch_sync("CONFIG", self._config()),
+            patch("hsync_client.remote.websocket.set_link_status", side_effect=statuses.append),
             patch(
-                "hsync_client.remote_websocket.set_event_channel_ready", side_effect=ready.append
+                "hsync_client.remote.websocket.set_event_channel_ready", side_effect=ready.append
             ),
             pytest.raises(WebSocketHandshakeError),
         ):
@@ -1603,8 +1605,8 @@ class TestRemoteEventsLinkStatus:
     @pytest.mark.asyncio
     async def test_a_version_mismatch_reports_waiting(self):
         """A protocol-incompatible server leaves the channel unusable."""
-        from hsync_client.exceptions import WebSocketHandshakeError
-        from hsync_client.remote_websocket import remote_events
+        from hsync_client.remote.websocket import remote_events
+        from hsync_client.runtime.errors import WebSocketHandshakeError
 
         mock_websocket = self._socket(
             {
@@ -1619,12 +1621,12 @@ class TestRemoteEventsLinkStatus:
         ready: list[bool] = []
 
         with (
-            patch("hsync_client.remote_websocket.connect", return_value=mock_websocket),
-            patch("hsync_client.remote_websocket.CONFIG", self._config()),
-            patch("hsync_client.event_dispatch.CONFIG", self._config()),
-            patch("hsync_client.remote_websocket.set_link_status", side_effect=statuses.append),
+            patch("hsync_client.remote.websocket.connect", return_value=mock_websocket),
+            patch("hsync_client.remote.websocket.CONFIG", self._config()),
+            patch_sync("CONFIG", self._config()),
+            patch("hsync_client.remote.websocket.set_link_status", side_effect=statuses.append),
             patch(
-                "hsync_client.remote_websocket.set_event_channel_ready", side_effect=ready.append
+                "hsync_client.remote.websocket.set_event_channel_ready", side_effect=ready.append
             ),
             pytest.raises(WebSocketHandshakeError),
         ):
@@ -1636,7 +1638,7 @@ class TestRemoteEventsLinkStatus:
     @pytest.mark.asyncio
     async def test_connected_follows_a_successful_handshake(self):
         """The status flips to ``connected`` once the handshake succeeds."""
-        from hsync_client.remote_websocket import remote_events
+        from hsync_client.remote.websocket import remote_events
 
         mock_websocket = self._socket(
             {
@@ -1660,20 +1662,20 @@ class TestRemoteEventsLinkStatus:
             return _close_coro_and_return_task(coro)
 
         with (
-            patch("hsync_client.remote_websocket.connect", return_value=mock_websocket),
-            patch("hsync_client.remote_websocket.CONFIG", self._config()),
-            patch("hsync_client.event_dispatch.CONFIG", self._config()),
-            patch("hsync_client.remote_websocket.EventQueue", return_value=queue_mock),
-            patch("hsync_client.remote_websocket.RemoteFileEventHandler"),
-            patch("hsync_client.remote_websocket.WatcherManager", return_value=mock_observer),
+            patch("hsync_client.remote.websocket.connect", return_value=mock_websocket),
+            patch("hsync_client.remote.websocket.CONFIG", self._config()),
+            patch_sync("CONFIG", self._config()),
+            patch("hsync_client.remote.websocket.EventQueue", return_value=queue_mock),
+            patch("hsync_client.remote.websocket.RemoteFileEventHandler"),
+            patch("hsync_client.remote.websocket.WatcherManager", return_value=mock_observer),
             patch(
-                "hsync_client.remote_websocket._process_remote_events",
+                "hsync_client.remote.websocket._process_remote_events",
                 side_effect=_StopLoop("Stop"),
             ),
-            patch("hsync_client.remote_websocket.create_task", side_effect=mock_create_task),
-            patch("hsync_client.remote_websocket.set_link_status", side_effect=timeline.append),
+            patch("hsync_client.remote.websocket.create_task", side_effect=mock_create_task),
+            patch("hsync_client.remote.websocket.set_link_status", side_effect=timeline.append),
             patch(
-                "hsync_client.remote_websocket.set_event_channel_ready", side_effect=ready.append
+                "hsync_client.remote.websocket.set_event_channel_ready", side_effect=ready.append
             ),
         ):
             with contextlib.suppress(_StopLoop):

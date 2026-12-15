@@ -17,8 +17,9 @@ from unittest.mock import patch
 import pytest
 from aiohttp import WSMsgType, WSServerHandshakeError
 
-from hsync_client.p2p_server import P2PServer, P2PServerMode
-from hsync_client.p2p_websocket import P2PWebSocketServer, SlaveCidRegistry
+from hsync_client.p2p.endpoints.core import P2PServerMode
+from hsync_client.p2p.server import P2PServer
+from hsync_client.p2p.ws.server import P2PWebSocketServer, SlaveCidRegistry
 
 CID = "c" * 21
 CONFIG = {
@@ -48,7 +49,7 @@ async def test_http_and_ws_share_one_port():
 
     server, _ws = _start()
     try:
-        with patch("hsync_client.p2p_server.CONFIG", CONFIG):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", CONFIG):
             async with aiohttp.ClientSession() as session:
                 async with session.get(f"http://127.0.0.1:{server.port}/api/v1/health") as resp:
                     assert resp.status == 200
@@ -103,7 +104,7 @@ async def test_yielded_master_refuses_new_realtime_upgrade():
 
     server, _ws = _start()
     try:
-        with patch("hsync_client.p2p_server.CONFIG", CONFIG):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", CONFIG):
             async with aiohttp.ClientSession() as session:
                 async with session.ws_connect(_ws_url(server)):
                     pass
@@ -135,7 +136,7 @@ async def test_yield_closes_live_realtime_clients():
 
     server, _ws = _start()
     try:
-        with patch("hsync_client.p2p_server.CONFIG", CONFIG):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", CONFIG):
             async with aiohttp.ClientSession() as session:
                 async with session.ws_connect(_ws_url(server)) as ws:
                     assert (await ws.receive()).type is WSMsgType.TEXT
@@ -159,11 +160,11 @@ async def test_stop_p2p_serving_retires_role_before_dropping_clients():
     import aiohttp
     from hsync_common.protocol.handshake import build_p2p_hello
 
-    from hsync_client.p2p_handler import _stop_p2p_serving
+    from hsync_client.p2p.handler import _stop_p2p_serving
 
     server, ws = _start()
     try:
-        with patch("hsync_client.p2p_server.CONFIG", CONFIG):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", CONFIG):
             async with aiohttp.ClientSession() as session:
                 async with session.ws_connect(_ws_url(server)) as conn:
                     assert (await conn.receive()).type is WSMsgType.TEXT
@@ -190,7 +191,7 @@ async def test_seeder_mode_serves_on_the_same_listener():
     """A production-shaped seeder (no WS attached) refuses the WS upgrade."""
     import aiohttp
 
-    from hsync_client.p2p_server import P2PServerMode
+    from hsync_client.p2p.endpoints.core import P2PServerMode
 
     registry = SlaveCidRegistry(master_cid="m" * 21)
     server = P2PServer(
@@ -201,7 +202,7 @@ async def test_seeder_mode_serves_on_the_same_listener():
     )
     server.start()
     try:
-        with patch("hsync_client.p2p_server.CONFIG", CONFIG):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", CONFIG):
             async with aiohttp.ClientSession() as session:
                 async with session.get(f"http://127.0.0.1:{server.port}/api/v1/health") as resp:
                     assert resp.status == 200
@@ -221,7 +222,7 @@ async def test_ws_route_accepts_the_canonical_path_only():
 
     server, _ws = _start()
     try:
-        with patch("hsync_client.p2p_server.CONFIG", CONFIG):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", CONFIG):
             async with aiohttp.ClientSession() as session:
                 with pytest.raises(WSServerHandshakeError):
                     await session.ws_connect(f"http://127.0.0.1:{server.port}/not-the-events-path")
@@ -236,7 +237,7 @@ async def test_concurrent_http_and_ws_do_not_starve():
 
     server, _ws = _start()
     try:
-        with patch("hsync_client.p2p_server.CONFIG", CONFIG):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", CONFIG):
             async with aiohttp.ClientSession() as session:
 
                 async def _health() -> int:

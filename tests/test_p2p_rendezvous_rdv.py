@@ -21,7 +21,7 @@ from hsync_common.protocol.rendezvous import (
     validate_rdv_response,
 )
 
-from hsync_client.constants import (
+from hsync_client.config.constants import (
     RDV_FAILURE_BACKOFF_BASE_S,
     RDV_FAILURE_BACKOFF_MAX_S,
     RDV_FAILURE_WARN_AFTER,
@@ -32,22 +32,22 @@ from hsync_client.constants import (
     RENDEZVOUS_UNPUBLISHED_SAMPLE_RETRIES,
     UPNP_VERIFY_INTERVAL_S,
 )
-from hsync_client.nat_traversal import CandidateEndpoint
-from hsync_client.net_utils import LocalAddresses
-from hsync_client.p2p_peers import Peer, PeerManager
-from hsync_client.p2p_rendezvous_rdv import (
+from hsync_client.net.nat import CandidateEndpoint
+from hsync_client.net.stun import ObservedAddress
+from hsync_client.net.upnp import UpnpFailure
+from hsync_client.net.utils import LocalAddresses
+from hsync_client.p2p.peers import Peer, PeerManager
+from hsync_client.p2p.rendezvous.rdv import (
     _TEST_ADVERTISED_ENDPOINTS_ENV,
     _TEST_ADVERTISED_ENDPOINTS_FILE_ENV,
     RdvRendezvous,
 )
-from hsync_client.rdv_client import (
+from hsync_client.p2p.rendezvous.rdv_client import (
     RendezvousFingerprintMismatch,
     RendezvousNotTrusted,
     RendezvousRefused,
     RendezvousUnreachable,
 )
-from hsync_client.stun import ObservedAddress
-from hsync_client.upnp import UpnpFailure
 
 CID = "A1b2C3d4E5f6G7h8I9j0K"
 OTHER = "B2c3D4e5F6g7H8i9J0k1L"
@@ -354,7 +354,7 @@ class TestEndpointPublication:
 
     def test_mdns_plan_is_always_published(self):
         """The mDNS plan keeps today's readiness timing (no publication step)."""
-        from hsync_client.p2p_rendezvous_mdns import MdnsRendezvous
+        from hsync_client.p2p.rendezvous.mdns import MdnsRendezvous
 
         assert MdnsRendezvous(cid=CID, bucket="shared").endpoint_published() is True
 
@@ -490,11 +490,11 @@ class TestPeerFeed:
         same-subnet candidate instead of the publicly advertised one.
         """
         monkeypatch.setattr(
-            "hsync_client.p2p_rendezvous_rdv.get_local_ip",
+            "hsync_client.p2p.rendezvous.rdv.get_local_ip",
             lambda: "192.168.1.50",
         )
         monkeypatch.setattr(
-            "hsync_client.p2p_rendezvous.get_local_addresses",
+            "hsync_client.p2p.rendezvous.base.get_local_addresses",
             lambda: LocalAddresses(ipv4=("192.168.1.50",), ipv6=()),
         )
         plan, _ = make_plan()
@@ -518,11 +518,11 @@ class TestPeerFeed:
     def test_remote_candidate_keeps_the_advertised_order(self, monkeypatch):
         """With no same-subnet candidate the first advertised endpoint stays primary."""
         monkeypatch.setattr(
-            "hsync_client.p2p_rendezvous_rdv.get_local_ip",
+            "hsync_client.p2p.rendezvous.rdv.get_local_ip",
             lambda: "10.0.0.5",
         )
         monkeypatch.setattr(
-            "hsync_client.p2p_rendezvous.get_local_addresses",
+            "hsync_client.p2p.rendezvous.base.get_local_addresses",
             lambda: LocalAddresses(ipv4=("10.0.0.5",), ipv6=()),
         )
         plan, _ = make_plan()
@@ -685,7 +685,7 @@ class TestAdvertisement:
         plan, _ = make_plan()
         emitted: list[tuple[str, str, str]] = []
         monkeypatch.setattr(
-            "hsync_client.p2p_rendezvous_rdv.emit_warning",
+            "hsync_client.p2p.rendezvous.rdv.emit_warning",
             lambda message, **kwargs: emitted.append((message, kwargs["source"], kwargs["reason"])),
         )
 
@@ -706,7 +706,7 @@ class TestAdvertisement:
         plan, _ = make_plan()
         emitted: list = []
         monkeypatch.setattr(
-            "hsync_client.p2p_rendezvous_rdv.emit_warning",
+            "hsync_client.p2p.rendezvous.rdv.emit_warning",
             lambda *a, **k: emitted.append((a, k)),
         )
 
@@ -719,7 +719,7 @@ class TestAdvertisement:
         plan, _ = make_plan()
         emitted: list = []
         monkeypatch.setattr(
-            "hsync_client.p2p_rendezvous_rdv.emit_warning",
+            "hsync_client.p2p.rendezvous.rdv.emit_warning",
             lambda *a, **k: emitted.append((a, k)),
         )
 
@@ -893,7 +893,7 @@ class TestQueryBudget:
         random offset: without it a whole household would spend its tokens at the
         same instants and pay a ``retry_after`` before the first sample.
         """
-        from hsync_client import p2p_rendezvous_rdv as plan_mod
+        from hsync_client.p2p.rendezvous import rdv as plan_mod
 
         plan, _ = make_plan()
         plan._peer_manager = PeerManager(local_cid=CID, bucket="shared", group="home")
@@ -970,7 +970,7 @@ class TestLeaseFailurePolicy:
 
     def test_one_failure_does_not_warn_and_cancels_the_burst(self, monkeypatch):
         """A busy uplink looks exactly like this: INFO, no banner, no burst."""
-        import hsync_client.p2p_rendezvous_rdv as rdv_module
+        import hsync_client.p2p.rendezvous.rdv as rdv_module
 
         warned: list[str] = []
         monkeypatch.setattr(
@@ -988,7 +988,7 @@ class TestLeaseFailurePolicy:
         assert RDV_FAILURE_BACKOFF_BASE_S * 0.5 <= delay <= RDV_FAILURE_BACKOFF_BASE_S
 
     def test_a_run_of_failures_warns_once_without_a_duplicated_authority(self, monkeypatch):
-        import hsync_client.p2p_rendezvous_rdv as rdv_module
+        import hsync_client.p2p.rendezvous.rdv as rdv_module
 
         warned: list[str] = []
         monkeypatch.setattr(
@@ -1009,7 +1009,7 @@ class TestLeaseFailurePolicy:
         """A handshake answered but a frame dropped is the skew/stale-node signature."""
         from loguru import logger as log
 
-        import hsync_client.p2p_rendezvous_rdv as rdv_module
+        import hsync_client.p2p.rendezvous.rdv as rdv_module
 
         monkeypatch.setattr(rdv_module, "emit_warning", lambda *_a, **_k: None)
         plan, _ = make_plan()
@@ -1025,7 +1025,7 @@ class TestLeaseFailurePolicy:
 
     def test_the_backoff_doubles_and_is_capped(self, monkeypatch):
         """Un-jittered retries would synchronize the peers behind one NAT."""
-        import hsync_client.p2p_rendezvous_rdv as rdv_module
+        import hsync_client.p2p.rendezvous.rdv as rdv_module
 
         monkeypatch.setattr(rdv_module, "emit_warning", lambda *_a, **_kw: None)
         plan, _ = make_plan()
@@ -1042,7 +1042,7 @@ class TestLeaseFailurePolicy:
         assert bounds[4:] == [RDV_FAILURE_BACKOFF_MAX_S] * 2
 
     def test_success_resets_the_streak_and_retracts_the_warning(self, monkeypatch):
-        import hsync_client.p2p_rendezvous_rdv as rdv_module
+        import hsync_client.p2p.rendezvous.rdv as rdv_module
 
         cleared: list[str] = []
         monkeypatch.setattr(rdv_module, "emit_warning_cleared", cleared.append)
@@ -1128,12 +1128,12 @@ class TestRendezvousClockEcho:
         """
         warnings: list[dict] = []
         monkeypatch.setattr(
-            "hsync_client.p2p_rendezvous_rdv.emit_warning",
+            "hsync_client.p2p.rendezvous.rdv.emit_warning",
             lambda message, **kwargs: warnings.append({"message": message, **kwargs}),
         )
-        monkeypatch.setattr("hsync_client.p2p_rendezvous_rdv.RDV_FAILURE_WARN_AFTER", 2)
-        monkeypatch.setattr("hsync_client.p2p_rendezvous_rdv.RDV_FAILURE_BACKOFF_BASE_S", 0.01)
-        monkeypatch.setattr("hsync_client.p2p_rendezvous_rdv.RDV_FAILURE_BACKOFF_MAX_S", 0.01)
+        monkeypatch.setattr("hsync_client.p2p.rendezvous.rdv.RDV_FAILURE_WARN_AFTER", 2)
+        monkeypatch.setattr("hsync_client.p2p.rendezvous.rdv.RDV_FAILURE_BACKOFF_BASE_S", 0.01)
+        monkeypatch.setattr("hsync_client.p2p.rendezvous.rdv.RDV_FAILURE_BACKOFF_MAX_S", 0.01)
         plan, _ = make_plan(refresh_interval=0.01)
 
         def unreachable(_frame):
@@ -1185,7 +1185,7 @@ class TestRendezvousClockEcho:
 
         import loguru
 
-        from hsync_client.logger import _format_record_colored
+        from hsync_client.telemetry.logger import _format_record_colored
 
         buffer = io.StringIO()
         # The client's console formatter with ``colorize=True`` parses markup in
@@ -1272,7 +1272,7 @@ class TestUntrustedNodeDisablesTheSource:
         """The front-end learns the source degraded (one line, not the guidance)."""
         warnings: list[dict] = []
         monkeypatch.setattr(
-            "hsync_client.p2p_rendezvous_rdv.emit_warning",
+            "hsync_client.p2p.rendezvous.rdv.emit_warning",
             lambda message, **kwargs: warnings.append({"message": message, **kwargs}),
         )
         plan, _ = make_plan()
@@ -1301,7 +1301,7 @@ class TestUpnpLifecycle:
         operator hears which network fact kept the port closed."""
         warnings: list[dict] = []
         monkeypatch.setattr(
-            "hsync_client.p2p_rendezvous_rdv.emit_warning",
+            "hsync_client.p2p.rendezvous.rdv.emit_warning",
             lambda message, **kwargs: warnings.append({"message": message, **kwargs}),
         )
         plan, _ = make_plan(
@@ -1332,7 +1332,7 @@ class TestUpnpLifecycle:
         """A gateway that refuses is actionable: the warning carries the port."""
         warnings: list[dict] = []
         monkeypatch.setattr(
-            "hsync_client.p2p_rendezvous_rdv.emit_warning",
+            "hsync_client.p2p.rendezvous.rdv.emit_warning",
             lambda message, **kwargs: warnings.append({"message": message, **kwargs}),
         )
         plan, _ = make_plan(upnp_enabled=True, fake_upnp=FakeUpnp(reachable=False))
@@ -1351,7 +1351,7 @@ class TestUpnpLifecycle:
         so it must reach the log at default verbosity.
         """
         spy = LogSpy()
-        monkeypatch.setattr("hsync_client.p2p_rendezvous_rdv.log", spy)
+        monkeypatch.setattr("hsync_client.p2p.rendezvous.rdv.log", spy)
         plan, _ = make_plan(upnp_enabled=True, fake_upnp=FakeUpnp(reachable=False))
         plan.update_endpoint_ready(True)
 
@@ -1365,7 +1365,7 @@ class TestUpnpLifecycle:
     def test_a_confirmed_mapping_clears_the_warning(self, monkeypatch):
         cleared: list[str] = []
         monkeypatch.setattr(
-            "hsync_client.p2p_rendezvous_rdv.emit_warning_cleared",
+            "hsync_client.p2p.rendezvous.rdv.emit_warning_cleared",
             cleared.append,
         )
         plan, _ = make_plan(upnp_enabled=True)
@@ -1403,7 +1403,7 @@ class TestUpnpLifecycle:
 
     def test_a_failed_recheck_rearms_the_interval(self, monkeypatch):
         """A lost mapping is not re-probed until the next interval elapses."""
-        monkeypatch.setattr("hsync_client.p2p_rendezvous_rdv.emit_warning", lambda *_a, **_k: None)
+        monkeypatch.setattr("hsync_client.p2p.rendezvous.rdv.emit_warning", lambda *_a, **_k: None)
         plan, fake_upnp = make_plan(upnp_enabled=True)
         plan.update_endpoint_ready(True)
         plan._publish_endpoint()
@@ -1417,7 +1417,7 @@ class TestUpnpLifecycle:
     def test_a_mapping_that_survives_the_recheck_keeps_the_endpoint(self, monkeypatch):
         cleared: list[str] = []
         monkeypatch.setattr(
-            "hsync_client.p2p_rendezvous_rdv.emit_warning_cleared",
+            "hsync_client.p2p.rendezvous.rdv.emit_warning_cleared",
             cleared.append,
         )
         plan, fake_upnp = make_plan(upnp_enabled=True)
@@ -1444,7 +1444,7 @@ class TestUpnpLifecycle:
         """A router reboot drops the mapping: only the external candidate must go."""
         warnings: list[dict] = []
         monkeypatch.setattr(
-            "hsync_client.p2p_rendezvous_rdv.emit_warning",
+            "hsync_client.p2p.rendezvous.rdv.emit_warning",
             lambda message, **kwargs: warnings.append({"message": message, **kwargs}),
         )
         plan, fake_upnp = make_plan(upnp_enabled=True)
@@ -1477,9 +1477,9 @@ class TestUpnpLifecycle:
 
     def test_a_failed_publication_is_retried_after_the_interval(self, monkeypatch):
         """A router that comes back is picked up by the next re-check, not a tick."""
-        monkeypatch.setattr("hsync_client.p2p_rendezvous_rdv.emit_warning", lambda *_a, **_k: None)
+        monkeypatch.setattr("hsync_client.p2p.rendezvous.rdv.emit_warning", lambda *_a, **_k: None)
         monkeypatch.setattr(
-            "hsync_client.p2p_rendezvous_rdv.emit_warning_cleared", lambda *_a, **_k: None
+            "hsync_client.p2p.rendezvous.rdv.emit_warning_cleared", lambda *_a, **_k: None
         )
         plan, fake_upnp = make_plan(upnp_enabled=True, fake_upnp=FakeUpnp(reachable=False))
         plan.update_endpoint_ready(True)
@@ -1550,18 +1550,18 @@ class TestUdpCandidatePublication:
     def test_a_network_change_forgets_the_udp_observation(self, monkeypatch):
         fake_udp = FakeUdpSocket(port=51820, external=ObservedAddress("203.0.113.9", 51820))
         plan, _ = make_plan(fake_udp=fake_udp)
-        monkeypatch.setattr("hsync_client.p2p_rendezvous_rdv.get_local_ip", lambda: "10.0.0.5")
+        monkeypatch.setattr("hsync_client.p2p.rendezvous.rdv.get_local_ip", lambda: "10.0.0.5")
         monkeypatch.setattr(
-            "hsync_client.p2p_rendezvous.get_local_addresses",
+            "hsync_client.p2p.rendezvous.base.get_local_addresses",
             lambda: LocalAddresses(ipv4=("10.0.0.5",), ipv6=()),
         )
         plan.update_endpoint_ready(True)
         plan._publish_endpoint()
         assert fake_udp.external is not None
 
-        monkeypatch.setattr("hsync_client.p2p_rendezvous_rdv.get_local_ip", lambda: "10.1.0.5")
+        monkeypatch.setattr("hsync_client.p2p.rendezvous.rdv.get_local_ip", lambda: "10.1.0.5")
         monkeypatch.setattr(
-            "hsync_client.p2p_rendezvous.get_local_addresses",
+            "hsync_client.p2p.rendezvous.base.get_local_addresses",
             lambda: LocalAddresses(ipv4=("10.1.0.5",), ipv6=()),
         )
 
@@ -1618,7 +1618,7 @@ def test_rendezvous_default_port_matches_the_shared_ssot() -> None:
     """The client's bare-host default is the shared rdv/1 default (spec §Transport)."""
     from hsync_common.constants import RDV_DEFAULT_PORT
 
-    from hsync_client.constants import RENDEZVOUS_DEFAULT_PORT
+    from hsync_client.config.constants import RENDEZVOUS_DEFAULT_PORT
 
     assert RENDEZVOUS_DEFAULT_PORT == RDV_DEFAULT_PORT == 443
 
@@ -1636,9 +1636,9 @@ class TestNetworkChange:
 
     def test_a_changed_address_republishes_with_the_new_candidates(self, monkeypatch):
         plan, fake_upnp = make_plan(upnp_enabled=True)
-        monkeypatch.setattr("hsync_client.p2p_rendezvous_rdv.get_local_ip", lambda: "203.0.113.10")
+        monkeypatch.setattr("hsync_client.p2p.rendezvous.rdv.get_local_ip", lambda: "203.0.113.10")
         monkeypatch.setattr(
-            "hsync_client.p2p_rendezvous.get_local_addresses",
+            "hsync_client.p2p.rendezvous.base.get_local_addresses",
             lambda: LocalAddresses(ipv4=("203.0.113.10",), ipv6=()),
         )
         plan.update_server_ready()
@@ -1648,9 +1648,9 @@ class TestNetworkChange:
         assert "203.0.113.10" in {endpoint["host"] for endpoint in first["endpoints"]}
         assert plan._published_local_ip == "203.0.113.10"
 
-        monkeypatch.setattr("hsync_client.p2p_rendezvous_rdv.get_local_ip", lambda: "198.51.100.7")
+        monkeypatch.setattr("hsync_client.p2p.rendezvous.rdv.get_local_ip", lambda: "198.51.100.7")
         monkeypatch.setattr(
-            "hsync_client.p2p_rendezvous.get_local_addresses",
+            "hsync_client.p2p.rendezvous.base.get_local_addresses",
             lambda: LocalAddresses(ipv4=("198.51.100.7",), ipv6=()),
         )
         assert plan._republish_stale_endpoint() is True
@@ -1669,9 +1669,9 @@ class TestNetworkChange:
 
     def test_an_unchanged_address_keeps_the_publication(self, monkeypatch):
         plan, _ = make_plan()
-        monkeypatch.setattr("hsync_client.p2p_rendezvous_rdv.get_local_ip", lambda: "203.0.113.10")
+        monkeypatch.setattr("hsync_client.p2p.rendezvous.rdv.get_local_ip", lambda: "203.0.113.10")
         monkeypatch.setattr(
-            "hsync_client.p2p_rendezvous.get_local_addresses",
+            "hsync_client.p2p.rendezvous.base.get_local_addresses",
             lambda: LocalAddresses(ipv4=("203.0.113.10",), ipv6=()),
         )
         plan.update_server_ready()
@@ -1682,11 +1682,11 @@ class TestNetworkChange:
     def test_nothing_to_republish_before_the_first_publication(self, monkeypatch):
         """A node that never advertised an endpoint has nothing to invalidate."""
         plan, _ = make_plan()
-        monkeypatch.setattr("hsync_client.p2p_rendezvous_rdv.get_local_ip", lambda: "198.51.100.7")
+        monkeypatch.setattr("hsync_client.p2p.rendezvous.rdv.get_local_ip", lambda: "198.51.100.7")
         assert plan._republish_stale_endpoint() is False
 
     def test_a_network_change_wakes_the_lease_loop(self):
-        from hsync_client.net_watch import NetworkSignature
+        from hsync_client.net.watch import NetworkSignature
 
         plan, _ = make_plan()
         plan._on_network_change(NetworkSignature(source_ip="198.51.100.7", online=True))
@@ -1827,7 +1827,7 @@ class TestMasterClaimGate:
         assert plan.discovery_settled() is True
 
     def test_unreachable_rendezvous_settles_after_the_grace(self):
-        from hsync_client.constants import MASTER_CLAIM_SETTLE_S
+        from hsync_client.config.constants import MASTER_CLAIM_SETTLE_S
 
         plan, _ = make_plan()
         plan._started_at = time.monotonic() - (MASTER_CLAIM_SETTLE_S + 1.0)

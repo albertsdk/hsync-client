@@ -17,7 +17,7 @@ class TestLANSync:
 
     def test_p2p_sync_creation(self):
         """Test creating a MdnsRendezvous instance."""
-        from hsync_client.p2p_rendezvous_mdns import MdnsRendezvous
+        from hsync_client.p2p.rendezvous.mdns import MdnsRendezvous
 
         lan = MdnsRendezvous(cid="test123", bucket="photos")
         assert lan.port > 0  # Random port assigned
@@ -26,14 +26,14 @@ class TestLANSync:
 
     def test_p2p_sync_with_group(self):
         """Test MdnsRendezvous with group parameter."""
-        from hsync_client.p2p_rendezvous_mdns import MdnsRendezvous
+        from hsync_client.p2p.rendezvous.mdns import MdnsRendezvous
 
         lan = MdnsRendezvous(cid="test123", bucket="photos", group="team-a")
         assert lan.group == "team-a"
 
     def test_p2p_sync_with_https(self):
         """Test MdnsRendezvous with HTTPS enabled."""
-        from hsync_client.p2p_rendezvous_mdns import MdnsRendezvous
+        from hsync_client.p2p.rendezvous.mdns import MdnsRendezvous
 
         lan = MdnsRendezvous(
             cid="test123", bucket="photos", use_https=True, cert_fingerprint="abc123def456"
@@ -43,7 +43,7 @@ class TestLANSync:
 
     def test_p2p_sync_with_prefer_master(self):
         """Test MdnsRendezvous with prefer_master."""
-        from hsync_client.p2p_rendezvous_mdns import MdnsRendezvous
+        from hsync_client.p2p.rendezvous.mdns import MdnsRendezvous
 
         lan = MdnsRendezvous(
             cid="test123",
@@ -55,7 +55,7 @@ class TestLANSync:
 
     def test_p2p_sync_multiple_stops(self):
         """Test that stopping multiple times is safe."""
-        from hsync_client.p2p_rendezvous_mdns import MdnsRendezvous
+        from hsync_client.p2p.rendezvous.mdns import MdnsRendezvous
 
         lan = MdnsRendezvous(cid="test123", bucket="photos")
         lan.start(register_service=False)
@@ -64,7 +64,7 @@ class TestLANSync:
 
     def test_p2p_sync_stop_without_start(self):
         """Test stopping without starting is safe."""
-        from hsync_client.p2p_rendezvous_mdns import MdnsRendezvous
+        from hsync_client.p2p.rendezvous.mdns import MdnsRendezvous
 
         lan = MdnsRendezvous(cid="test123", bucket="photos")
         lan.stop()  # Should not raise
@@ -73,7 +73,7 @@ class TestLANSync:
         """The "waiting" notice is logged once; later polls drop to debug."""
         from unittest.mock import patch
 
-        from hsync_client.p2p_rendezvous_mdns import MdnsRendezvous
+        from hsync_client.p2p.rendezvous.mdns import MdnsRendezvous
 
         lan = MdnsRendezvous(cid="test123", bucket="photos")
         lan._peer_manager = MagicMock()
@@ -83,8 +83,8 @@ class TestLANSync:
         lan._peer_manager.get_master.return_value = None
 
         with (
-            patch("hsync_client.p2p_rendezvous_mdns.time.sleep"),
-            patch("hsync_client.p2p_rendezvous_mdns.log") as mock_log,
+            patch("hsync_client.p2p.rendezvous.mdns.time.sleep"),
+            patch("hsync_client.p2p.rendezvous.mdns.log") as mock_log,
         ):
             lan.wait_for_rendezvous(timeout=1)
             lan.wait_for_rendezvous(timeout=1)
@@ -106,7 +106,7 @@ class TestLANSync:
         """Rendezvous results are logged only when the peer count changes."""
         from unittest.mock import patch
 
-        from hsync_client.p2p_rendezvous_mdns import MdnsRendezvous
+        from hsync_client.p2p.rendezvous.mdns import MdnsRendezvous
 
         lan = MdnsRendezvous(cid="test123", bucket="photos")
         lan._peer_manager = MagicMock()
@@ -123,8 +123,8 @@ class TestLANSync:
         lan._peer_manager.get_alive_peers.side_effect = [[], [], [peer]]
 
         with (
-            patch("hsync_client.p2p_rendezvous_mdns.time.sleep"),
-            patch("hsync_client.p2p_rendezvous_mdns.log") as mock_log,
+            patch("hsync_client.p2p.rendezvous.mdns.time.sleep"),
+            patch("hsync_client.p2p.rendezvous.mdns.log") as mock_log,
         ):
             lan.wait_for_rendezvous(timeout=1)
             lan.wait_for_rendezvous(timeout=1)
@@ -140,7 +140,7 @@ class TestLANSync:
         """The rendezvous wait delegates to the peer manager's change event."""
         from unittest.mock import patch
 
-        from hsync_client.p2p_rendezvous_mdns import MdnsRendezvous
+        from hsync_client.p2p.rendezvous.mdns import MdnsRendezvous
 
         lan = MdnsRendezvous(cid="test123", bucket="photos")
         lan._peer_manager = MagicMock()
@@ -148,7 +148,7 @@ class TestLANSync:
         lan._peer_manager.get_master_cid.return_value = "test123"
         lan._peer_manager.get_master.return_value = None
 
-        with patch("hsync_client.p2p_rendezvous_mdns.time.sleep") as mock_sleep:
+        with patch("hsync_client.p2p.rendezvous.mdns.time.sleep") as mock_sleep:
             lan.wait_for_rendezvous(timeout=7)
 
         lan._peer_manager.wait_for_change.assert_called_once_with(7)
@@ -163,7 +163,7 @@ class TestLANSync:
         """
         from unittest.mock import patch
 
-        from hsync_client.p2p_rendezvous_mdns import MdnsRendezvous
+        from hsync_client.p2p.rendezvous.mdns import MdnsRendezvous
 
         lan = MdnsRendezvous(cid="test123", bucket="photos")
         lan._service_info = MagicMock()  # a serving registered master
@@ -176,7 +176,7 @@ class TestLANSync:
 
         # Cancel every timer the debounce schedules: the test simulates the
         # single firing that would happen after the last change.
-        with patch("hsync_client.p2p_rendezvous_mdns.threading.Timer") as mock_timer_cls:
+        with patch("hsync_client.p2p.rendezvous.mdns.threading.Timer") as mock_timer_cls:
             mock_timer_cls.side_effect = lambda *a, **k: MagicMock(name="timer", **k)
             lan.set_connected_clients(1)
             lan.set_connected_clients(2)
@@ -192,7 +192,7 @@ class TestLANSync:
 
     def test_stop_cancels_pending_refresh(self):
         """stop() cancels a pending debounced refresh before touching Zeroconf."""
-        from hsync_client.p2p_rendezvous_mdns import MdnsRendezvous
+        from hsync_client.p2p.rendezvous.mdns import MdnsRendezvous
 
         lan = MdnsRendezvous(cid="test123", bucket="photos")
         lan._service_info = MagicMock()
@@ -213,7 +213,7 @@ class TestGetFreePort:
     """Tests for the get_free_port helper."""
 
     def test_returns_a_bindable_port(self):
-        from hsync_client.p2p_peers import get_free_port
+        from hsync_client.p2p.peers import get_free_port
 
         port = get_free_port()
         assert isinstance(port, int)
@@ -227,14 +227,14 @@ class TestStartStop:
 
     def _start(self, lan, **kwargs):
         with (
-            patch("hsync_client.p2p_rendezvous_mdns.Zeroconf") as mock_zc_cls,
-            patch("hsync_client.p2p_rendezvous_mdns.ServiceBrowser") as mock_browser_cls,
+            patch("hsync_client.p2p.rendezvous.mdns.Zeroconf") as mock_zc_cls,
+            patch("hsync_client.p2p.rendezvous.mdns.ServiceBrowser") as mock_browser_cls,
         ):
             pm = lan.start(**kwargs)
         return pm, mock_zc_cls, mock_browser_cls
 
     def test_start_without_registration(self):
-        from hsync_client.p2p_rendezvous_mdns import MdnsRendezvous
+        from hsync_client.p2p.rendezvous.mdns import MdnsRendezvous
 
         lan = MdnsRendezvous(cid="test123", bucket="photos")
         pm, mock_zc_cls, mock_browser_cls = self._start(lan, register_service=False)
@@ -251,7 +251,7 @@ class TestStartStop:
             lan.stop()
 
     def test_start_with_registration(self):
-        from hsync_client.p2p_rendezvous_mdns import MdnsRendezvous
+        from hsync_client.p2p.rendezvous.mdns import MdnsRendezvous
 
         lan = MdnsRendezvous(cid="test123", bucket="photos")
         _pm, mock_zc_cls, _mb = self._start(lan, register_service=True)
@@ -267,15 +267,15 @@ class TestStartStop:
 
         import loguru
 
-        from hsync_client.p2p_rendezvous_mdns import MdnsRendezvous
+        from hsync_client.p2p.rendezvous.mdns import MdnsRendezvous
 
         lan = MdnsRendezvous(cid="test123", bucket="photos")
         buffer = io.StringIO()
         sink = loguru.logger.add(buffer, format="{message}", colorize=False, enqueue=False)
         try:
             with (
-                patch("hsync_client.p2p_rendezvous_mdns.Zeroconf"),
-                patch("hsync_client.p2p_rendezvous_mdns.ServiceBrowser"),
+                patch("hsync_client.p2p.rendezvous.mdns.Zeroconf"),
+                patch("hsync_client.p2p.rendezvous.mdns.ServiceBrowser"),
             ):
                 lan.start(register_service=False, announce_started=announce_started)
         finally:
@@ -294,12 +294,12 @@ class TestStartStop:
         assert self._started_line_count(False) == 0
 
     def test_stop_unregisters_and_closes(self):
-        from hsync_client.p2p_rendezvous_mdns import MdnsRendezvous
+        from hsync_client.p2p.rendezvous.mdns import MdnsRendezvous
 
         lan = MdnsRendezvous(cid="test123", bucket="photos")
         with (
-            patch("hsync_client.p2p_rendezvous_mdns.Zeroconf") as mock_zc_cls,
-            patch("hsync_client.p2p_rendezvous_mdns.ServiceBrowser"),
+            patch("hsync_client.p2p.rendezvous.mdns.Zeroconf") as mock_zc_cls,
+            patch("hsync_client.p2p.rendezvous.mdns.ServiceBrowser"),
         ):
             lan.start(register_service=True)
             lan.stop()
@@ -313,12 +313,12 @@ class TestRegisterService:
     """Tests for the mDNS TXT record built by _register_service."""
 
     def _started_p2p(self, **kwargs):
-        from hsync_client.p2p_rendezvous_mdns import MdnsRendezvous
+        from hsync_client.p2p.rendezvous.mdns import MdnsRendezvous
 
         lan = MdnsRendezvous(cid="test123", bucket="photos", **kwargs)
         with (
-            patch("hsync_client.p2p_rendezvous_mdns.Zeroconf") as mock_zc_cls,
-            patch("hsync_client.p2p_rendezvous_mdns.ServiceBrowser"),
+            patch("hsync_client.p2p.rendezvous.mdns.Zeroconf") as mock_zc_cls,
+            patch("hsync_client.p2p.rendezvous.mdns.ServiceBrowser"),
         ):
             lan.start(register_service=False)
         return lan, mock_zc_cls.return_value
@@ -375,12 +375,12 @@ class TestRegisterService:
 
     def test_heartbeat_increments_and_reannounces(self):
         """The liveness counter increments and re-announces via update_service."""
-        from hsync_client.p2p_rendezvous_mdns import MdnsRendezvous
+        from hsync_client.p2p.rendezvous.mdns import MdnsRendezvous
 
         lan = MdnsRendezvous(cid="test123", bucket="photos")
         with (
-            patch("hsync_client.p2p_rendezvous_mdns.Zeroconf") as mock_zc_cls,
-            patch("hsync_client.p2p_rendezvous_mdns.ServiceBrowser"),
+            patch("hsync_client.p2p.rendezvous.mdns.Zeroconf") as mock_zc_cls,
+            patch("hsync_client.p2p.rendezvous.mdns.ServiceBrowser"),
         ):
             lan.start(register_service=True)
             zc = mock_zc_cls.return_value
@@ -422,7 +422,7 @@ class TestRegisterService:
             lan.stop()
 
     def test_compression_and_delta_flags(self, monkeypatch):
-        from hsync_client import p2p_rendezvous_mdns as p2p_module
+        from hsync_client.p2p.rendezvous import mdns as p2p_module
 
         monkeypatch.setattr(
             p2p_module,
@@ -447,7 +447,7 @@ class TestRegisterService:
             lan.stop()
 
     def test_register_service_without_zeroconf_is_noop(self):
-        from hsync_client.p2p_rendezvous_mdns import MdnsRendezvous
+        from hsync_client.p2p.rendezvous.mdns import MdnsRendezvous
 
         lan = MdnsRendezvous(cid="test123", bucket="photos")
         lan._register_service()  # _zeroconf is None: must not raise
@@ -458,20 +458,20 @@ class TestUpdateServerReady:
     """Tests for update_server_ready re-registration."""
 
     def test_update_without_registration_warns(self):
-        from hsync_client.p2p_rendezvous_mdns import MdnsRendezvous
+        from hsync_client.p2p.rendezvous.mdns import MdnsRendezvous
 
         lan = MdnsRendezvous(cid="test123", bucket="photos")
-        with patch("hsync_client.p2p_rendezvous_mdns.log") as mock_log:
+        with patch("hsync_client.p2p.rendezvous.mdns.log") as mock_log:
             lan.update_server_ready()  # never started: warn, don't raise
         assert len(mock_log.warning.call_args_list) == 1
 
     def test_update_reregisters_with_server_ready(self):
-        from hsync_client.p2p_rendezvous_mdns import MdnsRendezvous
+        from hsync_client.p2p.rendezvous.mdns import MdnsRendezvous
 
         lan = MdnsRendezvous(cid="test123", bucket="photos")
         with (
-            patch("hsync_client.p2p_rendezvous_mdns.Zeroconf") as mock_zc_cls,
-            patch("hsync_client.p2p_rendezvous_mdns.ServiceBrowser"),
+            patch("hsync_client.p2p.rendezvous.mdns.Zeroconf") as mock_zc_cls,
+            patch("hsync_client.p2p.rendezvous.mdns.ServiceBrowser"),
         ):
             lan.start(register_service=True)
             zc = mock_zc_cls.return_value
@@ -496,7 +496,7 @@ class TestUpdateServerReady:
         handshake (ADR-0030); the rendezvous record must advertise no seeder flag,
         only the endpoint material a requester needs to reach it.
         """
-        from hsync_client.p2p_rendezvous_mdns import MdnsRendezvous
+        from hsync_client.p2p.rendezvous.mdns import MdnsRendezvous
 
         lan = MdnsRendezvous(
             cid="test123",
@@ -505,8 +505,8 @@ class TestUpdateServerReady:
             cert_fingerprint="ff00",
         )
         with (
-            patch("hsync_client.p2p_rendezvous_mdns.Zeroconf") as mock_zc_cls,
-            patch("hsync_client.p2p_rendezvous_mdns.ServiceBrowser"),
+            patch("hsync_client.p2p.rendezvous.mdns.Zeroconf") as mock_zc_cls,
+            patch("hsync_client.p2p.rendezvous.mdns.ServiceBrowser"),
         ):
             lan.start(register_service=True)
             zc = mock_zc_cls.return_value
@@ -539,12 +539,12 @@ class TestUpdateServerReady:
         would remain a "zombie incumbent" — ranked top of the election while no
         longer serving — prolonging a split-brain.
         """
-        from hsync_client.p2p_rendezvous_mdns import MdnsRendezvous
+        from hsync_client.p2p.rendezvous.mdns import MdnsRendezvous
 
         lan = MdnsRendezvous(cid="test123", bucket="photos")
         with (
-            patch("hsync_client.p2p_rendezvous_mdns.Zeroconf") as mock_zc_cls,
-            patch("hsync_client.p2p_rendezvous_mdns.ServiceBrowser"),
+            patch("hsync_client.p2p.rendezvous.mdns.Zeroconf") as mock_zc_cls,
+            patch("hsync_client.p2p.rendezvous.mdns.ServiceBrowser"),
         ):
             lan.start(register_service=True)
             zc = mock_zc_cls.return_value
@@ -564,23 +564,23 @@ class TestGetLocalIp:
     """Tests for the shared get_local_ip fallbacks (net_utils)."""
 
     def test_returns_an_ip_string(self):
-        from hsync_client.net_utils import get_local_ip
+        from hsync_client.net.utils import get_local_ip
 
         ip = get_local_ip()
         assert isinstance(ip, str)
         socket.inet_aton(ip)  # must be a valid dotted-quad
 
     def test_connect_failure_falls_back_to_loopback(self):
-        with patch("hsync_client.net_utils.socket.socket") as mock_socket:
+        with patch("hsync_client.net.utils.socket.socket") as mock_socket:
             probe = mock_socket.return_value.__enter__.return_value
             probe.connect.side_effect = OSError("no route")
-            from hsync_client.net_utils import get_local_ip
+            from hsync_client.net.utils import get_local_ip
 
             assert get_local_ip() == "127.0.0.1"
 
     def test_socket_failure_falls_back_to_loopback(self):
-        with patch("hsync_client.net_utils.socket.socket", side_effect=OSError("no sockets")):
-            from hsync_client.net_utils import get_local_ip
+        with patch("hsync_client.net.utils.socket.socket", side_effect=OSError("no sockets")):
+            from hsync_client.net.utils import get_local_ip
 
             assert get_local_ip() == "127.0.0.1"
 
@@ -591,13 +591,13 @@ class TestRecordPublicationSerialization:
     interleave, or the published TXT state diverges from the local state."""
 
     def test_concurrent_heartbeat_and_refresh_are_serialized(self):
-        from hsync_client.p2p_rendezvous_mdns import MdnsRendezvous
+        from hsync_client.p2p.rendezvous.mdns import MdnsRendezvous
 
         lan = MdnsRendezvous(cid="test123", bucket="photos")
         try:
             with (
-                patch("hsync_client.p2p_rendezvous_mdns.Zeroconf") as mock_zc_cls,
-                patch("hsync_client.p2p_rendezvous_mdns.ServiceBrowser"),
+                patch("hsync_client.p2p.rendezvous.mdns.Zeroconf") as mock_zc_cls,
+                patch("hsync_client.p2p.rendezvous.mdns.ServiceBrowser"),
                 # The start-up announce burst runs on its own thread; keeping it
                 # out of the window makes the call count deterministic.
                 patch.object(MdnsRendezvous, "_heartbeat_loop"),
@@ -680,7 +680,7 @@ class TestNetworkChangeRecovery:
 
     def _started(self, monitor, stack):
         """Start a plan with Zeroconf/browser/monitor patched for the whole test."""
-        from hsync_client.p2p_rendezvous_mdns import MdnsRendezvous
+        from hsync_client.p2p.rendezvous.mdns import MdnsRendezvous
 
         instances: list[MagicMock] = []
 
@@ -690,11 +690,11 @@ class TestNetworkChangeRecovery:
             return instance
 
         stack.enter_context(
-            patch("hsync_client.p2p_rendezvous_mdns.Zeroconf", side_effect=make_zeroconf)
+            patch("hsync_client.p2p.rendezvous.mdns.Zeroconf", side_effect=make_zeroconf)
         )
-        browser_cls = stack.enter_context(patch("hsync_client.p2p_rendezvous_mdns.ServiceBrowser"))
+        browser_cls = stack.enter_context(patch("hsync_client.p2p.rendezvous.mdns.ServiceBrowser"))
         stack.enter_context(
-            patch("hsync_client.p2p_rendezvous_mdns.get_network_monitor", return_value=monitor)
+            patch("hsync_client.p2p.rendezvous.mdns.get_network_monitor", return_value=monitor)
         )
         lan = MdnsRendezvous(cid="test123", bucket="photos")
         lan.start(register_service=True)
@@ -702,7 +702,7 @@ class TestNetworkChangeRecovery:
 
     def test_address_change_rebuilds_the_stack_and_reannounces(self):
         """A DHCP reassignment replaces the instance and the advertised address."""
-        from hsync_client.net_watch import NetworkSignature
+        from hsync_client.net.watch import NetworkSignature
 
         monitor = _FakeNetworkMonitor()
         with ExitStack() as stack:
@@ -740,8 +740,8 @@ class TestNetworkChangeRecovery:
         on the new network unable to reach the node, and the old Zeroconf
         sockets would never cover the new interface.
         """
-        from hsync_client.net_utils import LocalAddresses
-        from hsync_client.net_watch import NetworkSignature
+        from hsync_client.net.utils import LocalAddresses
+        from hsync_client.net.watch import NetworkSignature
 
         monitor = _FakeNetworkMonitor()
         with ExitStack() as stack:
@@ -751,7 +751,7 @@ class TestNetworkChangeRecovery:
                 addresses = LocalAddresses(ipv4=(primary, "192.168.137.1"), ipv6=())
                 stack.enter_context(
                     patch(
-                        "hsync_client.p2p_rendezvous_mdns.get_local_addresses",
+                        "hsync_client.p2p.rendezvous.mdns.get_local_addresses",
                         return_value=addresses,
                     )
                 )
@@ -777,7 +777,7 @@ class TestNetworkChangeRecovery:
 
     def test_going_offline_keeps_the_last_record(self):
         """Nothing can be announced while the link is down: no rebuild happens."""
-        from hsync_client.net_watch import NetworkSignature
+        from hsync_client.net.watch import NetworkSignature
 
         monitor = _FakeNetworkMonitor()
         with ExitStack() as stack:
@@ -805,7 +805,7 @@ class TestNetworkChangeRecovery:
 
     def test_a_failed_reconcile_escalates_to_a_rebuild(self):
         """An unrecoverable reconcile rebuilds instead of staying silent."""
-        from hsync_client.net_watch import NetworkSignature
+        from hsync_client.net.watch import NetworkSignature
 
         monitor = _FakeNetworkMonitor()
         with ExitStack() as stack:
@@ -814,7 +814,7 @@ class TestNetworkChangeRecovery:
                 instances[0].update_interfaces.side_effect = OSError("no such device")
                 stack.enter_context(
                     patch(
-                        "hsync_client.p2p_rendezvous_mdns.network_signature",
+                        "hsync_client.p2p.rendezvous.mdns.network_signature",
                         return_value=NetworkSignature(source_ip="10.9.8.7", online=True),
                     )
                 )

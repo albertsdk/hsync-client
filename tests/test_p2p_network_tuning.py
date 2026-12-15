@@ -15,12 +15,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from hsync_client.config import CONFIG, HsyncConfig
-from hsync_client.events import UiEventName
+from hsync_client.config.model import CONFIG, HsyncConfig
 from hsync_client.main_logic import run_sync
-from hsync_client.nat_traversal import TCP_PROTO, CandidateEndpoint
-from hsync_client.net_utils import LocalAddresses
-from hsync_client.p2p_peers import Peer
+from hsync_client.net.nat import TCP_PROTO, CandidateEndpoint
+from hsync_client.net.utils import LocalAddresses
+from hsync_client.p2p.peers import Peer
+from hsync_client.telemetry.events import UiEventName
 from tests.test_main_logic_sync import _default_run_sync_kwargs
 
 _ALL_TUNING_KEYS = [
@@ -94,14 +94,14 @@ class TestRefreshLanNetworkTuning:
 
     def test_derives_values_and_dual_writes_both_dicts(self, tmp_path):
         """RTT 80ms (BROADBAND) re-derives timeout/retry/reconnect on CONFIG and config."""
-        from hsync_client.p2p_handler import _refresh_p2p_network_tuning
+        from hsync_client.p2p.handler import _refresh_p2p_network_tuning
 
         config = _make_config(tmp_path)
         CONFIG.clear()
         CONFIG.update(config)
         log = MagicMock()
 
-        with patch("hsync_client.autotune.measure_rtt", return_value=80.0):
+        with patch("hsync_client.net.autotune.measure_rtt", return_value=80.0):
             _refresh_p2p_network_tuning(_make_master(), config, log)
 
         # factor = 1 + 80/100 = 1.8 -> min_wait 9, max_wait 18, reconnect 9;
@@ -117,13 +117,13 @@ class TestRefreshLanNetworkTuning:
 
     def test_only_managed_keys_are_updated(self, tmp_path):
         """Keys excluded from AUTOTUNE_MANAGED_KEYS (CLI/env overrides) are kept."""
-        from hsync_client.p2p_handler import _refresh_p2p_network_tuning
+        from hsync_client.p2p.handler import _refresh_p2p_network_tuning
 
         config = _make_config(tmp_path, AUTOTUNE_MANAGED_KEYS=["HTTP_TIMEOUT"])
         CONFIG.clear()
         CONFIG.update(config)
 
-        with patch("hsync_client.autotune.measure_rtt", return_value=80.0):
+        with patch("hsync_client.net.autotune.measure_rtt", return_value=80.0):
             _refresh_p2p_network_tuning(_make_master(), config, MagicMock())
 
         assert config["HTTP_TIMEOUT"] == 45
@@ -136,14 +136,14 @@ class TestRefreshLanNetworkTuning:
 
     def test_unmeasurable_rtt_keeps_startup_values(self, tmp_path):
         """measure_rtt -> None: no changes, no exception, debug log."""
-        from hsync_client.p2p_handler import _refresh_p2p_network_tuning
+        from hsync_client.p2p.handler import _refresh_p2p_network_tuning
 
         config = _make_config(tmp_path)
         CONFIG.clear()
         CONFIG.update(config)
         log = MagicMock()
 
-        with patch("hsync_client.autotune.measure_rtt", return_value=None):
+        with patch("hsync_client.net.autotune.measure_rtt", return_value=None):
             _refresh_p2p_network_tuning(_make_master(), config, log)
 
         for cfg in (config, CONFIG):
@@ -153,11 +153,11 @@ class TestRefreshLanNetworkTuning:
 
     def test_autotune_disabled_is_noop(self, tmp_path):
         """--no-autotune (AUTOTUNE_ENABLED False): RTT is never measured."""
-        from hsync_client.p2p_handler import _refresh_p2p_network_tuning
+        from hsync_client.p2p.handler import _refresh_p2p_network_tuning
 
         config = _make_config(tmp_path, AUTOTUNE_ENABLED=False)
 
-        with patch("hsync_client.autotune.measure_rtt") as mock_rtt:
+        with patch("hsync_client.net.autotune.measure_rtt") as mock_rtt:
             _refresh_p2p_network_tuning(_make_master(), config, MagicMock())
 
         mock_rtt.assert_not_called()
@@ -169,11 +169,11 @@ class TestRefreshLanNetworkTuning:
         Existing p2p_handler tests build configs without the autotune runtime
         keys; the refresh must no-op (via ``.get``) instead of raising.
         """
-        from hsync_client.p2p_handler import _refresh_p2p_network_tuning
+        from hsync_client.p2p.handler import _refresh_p2p_network_tuning
 
         config = cast(HsyncConfig, {"HTTP_TIMEOUT": 30})
 
-        with patch("hsync_client.autotune.measure_rtt") as mock_rtt:
+        with patch("hsync_client.net.autotune.measure_rtt") as mock_rtt:
             _refresh_p2p_network_tuning(_make_master(), config, MagicMock())
 
         mock_rtt.assert_not_called()
@@ -195,8 +195,8 @@ class TestRefreshLanNetworkTuning:
         """
         from loguru import logger
 
-        from hsync_client.logger import _format_record_plain
-        from hsync_client.p2p_handler import _refresh_p2p_network_tuning
+        from hsync_client.p2p.handler import _refresh_p2p_network_tuning
+        from hsync_client.telemetry.logger import _format_record_plain
 
         config = _make_config(tmp_path)
         CONFIG.clear()
@@ -209,7 +209,7 @@ class TestRefreshLanNetworkTuning:
 
         handler_id = logger.add(sink, level="INFO", format=_format_record_plain, catch=False)
         try:
-            with patch("hsync_client.autotune.measure_rtt", return_value=0.1):
+            with patch("hsync_client.net.autotune.measure_rtt", return_value=0.1):
                 # Pass the real loguru logger so emit() runs the formatter.
                 _refresh_p2p_network_tuning(_make_master(), config, logger)
         finally:
@@ -225,7 +225,7 @@ class TestSlaveTuningRefreshOrdering:
     """_run_as_slave must refresh tuning after the pin check."""
 
     def test_refresh_runs_after_pin(self, tmp_path, monkeypatch):
-        from hsync_client.p2p_handler import _run_as_slave
+        from hsync_client.p2p.handler import _run_as_slave
 
         monkeypatch.setenv("HSYNC_P2P_PIN_FILE", str(tmp_path / "pins.json"))
         config = _make_config(tmp_path, P2P_KEY="secret")
@@ -239,17 +239,17 @@ class TestSlaveTuningRefreshOrdering:
         calls: list[str] = []
 
         with (
-            patch("hsync_client.p2p_handler.set_config"),
+            patch("hsync_client.p2p.handler.set_config"),
             patch(
-                "hsync_client.p2p_handler._evaluate_master_pin",
+                "hsync_client.p2p.handler._evaluate_master_pin",
                 side_effect=lambda *_a, **_k: calls.append("pin") or True,
             ),
             patch(
-                "hsync_client.p2p_handler._refresh_p2p_network_tuning",
+                "hsync_client.p2p.handler._refresh_p2p_network_tuning",
                 side_effect=lambda *_a, **_k: calls.append("refresh"),
             ),
-            patch("hsync_client.p2p_handler._master_endpoint_reachable", return_value=True),
-            patch("hsync_client.p2p_handler.sync", new=MagicMock()),
+            patch("hsync_client.p2p.handler._master_endpoint_reachable", return_value=True),
+            patch("hsync_client.p2p.handler.sync", new=MagicMock()),
             patch("asyncio.run"),
         ):
             result = _run_as_slave(config, MagicMock(), True, peer_mgr)
@@ -263,11 +263,11 @@ class TestRefreshCheckOrdering:
 
     def test_no_probe_when_all_keys_overridden(self, tmp_path):
         """Empty AUTOTUNE_MANAGED_KEYS: measure_rtt is never called."""
-        from hsync_client.p2p_handler import _refresh_p2p_network_tuning
+        from hsync_client.p2p.handler import _refresh_p2p_network_tuning
 
         config = _make_config(tmp_path, AUTOTUNE_MANAGED_KEYS=[])
 
-        with patch("hsync_client.autotune.measure_rtt") as mock_rtt:
+        with patch("hsync_client.net.autotune.measure_rtt") as mock_rtt:
             _refresh_p2p_network_tuning(_make_master(), config, MagicMock())
 
         mock_rtt.assert_not_called()
@@ -286,13 +286,13 @@ class TestRunSyncLanPlaceholder:
         mock_emit = MagicMock()
         with (
             patch("hsync_client.main_logic.setup_logging", return_value=MagicMock()),
-            patch("hsync_client.p2p_handler.run_p2p_mode") as mock_p2p,
+            patch("hsync_client.p2p.handler.run_p2p_mode") as mock_p2p,
             patch("hsync_client.main_logic.set_config"),
             patch("hsync_client.main_logic.set_debug"),
-            patch("hsync_client.startup_checks.is_tty_interactive", return_value=True),
+            patch("hsync_client.cli.startup_checks.is_tty_interactive", return_value=True),
             patch("hsync_client.main_logic.emit_event", mock_emit),
-            patch("hsync_client.runtime_resolvers.emit_event", mock_emit),
-            patch("hsync_client.autotune.measure_rtt") as mock_rtt,
+            patch("hsync_client.config.runtime_resolvers.emit_event", mock_emit),
+            patch("hsync_client.net.autotune.measure_rtt") as mock_rtt,
         ):
             mock_p2p.return_value = 0
             with pytest.raises(SystemExit) as exc_info:
@@ -302,7 +302,7 @@ class TestRunSyncLanPlaceholder:
 
     def test_placeholder_skips_rtt_probe_and_server_event(self, tmp_path):
         """No server URL: probe deferred, no placeholder URL leaks to the UI."""
-        with patch("hsync_client.runtime_resolvers.get_server_url", return_value=None):
+        with patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None):
             mock_p2p, mock_emit, mock_rtt = self._run_p2p(tmp_path, server_url=None, p2p_mode=True)
 
         mock_p2p.assert_called_once()
@@ -327,7 +327,7 @@ class TestRunSyncLanPlaceholder:
 
     def test_config_carries_autotune_managed_keys(self, tmp_path):
         """The P2P config handed to run_p2p_mode records autotune-managed keys."""
-        with patch("hsync_client.runtime_resolvers.get_server_url", return_value=None):
+        with patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None):
             mock_p2p, _, _ = self._run_p2p(
                 tmp_path,
                 server_url=None,
@@ -346,7 +346,7 @@ class TestRunSyncLanPlaceholder:
         admission control separate them even for requests without a ``cid``
         query parameter.
         """
-        with patch("hsync_client.runtime_resolvers.get_server_url", return_value=None):
+        with patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None):
             mock_p2p, _, _ = self._run_p2p(tmp_path, server_url=None, p2p_mode=True)
 
         config_arg = mock_p2p.call_args.args[0]
@@ -357,13 +357,13 @@ class TestRunSyncLanPlaceholder:
         itself has no size threshold, so eligibility is a runtime, capacity-driven
         decision (ADR-0030)."""
         with (
-            patch("hsync_client.runtime_resolvers.get_server_url", return_value=None),
-            patch("hsync_client.config_build.get_p2p_serve_blocks", return_value=True),
-            patch("hsync_client.config_build.get_p2p_fetch_from_peers", return_value=True),
-            patch("hsync_client.config_build.get_p2p_publish_inventory", return_value=True),
-            patch("hsync_client.config_build.get_p2p_peer_read_cap", return_value=7),
+            patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None),
+            patch("hsync_client.config.build.get_p2p_serve_blocks", return_value=True),
+            patch("hsync_client.config.build.get_p2p_fetch_from_peers", return_value=True),
+            patch("hsync_client.config.build.get_p2p_publish_inventory", return_value=True),
+            patch("hsync_client.config.build.get_p2p_peer_read_cap", return_value=7),
             patch(
-                "hsync_client.runtime_resolvers.get_p2p_allow_unauthenticated_writes",
+                "hsync_client.config.runtime_resolvers.get_p2p_allow_unauthenticated_writes",
                 return_value=True,
             ),
         ):
@@ -384,10 +384,10 @@ class TestRunSyncLanPlaceholder:
     def test_the_role_preset_sets_the_three_keys(self, tmp_path):
         """--peer-role expands to the three capabilities in one place."""
         with (
-            patch("hsync_client.runtime_resolvers.get_server_url", return_value=None),
-            patch("hsync_client.config_build.get_p2p_serve_blocks", return_value=True),
-            patch("hsync_client.config_build.get_p2p_fetch_from_peers", return_value=True),
-            patch("hsync_client.config_build.get_p2p_publish_inventory", return_value=True),
+            patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None),
+            patch("hsync_client.config.build.get_p2p_serve_blocks", return_value=True),
+            patch("hsync_client.config.build.get_p2p_fetch_from_peers", return_value=True),
+            patch("hsync_client.config.build.get_p2p_publish_inventory", return_value=True),
         ):
             mock_p2p, _, _ = self._run_p2p(
                 tmp_path,
@@ -404,8 +404,8 @@ class TestRunSyncLanPlaceholder:
     def test_a_no_flag_wins_over_the_role_preset(self, tmp_path):
         """The preset names the defaults; an explicit --no-* is final."""
         with (
-            patch("hsync_client.runtime_resolvers.get_server_url", return_value=None),
-            patch("hsync_client.config_build.get_p2p_fetch_from_peers", return_value=True),
+            patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None),
+            patch("hsync_client.config.build.get_p2p_fetch_from_peers", return_value=True),
         ):
             mock_p2p, _, _ = self._run_p2p(
                 tmp_path,
@@ -423,8 +423,8 @@ class TestRunSyncLanPlaceholder:
     def test_cli_peer_role_opt_out_wins_over_environment(self, tmp_path):
         """--no-serve-peer-blocks is final even when the environment enables it."""
         with (
-            patch("hsync_client.runtime_resolvers.get_server_url", return_value=None),
-            patch("hsync_client.config_build.get_p2p_serve_blocks", return_value=True),
+            patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None),
+            patch("hsync_client.config.build.get_p2p_serve_blocks", return_value=True),
         ):
             mock_p2p, _, _ = self._run_p2p(
                 tmp_path,
@@ -437,7 +437,7 @@ class TestRunSyncLanPlaceholder:
 
     def test_cli_override_excluded_from_managed_keys(self, tmp_path):
         """--http-timeout 30 must survive the P2P refresh: not autotune-managed."""
-        with patch("hsync_client.runtime_resolvers.get_server_url", return_value=None):
+        with patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None):
             mock_p2p, _, _ = self._run_p2p(
                 tmp_path,
                 server_url=None,
@@ -453,8 +453,8 @@ class TestRunSyncLanPlaceholder:
     def test_env_override_excluded_from_managed_keys(self, tmp_path):
         """HSYNC_HTTP_TIMEOUT must survive the P2P refresh: not autotune-managed."""
         with (
-            patch("hsync_client.runtime_resolvers.get_server_url", return_value=None),
-            patch("hsync_client.config.get_http_timeout", return_value=45),
+            patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None),
+            patch("hsync_client.config.model.get_http_timeout", return_value=45),
         ):
             mock_p2p, _, _ = self._run_p2p(
                 tmp_path,
@@ -492,17 +492,17 @@ class TestSelectMasterEndpoint:
         address can be the wrong interface; the probe (pinned fingerprint) picks
         the reachable one instead of dialing an unreachable address.
         """
-        from hsync_client.p2p_handler import _select_master_endpoint
+        from hsync_client.p2p.handler import _select_master_endpoint
 
         master = _master_with_endpoints([("10.145.201.139", 9000), ("192.168.1.42", 9000)])
         with (
             # No /24 match with either candidate: the advertised order is kept.
             patch(
-                "hsync_client.p2p_master_connect.get_local_addresses",
+                "hsync_client.p2p.transport.master_connect.get_local_addresses",
                 return_value=LocalAddresses(ipv4=("10.99.0.1",), ipv6=()),
             ),
             patch(
-                "hsync_client.p2p_master_connect._probe_master_endpoint",
+                "hsync_client.p2p.transport.master_connect._probe_master_endpoint",
                 side_effect=lambda host, port, fingerprint, timeout: host == "192.168.1.42",
             ),
         ):
@@ -511,15 +511,15 @@ class TestSelectMasterEndpoint:
     def test_an_mdns_peer_with_one_address_skips_the_probe(self):
         """A LAN-only peer (mDNS, no advertised candidate list) keeps its single
         address without a probe: the data-plane connection re-checks it."""
-        from hsync_client.p2p_handler import _select_master_endpoint
+        from hsync_client.p2p.handler import _select_master_endpoint
 
         master = _master_with_endpoints([])  # mDNS: no advertised candidates
         with (
             patch(
-                "hsync_client.p2p_master_connect.get_local_addresses",
+                "hsync_client.p2p.transport.master_connect.get_local_addresses",
                 return_value=LocalAddresses(ipv4=("10.0.0.5",), ipv6=()),
             ),
-            patch("hsync_client.p2p_master_connect._probe_master_endpoint") as probe,
+            patch("hsync_client.p2p.transport.master_connect._probe_master_endpoint") as probe,
         ):
             assert _select_master_endpoint(master, MagicMock()) == ("192.168.1.1", 9000)
         probe.assert_not_called()
@@ -528,21 +528,24 @@ class TestSelectMasterEndpoint:
         """A rendezvous peer that advertised only an unreachable private IP must
         fall back to the data relay instead of being returned as-is (the slave
         would then dial the private IP forever and never try the relay)."""
-        from hsync_client.p2p_handler import _select_master_endpoint
+        from hsync_client.p2p.handler import _select_master_endpoint
 
         master = _master_with_endpoints([("192.168.1.1", 9000)])
         with (
             patch(
-                "hsync_client.p2p_master_connect.get_local_addresses",
+                "hsync_client.p2p.transport.master_connect.get_local_addresses",
                 return_value=LocalAddresses(ipv4=("10.0.0.5",), ipv6=()),
             ),
-            patch("hsync_client.p2p_master_connect._probe_master_endpoint", return_value=False),
+            patch(
+                "hsync_client.p2p.transport.master_connect._probe_master_endpoint",
+                return_value=False,
+            ),
         ):
             assert _select_master_endpoint(master, MagicMock()) is None
 
     def test_the_lan_candidate_is_preferred_when_both_answer(self):
         """Both reachable: the LAN candidate wins, whatever the probe timing."""
-        from hsync_client.p2p_handler import _select_master_endpoint
+        from hsync_client.p2p.handler import _select_master_endpoint
 
         master = _master_with_endpoints([("203.0.113.10", 9000), ("192.168.1.42", 9000)])
         probed: list[tuple[str, int]] = []
@@ -553,10 +556,13 @@ class TestSelectMasterEndpoint:
 
         with (
             patch(
-                "hsync_client.p2p_master_connect.get_local_addresses",
+                "hsync_client.p2p.transport.master_connect.get_local_addresses",
                 return_value=LocalAddresses(ipv4=("192.168.1.50",), ipv6=()),
             ),
-            patch("hsync_client.p2p_master_connect._probe_master_endpoint", side_effect=reachable),
+            patch(
+                "hsync_client.p2p.transport.master_connect._probe_master_endpoint",
+                side_effect=reachable,
+            ),
         ):
             assert _select_master_endpoint(master, MagicMock()) == ("192.168.1.42", 9000)
         # Every candidate of the round is probed; the *order* is the preference,
@@ -567,14 +573,16 @@ class TestSelectMasterEndpoint:
         """The CGNAT case: several silent candidates must not add up."""
         import time
 
-        from hsync_client.p2p_master_connect import _probe_round
+        from hsync_client.p2p.transport.master_connect import _probe_round
 
         def probe(host, port, fingerprint, timeout):
             time.sleep(0.3 if host == "10.0.0.1" else 0.6)
             return host == "203.0.113.7"
 
         started = time.monotonic()
-        with patch("hsync_client.p2p_master_connect._probe_master_endpoint", side_effect=probe):
+        with patch(
+            "hsync_client.p2p.transport.master_connect._probe_master_endpoint", side_effect=probe
+        ):
             selected = _probe_round(
                 (
                     CandidateEndpoint(TCP_PROTO, "10.0.0.1", 9000),
@@ -590,8 +598,8 @@ class TestSelectMasterEndpoint:
 
     def test_a_candidate_needing_longer_than_the_short_round_is_still_found(self):
         """The full budget applies to whatever the short round could not answer."""
-        from hsync_client.constants import MASTER_PROBE_FAST_TIMEOUT_S
-        from hsync_client.p2p_master_connect import (
+        from hsync_client.config.constants import MASTER_PROBE_FAST_TIMEOUT_S
+        from hsync_client.p2p.transport.master_connect import (
             MASTER_CANDIDATE_PROBE_TIMEOUT_S,
             _select_master_endpoint,
         )
@@ -605,25 +613,30 @@ class TestSelectMasterEndpoint:
 
         with (
             patch(
-                "hsync_client.p2p_master_connect.get_local_addresses",
+                "hsync_client.p2p.transport.master_connect.get_local_addresses",
                 return_value=LocalAddresses(ipv4=("192.168.1.50",), ipv6=()),
             ),
-            patch("hsync_client.p2p_master_connect._probe_master_endpoint", side_effect=slow),
+            patch(
+                "hsync_client.p2p.transport.master_connect._probe_master_endpoint", side_effect=slow
+            ),
         ):
             assert _select_master_endpoint(master, MagicMock()) == ("192.168.1.42", 9000)
 
         assert rounds == [MASTER_PROBE_FAST_TIMEOUT_S] * 2 + [MASTER_CANDIDATE_PROBE_TIMEOUT_S] * 2
 
     def test_no_reachable_candidate_returns_none(self):
-        from hsync_client.p2p_handler import _select_master_endpoint
+        from hsync_client.p2p.handler import _select_master_endpoint
 
         master = _master_with_endpoints([("203.0.113.10", 9000), ("192.168.1.42", 9000)])
         with (
             patch(
-                "hsync_client.p2p_master_connect.get_local_addresses",
+                "hsync_client.p2p.transport.master_connect.get_local_addresses",
                 return_value=LocalAddresses(ipv4=("192.168.1.50",), ipv6=()),
             ),
-            patch("hsync_client.p2p_master_connect._probe_master_endpoint", return_value=False),
+            patch(
+                "hsync_client.p2p.transport.master_connect._probe_master_endpoint",
+                return_value=False,
+            ),
         ):
             assert _select_master_endpoint(master, MagicMock()) is None
 
@@ -639,15 +652,15 @@ class TestRelayTransferConcurrencyRestore:
 
     @pytest.fixture(autouse=True)
     def _reset_saved(self):
-        import hsync_client.p2p_serving as handler
+        import hsync_client.p2p.serving as handler
 
         handler._relay_saved_max_concurrent_transfers = None
         yield
         handler._relay_saved_max_concurrent_transfers = None
 
     def test_the_cap_is_lifted_when_a_direct_path_is_used_again(self, tmp_path):
-        from hsync_client.constants import MAX_CONCURRENT_TRANSFERS_RELAY
-        from hsync_client.p2p_handler import (
+        from hsync_client.config.constants import MAX_CONCURRENT_TRANSFERS_RELAY
+        from hsync_client.p2p.handler import (
             _apply_relay_transfer_tuning,
             _restore_relay_transfer_tuning,
         )
@@ -666,7 +679,7 @@ class TestRelayTransferConcurrencyRestore:
         assert CONFIG["MAX_CONCURRENT_TRANSFERS"] == 12
 
     def test_restore_without_a_prior_cap_is_a_noop(self, tmp_path):
-        from hsync_client.p2p_handler import _restore_relay_transfer_tuning
+        from hsync_client.p2p.handler import _restore_relay_transfer_tuning
 
         config = _make_config(tmp_path)
         config["MAX_CONCURRENT_TRANSFERS"] = 7
@@ -678,7 +691,7 @@ class TestRelayTransferConcurrencyRestore:
 
     def test_a_second_cap_keeps_the_original_to_restore(self, tmp_path):
         """Re-entering the relay must not overwrite the value saved the first time."""
-        from hsync_client.p2p_handler import (
+        from hsync_client.p2p.handler import (
             _apply_relay_transfer_tuning,
             _restore_relay_transfer_tuning,
         )

@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import socket
 
-from hsync_client.p2p_tunnel import (
+from hsync_client.p2p.transport.tunnel import (
     SUBSTREAM_CLOSE,
     SUBSTREAM_DATA,
     SUBSTREAM_HEADER,

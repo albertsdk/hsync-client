@@ -7,13 +7,10 @@ from unittest.mock import MagicMock, patch
 import pytest
 from requests import RequestException
 
-from hsync_client.exceptions import AuthenticationError, NetworkError
-from hsync_client.sync import (
-    _create_missing_local_dirs,
-    _get_single_file_metadata,
-    _post_missing_remote_dirs,
-    get_tombstones_remote,
-)
+from hsync_client.runtime.errors import AuthenticationError, NetworkError
+from hsync_client.sync.directories import _create_missing_local_dirs, _post_missing_remote_dirs
+from hsync_client.sync.listings import _get_single_file_metadata, get_tombstones_remote
+from tests.sync_owner import patch_sync
 
 _CID = "c" * 21
 
@@ -40,8 +37,8 @@ def _response(status: int = 200, payload=None) -> MagicMock:
 
 def _get_tombstones(response):
     with (
-        patch("hsync_client.sync.CONFIG", _config()),
-        patch("hsync_client.sync.remote_get", return_value=response),
+        patch_sync("CONFIG", _config()),
+        patch_sync("remote_get", return_value=response),
         patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
     ):
         return get_tombstones_remote()
@@ -68,8 +65,8 @@ def test_auth_failure_is_not_swallowed():
 
 def test_a_transport_error_after_retries_is_a_network_error():
     with (
-        patch("hsync_client.sync.CONFIG", _config()),
-        patch("hsync_client.sync.remote_get", side_effect=RequestException("down")),
+        patch_sync("CONFIG", _config()),
+        patch_sync("remote_get", side_effect=RequestException("down")),
         patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
     ):
         with pytest.raises(NetworkError, match="tombstones"):
@@ -128,7 +125,7 @@ def test_single_file_metadata_reads_a_symlink(tmp_path):
     payload = {"path": "link", "type": "symlink"}
 
     with patch(
-        "hsync_client.sync.Symlink.get",
+        "hsync_common.models.symlink.Symlink.get",
         return_value=SimpleNamespace(to_dict=lambda: payload),
     ):
         assert _get_single_file_metadata(str(link)) == payload
@@ -138,7 +135,7 @@ def test_single_file_metadata_ignores_an_unreadable_symlink(tmp_path):
     link = tmp_path / "link"
     link.symlink_to("target")
 
-    with patch("hsync_client.sync.Symlink.get", return_value=None):
+    with patch("hsync_common.models.symlink.Symlink.get", return_value=None):
         assert _get_single_file_metadata(str(link)) is None
 
 
@@ -158,9 +155,9 @@ def test_single_file_metadata_retries_a_busy_file(tmp_path, monkeypatch):
     payload = {"path": "file.txt"}
     busy = OSError(errno.EACCES, "busy")
 
-    monkeypatch.setattr("hsync_client.sync.time.sleep", lambda _seconds: None)
+    monkeypatch.setattr("hsync_client.sync.listings.time.sleep", lambda _seconds: None)
     with patch(
-        "hsync_client.sync.File.get",
+        "hsync_common.models.file.File.get",
         side_effect=[busy, SimpleNamespace(to_dict=lambda: payload)],
     ):
         assert _get_single_file_metadata(str(target)) == payload
@@ -173,10 +170,10 @@ def test_single_file_metadata_counts_a_permanent_failure(tmp_path):
 
     with (
         patch(
-            "hsync_client.sync.File.get",
+            "hsync_common.models.file.File.get",
             side_effect=OSError(errno.EINVAL, "invalid"),
         ),
-        patch("hsync_client.sync._count_unreadable_file", lambda: counted.append(True)),
+        patch_sync("_count_unreadable_file", lambda: counted.append(True)),
     ):
         assert _get_single_file_metadata(str(target)) is None
 
@@ -189,8 +186,8 @@ def test_single_file_metadata_counts_an_unexpected_failure(tmp_path):
     counted: list[bool] = []
 
     with (
-        patch("hsync_client.sync.File.get", side_effect=RuntimeError("boom")),
-        patch("hsync_client.sync._count_unreadable_file", lambda: counted.append(True)),
+        patch("hsync_common.models.file.File.get", side_effect=RuntimeError("boom")),
+        patch_sync("_count_unreadable_file", lambda: counted.append(True)),
     ):
         assert _get_single_file_metadata(str(target)) is None
 
@@ -205,12 +202,13 @@ def test_post_missing_remote_dirs_posts_the_missing_parent(tmp_path):
         return SimpleNamespace(status_code=201)
 
     with (
-        patch("hsync_client.sync.CONFIG", _config()),
-        patch(
-            "hsync_client.sync.walk", return_value=[("/root", ["sub"], []), ("/root/sub", [], [])]
+        patch_sync("CONFIG", _config()),
+        patch_sync(
+            "walk",
+            return_value=[("/root", ["sub"], []), ("/root/sub", [], [])],
         ),
-        patch("hsync_client.sync.get_permissions", return_value="600"),
-        patch("hsync_client.sync.remote_post", side_effect=_post),
+        patch_sync("get_permissions", return_value="600"),
+        patch_sync("remote_post", side_effect=_post),
         patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
     ):
         _post_missing_remote_dirs("/root", set(), None, "http://master/dirs", _CID)
@@ -220,14 +218,15 @@ def test_post_missing_remote_dirs_posts_the_missing_parent(tmp_path):
 
 def test_post_missing_remote_dirs_warns_on_a_non_2xx(tmp_path):
     with (
-        patch("hsync_client.sync.CONFIG", _config()),
-        patch(
-            "hsync_client.sync.walk", return_value=[("/root", ["sub"], []), ("/root/sub", [], [])]
+        patch_sync("CONFIG", _config()),
+        patch_sync(
+            "walk",
+            return_value=[("/root", ["sub"], []), ("/root/sub", [], [])],
         ),
-        patch("hsync_client.sync.get_permissions", return_value="600"),
-        patch("hsync_client.sync.remote_post", return_value=SimpleNamespace(status_code=500)),
+        patch_sync("get_permissions", return_value="600"),
+        patch_sync("remote_post", return_value=SimpleNamespace(status_code=500)),
         patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
-        patch("hsync_client.sync.log.warning") as warning,
+        patch("hsync_client.sync.directories.log.warning") as warning,
     ):
         _post_missing_remote_dirs("/root", set(), None, "http://master/dirs", None)
 
@@ -236,14 +235,15 @@ def test_post_missing_remote_dirs_warns_on_a_non_2xx(tmp_path):
 
 def test_post_missing_remote_dirs_warns_on_a_transport_error(tmp_path):
     with (
-        patch("hsync_client.sync.CONFIG", _config()),
-        patch(
-            "hsync_client.sync.walk", return_value=[("/root", ["sub"], []), ("/root/sub", [], [])]
+        patch_sync("CONFIG", _config()),
+        patch_sync(
+            "walk",
+            return_value=[("/root", ["sub"], []), ("/root/sub", [], [])],
         ),
-        patch("hsync_client.sync.get_permissions", return_value="600"),
-        patch("hsync_client.sync.remote_post", side_effect=RequestException("down")),
+        patch_sync("get_permissions", return_value="600"),
+        patch_sync("remote_post", side_effect=RequestException("down")),
         patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
-        patch("hsync_client.sync.log.warning") as warning,
+        patch("hsync_client.sync.directories.log.warning") as warning,
     ):
         _post_missing_remote_dirs("/root", set(), None, "http://master/dirs", None)
 
@@ -258,12 +258,13 @@ def test_post_missing_remote_dirs_omits_permissions_on_oserror(tmp_path):
         return SimpleNamespace(status_code=201)
 
     with (
-        patch("hsync_client.sync.CONFIG", _config()),
-        patch(
-            "hsync_client.sync.walk", return_value=[("/root", ["sub"], []), ("/root/sub", [], [])]
+        patch_sync("CONFIG", _config()),
+        patch_sync(
+            "walk",
+            return_value=[("/root", ["sub"], []), ("/root/sub", [], [])],
         ),
-        patch("hsync_client.sync.get_permissions", side_effect=OSError("lost")),
-        patch("hsync_client.sync.remote_post", side_effect=_post),
+        patch_sync("get_permissions", side_effect=OSError("lost")),
+        patch_sync("remote_post", side_effect=_post),
         patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
     ):
         _post_missing_remote_dirs("/root", set(), None, "http://master/dirs", None)
@@ -272,7 +273,7 @@ def test_post_missing_remote_dirs_omits_permissions_on_oserror(tmp_path):
 
 
 def test_hidden_remote_directories_are_not_created(tmp_path):
-    with patch("hsync_client.sync.is_hidden_dir", return_value=True):
+    with patch_sync("is_hidden_dir", return_value=True):
         result = _create_missing_local_dirs(
             [{"path": ".hidden/sub"}],
             direction="bidirectional",
@@ -285,7 +286,7 @@ def test_hidden_remote_directories_are_not_created(tmp_path):
 
 
 def test_overlong_remote_directory_paths_are_skipped(tmp_path):
-    with patch("hsync_client.sync.absolute_path_length_ok", return_value=False):
+    with patch_sync("absolute_path_length_ok", return_value=False):
         result = _create_missing_local_dirs(
             [{"path": "very/long"}],
             direction="bidirectional",
@@ -298,7 +299,7 @@ def test_overlong_remote_directory_paths_are_skipped(tmp_path):
 
 
 def test_directory_creation_errors_do_not_abort_the_reconcile(tmp_path):
-    with patch("hsync_client.sync.Path.mkdir", side_effect=OSError("denied")):
+    with patch("hsync_client.sync.directories.Path.mkdir", side_effect=OSError("denied")):
         result = _create_missing_local_dirs(
             [{"path": "sub"}],
             direction="bidirectional",

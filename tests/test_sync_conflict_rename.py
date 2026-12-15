@@ -5,7 +5,8 @@ from unittest.mock import MagicMock, patch
 from hsync_common.models.file import File
 from hsync_common.models.sync_action import SyncAction, SyncActionName
 
-from hsync_client.sync import _apply_offline_renames, _preserve_conflicts
+from hsync_client.sync.deletions import _apply_offline_renames, _preserve_conflicts
+from tests.sync_owner import patch_sync
 
 
 def _file(name: str) -> File:
@@ -16,11 +17,11 @@ def test_a_confirmed_local_rename_is_applied():
     old, new = _file("old.txt"), _file("new.txt")
 
     with (
-        patch(
-            "hsync_client.sync.split_rename_pairs",
+        patch_sync(
+            "split_rename_pairs",
             side_effect=[([(old, new)], [], []), ([], [], [])],
         ),
-        patch("hsync_client.sync._apply_local_rename", return_value=True) as move,
+        patch_sync("_apply_local_rename", return_value=True) as move,
     ):
         downloads, deletes, uploads, remote_deletes, renamed = _apply_offline_renames(
             [new], [old], [], []
@@ -36,11 +37,11 @@ def test_a_failed_local_rename_falls_back_to_download_delete():
     old, new = _file("old.txt"), _file("new.txt")
 
     with (
-        patch(
-            "hsync_client.sync.split_rename_pairs",
+        patch_sync(
+            "split_rename_pairs",
             side_effect=[([(old, new)], [], []), ([], [], [])],
         ),
-        patch("hsync_client.sync._apply_local_rename", return_value=False),
+        patch_sync("_apply_local_rename", return_value=False),
     ):
         downloads, deletes, _uploads, _remote_deletes, renamed = _apply_offline_renames(
             [new], [old], [], []
@@ -55,11 +56,11 @@ def test_a_confirmed_remote_rename_is_applied():
     old, new = _file("old.txt"), _file("new.txt")
 
     with (
-        patch(
-            "hsync_client.sync.split_rename_pairs",
+        patch_sync(
+            "split_rename_pairs",
             side_effect=[([], [], []), ([(old, new)], [], [])],
         ),
-        patch("hsync_client.sync._apply_remote_rename", return_value=True) as move,
+        patch_sync("_apply_remote_rename", return_value=True) as move,
     ):
         _downloads, _deletes, uploads, remote_deletes, renamed = _apply_offline_renames(
             [], [], [new], [old]
@@ -74,11 +75,11 @@ def test_a_failed_remote_rename_falls_back_to_upload_delete():
     old, new = _file("old.txt"), _file("new.txt")
 
     with (
-        patch(
-            "hsync_client.sync.split_rename_pairs",
+        patch_sync(
+            "split_rename_pairs",
             side_effect=[([], [], []), ([(old, new)], [], [])],
         ),
-        patch("hsync_client.sync._apply_remote_rename", return_value=False),
+        patch_sync("_apply_remote_rename", return_value=False),
     ):
         _downloads, _deletes, uploads, remote_deletes, renamed = _apply_offline_renames(
             [], [], [new], [old]
@@ -95,8 +96,8 @@ def test_a_conflicting_download_preserves_and_indexes_the_local_copy():
     conflict_file = _file("doc_conflicted_copy.txt")
 
     with (
-        patch("hsync_client.sync._save_conflict_copy", return_value="doc_conflicted_copy.txt"),
-        patch("hsync_client.sync.File.get", return_value=conflict_file),
+        patch_sync("_save_conflict_copy", return_value="doc_conflicted_copy.txt"),
+        patch("hsync_common.models.file.File.get", return_value=conflict_file),
     ):
         assert _preserve_conflicts([action], inventory) == 1
 
@@ -107,7 +108,7 @@ def test_a_failed_conflict_copy_is_counted_but_not_indexed():
     action = SyncAction(_file("doc.txt"), SyncActionName.download, conflict=True)
     inventory = MagicMock()
 
-    with patch("hsync_client.sync._save_conflict_copy", return_value=None):
+    with patch_sync("_save_conflict_copy", return_value=None):
         assert _preserve_conflicts([action], inventory) == 1
 
     inventory.upsert.assert_not_called()
@@ -120,7 +121,7 @@ def test_a_non_conflicting_or_non_download_action_is_ignored():
         SyncAction(_file("b.txt"), SyncActionName.upload, conflict=True),
     ]
 
-    with patch("hsync_client.sync._save_conflict_copy") as save:
+    with patch_sync("_save_conflict_copy") as save:
         assert _preserve_conflicts(actions, inventory) == 0
 
     save.assert_not_called()

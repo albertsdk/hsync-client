@@ -27,7 +27,7 @@ from hsync_common.ssl_utils import (
     generate_ecdsa_private_key,
 )
 
-from hsync_client.rdv_client import (
+from hsync_client.p2p.rendezvous.rdv_client import (
     RendezvousClient,
     RendezvousFingerprintMismatch,
     RendezvousProtocolError,
@@ -83,7 +83,7 @@ class _Pipe:
 
 def _patch_dials(monkeypatch, quic: _Pipe | None, tcp: _Pipe | None) -> None:
     """Route ``_dial_quic``/``_dial_tcp`` to the fakes (``None`` = raises OSError)."""
-    import hsync_client.rdv_client as mod
+    import hsync_client.p2p.rendezvous.rdv_client as mod
 
     async def _quic(self, port: int) -> _Dial:
         if quic is None:
@@ -229,7 +229,7 @@ class TestTcpTls:
 
     def test_fingerprint_verified_from_der(self, tmp_path, monkeypatch) -> None:
         """TCP pins the same fingerprint the QUIC path would (one trust store)."""
-        from hsync_client.rendezvous_trust import RENDEZVOUS_TRUST_FILE_ENV
+        from hsync_client.trust.rendezvous import RENDEZVOUS_TRUST_FILE_ENV
 
         monkeypatch.setenv(RENDEZVOUS_TRUST_FILE_ENV, str(tmp_path / "trust.json"))
         cert = _fake_cert()
@@ -245,7 +245,7 @@ class TestTcpTls:
 
     def test_auto_pins_the_first_sighting_then_enforces_it(self, tmp_path, monkeypatch) -> None:
         """``auto`` on a self-signed rendezvous resolves to TOFU then the pin."""
-        from hsync_client.rendezvous_trust import RENDEZVOUS_TRUST_FILE_ENV
+        from hsync_client.trust.rendezvous import RENDEZVOUS_TRUST_FILE_ENV
 
         monkeypatch.setenv(RENDEZVOUS_TRUST_FILE_ENV, str(tmp_path / "trust.json"))
         der = _der(_fake_cert())

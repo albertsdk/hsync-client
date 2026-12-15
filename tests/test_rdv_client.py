@@ -28,8 +28,9 @@ from hsync_common.protocol.rendezvous import (
 )
 from hsync_common.protocol.tls_trust import TrustPolicy
 
-from hsync_client.constants import RDV_REPLY_TIMEOUT_S
-from hsync_client.rdv_client import (
+from hsync_client.config.constants import RDV_REPLY_TIMEOUT_S
+from hsync_client.net.stun import ObservedAddress, observed_address
+from hsync_client.p2p.rendezvous.rdv_client import (
     RendezvousClient,
     RendezvousFingerprintMismatch,
     RendezvousNotTrusted,
@@ -37,13 +38,12 @@ from hsync_client.rdv_client import (
     RendezvousRefused,
     RendezvousUnreachable,
 )
-from hsync_client.rdv_frames import (
+from hsync_client.p2p.rendezvous.rdv_frames import (
     build_leave_frame,
     build_query_frame,
     build_refresh_frame,
     build_register_frame,
 )
-from hsync_client.stun import ObservedAddress, observed_address
 
 CID = "A1b2C3d4E5f6G7h8I9j0K"
 TOKEN = "a" * 64
@@ -200,7 +200,9 @@ class TestReplyBudget:
             async def create_stream(self):
                 return _Reader(), _Writer()
 
-        monkeypatch.setattr("hsync_client.rdv_client.connect", lambda *_a, **_k: _Manager())
+        monkeypatch.setattr(
+            "hsync_client.p2p.rendezvous.rdv_client.connect", lambda *_a, **_k: _Manager()
+        )
 
     def test_a_slow_ack_inside_the_budget_is_a_success(self, monkeypatch):
         """A busy link delays the ack: that is a slow round, not a dead node."""
@@ -274,7 +276,9 @@ class TestLeave:
             async def create_stream(self):
                 return _Reader(), writer
 
-        monkeypatch.setattr("hsync_client.rdv_client.connect", lambda *_a, **_k: _Manager())
+        monkeypatch.setattr(
+            "hsync_client.p2p.rendezvous.rdv_client.connect", lambda *_a, **_k: _Manager()
+        )
         # ``insecure`` (policy ``none``) skips the trust check so this test stays
         # focused on the reply contract; trust is covered by its own tests.
         client = RendezvousClient(
@@ -298,7 +302,7 @@ class TestFreshLoopGuard:
     def test_an_exchange_inside_a_running_loop_raises_a_typed_error(self):
         import warnings
 
-        from hsync_client.rdv_client import RendezvousError
+        from hsync_client.p2p.rendezvous.rdv_client import RendezvousError
 
         client = RendezvousClient("127.0.0.1", 4433, policy=TrustPolicy.none, transport="quic")
 
@@ -317,7 +321,7 @@ class TestFreshLoopGuard:
     def test_the_shared_helper_closes_the_coroutine(self):
         import warnings
 
-        from hsync_client.asyncio_utils import run_on_fresh_loop
+        from hsync_client.runtime.asyncio_utils import run_on_fresh_loop
 
         async def answer() -> int:
             return 1
@@ -333,7 +337,7 @@ class TestFreshLoopGuard:
         asyncio.run(scenario())
 
     def test_a_real_loop_error_is_not_mistaken_for_a_teardown(self):
-        from hsync_client.asyncio_utils import is_event_loop_teardown_error
+        from hsync_client.runtime.asyncio_utils import is_event_loop_teardown_error
 
         assert is_event_loop_teardown_error(RuntimeError("This event loop is already running"))
         assert is_event_loop_teardown_error(RuntimeError("Cannot close a running event loop"))
@@ -379,7 +383,7 @@ class TestMultiPort:
                 raise OSError("blocked by the egress firewall")
             return _Manager()
 
-        monkeypatch.setattr("hsync_client.rdv_client.connect", _connect)
+        monkeypatch.setattr("hsync_client.p2p.rendezvous.rdv_client.connect", _connect)
         client = RendezvousClient(
             "127.0.0.1", 443, ports=(53,), policy=TrustPolicy.none, timeout=5.0, transport="quic"
         )
@@ -417,7 +421,7 @@ class TestMultiPort:
                 raise OSError("blocked by the egress firewall")
             return _Manager()
 
-        monkeypatch.setattr("hsync_client.rdv_client.connect", _connect)
+        monkeypatch.setattr("hsync_client.p2p.rendezvous.rdv_client.connect", _connect)
         client = RendezvousClient(
             "127.0.0.1", 443, ports=(53,), policy=TrustPolicy.none, timeout=5.0, transport="quic"
         )
@@ -461,7 +465,7 @@ class TestMultiPort:
             attempts.append(port)
             return _Manager()
 
-        monkeypatch.setattr("hsync_client.rdv_client.connect", _connect)
+        monkeypatch.setattr("hsync_client.p2p.rendezvous.rdv_client.connect", _connect)
         client = RendezvousClient(
             "127.0.0.1",
             443,
@@ -482,7 +486,7 @@ class TestMultiPort:
         def _connect(_host, port, **_kwargs):
             raise TimeoutError("handshake timed out")
 
-        monkeypatch.setattr("hsync_client.rdv_client.connect", _connect)
+        monkeypatch.setattr("hsync_client.p2p.rendezvous.rdv_client.connect", _connect)
         client = RendezvousClient(
             "127.0.0.1", 443, ports=(53,), policy=TrustPolicy.none, transport="quic"
         )
@@ -502,7 +506,7 @@ class TestMultiPort:
         def _connect(_host, _port, **_kwargs):
             raise TimeoutError("handshake timed out")
 
-        monkeypatch.setattr("hsync_client.rdv_client.connect", _connect)
+        monkeypatch.setattr("hsync_client.p2p.rendezvous.rdv_client.connect", _connect)
         client = RendezvousClient("127.0.0.1", 443, policy=TrustPolicy.none, transport="quic")
         with pytest.raises(RendezvousUnreachable) as exc:
             client.register(
@@ -522,7 +526,7 @@ class TestMultiPort:
         def _connect(_host, _port, **_kwargs):
             raise OSError("connection refused")
 
-        monkeypatch.setattr("hsync_client.rdv_client.connect", _connect)
+        monkeypatch.setattr("hsync_client.p2p.rendezvous.rdv_client.connect", _connect)
         client = RendezvousClient("127.0.0.1", 443, policy=TrustPolicy.none, transport="quic")
         with pytest.raises(RendezvousUnreachable) as exc:
             client.query(build_query_frame(bucket="shared"))
@@ -576,7 +580,7 @@ class TestPinVerify:
         client.verify_peer(_FakePeer(cert))  # no raise
 
     def test_explicit_pin_mismatch_raises(self, tmp_path, monkeypatch):
-        from hsync_client.rendezvous_trust import RENDEZVOUS_TRUST_FILE_ENV
+        from hsync_client.trust.rendezvous import RENDEZVOUS_TRUST_FILE_ENV
 
         monkeypatch.setenv(RENDEZVOUS_TRUST_FILE_ENV, str(tmp_path / "trust.json"))
         cert, _ = _fake_cert()
@@ -594,7 +598,7 @@ class TestPinVerify:
         client.verify_peer(_FakePeer(cert))  # second pin matches
 
     def test_tofu_first_use_records(self, tmp_path, monkeypatch):
-        from hsync_client.rendezvous_trust import RENDEZVOUS_TRUST_FILE_ENV, RendezvousTrustStore
+        from hsync_client.trust.rendezvous import RENDEZVOUS_TRUST_FILE_ENV, RendezvousTrustStore
 
         monkeypatch.setenv(RENDEZVOUS_TRUST_FILE_ENV, str(tmp_path / "trust.json"))
         cert, fp = _fake_cert()
@@ -603,7 +607,7 @@ class TestPinVerify:
         assert RendezvousTrustStore(tmp_path / "trust.json").get("rdv.example.net", 443) == fp
 
     def test_tofu_changed_raises(self, tmp_path, monkeypatch):
-        from hsync_client.rendezvous_trust import RENDEZVOUS_TRUST_FILE_ENV, RendezvousTrustStore
+        from hsync_client.trust.rendezvous import RENDEZVOUS_TRUST_FILE_ENV, RendezvousTrustStore
 
         monkeypatch.setenv(RENDEZVOUS_TRUST_FILE_ENV, str(tmp_path / "trust.json"))
         store = RendezvousTrustStore(tmp_path / "trust.json")
@@ -615,7 +619,7 @@ class TestPinVerify:
 
     def test_ask_unknown_prompts_and_pins(self, tmp_path, monkeypatch):
         """Policy ``ask`` prompts on an unknown node and records the source."""
-        from hsync_client.rendezvous_trust import RENDEZVOUS_TRUST_FILE_ENV, RendezvousTrustStore
+        from hsync_client.trust.rendezvous import RENDEZVOUS_TRUST_FILE_ENV, RendezvousTrustStore
 
         monkeypatch.setenv(RENDEZVOUS_TRUST_FILE_ENV, str(tmp_path / "trust.json"))
         cert, fp = _fake_cert()
@@ -634,7 +638,7 @@ class TestPinVerify:
 
     def test_ask_unknown_without_a_terminal_fails_closed(self, tmp_path, monkeypatch):
         """Non-interactive ``ask`` never auto-accepts (SSH ``BatchMode``)."""
-        from hsync_client.rendezvous_trust import RENDEZVOUS_TRUST_FILE_ENV
+        from hsync_client.trust.rendezvous import RENDEZVOUS_TRUST_FILE_ENV
 
         monkeypatch.setenv(RENDEZVOUS_TRUST_FILE_ENV, str(tmp_path / "trust.json"))
         cert, _ = _fake_cert()
@@ -645,7 +649,7 @@ class TestPinVerify:
 
     def test_ask_declined_prompt_refuses(self, tmp_path, monkeypatch):
         """A declined prompt is fatal and does not pin the fingerprint."""
-        from hsync_client.rendezvous_trust import RENDEZVOUS_TRUST_FILE_ENV, RendezvousTrustStore
+        from hsync_client.trust.rendezvous import RENDEZVOUS_TRUST_FILE_ENV, RendezvousTrustStore
 
         monkeypatch.setenv(RENDEZVOUS_TRUST_FILE_ENV, str(tmp_path / "trust.json"))
         cert, _ = _fake_cert()
@@ -658,7 +662,7 @@ class TestPinVerify:
         assert RendezvousTrustStore(tmp_path / "trust.json").entries() == []
 
     def test_ask_matched_stored_proceeds_without_prompting(self, tmp_path, monkeypatch):
-        from hsync_client.rendezvous_trust import RENDEZVOUS_TRUST_FILE_ENV, RendezvousTrustStore
+        from hsync_client.trust.rendezvous import RENDEZVOUS_TRUST_FILE_ENV, RendezvousTrustStore
 
         monkeypatch.setenv(RENDEZVOUS_TRUST_FILE_ENV, str(tmp_path / "trust.json"))
         cert, fp = _fake_cert()
@@ -682,7 +686,7 @@ class TestPinVerify:
 
     def test_verify_runs_before_the_first_write(self, monkeypatch, tmp_path):
         """A fingerprint mismatch must close before any frame is written."""
-        from hsync_client.rendezvous_trust import RENDEZVOUS_TRUST_FILE_ENV
+        from hsync_client.trust.rendezvous import RENDEZVOUS_TRUST_FILE_ENV
 
         monkeypatch.setenv(RENDEZVOUS_TRUST_FILE_ENV, str(tmp_path / "trust.json"))
         cert, fp = _fake_cert()
@@ -721,7 +725,9 @@ class TestPinVerify:
             async def create_stream(self):
                 return object(), _Writer()
 
-        monkeypatch.setattr("hsync_client.rdv_client.connect", lambda *_a, **_k: _Manager())
+        monkeypatch.setattr(
+            "hsync_client.p2p.rendezvous.rdv_client.connect", lambda *_a, **_k: _Manager()
+        )
         with pytest.raises(RendezvousFingerprintMismatch):
             client.register(
                 build_register_frame(
@@ -745,7 +751,7 @@ class TestTrustFailureGuidance:
     """
 
     def test_changed_pin_names_store_and_recovery_commands(self, tmp_path, monkeypatch):
-        from hsync_client.rendezvous_trust import RENDEZVOUS_TRUST_FILE_ENV, RendezvousTrustStore
+        from hsync_client.trust.rendezvous import RENDEZVOUS_TRUST_FILE_ENV, RendezvousTrustStore
 
         trust_file = tmp_path / "trust.json"
         monkeypatch.setenv(RENDEZVOUS_TRUST_FILE_ENV, str(trust_file))
@@ -769,7 +775,7 @@ class TestTrustFailureGuidance:
         assert "ssh-keygen -R" in guidance
 
     def test_strict_unknown_node_offers_pinning_and_tofu(self, tmp_path, monkeypatch):
-        from hsync_client.rendezvous_trust import RENDEZVOUS_TRUST_FILE_ENV
+        from hsync_client.trust.rendezvous import RENDEZVOUS_TRUST_FILE_ENV
 
         monkeypatch.setenv(RENDEZVOUS_TRUST_FILE_ENV, str(tmp_path / "trust.json"))
         cert, fp = _fake_cert()
@@ -787,8 +793,8 @@ class TestTrustFailureGuidance:
         Regression: ``--rendezvous-server-fingerprint <fp>`` made the colorizer
         raise, which dropped the ERROR record and disabled the source silently.
         """
-        from hsync_client.rendezvous_trust import RENDEZVOUS_TRUST_FILE_ENV
-        from hsync_client.trust_messages import mismatch_guidance
+        from hsync_client.trust.messages import mismatch_guidance
+        from hsync_client.trust.rendezvous import RENDEZVOUS_TRUST_FILE_ENV
 
         monkeypatch.setenv(RENDEZVOUS_TRUST_FILE_ENV, str(tmp_path / "trust.json"))
         cert, _ = _fake_cert()
@@ -810,7 +816,7 @@ class TestTrustFailureGuidance:
         assert "FINGERPRINT" in guidance
 
     def test_explicit_pin_mismatch_points_at_the_flag(self, tmp_path, monkeypatch):
-        from hsync_client.rendezvous_trust import RENDEZVOUS_TRUST_FILE_ENV
+        from hsync_client.trust.rendezvous import RENDEZVOUS_TRUST_FILE_ENV
 
         monkeypatch.setenv(RENDEZVOUS_TRUST_FILE_ENV, str(tmp_path / "trust.json"))
         cert, _ = _fake_cert()
@@ -827,7 +833,7 @@ class TestTrustFailureGuidance:
     def test_prompt_accept_reports_where_the_pin_was_saved(self, tmp_path, monkeypatch):
         from loguru import logger as log
 
-        from hsync_client.rendezvous_trust import RENDEZVOUS_TRUST_FILE_ENV, RendezvousTrustStore
+        from hsync_client.trust.rendezvous import RENDEZVOUS_TRUST_FILE_ENV, RendezvousTrustStore
 
         trust_file = tmp_path / "trust.json"
         monkeypatch.setenv(RENDEZVOUS_TRUST_FILE_ENV, str(trust_file))
@@ -851,7 +857,7 @@ class TestTrustFailureGuidance:
     def test_tofu_reports_where_the_pin_was_saved(self, tmp_path, monkeypatch):
         from loguru import logger as log
 
-        from hsync_client.rendezvous_trust import RENDEZVOUS_TRUST_FILE_ENV
+        from hsync_client.trust.rendezvous import RENDEZVOUS_TRUST_FILE_ENV
 
         trust_file = tmp_path / "trust.json"
         monkeypatch.setenv(RENDEZVOUS_TRUST_FILE_ENV, str(trust_file))
@@ -870,7 +876,7 @@ class TestTrustFailureGuidance:
         )
 
     def test_declined_prompt_says_nothing_was_saved(self, tmp_path, monkeypatch):
-        from hsync_client.rendezvous_trust import RENDEZVOUS_TRUST_FILE_ENV
+        from hsync_client.trust.rendezvous import RENDEZVOUS_TRUST_FILE_ENV
 
         monkeypatch.setenv(RENDEZVOUS_TRUST_FILE_ENV, str(tmp_path / "trust.json"))
         cert, _ = _fake_cert()
@@ -999,7 +1005,7 @@ class TestTcpConnectTimeout:
     """
 
     def test_dial_times_out_when_the_host_never_answers(self, monkeypatch):
-        import hsync_client.rdv_client as rdv_module
+        import hsync_client.p2p.rendezvous.rdv_client as rdv_module
 
         monkeypatch.setattr(rdv_module, "RDV_TCP_CONNECT_TIMEOUT_S", 0.05)
 

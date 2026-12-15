@@ -14,13 +14,12 @@ The contract: ``modified`` presupposes the directory exists locally, so only
 to materialisation entirely.
 """
 
-from unittest.mock import patch
-
 import pytest
 from hsync_common import deletions
 
-from hsync_client.event_dispatch import apply_inbound_event
-from hsync_client.remote_websocket import REMOTE_DISPATCH_CTX
+from hsync_client.remote.websocket import REMOTE_DISPATCH_CTX
+from hsync_client.sync.event_dispatch import apply_inbound_event
+from tests.sync_owner import patch_sync
 
 
 @pytest.fixture(autouse=True)
@@ -42,8 +41,8 @@ class TestDirModifiedNeverCreates:
         config = _config(tmp_path)
 
         with (
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.sync.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch_sync("CONFIG", config),
         ):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
 
@@ -55,8 +54,8 @@ class TestDirModifiedNeverCreates:
         config = _config(tmp_path)
 
         with (
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.sync.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch_sync("CONFIG", config),
         ):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
 
@@ -68,8 +67,8 @@ class TestDirModifiedNeverCreates:
         config = _config(tmp_path)
 
         with (
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.sync.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch_sync("CONFIG", config),
         ):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
 
@@ -84,8 +83,8 @@ class TestDirModifiedNeverCreates:
         config = _config(tmp_path)
 
         with (
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.sync.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch_sync("CONFIG", config),
         ):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
 
@@ -100,8 +99,8 @@ class TestMaterialisationInsideAnInFlightDelete:
         config = _config(tmp_path)
 
         with (
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.sync.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch_sync("CONFIG", config),
         ):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
 
@@ -114,8 +113,8 @@ class TestMaterialisationInsideAnInFlightDelete:
         config = _config(tmp_path)
 
         with (
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.sync.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch_sync("CONFIG", config),
         ):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
 
@@ -130,8 +129,8 @@ class TestMaterialisationInsideAnInFlightDelete:
         config = _config(tmp_path)
 
         with (
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.sync.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch_sync("CONFIG", config),
         ):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
 
@@ -150,8 +149,8 @@ class TestMaterialisationInsideAnInFlightDelete:
         config = _config(tmp_path)
 
         with (
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.sync.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch_sync("CONFIG", config),
         ):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
 
@@ -168,8 +167,8 @@ class TestMaterialisationInsideAnInFlightDelete:
         config = _config(tmp_path)
 
         with (
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.sync.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch_sync("CONFIG", config),
         ):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
 

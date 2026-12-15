@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 from hsync_common.ids import is_valid_cid
 
-from hsync_client.identity import (
+from hsync_client.runtime.identity import (
     DEVICE_DIR_ENV,
     LOCKS_DIR_ENV,
     DeviceIdentity,
@@ -108,7 +108,7 @@ class TestDeviceDirResolution:
         assert default_device_dir() == tmp_path / "state" / "device"
 
     def test_master_cert_dir_delegates_to_device_dir(self, monkeypatch):
-        from hsync_client.ssl_utils import default_master_cert_dir
+        from hsync_client.net.tls import default_master_cert_dir
 
         monkeypatch.setenv(DEVICE_DIR_ENV, "/custom/device/dir")
         assert default_master_cert_dir() == default_device_dir()
@@ -198,7 +198,7 @@ class TestInstanceLock:
 
     def test_pid_write_failure_releases_the_lock(self, tmp_path, monkeypatch):
         """A failed diagnostic write must not leave the lock held and orphaned."""
-        import hsync_client.identity as identity
+        import hsync_client.runtime.identity as identity
 
         target = tmp_path / "syncdir"
         target.mkdir()

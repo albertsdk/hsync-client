@@ -12,29 +12,7 @@ import pytest
 from hsync_common.protocol.events import parse_event_line
 from hsync_common.runtime import ColorMode, ContainerInfo
 
-from hsync_client.config import CONFIG, HsyncConfig, get_env_settings
-from hsync_client.config_build import (
-    _get_peer_rendezvous_timeout_value,
-    _get_resync_value,
-    _get_stability_delay_value,
-)
-from hsync_client.constants import (
-    CLIENT_NAME,
-    FILE_STABILITY_INTERVAL_DEFAULT,
-    HEADER_CLIENT_NAME,
-    HEADER_CLIENT_VERSION,
-    HSYNC_VERSION,
-    RENDEZVOUS_TIMEOUT_DEFAULT,
-    RESYNC_DEFAULT,
-)
-from hsync_client.events import get_emitter, init_emitter
-from hsync_client.identity import InstanceLockError
-from hsync_client.main_logic import (
-    _check_server_connectivity,
-    _safe_config_for_log,
-    run_sync,
-)
-from hsync_client.run_options import (
+from hsync_client.cli.run_options import (
     EndpointOptions,
     LoggingOptions,
     P2POptions,
@@ -44,8 +22,30 @@ from hsync_client.run_options import (
     SyncOptions,
     TransferOptions,
 )
-from hsync_client.startup_checks import _warn_if_p2p_in_container
-from hsync_client.sync import SyncCycleResult
+from hsync_client.cli.startup_checks import _warn_if_p2p_in_container
+from hsync_client.config.build import (
+    _get_peer_rendezvous_timeout_value,
+    _get_resync_value,
+    _get_stability_delay_value,
+)
+from hsync_client.config.constants import (
+    CLIENT_NAME,
+    FILE_STABILITY_INTERVAL_DEFAULT,
+    HEADER_CLIENT_NAME,
+    HEADER_CLIENT_VERSION,
+    HSYNC_VERSION,
+    RENDEZVOUS_TIMEOUT_DEFAULT,
+    RESYNC_DEFAULT,
+)
+from hsync_client.config.model import CONFIG, HsyncConfig, get_env_settings
+from hsync_client.main_logic import (
+    _check_server_connectivity,
+    _safe_config_for_log,
+    run_sync,
+)
+from hsync_client.runtime.identity import InstanceLockError
+from hsync_client.sync.cycle import SyncCycleResult
+from hsync_client.telemetry.events import get_emitter, init_emitter
 
 
 def _cycle(
@@ -556,7 +556,7 @@ class TestRunSync:
 
         with (
             patch("hsync_client.main_logic.setup_logging") as mock_log_setup,
-            patch("hsync_client.runtime_resolvers.get_server_url", return_value=None),
+            patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None),
         ):
             mock_logger = MagicMock()
             mock_log_setup.return_value = mock_logger
@@ -577,7 +577,7 @@ class TestRunSync:
         """
         from loguru import logger
 
-        from hsync_client.logger import _format_record_colored
+        from hsync_client.telemetry.logger import _format_record_colored
 
         captured: list[str] = []
 
@@ -591,7 +591,7 @@ class TestRunSync:
             kwargs = _default_run_sync_kwargs(tmp_path, server_url=None)
             with (
                 patch("hsync_client.main_logic.setup_logging", return_value=logger),
-                patch("hsync_client.runtime_resolvers.get_server_url", return_value=None),
+                patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None),
             ):
                 with pytest.raises(SystemExit) as exc_info:
                     run_sync(kwargs)
@@ -613,11 +613,11 @@ class TestRunSync:
 
         with (
             patch("hsync_client.main_logic.setup_logging") as mock_log_setup,
-            patch("hsync_client.runtime_resolvers.get_server_url", return_value=None),
-            patch("hsync_client.p2p_handler.run_p2p_mode") as mock_p2p,
+            patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None),
+            patch("hsync_client.p2p.handler.run_p2p_mode") as mock_p2p,
             patch("hsync_client.main_logic.set_config"),
             patch("hsync_client.main_logic.set_debug"),
-            patch("hsync_client.startup_checks.is_tty_interactive", return_value=True),
+            patch("hsync_client.cli.startup_checks.is_tty_interactive", return_value=True),
         ):
             mock_p2p.return_value = 0
             mock_logger = MagicMock()
@@ -641,12 +641,12 @@ class TestRunSync:
 
         with (
             patch("hsync_client.main_logic.setup_logging") as mock_log_setup,
-            patch("hsync_client.runtime_resolvers.get_server_url", return_value=None),
-            patch("hsync_client.config_build.get_peer_rendezvous_timeout", return_value=None),
-            patch("hsync_client.p2p_handler.run_p2p_mode") as mock_p2p,
+            patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None),
+            patch("hsync_client.config.build.get_peer_rendezvous_timeout", return_value=None),
+            patch("hsync_client.p2p.handler.run_p2p_mode") as mock_p2p,
             patch("hsync_client.main_logic.set_config"),
             patch("hsync_client.main_logic.set_debug"),
-            patch("hsync_client.startup_checks.is_tty_interactive", return_value=True),
+            patch("hsync_client.cli.startup_checks.is_tty_interactive", return_value=True),
         ):
             mock_p2p.return_value = 0
             mock_log_setup.return_value = MagicMock()
@@ -670,11 +670,11 @@ class TestRunSync:
             )
             with (
                 patch("hsync_client.main_logic.setup_logging") as mock_log_setup,
-                patch("hsync_client.runtime_resolvers.get_server_url", return_value=None),
-                patch("hsync_client.p2p_handler.run_p2p_mode") as mock_p2p,
+                patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None),
+                patch("hsync_client.p2p.handler.run_p2p_mode") as mock_p2p,
                 patch("hsync_client.main_logic.set_config"),
                 patch("hsync_client.main_logic.set_debug"),
-                patch("hsync_client.startup_checks.is_tty_interactive", return_value=True),
+                patch("hsync_client.cli.startup_checks.is_tty_interactive", return_value=True),
             ):
                 mock_p2p.return_value = 0
                 mock_log_setup.return_value = MagicMock()
@@ -697,11 +697,11 @@ class TestRunSync:
 
         with (
             patch("hsync_client.main_logic.setup_logging") as mock_log_setup,
-            patch("hsync_client.runtime_resolvers.get_server_url", return_value=None),
-            patch("hsync_client.p2p_handler.run_p2p_mode") as mock_p2p,
+            patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None),
+            patch("hsync_client.p2p.handler.run_p2p_mode") as mock_p2p,
             patch("hsync_client.main_logic.set_config"),
             patch("hsync_client.main_logic.set_debug"),
-            patch("hsync_client.startup_checks.is_tty_interactive", return_value=True),
+            patch("hsync_client.cli.startup_checks.is_tty_interactive", return_value=True),
         ):
             mock_p2p.return_value = 0
             mock_log_setup.return_value = MagicMock()
@@ -731,7 +731,7 @@ class TestRunSync:
 
         with (
             patch("hsync_client.main_logic.setup_logging") as mock_log_setup,
-            patch("hsync_client.runtime_resolvers.get_api_key", return_value="test-key"),
+            patch("hsync_client.config.runtime_resolvers.get_api_key", return_value="test-key"),
             patch("hsync_client.main_logic._check_server_connectivity", return_value=False),
             patch("hsync_client.main_logic.set_config"),
             patch("hsync_client.main_logic.set_debug"),
@@ -751,7 +751,7 @@ class TestRunSync:
 
         with (
             patch("hsync_client.main_logic.setup_logging") as mock_log_setup,
-            patch("hsync_client.runtime_resolvers.get_api_key", return_value="test-key"),
+            patch("hsync_client.config.runtime_resolvers.get_api_key", return_value="test-key"),
             patch("hsync_client.main_logic._check_server_connectivity", return_value=False),
             patch("hsync_client.main_logic.set_config"),
             patch("hsync_client.main_logic.set_debug"),
@@ -774,7 +774,7 @@ class TestRunSync:
 
         with (
             patch("hsync_client.main_logic.setup_logging") as mock_log_setup,
-            patch("hsync_client.runtime_resolvers.get_api_key", return_value="test-key"),
+            patch("hsync_client.config.runtime_resolvers.get_api_key", return_value="test-key"),
             patch("hsync_client.main_logic._check_server_connectivity", return_value=True),
             patch("hsync_client.main_logic.set_config"),
             patch("hsync_client.main_logic.set_debug"),
@@ -859,7 +859,7 @@ class TestRunSync:
 
         with (
             patch("hsync_client.main_logic.setup_logging") as mock_log_setup,
-            patch("hsync_client.runtime_resolvers.get_api_key", return_value=""),
+            patch("hsync_client.config.runtime_resolvers.get_api_key", return_value=""),
             patch("hsync_client.main_logic._check_server_connectivity") as mock_check,
             patch("hsync_client.main_logic.set_config") as mock_set_cfg,
             patch("hsync_client.main_logic.set_debug"),
@@ -880,8 +880,8 @@ class TestRunSync:
 
         with (
             patch("hsync_client.main_logic.setup_logging") as mock_log_setup,
-            patch("hsync_client.runtime_resolvers.get_api_key", return_value="api-key"),
-            patch("hsync_client.runtime_resolvers.get_p2p_key", return_value="tooshort"),
+            patch("hsync_client.config.runtime_resolvers.get_api_key", return_value="api-key"),
+            patch("hsync_client.config.runtime_resolvers.get_p2p_key", return_value="tooshort"),
             patch("hsync_client.main_logic._check_server_connectivity") as mock_check,
             patch("hsync_client.main_logic.set_config") as mock_set_cfg,
             patch("hsync_client.main_logic.set_debug"),
@@ -905,9 +905,9 @@ class TestRunSync:
 
         with (
             patch("hsync_client.main_logic.setup_logging") as mock_log_setup,
-            patch("hsync_client.runtime_resolvers.get_api_key", return_value="api-key"),
-            patch("hsync_client.runtime_resolvers.get_p2p_key", return_value=None),
-            patch("hsync_client.runtime_resolvers.get_p2p_passphrase", return_value="short"),
+            patch("hsync_client.config.runtime_resolvers.get_api_key", return_value="api-key"),
+            patch("hsync_client.config.runtime_resolvers.get_p2p_key", return_value=None),
+            patch("hsync_client.config.runtime_resolvers.get_p2p_passphrase", return_value="short"),
             patch("hsync_client.main_logic._check_server_connectivity") as mock_check,
             patch("hsync_client.main_logic.set_config") as mock_set_cfg,
             patch("hsync_client.main_logic.set_debug"),
@@ -930,10 +930,10 @@ class TestRunSync:
 
         with (
             patch("hsync_client.main_logic.setup_logging") as mock_log_setup,
-            patch("hsync_client.runtime_resolvers.get_api_key", return_value="api-key"),
-            patch("hsync_client.runtime_resolvers.get_p2p_key", return_value="k" * 32),
+            patch("hsync_client.config.runtime_resolvers.get_api_key", return_value="api-key"),
+            patch("hsync_client.config.runtime_resolvers.get_p2p_key", return_value="k" * 32),
             patch(
-                "hsync_client.runtime_resolvers.get_p2p_passphrase",
+                "hsync_client.config.runtime_resolvers.get_p2p_passphrase",
                 return_value="abcdwxyz1234",
             ),
             patch("hsync_client.main_logic._check_server_connectivity") as mock_check,
@@ -957,10 +957,10 @@ class TestRunSync:
 
         with (
             patch("hsync_client.main_logic.setup_logging") as mock_log_setup,
-            patch("hsync_client.runtime_resolvers.get_api_key", return_value="api-key"),
-            patch("hsync_client.runtime_resolvers.get_p2p_key", return_value=None),
+            patch("hsync_client.config.runtime_resolvers.get_api_key", return_value="api-key"),
+            patch("hsync_client.config.runtime_resolvers.get_p2p_key", return_value=None),
             patch(
-                "hsync_client.runtime_resolvers.get_p2p_passphrase",
+                "hsync_client.config.runtime_resolvers.get_p2p_passphrase",
                 return_value="abcdwxyz1234",
             ),
             patch("hsync_client.main_logic._check_server_connectivity", return_value=True),
@@ -994,7 +994,7 @@ class TestWarnIfLanInContainer:
         """On bare metal no container warning is emitted."""
         mock_logger = MagicMock()
         with patch(
-            "hsync_client.startup_checks.detect_container",
+            "hsync_client.cli.startup_checks.detect_container",
             return_value=ContainerInfo(False),
         ):
             _warn_if_p2p_in_container(mock_logger)
@@ -1004,7 +1004,7 @@ class TestWarnIfLanInContainer:
         """Inside a container the mDNS/bridge warning suggests host networking."""
         mock_logger = MagicMock()
         with patch(
-            "hsync_client.startup_checks.detect_container",
+            "hsync_client.cli.startup_checks.detect_container",
             return_value=ContainerInfo(True, "docker", "/.dockerenv"),
         ):
             _warn_if_p2p_in_container(mock_logger)
@@ -1082,7 +1082,7 @@ class TestEvaluateServerTrust:
     def test_chain_returns_no_pin_without_probing(self, monkeypatch):
         from hsync_common.protocol.tls_trust import TrustPolicy
 
-        import hsync_client.server_trust_resolution as ml
+        import hsync_client.trust.server_resolution as ml
 
         monkeypatch.setattr(
             ml, "fetch_server_fingerprint", lambda *a, **k: pytest.fail("must not probe")
@@ -1104,16 +1104,16 @@ class TestEvaluateServerTrust:
         """
         from hsync_common.protocol.tls_trust import TrustPolicy
 
-        import hsync_client.server_trust_resolution as ml
-        from hsync_client.server_trust import ServerTrustStore
-        from hsync_client.server_trust_resolution import ServerTrustError
+        import hsync_client.trust.server_resolution as ml
+        from hsync_client.trust.server import ServerTrustStore
+        from hsync_client.trust.server_resolution import ServerTrustError
 
         store = ServerTrustStore(tmp_path / "servers.json")
         store.set("h", 443, "a" * 64, source="cli")
         monkeypatch.setattr(ml, "default_server_trust_store", lambda: store)
         monkeypatch.setattr(ml, "fetch_server_fingerprint", lambda *a, **k: None)
         log = MagicMock()
-        with patch("hsync_client.server_trust_resolution.emit_event") as emit:
+        with patch("hsync_client.trust.server_resolution.emit_event") as emit:
             with pytest.raises(ServerTrustError):
                 ml._evaluate_server_trust(self._config(TrustPolicy.ask), log, "h", 443)
 
@@ -1125,8 +1125,8 @@ class TestEvaluateServerTrust:
         assert emit.call_args.kwargs.get("reason") == "connection"
 
     def test_accept_new_pins_the_first_sighting(self, tmp_path, monkeypatch):
-        import hsync_client.server_trust_resolution as ml
-        from hsync_client.server_trust import ServerTrustStore
+        import hsync_client.trust.server_resolution as ml
+        from hsync_client.trust.server import ServerTrustStore
 
         store = ServerTrustStore(tmp_path / "servers.json")
         monkeypatch.setattr(ml, "default_server_trust_store", lambda: store)
@@ -1142,8 +1142,8 @@ class TestEvaluateServerTrust:
     def test_auto_uses_chain_when_the_certificate_is_ca_valid(self, tmp_path, monkeypatch):
         from hsync_common.protocol.tls_trust import TrustPolicy
 
-        import hsync_client.server_trust_resolution as ml
-        from hsync_client.server_trust import ServerTrustStore
+        import hsync_client.trust.server_resolution as ml
+        from hsync_client.trust.server import ServerTrustStore
 
         store = ServerTrustStore(tmp_path / "servers.json")
         monkeypatch.setattr(ml, "default_server_trust_store", lambda: store)
@@ -1158,8 +1158,8 @@ class TestEvaluateServerTrust:
     def test_auto_pins_a_self_signed_server_and_emits_the_notice(self, tmp_path, monkeypatch):
         from hsync_common.protocol.tls_trust import TrustPolicy
 
-        import hsync_client.server_trust_resolution as ml
-        from hsync_client.server_trust import ServerTrustStore
+        import hsync_client.trust.server_resolution as ml
+        from hsync_client.trust.server import ServerTrustStore
 
         store = ServerTrustStore(tmp_path / "servers.json")
         monkeypatch.setattr(ml, "default_server_trust_store", lambda: store)
@@ -1179,8 +1179,8 @@ class TestEvaluateServerTrust:
     def test_auto_enforces_a_stored_pin(self, tmp_path, monkeypatch):
         from hsync_common.protocol.tls_trust import TrustPolicy
 
-        import hsync_client.server_trust_resolution as ml
-        from hsync_client.server_trust import ServerTrustStore
+        import hsync_client.trust.server_resolution as ml
+        from hsync_client.trust.server import ServerTrustStore
 
         store = ServerTrustStore(tmp_path / "servers.json")
         store.set("h", 443, "a" * 64, source="cli")
@@ -1195,8 +1195,8 @@ class TestEvaluateServerTrust:
     def test_auto_refuses_a_changed_stored_pin(self, tmp_path, monkeypatch):
         from hsync_common.protocol.tls_trust import TrustPolicy
 
-        import hsync_client.server_trust_resolution as ml
-        from hsync_client.server_trust import ServerTrustStore
+        import hsync_client.trust.server_resolution as ml
+        from hsync_client.trust.server import ServerTrustStore
 
         store = ServerTrustStore(tmp_path / "servers.json")
         store.set("h", 443, "b" * 64, source="cli")
@@ -1207,8 +1207,8 @@ class TestEvaluateServerTrust:
             ml._evaluate_server_trust(self._config(TrustPolicy.auto), MagicMock(), "h", 443)
 
     def test_matched_pin_proceeds(self, tmp_path, monkeypatch):
-        import hsync_client.server_trust_resolution as ml
-        from hsync_client.server_trust import ServerTrustStore
+        import hsync_client.trust.server_resolution as ml
+        from hsync_client.trust.server import ServerTrustStore
 
         store = ServerTrustStore(tmp_path / "servers.json")
         store.set("h", 443, "a" * 64, source="cli")
@@ -1222,8 +1222,8 @@ class TestEvaluateServerTrust:
         )
 
     def test_changed_pin_is_refused_and_emits_fingerprint_changed(self, tmp_path, monkeypatch):
-        import hsync_client.server_trust_resolution as ml
-        from hsync_client.server_trust import ServerTrustStore
+        import hsync_client.trust.server_resolution as ml
+        from hsync_client.trust.server import ServerTrustStore
 
         store = ServerTrustStore(tmp_path / "servers.json")
         store.set("h", 443, "b" * 64, source="cli")
@@ -1241,8 +1241,8 @@ class TestEvaluateServerTrust:
         assert emitted[0]["name"] == "fingerprint_changed"
 
     def test_strict_unknown_is_refused_and_emits_pairing_needed(self, tmp_path, monkeypatch):
-        import hsync_client.server_trust_resolution as ml
-        from hsync_client.server_trust import ServerTrustStore
+        import hsync_client.trust.server_resolution as ml
+        from hsync_client.trust.server import ServerTrustStore
 
         monkeypatch.setattr(
             ml, "default_server_trust_store", lambda: ServerTrustStore(tmp_path / "s.json")
@@ -1259,8 +1259,8 @@ class TestEvaluateServerTrust:
         assert emitted[0]["name"] == "pairing_needed"
 
     def test_ask_without_a_terminal_fails_closed(self, tmp_path, monkeypatch):
-        import hsync_client.server_trust_resolution as ml
-        from hsync_client.server_trust import ServerTrustStore
+        import hsync_client.trust.server_resolution as ml
+        from hsync_client.trust.server import ServerTrustStore
 
         monkeypatch.setattr(
             ml, "default_server_trust_store", lambda: ServerTrustStore(tmp_path / "s.json")
@@ -1273,8 +1273,8 @@ class TestEvaluateServerTrust:
             ml._evaluate_server_trust(self._config(TrustPolicy.ask), MagicMock(), "h", 443)
 
     def test_ask_prompt_acceptance_pins(self, tmp_path, monkeypatch):
-        import hsync_client.server_trust_resolution as ml
-        from hsync_client.server_trust import ServerTrustStore
+        import hsync_client.trust.server_resolution as ml
+        from hsync_client.trust.server import ServerTrustStore
 
         store = ServerTrustStore(tmp_path / "servers.json")
         monkeypatch.setattr(ml, "default_server_trust_store", lambda: store)
@@ -1289,8 +1289,8 @@ class TestEvaluateServerTrust:
         assert store.entries()[0]["source"] == "prompt"
 
     def test_explicit_pin_match_is_recorded(self, tmp_path, monkeypatch):
-        import hsync_client.server_trust_resolution as ml
-        from hsync_client.server_trust import ServerTrustStore
+        import hsync_client.trust.server_resolution as ml
+        from hsync_client.trust.server import ServerTrustStore
 
         store = ServerTrustStore(tmp_path / "servers.json")
         monkeypatch.setattr(ml, "default_server_trust_store", lambda: store)
@@ -1306,8 +1306,8 @@ class TestEvaluateServerTrust:
         assert store.get("h", 443) == "a" * 64
 
     def test_explicit_pin_mismatch_is_refused(self, tmp_path, monkeypatch):
-        import hsync_client.server_trust_resolution as ml
-        from hsync_client.server_trust import ServerTrustStore
+        import hsync_client.trust.server_resolution as ml
+        from hsync_client.trust.server import ServerTrustStore
 
         monkeypatch.setattr(
             ml, "default_server_trust_store", lambda: ServerTrustStore(tmp_path / "s.json")
@@ -1360,7 +1360,7 @@ class TestStartupErrorVisibility:
         try:
             with (
                 patch("hsync_client.main_logic.setup_logging") as mock_log_setup,
-                patch("hsync_client.runtime_resolvers.get_server_url", return_value=None),
+                patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None),
             ):
                 mock_log_setup.return_value = MagicMock()
                 with pytest.raises(SystemExit) as exc_info:
@@ -1385,7 +1385,7 @@ class TestStartupErrorVisibility:
         try:
             with (
                 patch("hsync_client.main_logic.setup_logging") as mock_log_setup,
-                patch("hsync_client.runtime_resolvers.get_api_key", return_value=""),
+                patch("hsync_client.config.runtime_resolvers.get_api_key", return_value=""),
             ):
                 mock_log_setup.return_value = MagicMock()
                 with pytest.raises(SystemExit) as exc_info:
@@ -1415,12 +1415,12 @@ class TestStartupErrorVisibility:
         try:
             with (
                 patch("hsync_client.main_logic.setup_logging") as mock_log_setup,
-                patch("hsync_client.runtime_resolvers.get_server_url", return_value=None),
-                patch("hsync_client.config_build.get_peer_rendezvous_timeout", return_value=None),
-                patch("hsync_client.p2p_handler.run_p2p_mode") as mock_p2p,
+                patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None),
+                patch("hsync_client.config.build.get_peer_rendezvous_timeout", return_value=None),
+                patch("hsync_client.p2p.handler.run_p2p_mode") as mock_p2p,
                 patch("hsync_client.main_logic.set_config"),
                 patch("hsync_client.main_logic.set_debug"),
-                patch("hsync_client.startup_checks.is_tty_interactive", return_value=True),
+                patch("hsync_client.cli.startup_checks.is_tty_interactive", return_value=True),
             ):
                 mock_p2p.return_value = 0
                 mock_log_setup.return_value = MagicMock()
@@ -1462,13 +1462,13 @@ class TestStartupErrorVisibility:
         try:
             with (
                 patch("hsync_client.main_logic.setup_logging") as mock_log_setup,
-                patch("hsync_client.runtime_resolvers.get_server_url", return_value=None),
-                patch("hsync_client.config_build.get_peer_rendezvous_timeout", return_value=None),
+                patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None),
+                patch("hsync_client.config.build.get_peer_rendezvous_timeout", return_value=None),
                 patch("hsync_client.main_logic.set_config"),
                 patch("hsync_client.main_logic.set_debug"),
-                patch("hsync_client.startup_checks.is_tty_interactive", return_value=True),
+                patch("hsync_client.cli.startup_checks.is_tty_interactive", return_value=True),
                 patch(
-                    "hsync_client.identity.InstanceLock.acquire",
+                    "hsync_client.runtime.identity.InstanceLock.acquire",
                     side_effect=InstanceLockError(refusal),
                 ),
             ):
@@ -1499,19 +1499,19 @@ def test_autotune_startup_defers_the_bandwidth_probe_until_after_trust(tmp_path)
     probes with the pin/CA/--insecure policy already applied, before the first
     sync, and seeds the passive EMA there.
     """
-    from hsync_client import autotune as autotune_mod
-    from hsync_client import runtime_resolvers
-    from hsync_client.autotune import StorageType as _StorageType
+    from hsync_client.config import runtime_resolvers
+    from hsync_client.net import autotune as autotune_mod
+    from hsync_client.net.autotune import StorageType as _StorageType
 
     options = _default_run_sync_kwargs(tmp_path)
     with (
-        patch("hsync_client.runtime_resolvers.get_autotune_enabled", return_value=True),
-        patch("hsync_client.autotune.measure_rtt", return_value=None),
+        patch("hsync_client.config.runtime_resolvers.get_autotune_enabled", return_value=True),
+        patch("hsync_client.net.autotune.measure_rtt", return_value=None),
         patch(
-            "hsync_client.autotune.detect_storage_type",
+            "hsync_client.net.autotune.detect_storage_type",
             return_value=_StorageType.UNKNOWN,
         ),
-        patch("hsync_client.autotune.measure_bandwidth_active") as probe,
+        patch("hsync_client.net.autotune.measure_bandwidth_active") as probe,
         patch.object(autotune_mod, "_bw_ema", None),
     ):
         tuning = runtime_resolvers._resolve_autotune(

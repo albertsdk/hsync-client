@@ -8,8 +8,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 from hsync_common.models.file import File
 
-from hsync_client.events import UiEventName
-from hsync_client.transfer import UPLOAD_STATUS_PREFLIGHT_MIN_SIZE, upload_file
+from hsync_client.telemetry.events import UiEventName
+from hsync_client.transfer.upload import UPLOAD_STATUS_PREFLIGHT_MIN_SIZE, upload_file
 
 _BASE_CONFIG = {
     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
@@ -44,7 +44,7 @@ class TestUploadCompressed:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -55,10 +55,10 @@ class TestUploadCompressed:
                     "SERVER_COMPRESSION_ENABLED": True,
                 },
             ),
-            patch("hsync_client.transfer.post", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer.is_file_stable", return_value=True),
-            patch("hsync_client.transfer.compute_sha256", return_value="abc123"),
+            patch("hsync_client.transfer.upload.post", return_value=mock_response),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload.is_file_stable", return_value=True),
+            patch("hsync_client.transfer.upload.compute_sha256", return_value="abc123"),
         ):
             upload_file(file, check_size=False)
 
@@ -94,7 +94,7 @@ class TestUploadCompressed:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -106,11 +106,11 @@ class TestUploadCompressed:
                     "P2P_MODE": True,
                 },
             ),
-            patch("hsync_client.transfer.ProgressReporter", _Reporter),
-            patch("hsync_client.transfer.post", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer.is_file_stable", return_value=True),
-            patch("hsync_client.transfer.compute_sha256", return_value="abc123"),
+            patch("hsync_client.transfer.upload.ProgressReporter", _Reporter),
+            patch("hsync_client.transfer.upload.post", return_value=mock_response),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload.is_file_stable", return_value=True),
+            patch("hsync_client.transfer.upload.compute_sha256", return_value="abc123"),
         ):
             upload_file(file, check_size=False)
 
@@ -151,7 +151,7 @@ class TestUploadCompressed:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -163,11 +163,11 @@ class TestUploadCompressed:
                     "P2P_MODE": True,
                 },
             ),
-            patch("hsync_client.transfer.ProgressReporter", _Reporter),
-            patch("hsync_client.transfer.post", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer.is_file_stable", return_value=True),
-            patch("hsync_client.transfer.compute_sha256", return_value="abc123"),
+            patch("hsync_client.transfer.upload.ProgressReporter", _Reporter),
+            patch("hsync_client.transfer.upload.post", return_value=mock_response),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload.is_file_stable", return_value=True),
+            patch("hsync_client.transfer.upload.compute_sha256", return_value="abc123"),
         ):
             upload_file(file, check_size=False)
 
@@ -208,7 +208,7 @@ class TestUploadCompressed:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -219,12 +219,14 @@ class TestUploadCompressed:
                     "SERVER_COMPRESSION_ENABLED": True,
                 },
             ),
-            patch("hsync_client.transfer._get_upload_status", return_value=("new", 0)),
-            patch("hsync_client.transfer.should_compress", return_value=True),
-            patch("hsync_client.transfer.post", return_value=mock_response) as mock_post,
-            patch("hsync_client.transfer._build_multipart_streaming", side_effect=fake_build),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer.is_file_stable", return_value=True),
+            patch("hsync_client.transfer.upload._get_upload_status", return_value=("new", 0)),
+            patch("hsync_client.transfer.upload.should_compress", return_value=True),
+            patch("hsync_client.transfer.upload.post", return_value=mock_response) as mock_post,
+            patch(
+                "hsync_client.transfer.upload._build_multipart_streaming", side_effect=fake_build
+            ),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload.is_file_stable", return_value=True),
         ):
             upload_file(file, check_size=False)
             kwargs = mock_post.call_args.kwargs
@@ -257,7 +259,7 @@ class TestUploadCompressed:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -269,12 +271,12 @@ class TestUploadCompressed:
                     "MAX_BANDWIDTH_UPLOAD": 1024,
                 },
             ),
-            patch("hsync_client.transfer._get_upload_status", return_value=("new", 0)),
-            patch("hsync_client.transfer.should_compress", return_value=True),
-            patch("hsync_client.transfer.post", return_value=mock_response) as mock_post,
-            patch("hsync_client.transfer._build_multipart_streaming") as mock_build,
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer.is_file_stable", return_value=True),
+            patch("hsync_client.transfer.upload._get_upload_status", return_value=("new", 0)),
+            patch("hsync_client.transfer.upload.should_compress", return_value=True),
+            patch("hsync_client.transfer.upload.post", return_value=mock_response) as mock_post,
+            patch("hsync_client.transfer.upload._build_multipart_streaming") as mock_build,
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload.is_file_stable", return_value=True),
         ):
             mock_build.return_value = (iter([b""]), "multipart/form-data; boundary=x")
 
@@ -295,7 +297,7 @@ class TestUploadCompressed:
         through the whole-file reader): the upload falls back to the standard
         streaming path and the temporary frame is removed.
         """
-        from hsync_client import transfer as transfer_mod
+        from hsync_client.transfer.upload import upload_file as transfer_mod_upload_file
 
         test_file = tmp_path / "file.bin"
         test_file.write_bytes(b"x" * 100)
@@ -316,7 +318,7 @@ class TestUploadCompressed:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -327,14 +329,14 @@ class TestUploadCompressed:
                     "SERVER_COMPRESSION_ENABLED": True,
                 },
             ),
-            patch("hsync_client.transfer._get_upload_status", return_value=("new", 0)),
-            patch("hsync_client.transfer.should_compress", return_value=True),
-            patch("hsync_client.transfer._compress_to_temp_file", return_value=str(bigger)),
-            patch("hsync_client.transfer.post", return_value=mock_response) as mock_post,
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer.is_file_stable", return_value=True),
+            patch("hsync_client.transfer.upload._get_upload_status", return_value=("new", 0)),
+            patch("hsync_client.transfer.upload.should_compress", return_value=True),
+            patch("hsync_client.transfer.upload._compress_to_temp_file", return_value=str(bigger)),
+            patch("hsync_client.transfer.upload.post", return_value=mock_response) as mock_post,
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.common.is_file_stable", return_value=True),
         ):
-            transfer_mod.upload_file(file, check_size=False)
+            transfer_mod_upload_file(file, check_size=False)
 
             kwargs = mock_post.call_args.kwargs
             assert "files" not in kwargs  # standard streaming path
@@ -378,7 +380,7 @@ class TestUploadCompressed:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -389,12 +391,14 @@ class TestUploadCompressed:
                     "SERVER_COMPRESSION_ENABLED": True,
                 },
             ),
-            patch("hsync_client.transfer._get_upload_status", return_value=("new", 0)),
-            patch("hsync_client.transfer.should_compress", return_value=True),
-            patch("hsync_client.transfer.post", side_effect=[partial, final]) as mock_post,
-            patch("hsync_client.transfer._build_multipart_streaming", side_effect=fake_build),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer.is_file_stable", return_value=True),
+            patch("hsync_client.transfer.upload._get_upload_status", return_value=("new", 0)),
+            patch("hsync_client.transfer.upload.should_compress", return_value=True),
+            patch("hsync_client.transfer.upload.post", side_effect=[partial, final]) as mock_post,
+            patch(
+                "hsync_client.transfer.upload._build_multipart_streaming", side_effect=fake_build
+            ),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload.is_file_stable", return_value=True),
         ):
             upload_file(file, check_size=False)
 
@@ -427,7 +431,7 @@ class TestUploadCompressed:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -438,11 +442,11 @@ class TestUploadCompressed:
                     "SERVER_COMPRESSION_ENABLED": True,
                 },
             ),
-            patch("hsync_client.transfer._get_upload_status", return_value=("resumable", 5)),
-            patch("hsync_client.transfer.post", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer.is_file_stable", return_value=True),
-            patch("hsync_client.transfer.compute_sha256", return_value="abc123"),
+            patch("hsync_client.transfer.upload._get_upload_status", return_value=("resumable", 5)),
+            patch("hsync_client.transfer.upload.post", return_value=mock_response),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload.is_file_stable", return_value=True),
+            patch("hsync_client.transfer.upload.compute_sha256", return_value="abc123"),
         ):
             upload_file(file, check_size=False)
 
@@ -476,7 +480,7 @@ class TestUploadResumable:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -485,13 +489,15 @@ class TestUploadResumable:
                     "CID": "test-client",
                 },
             ),
-            patch("hsync_client.transfer._get_upload_status", return_value=("resumable", 10)),
-            patch("hsync_client.transfer._transfer_retry_params", return_value=(2, 0, 0)),
-            patch("hsync_client.transfer.post", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer.is_file_stable", return_value=True),
-            patch("hsync_client.transfer.compute_sha256", return_value="abc123"),
-            patch("hsync_client.transfer._emit_transfer_failed") as emit_failed,
+            patch(
+                "hsync_client.transfer.upload._get_upload_status", return_value=("resumable", 10)
+            ),
+            patch("hsync_client.transfer.upload._transfer_retry_params", return_value=(2, 0, 0)),
+            patch("hsync_client.transfer.upload.post", return_value=mock_response),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload.is_file_stable", return_value=True),
+            patch("hsync_client.transfer.upload.compute_sha256", return_value="abc123"),
+            patch("hsync_client.transfer.upload._emit_transfer_failed") as emit_failed,
         ):
             upload_file(file, check_size=False)
 
@@ -532,7 +538,7 @@ class TestUploadResumable:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -541,12 +547,14 @@ class TestUploadResumable:
                     "CID": "test-client",
                 },
             ),
-            patch("hsync_client.transfer._get_upload_status", return_value=("resumable", 10)),
-            patch("hsync_client.transfer.ProgressReporter", return_value=_Reporter()),
-            patch("hsync_client.transfer.post", return_value=final),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer.is_file_stable", return_value=True),
-            patch("hsync_client.transfer.compute_sha256", return_value="abc123"),
+            patch(
+                "hsync_client.transfer.upload._get_upload_status", return_value=("resumable", 10)
+            ),
+            patch("hsync_client.transfer.upload.ProgressReporter", return_value=_Reporter()),
+            patch("hsync_client.transfer.upload.post", return_value=final),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload.is_file_stable", return_value=True),
+            patch("hsync_client.transfer.upload.compute_sha256", return_value="abc123"),
         ):
             upload_file(file, check_size=False)
 
@@ -575,7 +583,7 @@ class TestUploadResumable:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -584,11 +592,13 @@ class TestUploadResumable:
                     "CID": "test-client",
                 },
             ),
-            patch("hsync_client.transfer._get_upload_status", return_value=("resumable", 10)),
-            patch("hsync_client.transfer.post", return_value=mock_response) as mock_post,
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer.is_file_stable", return_value=True),
-            patch("hsync_client.transfer.compute_sha256", return_value="abc123"),
+            patch(
+                "hsync_client.transfer.upload._get_upload_status", return_value=("resumable", 10)
+            ),
+            patch("hsync_client.transfer.upload.post", return_value=mock_response) as mock_post,
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload.is_file_stable", return_value=True),
+            patch("hsync_client.transfer.upload.compute_sha256", return_value="abc123"),
         ):
             upload_file(file, check_size=False)
             # The upload body is now streamed; the offset form field is
@@ -618,7 +628,7 @@ class TestUploadEdgeCases:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -627,10 +637,12 @@ class TestUploadEdgeCases:
                     "CID": "test-client",
                 },
             ),
-            patch("hsync_client.transfer.post", side_effect=PermissionError("Access denied")),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer.is_file_stable", return_value=True),
-            patch("hsync_client.transfer.compute_sha256", return_value="abc123"),
+            patch(
+                "hsync_client.transfer.upload.post", side_effect=PermissionError("Access denied")
+            ),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload.is_file_stable", return_value=True),
+            patch("hsync_client.transfer.upload.compute_sha256", return_value="abc123"),
         ):
             # Should not raise
             upload_file(file, check_size=False)
@@ -654,7 +666,7 @@ class TestUploadEdgeCases:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -663,11 +675,11 @@ class TestUploadEdgeCases:
                     "CID": "test-client",
                 },
             ),
-            patch("hsync_client.transfer._get_upload_status", return_value=("complete", 0)),
-            patch("hsync_client.transfer.post") as mock_post,
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer.is_file_stable", return_value=True),
-            patch("hsync_client.transfer.compute_sha256", return_value="abc123"),
+            patch("hsync_client.transfer.upload._get_upload_status", return_value=("complete", 0)),
+            patch("hsync_client.transfer.upload.post") as mock_post,
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload.is_file_stable", return_value=True),
+            patch("hsync_client.transfer.upload.compute_sha256", return_value="abc123"),
         ):
             upload_file(file, check_size=False)
             # Should not call post
@@ -703,12 +715,12 @@ class TestUploadCompressedResponses:
         }
 
         with (
-            patch("hsync_client.transfer.CONFIG", config),
-            patch("hsync_client.transfer._get_upload_status", return_value=("new", 0)),
-            patch("hsync_client.transfer.should_compress", return_value=True),
-            patch("hsync_client.transfer.post", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer.is_file_stable", return_value=True),
+            patch("hsync_client.transfer.upload.CONFIG", config),
+            patch("hsync_client.transfer.upload._get_upload_status", return_value=("new", 0)),
+            patch("hsync_client.transfer.upload.should_compress", return_value=True),
+            patch("hsync_client.transfer.upload.post", return_value=mock_response),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload.is_file_stable", return_value=True),
         ):
             upload_file(file, check_size=False)
 
@@ -728,11 +740,11 @@ class TestUploadStatusBranches:
         mock_response.status_code = 201
 
         with (
-            patch("hsync_client.transfer.CONFIG", config),
-            patch("hsync_client.transfer._get_upload_status") as mock_status,
-            patch("hsync_client.transfer.post", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer.is_file_stable", return_value=True),
+            patch("hsync_client.transfer.upload.CONFIG", config),
+            patch("hsync_client.transfer.upload._get_upload_status") as mock_status,
+            patch("hsync_client.transfer.upload.post", return_value=mock_response),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload.is_file_stable", return_value=True),
         ):
             upload_file(file, check_size=False)
             # sha256sum is None → status check is skipped entirely.
@@ -744,7 +756,7 @@ class TestBuildMultipartStreaming:
 
     def test_returns_sized_body_with_exact_length(self, tmp_path):
         """Body advertises a length equal to the bytes it actually streams."""
-        from hsync_client.transfer import _build_multipart_streaming
+        from hsync_client.transfer.common import _build_multipart_streaming
 
         test_file = tmp_path / "payload.bin"
         test_file.write_bytes(b"x" * 1234)
@@ -765,7 +777,7 @@ class TestBuildMultipartStreaming:
         """
         from requests import Request, Session
 
-        from hsync_client.transfer import _build_multipart_streaming
+        from hsync_client.transfer.common import _build_multipart_streaming
 
         test_file = tmp_path / "payload.bin"
         test_file.write_bytes(b"y" * 4096)
@@ -805,7 +817,7 @@ class TestBuildMultipartStreaming:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -815,17 +827,17 @@ class TestBuildMultipartStreaming:
                     "TRANSFER_RETRY_ATTEMPTS": 1,
                 },
             ),
-            patch("hsync_client.transfer.post", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer._get_upload_status", return_value=("new", 0)),
-            patch("hsync_client.transfer.emit_event") as mock_emit,
+            patch("hsync_client.transfer.upload.post", return_value=mock_response),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload._get_upload_status", return_value=("new", 0)),
+            patch("hsync_client.transfer.common.emit_event") as mock_emit,
         ):
             upload_file(file, check_size=False)
 
         # PermanentUploadError is swallowed by upload_file and surfaced as a
         # transfer_failed UI event: assert the event AND the server body (the
         # whole point of the fix — a bare `raise_for_status` discarded it).
-        from hsync_client.events import UiEventName
+        from hsync_client.telemetry.events import UiEventName
 
         assert mock_emit.called
         fail_calls = [
@@ -857,7 +869,7 @@ class TestBuildMultipartStreaming:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -868,9 +880,9 @@ class TestBuildMultipartStreaming:
                     "TRANSFER_RETRY_ATTEMPTS": 3,
                 },
             ),
-            patch("hsync_client.transfer.post", return_value=mock_response) as mock_post,
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer._get_upload_status", return_value=("new", 0)),
+            patch("hsync_client.transfer.upload.post", return_value=mock_response) as mock_post,
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload._get_upload_status", return_value=("new", 0)),
         ):
             upload_file(file, check_size=False)
 
@@ -890,7 +902,7 @@ class TestBuildMultipartStreaming:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -900,10 +912,10 @@ class TestBuildMultipartStreaming:
                     "TRANSFER_RETRY_ATTEMPTS": 1,
                 },
             ),
-            patch("hsync_client.transfer.post", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer._get_upload_status", return_value=("new", 0)),
-            patch("hsync_client.transfer.emit_event") as mock_emit,
+            patch("hsync_client.transfer.upload.post", return_value=mock_response),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload._get_upload_status", return_value=("new", 0)),
+            patch("hsync_client.transfer.common.emit_event") as mock_emit,
         ):
             upload_file(file, check_size=False)
 

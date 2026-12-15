@@ -6,8 +6,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from hsync_client.nat_traversal import TCP_PROTO, UDP_PROTO, CandidateEndpoint
-from hsync_client.p2p_direct import (
+from hsync_client.net.nat import TCP_PROTO, UDP_PROTO, CandidateEndpoint
+from hsync_client.p2p.transport.direct import (
     DirectAcceptor,
     DirectDialer,
     DirectPinMismatch,
@@ -66,7 +66,7 @@ def test_an_unparseable_host_falls_back_to_the_plain_tuple():
 
 def test_a_device_without_a_file_backed_keypair_is_refused():
     with patch(
-        "hsync_client.p2p_direct.load_or_create_master_cert",
+        "hsync_client.p2p.transport.direct.load_or_create_master_cert",
         return_value=SimpleNamespace(cert_file=None, key_file=None),
     ):
         with pytest.raises(RuntimeError, match="file-backed keypair"):
@@ -74,7 +74,7 @@ def test_a_device_without_a_file_backed_keypair_is_refused():
 
 
 def test_a_peer_without_a_certificate_is_refused():
-    with patch("hsync_client.p2p_direct._peer_certificate", return_value=None):
+    with patch("hsync_client.p2p.transport.direct._peer_certificate", return_value=None):
         with pytest.raises(DirectPinMismatch, match="no certificate"):
             _verify_pin(object(), "aa" * 32)
 
@@ -82,9 +82,9 @@ def test_a_peer_without_a_certificate_is_refused():
 def test_a_missing_expected_pin_is_refused():
     certificate = MagicMock()
     with (
-        patch("hsync_client.p2p_direct._peer_certificate", return_value=certificate),
-        patch("hsync_client.p2p_direct.fingerprint_from_der", return_value="aa"),
-        patch("hsync_client.p2p_direct.normalize_fingerprint", return_value=None),
+        patch("hsync_client.p2p.transport.direct._peer_certificate", return_value=certificate),
+        patch("hsync_client.p2p.transport.direct.fingerprint_from_der", return_value="aa"),
+        patch("hsync_client.p2p.transport.direct.normalize_fingerprint", return_value=None),
     ):
         with pytest.raises(DirectPinMismatch, match="no pinned"):
             _verify_pin(object(), "aa" * 32)
@@ -93,10 +93,10 @@ def test_a_missing_expected_pin_is_refused():
 def test_a_mismatched_pin_is_refused():
     certificate = MagicMock()
     with (
-        patch("hsync_client.p2p_direct._peer_certificate", return_value=certificate),
-        patch("hsync_client.p2p_direct.fingerprint_from_der", return_value="aa"),
+        patch("hsync_client.p2p.transport.direct._peer_certificate", return_value=certificate),
+        patch("hsync_client.p2p.transport.direct.fingerprint_from_der", return_value="aa"),
         patch(
-            "hsync_client.p2p_direct.normalize_fingerprint",
+            "hsync_client.p2p.transport.direct.normalize_fingerprint",
             side_effect=lambda value: value,
         ),
     ):

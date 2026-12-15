@@ -14,7 +14,7 @@ import json
 
 import pytest
 
-from hsync_client.rendezvous_trust import (
+from hsync_client.trust.rendezvous import (
     RENDEZVOUS_TRUST_FILE_ENV,
     RendezvousTrustStore,
     RendezvousTrustStoreError,

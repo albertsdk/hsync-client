@@ -491,7 +491,7 @@ design).
   the shared account store is reused across tests — a shared
   the state DB caused startup `SQLITE_BUSY`/schema collisions when several
   server modules ran in one session.
-- The per-directory instance lock (`hsync_client.identity.InstanceLock`)
+- The per-directory instance lock (`hsync_client.runtime.identity.InstanceLock`)
   makes two live clients on one synced directory impossible; its lock files
   live in a per-test `HSYNC_LOCKS_DIR`.
 - `bb_bucket` deletes its bucket after each test, so the module-scoped
@@ -635,7 +635,7 @@ the p2p master serves 200–600 req/s, so the burst ceiling was client-side:
 
 - *The slave's WSS receive loop never waits for a transfer.* Every inbound
   event is scheduled on the connection's `InboundEventQueue`
-  (`hsync_client/inbound_queue.py::InboundEventQueue`), per-path chained and
+  (`hsync_client/sync/inbound_queue.py::InboundEventQueue`), per-path chained and
   bounded by `MAX_CONCURRENT_TRANSFERS`, so a burst runs at the transfers'
   pace instead of one inline `await` per event (~10–26 ms each).
   Regressions: `tests/test_inbound_event_queue.py`,
@@ -690,11 +690,11 @@ defect introduced by the asynchronous log sinks:
   `...::test_flush_logs_never_raises`, plus the end-to-end
   `tests/test_bb_server_safety_guards.py::TestInstanceLock::test_second_process_on_same_directory_refused`.
   The first attempt wired the flush through a module-level import in
-  `hsync_client/cli.py`, which the **startup-import guard**
+  `hsync_client/cli/app.py`, which the **startup-import guard**
   (`tests/test_startup_imports.py`, `FORBIDDEN` list) rejected: `import
-  hsync_client.cli` must not pull `loguru`/`asyncio`, because `--version` and
+  hsync_client.cli.app` must not pull `loguru`/`asyncio`, because `--version` and
   `--help` only need the argparse surface. `cli.run` therefore drains
-  **lazily and only when `hsync_client.logger` is already in `sys.modules`** —
+  **lazily and only when `hsync_client.telemetry.logger` is already in `sys.modules`** —
   a good example of an existing guard catching a performance regression that no
   behavioural test would have noticed.
 
@@ -922,7 +922,7 @@ A/B on the same probe (2500 files / 200 dirs), 3 runs per arm, alternating:
 ~1.15 cores, so the burst is CPU-bound either way.
 
 **Caveat that must not be lost:** `--peer-role off` is **not one mechanism**. It
-clears the three capabilities at once (`hsync_client/peer_roles.py`), so
+clears the three capabilities at once (`hsync_client/p2p/peer_roles.py`), so
 `_start_slave_inventory` skips *both* the slave's own seeder `P2PServer` *and*
 its `P2PInventoryPublisher`, and the resolver's `enabled` turns False. The A/B therefore measures the whole peer-offload block
 (source lookup + inventory publication + seeder + capability advertisement), and

@@ -5,9 +5,9 @@
 
 from __future__ import annotations
 
-from hsync_client.constants import MAX_ADVERTISED_ENDPOINTS
-from hsync_client.nat_traversal import CandidateEndpoint, candidate_endpoints
-from hsync_client.stun import ObservedAddress
+from hsync_client.config.constants import MAX_ADVERTISED_ENDPOINTS
+from hsync_client.net.nat import CandidateEndpoint, candidate_endpoints
+from hsync_client.net.stun import ObservedAddress
 
 
 def _wire(candidates):

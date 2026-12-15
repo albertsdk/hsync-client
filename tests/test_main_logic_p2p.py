@@ -10,10 +10,10 @@ from unittest.mock import MagicMock, patch
 import pytest
 from hsync_common.endpoint import HostPort
 
-from hsync_client.config import HsyncConfig
-from hsync_client.events import UiEventName
-from hsync_client.identity import DeviceIdentity
-from hsync_client.p2p_handler import run_p2p_mode
+from hsync_client.config.model import HsyncConfig
+from hsync_client.p2p.handler import run_p2p_mode
+from hsync_client.runtime.identity import DeviceIdentity
+from hsync_client.telemetry.events import UiEventName
 
 
 @pytest.fixture(autouse=True)
@@ -63,7 +63,7 @@ class TestRunLanMode:
         mock_p2p_sync.start.return_value = mock_peer_mgr
         mock_p2p_sync.port = 9000
 
-        with patch("hsync_client.p2p_rendezvous_mdns.MdnsRendezvous", return_value=mock_p2p_sync):
+        with patch("hsync_client.p2p.rendezvous.mdns.MdnsRendezvous", return_value=mock_p2p_sync):
             run_p2p_mode(config, mock_log)
 
         assert any("alone" in str(c) for c in mock_log.warning.call_args_list)
@@ -87,14 +87,14 @@ class TestRunLanMode:
 
         with (
             patch(
-                "hsync_client.p2p_rendezvous_rdv.RdvRendezvous",
+                "hsync_client.p2p.rendezvous.rdv.RdvRendezvous",
                 return_value=mock_p2p_sync,
             ),
             patch(
-                "hsync_client.p2p_rendezvous_hybrid.HybridRendezvous",
+                "hsync_client.p2p.rendezvous.hybrid.HybridRendezvous",
                 return_value=mock_p2p_sync,
             ),
-            patch("hsync_client.p2p_handler.emit_event") as emit,
+            patch("hsync_client.p2p.handler.emit_event") as emit,
         ):
             run_p2p_mode(config, mock_log)
 
@@ -128,11 +128,11 @@ class TestRunLanMode:
 
         with (
             patch(
-                "hsync_client.p2p_rendezvous_rdv.RdvRendezvous",
+                "hsync_client.p2p.rendezvous.rdv.RdvRendezvous",
                 return_value=mock_p2p_sync,
             ) as mock_plan,
             patch(
-                "hsync_client.p2p_rendezvous_hybrid.HybridRendezvous",
+                "hsync_client.p2p.rendezvous.hybrid.HybridRendezvous",
                 return_value=mock_p2p_sync,
             ),
         ):
@@ -170,9 +170,9 @@ class TestRunLanMode:
         mock_ws_server.connected_clients = 0
 
         with (
-            patch("hsync_client.p2p_rendezvous_mdns.MdnsRendezvous", return_value=mock_p2p_sync),
-            patch("hsync_client.p2p_handler.P2PServer", return_value=mock_p2p_server),
-            patch("hsync_client.p2p_handler.P2PWebSocketServer", return_value=mock_ws_server),
+            patch("hsync_client.p2p.rendezvous.mdns.MdnsRendezvous", return_value=mock_p2p_sync),
+            patch("hsync_client.p2p.handler.P2PServer", return_value=mock_p2p_server),
+            patch("hsync_client.p2p.handler.P2PWebSocketServer", return_value=mock_ws_server),
             patch("time.sleep", side_effect=KeyboardInterrupt),
         ):
             run_p2p_mode(config, mock_log)
@@ -207,10 +207,10 @@ class TestRunLanMode:
         mock_p2p_sync.port = 9000
 
         with (
-            patch("hsync_client.p2p_rendezvous_mdns.MdnsRendezvous", return_value=mock_p2p_sync),
-            patch("hsync_client.p2p_handler.set_config"),
-            patch("hsync_client.p2p_handler._evaluate_master_pin", return_value=True),
-            patch("hsync_client.p2p_handler.sync", new=MagicMock()),
+            patch("hsync_client.p2p.rendezvous.mdns.MdnsRendezvous", return_value=mock_p2p_sync),
+            patch("hsync_client.p2p.handler.set_config"),
+            patch("hsync_client.p2p.handler._evaluate_master_pin", return_value=True),
+            patch("hsync_client.p2p.handler.sync", new=MagicMock()),
             patch("asyncio.run") as mock_run,
         ):
             run_p2p_mode(config, mock_log)
@@ -242,9 +242,9 @@ class TestRunLanMode:
         mock_p2p_sync.port = 9000
 
         with (
-            patch("hsync_client.p2p_rendezvous_mdns.MdnsRendezvous", return_value=mock_p2p_sync),
-            patch("hsync_client.p2p_handler.set_config"),
-            patch("hsync_client.p2p_handler.sync", new=MagicMock()),
+            patch("hsync_client.p2p.rendezvous.mdns.MdnsRendezvous", return_value=mock_p2p_sync),
+            patch("hsync_client.p2p.handler.set_config"),
+            patch("hsync_client.p2p.handler.sync", new=MagicMock()),
             patch("asyncio.run") as mock_run,
         ):
             run_p2p_mode(config, mock_log)
@@ -276,11 +276,11 @@ class TestRunLanMode:
         mock_p2p_sync.port = 9000
 
         with (
-            patch("hsync_client.p2p_rendezvous_mdns.MdnsRendezvous", return_value=mock_p2p_sync),
-            patch("hsync_client.p2p_handler.set_config"),
-            patch("hsync_client.p2p_handler._evaluate_master_pin", return_value=True),
-            patch("hsync_client.p2p_handler._master_endpoint_reachable", return_value=True),
-            patch("hsync_client.p2p_handler._run_preview") as mock_preview,
+            patch("hsync_client.p2p.rendezvous.mdns.MdnsRendezvous", return_value=mock_p2p_sync),
+            patch("hsync_client.p2p.handler.set_config"),
+            patch("hsync_client.p2p.handler._evaluate_master_pin", return_value=True),
+            patch("hsync_client.p2p.handler._master_endpoint_reachable", return_value=True),
+            patch("hsync_client.p2p.handler._run_preview") as mock_preview,
         ):
             run_p2p_mode(config, mock_log)
 
@@ -309,11 +309,11 @@ class TestRunLanMode:
         mock_p2p_sync.port = 9000
 
         with (
-            patch("hsync_client.p2p_rendezvous_mdns.MdnsRendezvous", return_value=mock_p2p_sync),
-            patch("hsync_client.p2p_handler.set_config"),
-            patch("hsync_client.p2p_handler._evaluate_master_pin", return_value=True),
-            patch("hsync_client.p2p_handler._master_endpoint_reachable", return_value=False),
-            patch("hsync_client.p2p_handler._run_preview") as mock_preview,
+            patch("hsync_client.p2p.rendezvous.mdns.MdnsRendezvous", return_value=mock_p2p_sync),
+            patch("hsync_client.p2p.handler.set_config"),
+            patch("hsync_client.p2p.handler._evaluate_master_pin", return_value=True),
+            patch("hsync_client.p2p.handler._master_endpoint_reachable", return_value=False),
+            patch("hsync_client.p2p.handler._run_preview") as mock_preview,
         ):
             run_p2p_mode(config, mock_log)
 
@@ -336,7 +336,7 @@ class TestRunLanMode:
         # Make wait_for_rendezvous raise to simulate Ctrl+C
         mock_p2p_sync.wait_for_rendezvous.side_effect = KeyboardInterrupt
 
-        with patch("hsync_client.p2p_rendezvous_mdns.MdnsRendezvous", return_value=mock_p2p_sync):
+        with patch("hsync_client.p2p.rendezvous.mdns.MdnsRendezvous", return_value=mock_p2p_sync):
             run_p2p_mode(config, mock_log)
 
         mock_p2p_sync.stop.assert_called_once()
@@ -366,11 +366,11 @@ class TestRunLanMode:
         listener_server.websocket_server = listener_ws
 
         with (
-            patch("hsync_client.p2p_rendezvous_mdns.MdnsRendezvous", return_value=mock_p2p_sync),
-            patch("hsync_client.p2p_handler.P2PServer", return_value=listener_server),
-            patch("hsync_client.p2p_handler.P2PWebSocketServer", return_value=listener_ws),
+            patch("hsync_client.p2p.rendezvous.mdns.MdnsRendezvous", return_value=mock_p2p_sync),
+            patch("hsync_client.p2p.handler.P2PServer", return_value=listener_server),
+            patch("hsync_client.p2p.handler.P2PWebSocketServer", return_value=listener_ws),
             patch(
-                "hsync_client.identity.load_or_create_device_identity",
+                "hsync_client.runtime.identity.load_or_create_device_identity",
                 return_value=DeviceIdentity(
                     device_id="TestDevice1234567890ab", cert_info=mock_cert_info
                 ),
@@ -414,10 +414,10 @@ class TestRunLanMode:
         mock_p2p_sync.port = 9000
 
         with (
-            patch("hsync_client.p2p_rendezvous_mdns.MdnsRendezvous", return_value=mock_p2p_sync),
-            patch("hsync_client.p2p_handler.set_config"),
-            patch("hsync_client.p2p_handler._evaluate_master_pin", return_value=True),
-            patch("hsync_client.p2p_handler.sync", new=MagicMock()),
+            patch("hsync_client.p2p.rendezvous.mdns.MdnsRendezvous", return_value=mock_p2p_sync),
+            patch("hsync_client.p2p.handler.set_config"),
+            patch("hsync_client.p2p.handler._evaluate_master_pin", return_value=True),
+            patch("hsync_client.p2p.handler.sync", new=MagicMock()),
             patch("asyncio.run"),
         ):
             run_p2p_mode(config, mock_log)

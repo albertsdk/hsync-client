@@ -10,10 +10,10 @@ from unittest.mock import MagicMock, patch
 
 from hsync_common.endpoint import HostPort
 
-from hsync_client.constants import PEER_TIMEOUT, RENDEZVOUS_REFRESH_INTERVAL
-from hsync_client.p2p_rendezvous import build_rendezvous_plan
-from hsync_client.p2p_rendezvous_hybrid import HybridRendezvous
-from hsync_client.p2p_rendezvous_multi import MultiRdvRendezvous
+from hsync_client.config.constants import PEER_TIMEOUT, RENDEZVOUS_REFRESH_INTERVAL
+from hsync_client.p2p.rendezvous.base import build_rendezvous_plan
+from hsync_client.p2p.rendezvous.hybrid import HybridRendezvous
+from hsync_client.p2p.rendezvous.multi import MultiRdvRendezvous
 
 _CID = "A" * 21
 
@@ -43,15 +43,15 @@ def _hybrid() -> tuple[HybridRendezvous, MagicMock, MagicMock, MagicMock]:
 
 class TestBuildRendezvousPlan:
     def test_mdns_only_without_a_rendezvous(self):
-        with patch("hsync_client.p2p_rendezvous_mdns.MdnsRendezvous") as mdns:
+        with patch("hsync_client.p2p.rendezvous.mdns.MdnsRendezvous") as mdns:
             plan = build_rendezvous_plan(_config(), cert_fingerprint="aa", port=9000)
         assert plan is mdns.return_value
 
     def test_hybrid_when_a_rendezvous_server_is_set(self):
         """A configured discovery server adds its source next to mDNS."""
         with (
-            patch("hsync_client.p2p_rendezvous_mdns.MdnsRendezvous") as mdns,
-            patch("hsync_client.p2p_rendezvous_rdv.RdvRendezvous") as rendezvous,
+            patch("hsync_client.p2p.rendezvous.mdns.MdnsRendezvous") as mdns,
+            patch("hsync_client.p2p.rendezvous.rdv.RdvRendezvous") as rendezvous,
         ):
             plan = build_rendezvous_plan(
                 _config(RENDEZVOUS_SERVER_ENDPOINTS=(HostPort("node.example", 443),)),
@@ -68,8 +68,8 @@ class TestBuildRendezvousPlan:
     def test_no_mdns_returns_the_rendezvous_only_plan(self):
         """``MDNS_ENABLED`` off excludes the local network: no hybrid plan."""
         with (
-            patch("hsync_client.p2p_rendezvous_mdns.MdnsRendezvous") as mdns,
-            patch("hsync_client.p2p_rendezvous_rdv.RdvRendezvous") as rendezvous,
+            patch("hsync_client.p2p.rendezvous.mdns.MdnsRendezvous") as mdns,
+            patch("hsync_client.p2p.rendezvous.rdv.RdvRendezvous") as rendezvous,
         ):
             plan = build_rendezvous_plan(
                 _config(
@@ -85,7 +85,7 @@ class TestBuildRendezvousPlan:
 
     def test_no_mdns_without_a_discovery_server_keeps_mdns(self):
         """No discovery channel left: keep mDNS rather than find nobody."""
-        with patch("hsync_client.p2p_rendezvous_mdns.MdnsRendezvous") as mdns:
+        with patch("hsync_client.p2p.rendezvous.mdns.MdnsRendezvous") as mdns:
             plan = build_rendezvous_plan(
                 _config(MDNS_ENABLED=False), cert_fingerprint="aa", port=9000
             )
@@ -99,8 +99,8 @@ class TestBuildRendezvousPlan:
         mDNS window reaches both children of the one shared manager unchanged.
         """
         with (
-            patch("hsync_client.p2p_rendezvous_mdns.MdnsRendezvous") as mdns,
-            patch("hsync_client.p2p_rendezvous_rdv.RdvRendezvous") as rendezvous,
+            patch("hsync_client.p2p.rendezvous.mdns.MdnsRendezvous") as mdns,
+            patch("hsync_client.p2p.rendezvous.rdv.RdvRendezvous") as rendezvous,
         ):
             build_rendezvous_plan(
                 _config(RENDEZVOUS_SERVER_ENDPOINTS=(HostPort("node.example", 443),)),
@@ -114,8 +114,8 @@ class TestBuildRendezvousPlan:
     def test_a_custom_rendezvous_cadence_does_not_move_the_heartbeat_window(self):
         """The lease cadence is the sample source's own business."""
         with (
-            patch("hsync_client.p2p_rendezvous_mdns.MdnsRendezvous") as mdns,
-            patch("hsync_client.p2p_rendezvous_rdv.RdvRendezvous") as rendezvous,
+            patch("hsync_client.p2p.rendezvous.mdns.MdnsRendezvous") as mdns,
+            patch("hsync_client.p2p.rendezvous.rdv.RdvRendezvous") as rendezvous,
         ):
             build_rendezvous_plan(
                 _config(
@@ -131,8 +131,8 @@ class TestBuildRendezvousPlan:
 
     def test_rendezvous_mode_preserves_an_explicitly_larger_timeout(self):
         with (
-            patch("hsync_client.p2p_rendezvous_mdns.MdnsRendezvous") as mdns,
-            patch("hsync_client.p2p_rendezvous_rdv.RdvRendezvous") as rendezvous,
+            patch("hsync_client.p2p.rendezvous.mdns.MdnsRendezvous") as mdns,
+            patch("hsync_client.p2p.rendezvous.rdv.RdvRendezvous") as rendezvous,
         ):
             build_rendezvous_plan(
                 _config(
@@ -146,7 +146,7 @@ class TestBuildRendezvousPlan:
 
     def test_mdns_only_keeps_the_configured_timeout(self):
         """Without a rendezvous the mDNS cadence governs; no floor is applied."""
-        with patch("hsync_client.p2p_rendezvous_mdns.MdnsRendezvous") as mdns:
+        with patch("hsync_client.p2p.rendezvous.mdns.MdnsRendezvous") as mdns:
             build_rendezvous_plan(_config(PEER_TIMEOUT=20), cert_fingerprint="aa", port=9000)
         assert mdns.call_args.kwargs["peer_timeout"] == 20
 

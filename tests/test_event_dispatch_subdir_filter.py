@@ -3,9 +3,10 @@
 
 """``--subdir`` must scope inbound live events, not only the initial listing."""
 
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
-from hsync_client.event_dispatch import EventDispatchContext, apply_inbound_event
+from hsync_client.sync.event_dispatch import EventDispatchContext, apply_inbound_event
+from tests.sync_owner import patch_sync
 
 
 def _config(tmp_path, **extra):
@@ -20,8 +21,8 @@ class TestInboundSubdirFilter:
     async def test_add_outside_filter_is_ignored(self, tmp_path):
         event = {"name": "added", "cid": "BBBBBBBBBBBBBBBBBBBBB", "src": _file("sub_b/b.txt")}
         with (
-            patch("hsync_client.event_dispatch.CONFIG", _config(tmp_path, FILTER_PATH="sub_a")),
-            patch("hsync_client.event_dispatch._apply_add_or_modify", new=AsyncMock()) as apply,
+            patch_sync("CONFIG", _config(tmp_path, FILTER_PATH="sub_a")),
+            patch_sync("_apply_add_or_modify", new=AsyncMock()) as apply,
         ):
             await apply_inbound_event(event, EventDispatchContext())
         apply.assert_not_awaited()
@@ -29,8 +30,8 @@ class TestInboundSubdirFilter:
     async def test_add_inside_filter_is_applied(self, tmp_path):
         event = {"name": "added", "cid": "BBBBBBBBBBBBBBBBBBBBB", "src": _file("sub_a/a.txt")}
         with (
-            patch("hsync_client.event_dispatch.CONFIG", _config(tmp_path, FILTER_PATH="sub_a")),
-            patch("hsync_client.event_dispatch._apply_add_or_modify", new=AsyncMock()) as apply,
+            patch_sync("CONFIG", _config(tmp_path, FILTER_PATH="sub_a")),
+            patch_sync("_apply_add_or_modify", new=AsyncMock()) as apply,
         ):
             await apply_inbound_event(event, EventDispatchContext())
         apply.assert_awaited_once()
@@ -43,9 +44,9 @@ class TestInboundSubdirFilter:
             "dst": _file("sub_a/b.txt"),
         }
         with (
-            patch("hsync_client.event_dispatch.CONFIG", _config(tmp_path, FILTER_PATH="sub_a")),
-            patch("hsync_client.event_dispatch._apply_add_or_modify", new=AsyncMock()) as apply,
-            patch("hsync_client.event_dispatch._apply_delete", new=AsyncMock()) as delete,
+            patch_sync("CONFIG", _config(tmp_path, FILTER_PATH="sub_a")),
+            patch_sync("_apply_add_or_modify", new=AsyncMock()) as apply,
+            patch_sync("_apply_delete", new=AsyncMock()) as delete,
         ):
             await apply_inbound_event(event, EventDispatchContext())
         apply.assert_awaited_once()
@@ -59,9 +60,9 @@ class TestInboundSubdirFilter:
             "dst": _file("sub_b/a.txt"),
         }
         with (
-            patch("hsync_client.event_dispatch.CONFIG", _config(tmp_path, FILTER_PATH="sub_a")),
-            patch("hsync_client.event_dispatch._apply_add_or_modify", new=AsyncMock()) as apply,
-            patch("hsync_client.event_dispatch._apply_delete", new=AsyncMock()) as delete,
+            patch_sync("CONFIG", _config(tmp_path, FILTER_PATH="sub_a")),
+            patch_sync("_apply_add_or_modify", new=AsyncMock()) as apply,
+            patch_sync("_apply_delete", new=AsyncMock()) as delete,
         ):
             await apply_inbound_event(event, EventDispatchContext())
         delete.assert_awaited_once()

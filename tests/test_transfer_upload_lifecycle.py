@@ -8,8 +8,9 @@ from unittest.mock import MagicMock, patch
 
 from hsync_common.models.file import File
 
-from hsync_client.p2p_inventory import NOOP_INVENTORY_OBSERVER
-from hsync_client.transfer import upload_file
+from hsync_client.p2p.inventory import NOOP_INVENTORY_OBSERVER
+from hsync_client.transfer import upload as transfer_mod
+from hsync_client.transfer.upload import upload_file
 
 _BASE_CONFIG = {
     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
@@ -43,7 +44,7 @@ class TestUploadFileMaxWaitTimeout:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -53,9 +54,9 @@ class TestUploadFileMaxWaitTimeout:
                     "MAX_WAIT_TIMEOUT": 120,
                 },
             ),
-            patch("hsync_client.transfer.is_file_stable", return_value=True),
-            patch("hsync_client.transfer.post", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload.is_file_stable", return_value=True),
+            patch("hsync_client.transfer.upload.post", return_value=mock_response),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
         ):
             upload_file(file, check_size=True)
 
@@ -84,7 +85,7 @@ class TestUploadFileMaxWaitTimeout:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -94,12 +95,12 @@ class TestUploadFileMaxWaitTimeout:
                     "MAX_WAIT_TIMEOUT": 2,  # Short timeout for test
                 },
             ),
-            patch("hsync_client.transfer.is_file_stable", return_value=False),
-            patch("hsync_client.transfer.monotonic", side_effect=fake_monotonic),
-            patch("hsync_client.transfer.time_sleep"),
-            patch("hsync_client.transfer.post") as mock_post,
-            patch("hsync_client.transfer._reschedule_upload") as mock_reschedule,
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload.is_file_stable", return_value=False),
+            patch("hsync_client.transfer.upload.monotonic", side_effect=fake_monotonic),
+            patch("hsync_client.transfer.upload.time_sleep"),
+            patch("hsync_client.transfer.upload.post") as mock_post,
+            patch("hsync_client.transfer.upload._reschedule_upload") as mock_reschedule,
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
         ):
             upload_file(file, check_size=True)
             # The file never stabilized, so the upload must be deferred, not forced.
@@ -135,7 +136,7 @@ class TestUploadFileMaxWaitTimeout:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -145,12 +146,12 @@ class TestUploadFileMaxWaitTimeout:
                     "MAX_WAIT_TIMEOUT": 12,
                 },
             ),
-            patch("hsync_client.transfer.is_file_stable", side_effect=probe),
-            patch("hsync_client.transfer.monotonic", side_effect=lambda: now[0]),
-            patch("hsync_client.transfer.time_sleep"),
-            patch("hsync_client.transfer.post") as mock_post,
-            patch("hsync_client.transfer._reschedule_upload") as mock_reschedule,
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload.is_file_stable", side_effect=probe),
+            patch("hsync_client.transfer.upload.monotonic", side_effect=lambda: now[0]),
+            patch("hsync_client.transfer.upload.time_sleep"),
+            patch("hsync_client.transfer.upload.post") as mock_post,
+            patch("hsync_client.transfer.upload._reschedule_upload") as mock_reschedule,
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
         ):
             upload_file(file, check_size=True)
 
@@ -180,7 +181,7 @@ class TestUploadFileMaxWaitTimeout:
         # CONFIG without MAX_WAIT_TIMEOUT should use default (120)
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -189,9 +190,9 @@ class TestUploadFileMaxWaitTimeout:
                     "CID": "test-client",
                 },
             ),
-            patch("hsync_client.transfer.is_file_stable", return_value=True),
-            patch("hsync_client.transfer.post", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload.is_file_stable", return_value=True),
+            patch("hsync_client.transfer.upload.post", return_value=mock_response),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
         ):
             # Should not raise, uses default timeout
             upload_file(file, check_size=True)
@@ -214,16 +215,16 @@ class TestRescheduleUpload:
 
     def test_schedules_timer_and_decrements(self, tmp_path):
         """A deferred upload arms a daemon Timer with one fewer attempt left."""
-        from hsync_client.transfer import _reschedule_upload
+        from hsync_client.transfer.upload import _reschedule_upload
 
         file = self._make_file(tmp_path)
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {"UPLOAD_RESCHEDULE_DELAY": 7},
             ),
-            patch("hsync_client.transfer.threading.Timer") as mock_timer,
+            patch("hsync_client.transfer.upload.threading.Timer") as mock_timer,
         ):
             _reschedule_upload(file, reschedules_left=3)
 
@@ -243,16 +244,16 @@ class TestRescheduleUpload:
 
     def test_resolves_max_from_config_when_none(self, tmp_path):
         """A first deferral (None) resolves the bound from CONFIG."""
-        from hsync_client.transfer import _reschedule_upload
+        from hsync_client.transfer.upload import _reschedule_upload
 
         file = self._make_file(tmp_path)
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {"UPLOAD_MAX_RESCHEDULES": 4, "UPLOAD_RESCHEDULE_DELAY": 1},
             ),
-            patch("hsync_client.transfer.threading.Timer") as mock_timer,
+            patch("hsync_client.transfer.upload.threading.Timer") as mock_timer,
         ):
             _reschedule_upload(file, reschedules_left=None)
 
@@ -266,13 +267,13 @@ class TestRescheduleUpload:
 
     def test_exhausted_does_not_schedule(self, tmp_path):
         """Once reschedules are exhausted the file is skipped, not deferred."""
-        from hsync_client.transfer import _reschedule_upload
+        from hsync_client.transfer.upload import _reschedule_upload
 
         file = self._make_file(tmp_path)
 
         with (
-            patch("hsync_client.transfer.CONFIG", {}),
-            patch("hsync_client.transfer.threading.Timer") as mock_timer,
+            patch("hsync_client.transfer.upload.CONFIG", {}),
+            patch("hsync_client.transfer.upload.threading.Timer") as mock_timer,
         ):
             _reschedule_upload(file, reschedules_left=0)
             mock_timer.assert_not_called()
@@ -295,14 +296,14 @@ class TestWaitForStableFile:
 
     def test_from_closed_uses_short_recheck(self, tmp_path):
         """An on_closed trigger trusts the close after one short re-check."""
-        from hsync_client.constants import STABILITY_DELAY_ON_CLOSED
-        from hsync_client.transfer import _wait_for_stable_file
+        from hsync_client.config.constants import STABILITY_DELAY_ON_CLOSED
+        from hsync_client.transfer.upload import _wait_for_stable_file
 
         file = self._make_file(tmp_path)
 
         with (
-            patch("hsync_client.transfer.is_file_stable", return_value=True) as mock_stable,
-            patch("hsync_client.transfer.time_sleep") as mock_sleep,
+            patch("hsync_client.transfer.upload.is_file_stable", return_value=True) as mock_stable,
+            patch("hsync_client.transfer.upload.time_sleep") as mock_sleep,
         ):
             assert _wait_for_stable_file(file, from_closed=True) is True
             # Single re-check with the fast interval, no conservative polling.
@@ -311,32 +312,32 @@ class TestWaitForStableFile:
 
     def test_from_closed_falls_back_when_still_changing(self, tmp_path):
         """If the short re-check still sees changes, the full guard takes over."""
-        from hsync_client.transfer import _wait_for_stable_file
+        from hsync_client.transfer.upload import _wait_for_stable_file
 
         file = self._make_file(tmp_path)
 
         # Fast re-check fails, conservative poll then settles.
         with (
             patch(
-                "hsync_client.transfer.is_file_stable",
+                "hsync_client.transfer.upload.is_file_stable",
                 side_effect=[False, True],
             ) as mock_stable,
-            patch("hsync_client.transfer.CONFIG", {"MAX_WAIT_TIMEOUT": 5}),
-            patch("hsync_client.transfer.time_sleep"),
+            patch("hsync_client.transfer.upload.CONFIG", {"MAX_WAIT_TIMEOUT": 5}),
+            patch("hsync_client.transfer.upload.time_sleep"),
         ):
             assert _wait_for_stable_file(file, from_closed=True) is True
             assert mock_stable.call_count == 2
 
     def test_non_closed_skips_fast_path(self, tmp_path):
         """Without an on_closed trigger only the conservative poll runs."""
-        from hsync_client.transfer import _wait_for_stable_file
+        from hsync_client.transfer.upload import _wait_for_stable_file
 
         file = self._make_file(tmp_path)
 
         with (
-            patch("hsync_client.transfer.is_file_stable", return_value=True) as mock_stable,
-            patch("hsync_client.transfer.CONFIG", {"MAX_WAIT_TIMEOUT": 5}),
-            patch("hsync_client.transfer.time_sleep"),
+            patch("hsync_client.transfer.upload.is_file_stable", return_value=True) as mock_stable,
+            patch("hsync_client.transfer.upload.CONFIG", {"MAX_WAIT_TIMEOUT": 5}),
+            patch("hsync_client.transfer.upload.time_sleep"),
         ):
             assert _wait_for_stable_file(file, from_closed=False) is True
             # Polled with the default interval (no fast-path argument).
@@ -344,14 +345,14 @@ class TestWaitForStableFile:
 
     def test_returns_false_when_never_settles(self, tmp_path):
         """A file that never stabilizes within the window defers the upload."""
-        from hsync_client.transfer import _wait_for_stable_file
+        from hsync_client.transfer.upload import _wait_for_stable_file
 
         file = self._make_file(tmp_path)
 
         with (
-            patch("hsync_client.transfer.is_file_stable", return_value=False),
-            patch("hsync_client.transfer.CONFIG", {"MAX_WAIT_TIMEOUT": 2}),
-            patch("hsync_client.transfer.time_sleep"),
+            patch("hsync_client.transfer.upload.is_file_stable", return_value=False),
+            patch("hsync_client.transfer.upload.CONFIG", {"MAX_WAIT_TIMEOUT": 2}),
+            patch("hsync_client.transfer.upload.time_sleep"),
         ):
             assert _wait_for_stable_file(file, from_closed=False) is False
 
@@ -359,16 +360,19 @@ class TestWaitForStableFile:
         """An old mtime skips the 5s poll on the conservative path."""
         import os
 
-        from hsync_client.transfer import _wait_for_stable_file
+        from hsync_client.transfer.upload import _wait_for_stable_file
 
         file = self._make_file(tmp_path)
         past = 1_000_000.0
         os.utime(file.filepath, (past, past))
 
         with (
-            patch("hsync_client.transfer.CONFIG", {"STABILITY_DELAY": 5, "MAX_WAIT_TIMEOUT": 120}),
-            patch("hsync_client.transfer.is_file_stable") as mock_stable,
-            patch("hsync_client.transfer.time_sleep") as mock_sleep,
+            patch(
+                "hsync_client.transfer.upload.CONFIG",
+                {"STABILITY_DELAY": 5, "MAX_WAIT_TIMEOUT": 120},
+            ),
+            patch("hsync_client.transfer.upload.is_file_stable") as mock_stable,
+            patch("hsync_client.transfer.upload.time_sleep") as mock_sleep,
         ):
             assert _wait_for_stable_file(file, from_closed=False) is True
             mock_stable.assert_not_called()
@@ -376,14 +380,17 @@ class TestWaitForStableFile:
 
     def test_fresh_mtime_still_polls(self, tmp_path):
         """A just-written file still takes the conservative poll."""
-        from hsync_client.transfer import _wait_for_stable_file
+        from hsync_client.transfer.upload import _wait_for_stable_file
 
         file = self._make_file(tmp_path)
 
         with (
-            patch("hsync_client.transfer.CONFIG", {"STABILITY_DELAY": 5, "MAX_WAIT_TIMEOUT": 120}),
-            patch("hsync_client.transfer.is_file_stable", return_value=True) as mock_stable,
-            patch("hsync_client.transfer.time_sleep"),
+            patch(
+                "hsync_client.transfer.upload.CONFIG",
+                {"STABILITY_DELAY": 5, "MAX_WAIT_TIMEOUT": 120},
+            ),
+            patch("hsync_client.transfer.upload.is_file_stable", return_value=True) as mock_stable,
+            patch("hsync_client.transfer.upload.time_sleep"),
         ):
             assert _wait_for_stable_file(file, from_closed=False) is True
             mock_stable.assert_called_once_with(file)
@@ -392,15 +399,18 @@ class TestWaitForStableFile:
         """IN_CLOSE_WRITE always does the 0.3s re-check, even on an old mtime."""
         import os
 
-        from hsync_client.constants import STABILITY_DELAY_ON_CLOSED
-        from hsync_client.transfer import _wait_for_stable_file
+        from hsync_client.config.constants import STABILITY_DELAY_ON_CLOSED
+        from hsync_client.transfer.upload import _wait_for_stable_file
 
         file = self._make_file(tmp_path)
         os.utime(file.filepath, (1_000_000.0, 1_000_000.0))
 
         with (
-            patch("hsync_client.transfer.CONFIG", {"STABILITY_DELAY": 5, "MAX_WAIT_TIMEOUT": 120}),
-            patch("hsync_client.transfer.is_file_stable", return_value=True) as mock_stable,
+            patch(
+                "hsync_client.transfer.upload.CONFIG",
+                {"STABILITY_DELAY": 5, "MAX_WAIT_TIMEOUT": 120},
+            ),
+            patch("hsync_client.transfer.upload.is_file_stable", return_value=True) as mock_stable,
         ):
             assert _wait_for_stable_file(file, from_closed=True) is True
             mock_stable.assert_called_once_with(file, STABILITY_DELAY_ON_CLOSED)
@@ -415,7 +425,7 @@ class TestWaitForStableFile:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {
                     **_BASE_CONFIG,
                     "LOCAL_BUCKET": str(tmp_path),
@@ -423,12 +433,12 @@ class TestWaitForStableFile:
                     "STABILITY_DELAY": 5,
                 },
             ),
-            patch("hsync_client.transfer._wait_for_stable_file", return_value=True),
-            patch("hsync_client.transfer.compute_sha256") as mock_hash,
-            patch("hsync_client.transfer.post", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer.prepare_delta_upload", return_value=None),
-            patch("hsync_client.transfer._record_synced_base"),
+            patch("hsync_client.transfer.upload._wait_for_stable_file", return_value=True),
+            patch("hsync_client.transfer.upload.compute_sha256") as mock_hash,
+            patch("hsync_client.transfer.upload.post", return_value=mock_response),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload.prepare_delta_upload", return_value=None),
+            patch("hsync_client.transfer.upload._record_synced_base"),
         ):
             upload_file(file, check_size=True)
             mock_hash.assert_not_called()
@@ -447,7 +457,7 @@ class TestWaitForStableFile:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {
                     **_BASE_CONFIG,
                     "LOCAL_BUCKET": str(tmp_path),
@@ -456,14 +466,16 @@ class TestWaitForStableFile:
                 },
             ),
             patch(
-                "hsync_client.transfer._wait_for_stable_file",
+                "hsync_client.transfer.upload._wait_for_stable_file",
                 side_effect=_mutate_then_stable,
             ),
-            patch("hsync_client.transfer.compute_sha256", return_value="d" * 64) as mock_hash,
-            patch("hsync_client.transfer.post", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer.prepare_delta_upload", return_value=None),
-            patch("hsync_client.transfer._record_synced_base"),
+            patch(
+                "hsync_client.transfer.upload.compute_sha256", return_value="d" * 64
+            ) as mock_hash,
+            patch("hsync_client.transfer.upload.post", return_value=mock_response),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload.prepare_delta_upload", return_value=None),
+            patch("hsync_client.transfer.upload._record_synced_base"),
         ):
             upload_file(file, check_size=True)
             mock_hash.assert_called_once_with(file.filepath)
@@ -493,8 +505,10 @@ class TestUploadTerminalEvents:
         )
 
     def test_the_same_content_response_still_ends_the_row(self, tmp_path, monkeypatch):
-        from hsync_client import progress as progress_mod
-        from hsync_client import transfer as transfer_mod
+        from hsync_client.telemetry import progress as progress_mod
+        from hsync_client.transfer.upload import (
+            _handle_upload_response as transfer_mod__handle_upload_response,
+        )
 
         file = self._file(tmp_path)
         response = MagicMock()
@@ -508,7 +522,7 @@ class TestUploadTerminalEvents:
         )
         monkeypatch.setattr(transfer_mod, "_record_synced_base", lambda *a, **k: None)
 
-        transfer_mod._handle_upload_response(file, response, 0.0)
+        transfer_mod__handle_upload_response(file, response, 0.0)
 
         assert [
             (name, {k: v for k, v in payload.items() if k != "transfer_id"})
@@ -519,8 +533,10 @@ class TestUploadTerminalEvents:
         assert "transfer_id" in emitted[0][1]
 
     def test_an_already_present_upload_still_ends_the_row(self, tmp_path, monkeypatch):
-        from hsync_client import progress as progress_mod
-        from hsync_client import transfer as transfer_mod
+        from hsync_client.telemetry import progress as progress_mod
+        from hsync_client.transfer.upload import (
+            _upload_file_attempt as transfer_mod__upload_file_attempt,
+        )
 
         file = self._file(tmp_path)
         file.size = 10 * 1024 * 1024  # above the preflight floor: the status probe runs
@@ -533,7 +549,7 @@ class TestUploadTerminalEvents:
         monkeypatch.setattr(transfer_mod, "_get_upload_status", lambda *a, **k: ("complete", 0))
         monkeypatch.setattr(transfer_mod, "_record_synced_base", lambda *a, **k: None)
 
-        transfer_mod._upload_file_attempt(file)
+        transfer_mod__upload_file_attempt(file)
 
         assert [
             (name, {k: v for k, v in payload.items() if k != "transfer_id"})
@@ -547,8 +563,10 @@ class TestUploadTerminalEvents:
         assert "transfer_id" in emitted[0][1]
 
     def test_a_duplicate_conflict_still_ends_the_row(self, tmp_path, monkeypatch):
-        from hsync_client import progress as progress_mod
-        from hsync_client import transfer as transfer_mod
+        from hsync_client.telemetry import progress as progress_mod
+        from hsync_client.transfer.upload import (
+            _handle_upload_conflict_response as transfer_mod__handle_upload_conflict_response,
+        )
 
         file = self._file(tmp_path)
         response = MagicMock()
@@ -559,7 +577,7 @@ class TestUploadTerminalEvents:
         )
         monkeypatch.setattr(transfer_mod, "_record_synced_base", lambda *a, **k: None)
 
-        superseded = transfer_mod._handle_upload_conflict_response(file, response)
+        superseded = transfer_mod__handle_upload_conflict_response(file, response)
 
         assert superseded is False
         assert [
@@ -578,7 +596,9 @@ class TestUploadTerminalEvents:
         is dropped ("key ... not found") unless escaped. This is the 409 conflict
         path that logs the raw error body.
         """
-        from hsync_client import transfer as transfer_mod
+        from hsync_client.transfer.upload import (
+            _handle_upload_conflict_response as transfer_mod__handle_upload_conflict_response,
+        )
 
         file = self._file(tmp_path)
         response = MagicMock()
@@ -595,19 +615,23 @@ class TestUploadTerminalEvents:
         monkeypatch.setattr(transfer_mod, "log", _Recorder())
         monkeypatch.setattr(transfer_mod, "emit_event", lambda *a, **k: None)
 
-        assert transfer_mod._handle_upload_conflict_response(file, response) is True
+        assert transfer_mod__handle_upload_conflict_response(file, response) is True
         assert messages
         # Exactly what the sink formatter does: format_map over the rendered line.
         rendered = messages[0].format_map({})
         assert '{"error":"HSYNC-4006"' in rendered
 
     def test_a_file_that_disappears_mid_upload_ends_the_row(self, tmp_path, monkeypatch):
-        from hsync_client import transfer as transfer_mod
+        from hsync_client.transfer.upload import (
+            _upload_file_attempt as transfer_mod__upload_file_attempt,
+        )
 
         file = self._file(tmp_path)
         emitted: list[tuple[str, dict]] = []
+        from hsync_client.transfer import common as transfer_common
+
         monkeypatch.setattr(
-            transfer_mod, "emit_event", lambda event, **payload: emitted.append((event, payload))
+            transfer_common, "emit_event", lambda event, **payload: emitted.append((event, payload))
         )
         monkeypatch.setattr(transfer_mod, "CONFIG", {**_BASE_CONFIG, "LOCAL_BUCKET": str(tmp_path)})
         monkeypatch.setattr(transfer_mod, "is_file_stable", lambda *a, **k: True)
@@ -615,7 +639,7 @@ class TestUploadTerminalEvents:
         monkeypatch.setattr(transfer_mod, "prepare_delta_upload", lambda *a, **k: None)
         monkeypatch.setattr(transfer_mod, "post", MagicMock(side_effect=FileNotFoundError("gone")))
 
-        transfer_mod._upload_file_attempt(file)
+        transfer_mod__upload_file_attempt(file)
 
         assert [event for event, _ in emitted] == [transfer_mod.UiEventName.transfer_failed]
         assert emitted[0][1]["op"] == "upload"
@@ -627,7 +651,7 @@ class TestNothingToDo:
 
     def test_logs_filepath(self):
         """Logs the filepath for debugging."""
-        from hsync_client.transfer import nothing_to_do
+        from hsync_client.transfer.common import nothing_to_do
 
         file = File(filepath="/path/to/file.txt", sha256sum="abc123", size=100)
         # Just verify it doesn't raise

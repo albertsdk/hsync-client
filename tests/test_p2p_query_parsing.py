@@ -6,7 +6,7 @@ and the Android ``parseQueryParamLists`` / ``parseQueryParams`` in agreement:
 value on both.
 """
 
-from hsync_client.p2p_server import _parse_request_query
+from hsync_client.p2p.endpoints.core import _parse_request_query
 
 
 def test_blank_values_are_preserved():

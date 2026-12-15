@@ -11,7 +11,7 @@ from hsync_common.models.presence import (
     InventoryState,
 )
 
-from hsync_client.group_presence import HTTPS_LEASE_S, GroupPresenceCoordinator
+from hsync_client.p2p.presence import HTTPS_LEASE_S, GroupPresenceCoordinator
 
 
 def test_master_roster_attributes_data_plane_and_inventory_states():

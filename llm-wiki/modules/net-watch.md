@@ -9,18 +9,18 @@ not leave a peer advertising a dead address nor the desktop stuck in its
 
 | Symbol | Location | Role |
 | ------ | -------- | ---- |
-| `NetworkSignature` | `hsync_client/net_watch.py::NetworkSignature` | frozen posture (`source_ip`, `online`, `addresses`) the monitor compares across polls |
-| `network_probe` | `hsync_client/net_watch.py::network_probe` | cheap sample: `net_utils.get_local_ip` (one UDP `connect`, no packet) |
-| `network_signature` | `hsync_client/net_watch.py::network_signature` | full sample: `net_utils.get_local_addresses` — the IPv4 default route plus every address it enumerates, so a VPN or a second NIC changes the signature even when the default route does not; the loopback fallback is offline |
-| `NetworkChangeMonitor` | `hsync_client/net_watch.py::NetworkChangeMonitor` | the polling thread, `subscribe`/`unsubscribe`, `poll_once` (full sample), `probe_once` (cheap tick), `signature` |
-| `NETWORK_PROBE_INTERVAL_S` / `NETWORK_POLL_INTERVAL_S` | `hsync_client/net_watch.py::NETWORK_PROBE_INTERVAL_S` | cheap-probe cadence vs full-sample cadence; `_poll_forever` takes one full sample every `interval / quick_interval` ticks |
-| `_report_connectivity` | `hsync_client/net_watch.py::_report_connectivity` | publishes `network`/`offline` (retracted on recovery) on the structured channel, including the standing state at `start()` |
-| `get_network_monitor` | `hsync_client/net_watch.py::get_network_monitor` | process-wide singleton, thread started on first use |
-| `MdnsRendezvous._on_network_change` / `_rebuild_mdns` / `_recover_mdns` | `hsync_client/p2p_rendezvous_mdns.py::MdnsRendezvous._on_network_change` | rebuild the Zeroconf stack on the fresh address / repair after a failed announcement |
-| `RdvRendezvous._on_network_change` / `_republish_stale_endpoint` | `hsync_client/p2p_rendezvous_rdv.py::RdvRendezvous._republish_stale_endpoint` | wake the lease loop / force a full endpoint re-register |
-| `PeerManager.set_local_addresses` | `hsync_client/p2p_peers.py::PeerManager.set_local_addresses` | keep the self-rendezvous check on the addresses we currently announce |
-| `_ReconnectWaker` | `hsync_client/remote_websocket.py::_ReconnectWaker` | bridges a change into the remote mode's backoff sleep |
-| `_NetworkCloseWaker` | `hsync_client/p2p_websocket.py::_NetworkCloseWaker` | closes the slave WSS on a change so the p2p rendezvous loop reconnects on the fresh interface instead of waiting for the keepalive ping to time out |
+| `NetworkSignature` | `hsync_client/net/watch.py::NetworkSignature` | frozen posture (`source_ip`, `online`, `addresses`) the monitor compares across polls |
+| `network_probe` | `hsync_client/net/watch.py::network_probe` | cheap sample: `net_utils.get_local_ip` (one UDP `connect`, no packet) |
+| `network_signature` | `hsync_client/net/watch.py::network_signature` | full sample: `net_utils.get_local_addresses` — the IPv4 default route plus every address it enumerates, so a VPN or a second NIC changes the signature even when the default route does not; the loopback fallback is offline |
+| `NetworkChangeMonitor` | `hsync_client/net/watch.py::NetworkChangeMonitor` | the polling thread, `subscribe`/`unsubscribe`, `poll_once` (full sample), `probe_once` (cheap tick), `signature` |
+| `NETWORK_PROBE_INTERVAL_S` / `NETWORK_POLL_INTERVAL_S` | `hsync_client/net/watch.py::NETWORK_PROBE_INTERVAL_S` | cheap-probe cadence vs full-sample cadence; `_poll_forever` takes one full sample every `interval / quick_interval` ticks |
+| `_report_connectivity` | `hsync_client/net/watch.py::_report_connectivity` | publishes `network`/`offline` (retracted on recovery) on the structured channel, including the standing state at `start()` |
+| `get_network_monitor` | `hsync_client/net/watch.py::get_network_monitor` | process-wide singleton, thread started on first use |
+| `MdnsRendezvous._on_network_change` / `_rebuild_mdns` / `_recover_mdns` | `hsync_client/p2p/rendezvous/mdns.py::MdnsRendezvous._on_network_change` | rebuild the Zeroconf stack on the fresh address / repair after a failed announcement |
+| `RdvRendezvous._on_network_change` / `_republish_stale_endpoint` | `hsync_client/p2p/rendezvous/rdv.py::RdvRendezvous._republish_stale_endpoint` | wake the lease loop / force a full endpoint re-register |
+| `PeerManager.set_local_addresses` | `hsync_client/p2p/peers.py::PeerManager.set_local_addresses` | keep the self-rendezvous check on the addresses we currently announce |
+| `_ReconnectWaker` | `hsync_client/remote/websocket.py::_ReconnectWaker` | bridges a change into the remote mode's backoff sleep |
+| `_NetworkCloseWaker` | `hsync_client/p2p/ws/client.py::_NetworkCloseWaker` | closes the slave WSS on a change so the p2p rendezvous loop reconnects on the fresh interface instead of waiting for the keepalive ping to time out |
 
 ## Semantics
 

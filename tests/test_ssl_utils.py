@@ -1,5 +1,5 @@
 """
-Tests for hsync_client.ssl_utils module.
+Tests for hsync_client.net.tls module.
 
 Tests SSL certificate generation, saving, fingerprint verification.
 """
@@ -12,7 +12,7 @@ import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 
-from hsync_client.ssl_utils import (
+from hsync_client.net.tls import (
     CertificateInfo,
     FingerprintHTTPAdapter,
     create_fingerprint_ssl_context,
@@ -303,7 +303,7 @@ class TestVerifyCertFingerprint:
 
 def test_verify_false_requires_a_pin_or_insecure(monkeypatch):
     """A new call site cannot disable chain validation without a trust anchor."""
-    from hsync_client.config import CONFIG
+    from hsync_client.config.model import CONFIG
     from hsync_client.utils.http import http_get
 
     monkeypatch.setitem(CONFIG, "NO_VERIFY_SSL", False)

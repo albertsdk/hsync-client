@@ -10,7 +10,7 @@ sync; the data-plane stamp below is what keeps the link honest in both
 directions.
 """
 
-import hsync_client.p2p_link as link
+import hsync_client.p2p.link as link
 
 
 def test_a_dataplane_request_publishes_the_link_as_connected(monkeypatch):

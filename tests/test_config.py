@@ -1,5 +1,5 @@
 """
-Tests for hsync_client.config module.
+Tests for hsync_client.config.model module.
 
 Tests configuration management: set/get config, debug mode, env getters, load_env_file.
 """
@@ -9,7 +9,7 @@ import tempfile
 
 import pytest
 
-from hsync_client.config import (
+from hsync_client.config.model import (
     CONFIG,
     EnvSettings,
     get_api_key,
@@ -26,7 +26,7 @@ class TestDeletionPolicy:
     """The policy names the outcome: propagate by default, keep for a backup."""
 
     def test_defaults_to_propagate(self, monkeypatch):
-        from hsync_client.config import get_deletion_policy
+        from hsync_client.config.model import get_deletion_policy
 
         monkeypatch.delenv("HSYNC_DELETION_POLICY", raising=False)
         get_env_settings.cache_clear()
@@ -36,7 +36,7 @@ class TestDeletionPolicy:
             get_env_settings.cache_clear()
 
     def test_keep_is_read_from_the_environment(self, monkeypatch):
-        from hsync_client.config import get_deletion_policy
+        from hsync_client.config.model import get_deletion_policy
 
         monkeypatch.setenv("HSYNC_DELETION_POLICY", "keep")
         get_env_settings.cache_clear()
@@ -53,7 +53,7 @@ class TestDeletionPolicy:
             EnvSettings()
 
     def test_deletions_are_kept_reads_the_given_config(self):
-        from hsync_client.config import deletions_are_kept
+        from hsync_client.config.model import deletions_are_kept
 
         assert deletions_are_kept({"DELETION_POLICY": "keep"}) is True
         assert deletions_are_kept({"DELETION_POLICY": "propagate"}) is False
@@ -180,14 +180,14 @@ class TestEnvSettings:
 
     def test_rendezvous_ports_parsed_ordered_and_validated(self, monkeypatch):
         """``HSYNC_RENDEZVOUS_SERVER_EXTRA_PORTS`` is an ordered extra-port set; bad/dupes dropped."""
-        from hsync_client.config import get_rendezvous_server_extra_ports
+        from hsync_client.config.model import get_rendezvous_server_extra_ports
 
         monkeypatch.setenv("HSYNC_RENDEZVOUS_SERVER_EXTRA_PORTS", "53, 8443, 53, nope, 0, 70000")
         get_env_settings.cache_clear()
         assert get_rendezvous_server_extra_ports() == (53, 8443)
 
     def test_rendezvous_ports_unset_is_empty(self, monkeypatch):
-        from hsync_client.config import get_rendezvous_server_extra_ports
+        from hsync_client.config.model import get_rendezvous_server_extra_ports
 
         monkeypatch.delenv("HSYNC_RENDEZVOUS_SERVER_EXTRA_PORTS", raising=False)
         get_env_settings.cache_clear()
@@ -195,7 +195,7 @@ class TestEnvSettings:
 
     def test_rendezvous_server_pins_are_keyed_by_endpoint(self, monkeypatch):
         """A pin belongs to one endpoint; two servers keep their own identity."""
-        from hsync_client.config import get_rendezvous_server_pins
+        from hsync_client.config.model import get_rendezvous_server_pins
 
         hex64 = "0" * 64
         other = "f" * 64
@@ -231,7 +231,7 @@ class TestEnvSettings:
             EnvSettings()
 
     def test_a_pin_for_an_unconfigured_server_is_refused(self, monkeypatch):
-        from hsync_client.config import get_rendezvous_server_pins
+        from hsync_client.config.model import get_rendezvous_server_pins
 
         monkeypatch.setenv("HSYNC_RENDEZVOUS_SERVER_ENDPOINTS", "a.example")
         monkeypatch.setenv("HSYNC_RENDEZVOUS_SERVER_FINGERPRINTS", f"other.example={'0' * 64}")
@@ -254,7 +254,7 @@ class TestEnvSettings:
             EnvSettings()
 
     def test_rendezvous_tofu_default_and_override(self, monkeypatch):
-        from hsync_client.config import get_rendezvous_server_tofu
+        from hsync_client.config.model import get_rendezvous_server_tofu
 
         get_env_settings.cache_clear()
         assert get_rendezvous_server_tofu() is False
@@ -468,7 +468,7 @@ class TestP2PGroup:
     """HSYNC_P2P_GROUP follows the shared group-name rule (desktop parity)."""
 
     def test_a_valid_group_is_accepted(self, monkeypatch):
-        from hsync_client.config import get_p2p_group
+        from hsync_client.config.model import get_p2p_group
 
         monkeypatch.setenv("HSYNC_P2P_GROUP", "home-1.eu")
         get_env_settings.cache_clear()
@@ -489,7 +489,7 @@ class TestP2PGroup:
             get_env_settings.cache_clear()
 
     def test_an_empty_group_means_no_filter(self, monkeypatch):
-        from hsync_client.config import get_p2p_group
+        from hsync_client.config.model import get_p2p_group
 
         monkeypatch.setenv("HSYNC_P2P_GROUP", "  ")
         get_env_settings.cache_clear()
@@ -503,7 +503,7 @@ class TestTemporaryRendezvousInvariant:
     """A temporary run is mDNS-only unless the desktop opted in per session."""
 
     def test_temporary_run_without_opt_in_ignores_the_env(self, monkeypatch):
-        from hsync_client.config import get_rendezvous_server_endpoints
+        from hsync_client.config.model import get_rendezvous_server_endpoints
 
         monkeypatch.setenv("HSYNC_RENDEZVOUS_SERVER_ENDPOINTS", "rdv.example.net")
         get_env_settings.cache_clear()
@@ -515,7 +515,7 @@ class TestTemporaryRendezvousInvariant:
             get_env_settings.cache_clear()
 
     def test_temporary_run_with_opt_in_uses_the_env(self, monkeypatch):
-        from hsync_client.config import get_rendezvous_server_endpoints
+        from hsync_client.config.model import get_rendezvous_server_endpoints
 
         monkeypatch.setenv("HSYNC_RENDEZVOUS_SERVER_ENDPOINTS", "rdv.example.net")
         get_env_settings.cache_clear()
@@ -528,7 +528,7 @@ class TestTemporaryRendezvousInvariant:
             get_env_settings.cache_clear()
 
     def test_normal_run_is_unaffected(self, monkeypatch):
-        from hsync_client.config import get_rendezvous_server_endpoints
+        from hsync_client.config.model import get_rendezvous_server_endpoints
 
         monkeypatch.setenv("HSYNC_RENDEZVOUS_SERVER_ENDPOINTS", "rdv.example.net")
         get_env_settings.cache_clear()

@@ -8,8 +8,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 from hsync_common.models.file import File
 
-from hsync_client.exceptions import ServerError
-from hsync_client.transfer import delete_file_remote
+from hsync_client.runtime.errors import ServerError
+from hsync_client.transfer.upload import delete_file_remote
 
 
 def _config(tmp_path, *, p2p_mode: bool):
@@ -44,8 +44,8 @@ class TestDeleteFileRemote:
         mock_response.status_code = 200
 
         with (
-            patch("hsync_client.transfer.CONFIG", _config(tmp_path, p2p_mode=False)),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=True),
+            patch("hsync_client.transfer.upload.CONFIG", _config(tmp_path, p2p_mode=False)),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=True),
             patch("hsync_client.utils.http_delete", return_value=mock_response) as mock_delete,
         ):
             delete_file_remote(file)
@@ -66,8 +66,8 @@ class TestDeleteFileRemote:
         mock_response.status_code = 204
 
         with (
-            patch("hsync_client.transfer.CONFIG", _config(tmp_path, p2p_mode=True)),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=True),
+            patch("hsync_client.transfer.upload.CONFIG", _config(tmp_path, p2p_mode=True)),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=True),
             patch("hsync_client.utils.http_delete", return_value=mock_response) as mock_delete,
         ):
             delete_file_remote(file)
@@ -89,8 +89,8 @@ class TestDeleteFileRemote:
         mock_response.status_code = 404
 
         with (
-            patch("hsync_client.transfer.CONFIG", _config(tmp_path, p2p_mode=True)),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=True),
+            patch("hsync_client.transfer.upload.CONFIG", _config(tmp_path, p2p_mode=True)),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=True),
             patch("hsync_client.utils.http_delete", return_value=mock_response),
         ):
             # Must not raise.
@@ -105,8 +105,8 @@ class TestDeleteFileRemote:
         mock_response.text = "boom"
 
         with (
-            patch("hsync_client.transfer.CONFIG", _config(tmp_path, p2p_mode=True)),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=True),
+            patch("hsync_client.transfer.upload.CONFIG", _config(tmp_path, p2p_mode=True)),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=True),
             patch("hsync_client.utils.http_delete", return_value=mock_response),
         ):
             with pytest.raises(ServerError):

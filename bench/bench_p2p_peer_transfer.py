@@ -5,7 +5,7 @@
 
 Measures the two full-download paths of ``p2p/1`` end to end with real
 ``P2PServer`` instances, real TLS (self-signed certificate + fingerprint
-pinning) and the real production entry point (``hsync_client.transfer.download_file``):
+pinning) and the real production entry point (``hsync_client.transfer.download.download_file``):
 
 * **peer path** — exact-hash ``GET`` against a read-only seeder, cold (fresh
   thread session, so a full TCP+TLS handshake is inside the sample) and warm
@@ -75,9 +75,9 @@ from p2p_peer_common import (
     write_payload,
 )
 
-from hsync_client.p2p_server import P2PServerMode
-from hsync_client.p2p_sources import P2PPeerSource, P2PSourceResolver
-from hsync_client.transfer import download_file
+from hsync_client.p2p.endpoints.core import P2PServerMode
+from hsync_client.p2p.sources import P2PPeerSource, P2PSourceResolver
+from hsync_client.transfer.download import download_file
 
 MASTER_CID = make_cid(101)
 SEEDER_CID = make_cid(102)
@@ -268,7 +268,7 @@ def _run_size_matrix(
         if label == REFERENCE_LABEL:
             # Isolates the per-file sync-state write the peer and master paths
             # both pay, so the comparison can also be read net of bookkeeping.
-            with patch("hsync_client.transfer._record_synced_base"):
+            with patch("hsync_client.transfer.common._record_synced_base"):
                 results.append(
                     measure_with_setup(
                         f"{_scenario_name(PEER_PREFIX, WARM_INFIX, label)}_no_bookkeeping",

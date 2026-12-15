@@ -4,7 +4,7 @@
 """Black-box tests for the P2P master upload rejection paths.
 
 Drives the *real* P2P master over its public HTTPS REST surface to pin the
-rejection contract of the stdlib P2P server (``hsync_client.p2p_server``),
+rejection contract of the stdlib P2P server (``hsync_client.p2p.server``),
 which is a separate implementation from the FastAPI server. Status codes
 therefore differ in places: traversal and engine-artifact names are rejected
 with 403 ``Access denied`` here (not 400 as on the central server).

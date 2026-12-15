@@ -14,9 +14,9 @@ from pathlib import Path
 import pytest
 from hsync_common.protocol.peer_download import build_p2p_inventory_frame
 
-from hsync_client.config import CONFIG
-from hsync_client.master_status import MasterSyncStatus, classify
-from hsync_client.p2p_inventory import P2PInventoryStore
+from hsync_client.config.model import CONFIG
+from hsync_client.p2p.inventory import P2PInventoryStore
+from hsync_client.p2p.master_status import MasterSyncStatus, classify
 
 CID_A = "A" * 21
 CID_B = "B" * 21
@@ -231,7 +231,7 @@ class _Recorder:
 
 @pytest.fixture()
 def recorder(monkeypatch) -> _Recorder:
-    from hsync_client import master_status
+    from hsync_client.p2p import master_status
 
     rec = _Recorder()
     monkeypatch.setattr(master_status, "emit_event", rec)

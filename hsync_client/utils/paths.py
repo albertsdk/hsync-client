@@ -24,7 +24,7 @@ from hsync_common.path_validation import (
     validate_remote_relpath,
 )
 
-from hsync_client.config import CONFIG
+from hsync_client.config.model import CONFIG
 
 
 def is_valid_logfile(path_string: str) -> bool:
@@ -83,8 +83,8 @@ def path_present(filepath: str) -> bool:
     (inbound delete/rename dispatch, the delete-broadcast flush) must see both
     cases, so a symlink entry always counts as present.
 
-    Consumers: ``hsync_client.event_dispatch`` (inbound delete/rename) and
-    ``hsync_client.file_event_handler`` (stale-delete guard in the coalesced
+    Consumers: ``hsync_client.sync.event_dispatch`` (inbound delete/rename) and
+    ``hsync_client.sync.file_event_handler`` (stale-delete guard in the coalesced
     delete flush).
     """
     # ``lexists`` is a single lstat and, like the previous explicit
@@ -262,7 +262,7 @@ def register_inflight_partial(path: str) -> None:
     """Mark *path* as an in-flight artifact until it is unregistered.
 
     Consumers: ``hsync_client.transfer`` (full/compressed/resumed download)
-    and ``hsync_client.delta_transfer`` (delta rebuild and its parked literal
+    and ``hsync_client.transfer.delta`` (delta rebuild and its parked literal
     payload), both read by ``sync._cleanup_partial_files``.
     """
     with _inflight_partials_guard:

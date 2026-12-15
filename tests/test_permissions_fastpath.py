@@ -11,7 +11,8 @@ not expose the endpoint.
 
 from unittest.mock import MagicMock, patch
 
-from hsync_client.transfer import patch_permissions_remote
+from hsync_client.transfer import upload as transfer_mod
+from hsync_client.transfer.upload import patch_permissions_remote
 
 
 def _upload_file(**overrides):
@@ -30,7 +31,6 @@ def _upload_file(**overrides):
 
 class TestPatchPermissionsRemote:
     def test_patch_returns_true_on_200(self):
-        from hsync_client import transfer as transfer_mod
 
         file = _upload_file()
         response = MagicMock()
@@ -57,7 +57,6 @@ class TestPatchPermissionsRemote:
     def test_patch_returns_true_even_without_permissions_field(self):
         # The caller reads file.permissions; patch_permissions_remote takes the
         # value explicitly. Missing perms upstream is the caller's gate.
-        from hsync_client import transfer as transfer_mod
 
         response = MagicMock()
         response.status_code = 200
@@ -80,7 +79,6 @@ class TestPatchPermissionsRemote:
         assert ok is True
 
     def test_patch_returns_false_on_404_fallback(self):
-        from hsync_client import transfer as transfer_mod
 
         response = MagicMock()
         response.status_code = 404
@@ -104,7 +102,6 @@ class TestPatchPermissionsRemote:
 
     def test_patch_sends_the_expected_content_hash(self):
         """The peer must verify the path still holds the compared content."""
-        from hsync_client import transfer as transfer_mod
 
         response = MagicMock()
         response.status_code = 200
@@ -127,7 +124,6 @@ class TestPatchPermissionsRemote:
         assert mock_patch.call_args.kwargs["params"]["expected_sha256"] == "b" * 64
 
     def test_a_raw_mtime_is_sent_only_when_provided(self):
-        from hsync_client import transfer as transfer_mod
 
         response = MagicMock()
         response.status_code = 200
@@ -152,7 +148,6 @@ class TestPatchPermissionsRemote:
             assert "raw_mtime" not in mock_patch.call_args.kwargs["params"]
 
     def test_a_stale_content_guard_reports_false_so_the_caller_uploads(self):
-        from hsync_client import transfer as transfer_mod
 
         response = MagicMock()
         response.status_code = 409
@@ -174,8 +169,6 @@ class TestPatchPermissionsRemote:
 
     def test_patch_exception_returns_false(self):
         from requests import RequestException
-
-        from hsync_client import transfer as transfer_mod
 
         def _boom(*args, **kwargs):
             raise RequestException("connection refused")
@@ -203,7 +196,9 @@ class TestUploadAttemptFastPath:
     def test_complete_permission_only_uses_patch_and_returns(self):
         """A permission-only upload with status 'complete' must call the
         metadata endpoint and STOP — no file payload is sent."""
-        from hsync_client import transfer as transfer_mod
+        from hsync_client.transfer.upload import (
+            _upload_file_attempt as transfer_mod__upload_file_attempt,
+        )
 
         file = _upload_file()
         with (
@@ -223,7 +218,7 @@ class TestUploadAttemptFastPath:
                 },
             ),
         ):
-            transfer_mod._upload_file_attempt(file, permissions_only=True)
+            transfer_mod__upload_file_attempt(file, permissions_only=True)
 
         mock_patch.assert_called_once_with(file, "doc.txt")
         mock_post.assert_not_called()
@@ -231,7 +226,9 @@ class TestUploadAttemptFastPath:
     def test_complete_permission_only_falls_back_to_full_upload_when_patch_fails(self):
         """When the peer lacks the endpoint, the legacy same-SHA full-upload
         branch is used (bytes re-sent, server dedups them)."""
-        from hsync_client import transfer as transfer_mod
+        from hsync_client.transfer.upload import (
+            _upload_file_attempt as transfer_mod__upload_file_attempt,
+        )
 
         file = _upload_file()
         response = MagicMock()
@@ -264,6 +261,6 @@ class TestUploadAttemptFastPath:
             # Prepare a real streaming body so the POST call works.
             mock_build.return_value = (b"body", "multipart/form-data; boundary=x")
 
-            transfer_mod._upload_file_attempt(file, permissions_only=True)
+            transfer_mod__upload_file_attempt(file, permissions_only=True)
 
         assert mock_build.called

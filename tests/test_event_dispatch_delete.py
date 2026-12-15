@@ -4,10 +4,10 @@
 """Tests for delete handling in the unified ``event_dispatch`` module."""
 
 import uuid
-from unittest.mock import patch
 
-from hsync_client.event_dispatch import apply_inbound_event
-from hsync_client.remote_websocket import REMOTE_DISPATCH_CTX
+from hsync_client.remote.websocket import REMOTE_DISPATCH_CTX
+from hsync_client.sync.event_dispatch import apply_inbound_event
+from tests.sync_owner import patch_sync
 
 
 class TestApplyInboundDeleteEvent:
@@ -30,7 +30,7 @@ class TestApplyInboundDeleteEvent:
         }
         config = {"LOCAL_BUCKET": str(tmp_path)}
 
-        with patch("hsync_client.event_dispatch.CONFIG", config):
+        with patch_sync("CONFIG", config):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
 
         assert file_to_keep.exists()
@@ -46,7 +46,7 @@ class TestApplyInboundDeleteEvent:
         }
         config = {"LOCAL_BUCKET": str(tmp_path)}
 
-        with patch("hsync_client.event_dispatch.CONFIG", config):
+        with patch_sync("CONFIG", config):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
 
         assert file_to_keep.exists()
@@ -69,7 +69,7 @@ class TestApplyInboundDeleteEvent:
         }
         config = {"LOCAL_BUCKET": str(bucket)}
 
-        with patch("hsync_client.event_dispatch.CONFIG", config):
+        with patch_sync("CONFIG", config):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
 
         assert secret.exists()
@@ -89,7 +89,7 @@ class TestApplyInboundDeleteEvent:
         }
         config = {"LOCAL_BUCKET": str(bucket)}
 
-        with patch("hsync_client.event_dispatch.CONFIG", config):
+        with patch_sync("CONFIG", config):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
 
         assert (outside / "data.txt").exists()
@@ -106,7 +106,7 @@ class TestApplyInboundDeleteEvent:
         }
         config = {"LOCAL_BUCKET": str(tmp_path)}
 
-        with patch("hsync_client.event_dispatch.CONFIG", config):
+        with patch_sync("CONFIG", config):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
 
         assert not dir_to_delete.exists()
@@ -127,8 +127,8 @@ class TestApplyInboundDeleteEvent:
         config = {"LOCAL_BUCKET": str(tmp_path)}
 
         with (
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.event_dispatch.log") as mock_log,
+            patch_sync("CONFIG", config),
+            patch_sync("log") as mock_log,
         ):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
 
@@ -153,7 +153,7 @@ class TestApplyInboundDeleteEvent:
         }
         config = {"LOCAL_BUCKET": str(tmp_path)}
 
-        with patch("hsync_client.event_dispatch.CONFIG", config):
+        with patch_sync("CONFIG", config):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
 
         assert not file_to_delete.exists()
@@ -178,8 +178,8 @@ class TestApplyInboundDeleteEvent:
         config = {"LOCAL_BUCKET": str(tmp_path)}
 
         with (
-            patch("hsync_client.event_dispatch.CONFIG", config),
-            patch("hsync_client.event_dispatch.log") as mock_log,
+            patch_sync("CONFIG", config),
+            patch_sync("log") as mock_log,
         ):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
 
@@ -212,7 +212,7 @@ class TestApplyInboundDeleteEvent:
             level="INFO",
         )
         try:
-            with patch("hsync_client.event_dispatch.CONFIG", config):
+            with patch_sync("CONFIG", config):
                 await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
         finally:
             loguru_logger.remove(sink)
@@ -244,7 +244,7 @@ class TestApplyInboundDeleteEvent:
         }
         config = {"LOCAL_BUCKET": str(tmp_path), "DELETION_POLICY": "propagate"}
 
-        with patch("hsync_client.event_dispatch.CONFIG", config):
+        with patch_sync("CONFIG", config):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
 
         assert not sentinel.exists()
@@ -263,7 +263,7 @@ class TestApplyInboundDeleteKeepsTheBytes:
 
     @staticmethod
     def _store(bucket, tmp_path):
-        from hsync_client.trash import TrashSettings, TrashStore
+        from hsync_client.sync.trash import TrashSettings, TrashStore
 
         return TrashStore(bucket, settings=TrashSettings(enabled=True, root=tmp_path / "trash"))
 
@@ -285,7 +285,7 @@ class TestApplyInboundDeleteKeepsTheBytes:
             },
         }
 
-        with patch("hsync_client.event_dispatch.CONFIG", {"LOCAL_BUCKET": str(bucket)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(bucket)}):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
 
         assert not target.exists()
@@ -313,7 +313,7 @@ class TestApplyInboundDeleteKeepsTheBytes:
             },
         }
 
-        with patch("hsync_client.event_dispatch.CONFIG", {"LOCAL_BUCKET": str(bucket)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(bucket)}):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
 
         assert not subdir.exists()
@@ -329,7 +329,7 @@ class TestApplyInboundDeleteKeepsTheBytes:
         (bucket / "album" / "two.jpg").write_bytes(b"22")
         event = {"name": "deleted", "src": {"path": "album", "permissions": "755"}}
 
-        with patch("hsync_client.event_dispatch.CONFIG", {"LOCAL_BUCKET": str(bucket)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(bucket)}):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
 
         assert not (bucket / "album").exists()

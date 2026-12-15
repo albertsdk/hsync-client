@@ -11,8 +11,8 @@ self-record, so the advertised clock actually progresses.
 from http.client import HTTPConnection
 from unittest.mock import patch
 
-from hsync_client.p2p_peers import get_free_port
-from hsync_client.p2p_server import P2PServer
+from hsync_client.p2p.peers import get_free_port
+from hsync_client.p2p.server import P2PServer
 
 
 def _bucket_entry(listing: list[dict], filepath: str) -> dict:
@@ -62,15 +62,15 @@ def test_listing_self_record_persists_and_clock_progresses(tmp_path):
     """
     from hsync_common.models.file import invalidate_sha256_cache
 
-    from hsync_client.sync_state import get_base_hash
+    from hsync_client.state.sync_state import get_base_hash
 
     f = tmp_path / "doc.txt"
     f.write_text("v1\n")
 
     cfg = {"LOCAL_BUCKET": str(tmp_path), "P2P_KEY": None, "CID": _cid()}
     with (
-        patch("hsync_client.p2p_server.CONFIG", cfg),
-        patch("hsync_client.state_backend.CONFIG", cfg),
+        patch("hsync_client.p2p.endpoints.core.CONFIG", cfg),
+        patch("hsync_client.state.backend.CONFIG", cfg),
     ):
         srv, port = _server_fixture()
         try:
@@ -101,8 +101,8 @@ def test_listing_idempotent_when_content_unchanged(tmp_path):
 
     cfg = {"LOCAL_BUCKET": str(tmp_path), "P2P_KEY": None, "CID": _cid()}
     with (
-        patch("hsync_client.p2p_server.CONFIG", cfg),
-        patch("hsync_client.state_backend.CONFIG", cfg),
+        patch("hsync_client.p2p.endpoints.core.CONFIG", cfg),
+        patch("hsync_client.state.backend.CONFIG", cfg),
     ):
         srv, port = _server_fixture()
         try:
@@ -122,14 +122,18 @@ def test_watcher_self_records_local_edit_but_not_inbound(tmp_path):
     """
     from hsync_common.models.file import File as LocalFile
 
-    from hsync_client import p2p_websocket as lw
-    from hsync_client.sync_state import clear_base, flush, get_base_hash
+    from hsync_client.p2p.ws.events import mark_inbound_origin as lw_mark_inbound_origin
+    from hsync_client.p2p.ws.handlers import (
+        P2PMasterFileEventHandler as lw_P2PMasterFileEventHandler,
+    )
+    from hsync_client.p2p.ws.server import P2PWebSocketServer as lw_P2PWebSocketServer
+    from hsync_client.state.sync_state import clear_base, flush, get_base_hash
 
     f = tmp_path / "doc.txt"
     f.write_text("local\n")
 
-    ws_server = lw.P2PWebSocketServer(port=0)
-    handler = lw.P2PMasterFileEventHandler(ws_server)
+    ws_server = lw_P2PWebSocketServer(port=0)
+    handler = lw_P2PMasterFileEventHandler(ws_server)
 
     file_obj = LocalFile.get(str(f))
 
@@ -140,15 +144,15 @@ def test_watcher_self_records_local_edit_but_not_inbound(tmp_path):
         "CID": _cid(),
     }
     with (
-        patch("hsync_client.state_backend.CONFIG", cfg),
-        patch("hsync_client.p2p_websocket.CONFIG", cfg),
+        patch("hsync_client.state.backend.CONFIG", cfg),
+        patch("hsync_client.p2p.ws.runtime.CONFIG", cfg),
     ):
         # Local edit: no inbound origin → self-record happens.
         handler._on_file_ready(file_obj, str(f))
         assert get_base_hash(str(f)) is not None
 
         # Inbound edit: origin present → no self-record (store untouched).
-        lw.mark_inbound_origin(str(f), "TestClientY1234567890")
+        lw_mark_inbound_origin(str(f), "TestClientY1234567890")
         clear_base(str(f))
         flush()
         assert get_base_hash(str(f)) is None

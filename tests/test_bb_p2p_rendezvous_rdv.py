@@ -187,7 +187,7 @@ class TestRdvRendezvousNat:
         """A live IGD maps the master's TCP port and the mapping is torn down."""
         import socket
 
-        from hsync_client.upnp import UpnpMapper
+        from hsync_client.net.upnp import UpnpMapper
 
         # Given a free local TCP port
         with socket.socket() as probe:

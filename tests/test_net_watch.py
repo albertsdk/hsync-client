@@ -16,15 +16,16 @@ import threading
 import pytest
 from hsync_common.protocol.events import parse_event_line
 
-from hsync_client import events, net_watch
-from hsync_client.net_utils import LocalAddresses
-from hsync_client.net_watch import (
+from hsync_client.net import watch as net_watch
+from hsync_client.net.utils import LocalAddresses
+from hsync_client.net.watch import (
     NETWORK_WARNING_SOURCE,
     OFFLINE_SOURCE_IP,
     NetworkChangeMonitor,
     NetworkSignature,
     network_signature,
 )
+from hsync_client.telemetry import events
 
 ONLINE = NetworkSignature(source_ip="192.168.1.10", online=True)
 OFFLINE = NetworkSignature(source_ip=OFFLINE_SOURCE_IP, online=False)

@@ -8,11 +8,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from hsync_client.main_logic import _run_stdin_wait, _with_stdin_commands
-from hsync_client.startup_checks import (
+from hsync_client.cli.startup_checks import (
     _check_deletion_risk,
     _check_p2p_write_policy,
 )
+from hsync_client.main_logic import _run_stdin_wait, _with_stdin_commands
+from tests.sync_owner import patch_sync
 
 
 @pytest.fixture(autouse=True)
@@ -23,7 +24,7 @@ def _interactive_tty():
     (prompt shown, operator present); the non-interactive container paths
     re-patch ``is_tty_interactive`` to False locally.
     """
-    with patch("hsync_client.startup_checks.is_tty_interactive", return_value=True):
+    with patch("hsync_client.cli.startup_checks.is_tty_interactive", return_value=True):
         yield
 
 
@@ -50,8 +51,8 @@ class TestCheckDeletionRisk:
         (tmp_path / "file.txt").write_text("content")
         mock_logger = MagicMock()
         with (
-            patch("hsync_client.startup_checks.CONFIG", {"DELETION_POLICY": "keep"}),
-            patch("hsync_client.startup_checks.is_tty_interactive", return_value=False),
+            patch("hsync_client.cli.startup_checks.CONFIG", {"DELETION_POLICY": "keep"}),
+            patch("hsync_client.cli.startup_checks.is_tty_interactive", return_value=False),
         ):
             _check_deletion_risk(
                 local_path=str(tmp_path),
@@ -68,8 +69,8 @@ class TestCheckDeletionRisk:
         (tmp_path / "file.txt").write_text("content")
         mock_logger = MagicMock()
         with (
-            patch("hsync_client.startup_checks.CONFIG", {"DELETION_POLICY": "propagate"}),
-            patch("hsync_client.startup_checks.is_tty_interactive", return_value=False),
+            patch("hsync_client.cli.startup_checks.CONFIG", {"DELETION_POLICY": "propagate"}),
+            patch("hsync_client.cli.startup_checks.is_tty_interactive", return_value=False),
             pytest.raises(SystemExit),
         ):
             _check_deletion_risk(
@@ -92,9 +93,9 @@ class TestCheckDeletionRisk:
         """
         (tmp_path / "file.txt").write_text("content")
         with (
-            patch("hsync_client.startup_checks.CONFIG", {"DELETION_POLICY": "propagate"}),
-            patch("hsync_client.startup_checks.is_tty_interactive", return_value=False),
-            patch("hsync_client.startup_checks.flush_logs") as flush_logs,
+            patch("hsync_client.cli.startup_checks.CONFIG", {"DELETION_POLICY": "propagate"}),
+            patch("hsync_client.cli.startup_checks.is_tty_interactive", return_value=False),
+            patch("hsync_client.cli.startup_checks.flush_logs") as flush_logs,
             pytest.raises(SystemExit),
         ):
             _check_deletion_risk(
@@ -111,9 +112,9 @@ class TestCheckDeletionRisk:
         """Declining the prompt is a fatal exit too: drain before leaving."""
         (tmp_path / "file.txt").write_text("content")
         with (
-            patch("hsync_client.startup_checks.CONFIG", {"DELETION_POLICY": "propagate"}),
+            patch("hsync_client.cli.startup_checks.CONFIG", {"DELETION_POLICY": "propagate"}),
             patch("builtins.input", return_value="n"),
-            patch("hsync_client.startup_checks.flush_logs") as flush_logs,
+            patch("hsync_client.cli.startup_checks.flush_logs") as flush_logs,
             pytest.raises(SystemExit),
         ):
             _check_deletion_risk(
@@ -183,7 +184,7 @@ class TestCheckDeletionRisk:
 
     def test_hsynckeep_only_no_warning(self, tmp_path):
         """No warning when directory contains only the .hsynckeep sentinel."""
-        from hsync_client.constants import HSYNCKEEP_FILENAME
+        from hsync_client.config.constants import HSYNCKEEP_FILENAME
 
         (tmp_path / HSYNCKEEP_FILENAME).write_text("")
         mock_logger = MagicMock()
@@ -215,7 +216,7 @@ class TestCheckDeletionRisk:
 
     def test_user_file_in_subdir_warns(self, tmp_path):
         """Warns when a user file exists deeper in the tree, not at top level."""
-        from hsync_client.constants import HSYNCKEEP_FILENAME
+        from hsync_client.config.constants import HSYNCKEEP_FILENAME
 
         (tmp_path / HSYNCKEEP_FILENAME).write_text("")
         sub = tmp_path / "sub"
@@ -440,7 +441,7 @@ class TestCheckDeletionRisk:
         mock_logger = MagicMock()
 
         with (
-            patch("hsync_client.startup_checks.is_tty_interactive", return_value=False),
+            patch("hsync_client.cli.startup_checks.is_tty_interactive", return_value=False),
             patch("builtins.input", side_effect=AssertionError("should not prompt")),
             pytest.raises(SystemExit) as exc_info,
         ):
@@ -517,7 +518,7 @@ class TestCheckLanWritePolicy:
         """Write without a key is refused with an AUTH_REQUIRED event."""
         mock_logger = MagicMock()
         with (
-            patch("hsync_client.preview.emit_event") as mock_emit,
+            patch_sync("emit_event") as mock_emit,
             pytest.raises(SystemExit) as exc_info,
         ):
             _check_p2p_write_policy(
@@ -534,7 +535,7 @@ class TestCheckLanWritePolicy:
     def test_upload_only_without_key_exits(self):
         """upload-only writes to the master and is refused without a key."""
         with (
-            patch("hsync_client.preview.emit_event"),
+            patch_sync("emit_event"),
             pytest.raises(SystemExit) as exc_info,
         ):
             _check_p2p_write_policy(
@@ -557,7 +558,7 @@ class TestWithStdinCommands:
         async def quick_coro():
             pass
 
-        with patch("hsync_client.preview.StdinCommandHandler") as MockHandler:
+        with patch_sync("StdinCommandHandler") as MockHandler:
             handler_inst = MagicMock()
             handler_inst.run = AsyncMock()
             MockHandler.return_value = handler_inst
@@ -578,7 +579,7 @@ class TestWithStdinCommands:
         async def failing_coro():
             raise RuntimeError("boom")
 
-        with patch("hsync_client.preview.StdinCommandHandler") as MockHandler:
+        with patch_sync("StdinCommandHandler") as MockHandler:
             handler_inst = MagicMock()
             handler_inst.run = AsyncMock()
             MockHandler.return_value = handler_inst
@@ -594,7 +595,7 @@ class TestWithStdinCommands:
         async def noop():
             pass
 
-        with patch("hsync_client.preview.StdinCommandHandler") as MockHandler:
+        with patch_sync("StdinCommandHandler") as MockHandler:
             handler_inst = MagicMock()
             handler_inst.run = AsyncMock()
             MockHandler.return_value = handler_inst
@@ -620,7 +621,7 @@ class TestStdinCommandHandlers:
         async def noop():
             pass
 
-        with patch("hsync_client.preview.StdinCommandHandler", return_value=handler_inst):
+        with patch_sync("StdinCommandHandler", return_value=handler_inst):
             await _with_stdin_commands(MagicMock(), noop())
         return registered
 
@@ -629,11 +630,11 @@ class TestStdinCommandHandlers:
         """The SYNC handler syncs with the configured P2P_MODE flag."""
         registered = await self._register_and_capture()
         with (
-            patch(
-                "hsync_client.preview.CONFIG",
+            patch_sync(
+                "CONFIG",
                 {"P2P_MODE": True, "P2P_KEY": "shared-key"},
             ),
-            patch("hsync_client.preview.sync", new=AsyncMock()) as mock_sync,
+            patch_sync("sync", new=AsyncMock()) as mock_sync,
         ):
             await registered["SYNC"]()
         mock_sync.assert_awaited_once_with(
@@ -646,8 +647,8 @@ class TestStdinCommandHandlers:
         registered = await self._register_and_capture()
         cfg = {"P2P_MODE": False, "SYNC_DIRECTION": "bidirectional"}
         with (
-            patch("hsync_client.preview.CONFIG", cfg),
-            patch("hsync_client.preview.sync", new=AsyncMock()) as mock_sync,
+            patch_sync("CONFIG", cfg),
+            patch_sync("sync", new=AsyncMock()) as mock_sync,
         ):
             await registered["SET_SYNC_DIRECTION"](direction="upload-only")
             assert cfg["SYNC_DIRECTION"] == "upload-only"
@@ -663,12 +664,12 @@ class TestStdinCommandHandlers:
         """ALLOW_EMPTY_FOLDER_DELETION arms the one-shot override and resyncs."""
         registered = await self._register_and_capture()
         with (
-            patch(
-                "hsync_client.preview.CONFIG",
+            patch_sync(
+                "CONFIG",
                 {"P2P_MODE": False, "P2P_KEY": "shared-key", "SYNC_DIRECTION": "bidirectional"},
             ),
-            patch("hsync_client.preview.allow_empty_folder_deletion_once") as mock_arm,
-            patch("hsync_client.preview.sync", new=AsyncMock()) as mock_sync,
+            patch_sync("allow_empty_folder_deletion_once") as mock_arm,
+            patch_sync("sync", new=AsyncMock()) as mock_sync,
         ):
             await registered["ALLOW_EMPTY_FOLDER_DELETION"]()
         mock_arm.assert_called_once()
@@ -680,8 +681,8 @@ class TestStdinCommandHandlers:
         registered = await self._register_and_capture()
         cfg = {"MAX_BANDWIDTH_UPLOAD": None, "MAX_BANDWIDTH_DOWNLOAD": None}
         with (
-            patch("hsync_client.preview.CONFIG", cfg),
-            patch("hsync_client.preview.reset_bandwidth_throttle") as mock_reset,
+            patch_sync("CONFIG", cfg),
+            patch_sync("reset_bandwidth_throttle") as mock_reset,
         ):
             # int upload, string download
             await registered["SET_BANDWIDTH"](upload=2048, download="4096")
@@ -706,9 +707,9 @@ class TestStdinCommandHandlers:
 
         cfg = {"P2P_MODE": False, "DRYRUN": True}
         with (
-            patch("hsync_client.preview.StdinCommandHandler", return_value=handler_inst),
-            patch("hsync_client.preview.CONFIG", cfg),
-            patch("hsync_client.preview.sync", new=AsyncMock()) as mock_sync,
+            patch_sync("StdinCommandHandler", return_value=handler_inst),
+            patch_sync("CONFIG", cfg),
+            patch_sync("sync", new=AsyncMock()) as mock_sync,
         ):
             await _run_stdin_wait(MagicMock())
             await registered["SYNC"]()
@@ -731,7 +732,7 @@ class TestRunStdinWait:
         """_run_stdin_wait registers PREVIEW and SYNC commands."""
         mock_log = MagicMock()
 
-        with patch("hsync_client.preview.StdinCommandHandler") as MockHandler:
+        with patch_sync("StdinCommandHandler") as MockHandler:
             handler_inst = MagicMock()
             handler_inst.run = AsyncMock()
             MockHandler.return_value = handler_inst
@@ -747,7 +748,7 @@ class TestRunStdinWait:
         """_run_stdin_wait calls handler.run() to read stdin."""
         mock_log = MagicMock()
 
-        with patch("hsync_client.preview.StdinCommandHandler") as MockHandler:
+        with patch_sync("StdinCommandHandler") as MockHandler:
             handler_inst = MagicMock()
             handler_inst.run = AsyncMock()
             MockHandler.return_value = handler_inst

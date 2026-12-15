@@ -1,10 +1,10 @@
 """
-Tests for hsync_client.exceptions module.
+Tests for hsync_client.runtime.errors module.
 """
 
 import pytest
 
-from hsync_client.exceptions import (
+from hsync_client.runtime.errors import (
     AuthenticationError,
     DownloadError,
     FileOperationError,

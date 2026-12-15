@@ -51,7 +51,7 @@ HSYNC Client                        HSYNC Server
 
 | Component | File |
 |---|---|
-| WebSocket connect + auth | `hsync_client/remote_websocket.py` |
+| WebSocket connect + auth | `hsync_client/remote/websocket.py` |
 | Auth frame builder | `hsync_common/protocol/handshake.py` |
 
 ---
@@ -107,8 +107,8 @@ Slave                                Master
 
 | Component | File |
 |---|---|
-| Server-side auth | `hsync_client/p2p_websocket.py` → `P2PWebSocketServer._handle_client` |
-| Client-side auth | `hsync_client/p2p_websocket.py` → `p2p_websocket_client` |
+| Server-side auth | `hsync_client/p2p_websocket/` → `P2PWebSocketServer._handle_client` |
+| Client-side auth | `hsync_client/p2p_websocket/` → `p2p_websocket_client` |
 | CID validation | `hsync_common/ids.py` → `is_valid_cid()`, `CID_PATTERN` |
 
 ### Source code (Android)
@@ -176,9 +176,9 @@ Slave                                Master
 
 | Component | File |
 |---|---|
-| Server-side hello | `hsync_client/p2p_websocket.py` → `_handle_client` (else branch) |
-| Client-side hello response | `hsync_client/p2p_websocket.py` → `p2p_websocket_client` |
-| Echo suppression gate | `hsync_client/p2p_websocket.py` → `consume_inbound_origin` |
+| Server-side hello | `hsync_client/p2p_websocket/` → `_handle_client` (else branch) |
+| Client-side hello response | `hsync_client/p2p_websocket/` → `p2p_websocket_client` |
+| Echo suppression gate | `hsync_client/p2p_websocket/` → `consume_inbound_origin` |
 
 ### Source code (Android)
 

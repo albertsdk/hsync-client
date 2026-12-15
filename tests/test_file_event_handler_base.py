@@ -11,8 +11,9 @@ from hsync_common.constants import HSYNCKEEP_FILENAME
 from hsync_common.models.file import _set_cached_sha256, _sha256_cache, clear_sha256_cache
 from watchdog.events import FileAttribEvent, FileClosedEvent, FileDeletedEvent, FileModifiedEvent
 
-from hsync_client.events import UiEventName
-from hsync_client.remote_websocket import RemoteFileEventHandler
+from hsync_client.remote.websocket import RemoteFileEventHandler
+from hsync_client.telemetry.events import UiEventName
+from tests.sync_owner import patch_sync
 
 
 class _PollingWatcherStub:
@@ -45,7 +46,7 @@ class TestRacyCleanInvalidation:
         target = tmp_path / "f.txt"
         target.write_bytes(b"x")
         self._cache_entry(target)
-        with patch("hsync_client.file_event_handler.File.get", return_value=None):
+        with patch("hsync_client.sync.file_event_handler.File.get", return_value=None):
             self.handler.on_closed(FileClosedEvent(str(target)))
         assert str(target) not in _sha256_cache
 
@@ -53,7 +54,7 @@ class TestRacyCleanInvalidation:
         target = tmp_path / "f.txt"
         target.write_bytes(b"x")
         self._cache_entry(target)
-        with patch("hsync_client.file_event_handler.File.get", return_value=None):
+        with patch("hsync_client.sync.file_event_handler.File.get", return_value=None):
             self.handler.on_modified(FileModifiedEvent(str(target)))
         assert str(target) not in _sha256_cache
 
@@ -61,7 +62,7 @@ class TestRacyCleanInvalidation:
         target = tmp_path / "f.txt"
         target.write_bytes(b"x")
         self._cache_entry(target)
-        with patch("hsync_client.file_event_handler.File.get", return_value=None):
+        with patch("hsync_client.sync.file_event_handler.File.get", return_value=None):
             self.handler.on_attrib(FileAttribEvent(str(target)))
         assert str(target) in _sha256_cache
 
@@ -91,7 +92,7 @@ class TestFileEventHandler:
         message = MagicMock()
         message.to_dict.return_value = {"test": "data"}
 
-        with patch("hsync_client.remote_websocket.run_coroutine_threadsafe") as mock_run:
+        with patch("hsync_client.remote.websocket.run_coroutine_threadsafe") as mock_run:
             self.handler._broadcast_event(message)
             mock_run.assert_called_once()
 
@@ -101,7 +102,7 @@ class TestFileEventHandler:
         message = MagicMock()
         message.to_dict.return_value = {"test": "data"}
 
-        with patch("hsync_client.remote_websocket.run_coroutine_threadsafe") as mock_run:
+        with patch("hsync_client.remote.websocket.run_coroutine_threadsafe") as mock_run:
             handler._broadcast_event(message)
             mock_run.assert_called_once()
 
@@ -111,8 +112,8 @@ class TestFileEventHandler:
         config = {"SYNC_DIRECTION": "download-only"}
 
         with (
-            patch("hsync_client.remote_websocket.CONFIG", config),
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe") as mock_run,
+            patch("hsync_client.remote.websocket.CONFIG", config),
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe") as mock_run,
         ):
             self.handler._broadcast_event(message)
             mock_run.assert_not_called()
@@ -133,8 +134,8 @@ class TestFileEventHandler:
         target = tmp_path / "gone.txt"
         target.write_text("x")
 
-        with patch(
-            "hsync_client.file_event_handler.CONFIG",
+        with patch_sync(
+            "CONFIG",
             {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "bidirectional"},
         ):
             self.handler.on_deleted(FileDeletedEvent(str(target)))
@@ -151,8 +152,8 @@ class TestFileEventHandler:
         event.dest_path = None
 
         with (
-            patch("hsync_client.file_event_handler.is_hidden_dir", return_value=True),
-            patch("hsync_client.file_event_handler.log") as mock_log,
+            patch_sync("is_hidden_dir", return_value=True),
+            patch_sync("log") as mock_log,
         ):
             self.handler.on_any_event(event)
             assert mock_log.debug.called
@@ -165,8 +166,8 @@ class TestFileEventHandler:
         event.dest_path = None
 
         with (
-            patch("hsync_client.file_event_handler.is_hidden_file", return_value=True),
-            patch("hsync_client.file_event_handler.log") as mock_log,
+            patch_sync("is_hidden_file", return_value=True),
+            patch_sync("log") as mock_log,
         ):
             self.handler.on_any_event(event)
             assert mock_log.debug.called
@@ -179,7 +180,7 @@ class TestFileEventHandler:
         event.is_directory = True
         event.src_path = "/bucket/.hidden"
 
-        with patch("hsync_client.file_event_handler.is_hidden_dir", return_value=True):
+        with patch_sync("is_hidden_dir", return_value=True):
             self.handler.on_created(event)
 
         # Should not send any message
@@ -201,10 +202,10 @@ class TestFileEventHandler:
         }
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_dir", return_value=False),
-            patch("hsync_client.file_event_handler.Dir.get") as mock_get,
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe"),
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_dir", return_value=False),
+            patch("hsync_client.sync.file_event_handler.Dir.get") as mock_get,
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe"),
         ):
             mock_dir = MagicMock()
             mock_get.return_value = mock_dir
@@ -219,7 +220,7 @@ class TestFileEventHandler:
         event.is_directory = True
         event.src_path = "/bucket/.hidden"
 
-        with patch("hsync_client.file_event_handler.is_hidden_dir", return_value=True):
+        with patch_sync("is_hidden_dir", return_value=True):
             self.handler.on_deleted(event)
 
         # Should not send any message
@@ -231,7 +232,7 @@ class TestFileEventHandler:
         event.is_directory = False
         event.src_path = "/bucket/.hidden_file"
 
-        with patch("hsync_client.file_event_handler.is_hidden_file", return_value=True):
+        with patch_sync("is_hidden_file", return_value=True):
             self.handler.on_deleted(event)
 
         # Should not send any message
@@ -250,11 +251,11 @@ class TestFileEventHandler:
         }
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_file", return_value=False),
-            patch("hsync_client.file_event_handler.threading.Timer"),
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe") as mock_run,
-            patch("hsync_client.file_event_handler.emit_event") as mock_emit,
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_file", return_value=False),
+            patch("hsync_client.sync.file_event_handler.threading.Timer"),
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe") as mock_run,
+            patch_sync("emit_event") as mock_emit,
         ):
             self.handler.on_deleted(event)
             # Deletes are coalesced: the broadcast happens on flush.
@@ -286,7 +287,7 @@ class TestFileEventHandler:
         event.src_path = "/bucket/new.txt"
 
         with (
-            patch("hsync_client.file_event_handler.is_hidden_file", return_value=False),
+            patch_sync("is_hidden_file", return_value=False),
             patch.object(self.handler, "_process_file_ready") as mock_ready,
         ):
             self.handler.on_created(event)
@@ -305,7 +306,7 @@ class TestFileEventHandler:
         event.src_path = "/bucket/new.txt"
 
         with (
-            patch("hsync_client.file_event_handler.is_hidden_file", return_value=False),
+            patch_sync("is_hidden_file", return_value=False),
             patch.object(self.handler, "_process_file_ready") as mock_ready,
         ):
             self.handler.on_created(event)
@@ -321,8 +322,8 @@ class TestFileEventHandler:
 
         config = {"SYNC_DIRECTION": "bidirectional"}
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_file", return_value=False),
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_file", return_value=False),
             patch.object(self.handler, "_process_file_ready") as mock_ready,
         ):
             self.handler.on_modified(event)
@@ -336,8 +337,8 @@ class TestFileEventHandler:
         event.src_path = "/bucket/changed.txt"
 
         with (
-            patch("hsync_client.file_event_handler.SUPPORTS_ON_CLOSED", True),
-            patch("hsync_client.file_event_handler.is_hidden_file", return_value=False),
+            patch_sync("SUPPORTS_ON_CLOSED", True),
+            patch_sync("is_hidden_file", return_value=False),
             patch.object(self.handler, "_process_permission_only") as mock_perm,
             patch.object(self.handler, "_process_file_ready") as mock_ready,
         ):
@@ -359,8 +360,8 @@ class TestFileEventHandler:
         event = FileAttribEvent("/bucket/changed.txt")
 
         with (
-            patch("hsync_client.file_event_handler.SUPPORTS_ON_CLOSED", True),
-            patch("hsync_client.file_event_handler.is_hidden_file", return_value=False),
+            patch_sync("SUPPORTS_ON_CLOSED", True),
+            patch_sync("is_hidden_file", return_value=False),
             patch.object(self.handler, "_process_permission_only") as mock_perm,
         ):
             self.handler.dispatch(event)
@@ -395,16 +396,16 @@ class TestFileEventHandler:
         stat2.st_mode = 0o40700
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_dir", return_value=False),
-            patch("hsync_client.file_event_handler.is_same_paths", return_value=False),
-            patch("hsync_client.file_event_handler.Dir.get", return_value=MagicMock()),
-            patch("hsync_client.file_event_handler.Path") as mock_path_cls,
-            patch("hsync_client.file_event_handler.log") as mock_log,
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_dir", return_value=False),
+            patch_sync("is_same_paths", return_value=False),
+            patch("hsync_client.sync.file_event_handler.Dir.get", return_value=MagicMock()),
+            patch_sync("Path") as mock_path_cls,
+            patch_sync("log") as mock_log,
             patch.object(self.handler, "_broadcast_event") as mock_broadcast,
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe"),
-            patch(
-                "hsync_client.file_event_handler.monotonic",
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe"),
+            patch_sync(
+                "monotonic",
                 side_effect=[0.0, 0.0, 0.01, 0.01],
             ),
         ):
@@ -423,7 +424,7 @@ class TestFileEventHandler:
         event.src_path = "/bucket/.hidden1"
         event.dest_path = "/bucket/.hidden2"
 
-        with patch("hsync_client.file_event_handler.is_hidden_dir", return_value=True):
+        with patch_sync("is_hidden_dir", return_value=True):
             self.handler.on_moved(event)
 
         # Should not send any message
@@ -436,7 +437,7 @@ class TestFileEventHandler:
         event.src_path = "/bucket/.hidden_file"
         event.dest_path = "/bucket/visible_file"
 
-        with patch("hsync_client.file_event_handler.is_hidden_file", return_value=True):
+        with patch_sync("is_hidden_file", return_value=True):
             self.handler.on_moved(event)
 
         # Should not send any message
@@ -518,7 +519,7 @@ class TestFileEventHandler:
             return path == "/bucket/.hidden"
 
         with (
-            patch("hsync_client.file_event_handler.is_hidden_dir", side_effect=side_effect),
+            patch_sync("is_hidden_dir", side_effect=side_effect),
             patch.object(self.handler, "on_created") as mock_created,
         ):
             self.handler.on_moved(event)
@@ -535,7 +536,7 @@ class TestFileEventHandler:
             return path == "/bucket/.hidden"
 
         with (
-            patch("hsync_client.file_event_handler.is_hidden_dir", side_effect=side_effect),
+            patch_sync("is_hidden_dir", side_effect=side_effect),
             patch.object(self.handler, "on_deleted") as mock_deleted,
         ):
             self.handler.on_moved(event)
@@ -557,10 +558,10 @@ class TestFileEventHandler:
         mock_dir = MagicMock()
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_dir", return_value=False),
-            patch("hsync_client.file_event_handler.Dir.get", return_value=mock_dir),
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe") as mock_run,
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_dir", return_value=False),
+            patch("hsync_client.sync.file_event_handler.Dir.get", return_value=mock_dir),
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe") as mock_run,
         ):
             self.handler.on_moved(event)
             mock_run.assert_called_once()
@@ -579,10 +580,10 @@ class TestFileEventHandler:
         }
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_dir", return_value=False),
-            patch("hsync_client.file_event_handler.Dir.get", return_value=None),
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe") as mock_run,
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_dir", return_value=False),
+            patch("hsync_client.sync.file_event_handler.Dir.get", return_value=None),
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe") as mock_run,
         ):
             self.handler.on_moved(event)
             mock_run.assert_not_called()
@@ -603,10 +604,10 @@ class TestFileEventHandler:
         mock_file = MagicMock()
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_file", return_value=False),
-            patch("hsync_client.file_event_handler.File.get", return_value=mock_file),
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe") as mock_run,
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_file", return_value=False),
+            patch("hsync_client.sync.file_event_handler.File.get", return_value=mock_file),
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe") as mock_run,
         ):
             self.handler.on_moved(event)
             mock_run.assert_called_once()
@@ -625,10 +626,10 @@ class TestFileEventHandler:
         }
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_file", return_value=False),
-            patch("hsync_client.file_event_handler.File.get", return_value=None),
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe") as mock_run,
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_file", return_value=False),
+            patch("hsync_client.sync.file_event_handler.File.get", return_value=None),
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe") as mock_run,
         ):
             self.handler.on_moved(event)
             mock_run.assert_not_called()
@@ -647,11 +648,11 @@ class TestFileEventHandler:
         }
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_file", return_value=False),
-            patch("hsync_client.file_event_handler.File.get", return_value=MagicMock()),
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe"),
-            patch("hsync_client.file_event_handler.emit_event") as mock_emit,
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_file", return_value=False),
+            patch("hsync_client.sync.file_event_handler.File.get", return_value=MagicMock()),
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe"),
+            patch_sync("emit_event") as mock_emit,
         ):
             self.handler.on_moved(event)
             mock_emit.assert_called_once_with(
@@ -672,11 +673,11 @@ class TestFileEventHandler:
         }
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_dir", return_value=False),
-            patch("hsync_client.file_event_handler.Dir.get", return_value=MagicMock()),
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe"),
-            patch("hsync_client.file_event_handler.emit_event") as mock_emit,
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_dir", return_value=False),
+            patch("hsync_client.sync.file_event_handler.Dir.get", return_value=MagicMock()),
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe"),
+            patch_sync("emit_event") as mock_emit,
         ):
             self.handler.on_moved(event)
             mock_emit.assert_called_once_with(
@@ -697,11 +698,11 @@ class TestFileEventHandler:
         }
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_file", return_value=False),
-            patch("hsync_client.file_event_handler.File.get", return_value=None),
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe"),
-            patch("hsync_client.file_event_handler.emit_event") as mock_emit,
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_file", return_value=False),
+            patch("hsync_client.sync.file_event_handler.File.get", return_value=None),
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe"),
+            patch_sync("emit_event") as mock_emit,
         ):
             self.handler.on_moved(event)
             mock_emit.assert_not_called()
@@ -735,12 +736,12 @@ class TestFileEventHandler:
         mock_stat.st_size = 42
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_file") as mock_hidden,
-            patch("hsync_client.file_event_handler.File.get", return_value=mock_file),
-            patch("hsync_client.file_event_handler.Path") as mock_path_cls,
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_file") as mock_hidden,
+            patch("hsync_client.sync.file_event_handler.File.get", return_value=mock_file),
+            patch_sync("Path") as mock_path_cls,
             patch.object(self.handler, "_on_file_ready") as mock_ready,
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe") as mock_run,
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe") as mock_run,
         ):
             # src is hidden (temp), dst is NOT hidden (final file)
             mock_hidden.side_effect = lambda p: p.endswith(".goutputstream-XXXX")
@@ -774,10 +775,10 @@ class TestFileEventHandler:
         }
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_file", return_value=True),
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_file", return_value=True),
             patch.object(self.handler, "_on_file_ready") as mock_ready,
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe") as mock_run,
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe") as mock_run,
         ):
             self.handler.on_moved(event)
             mock_run.assert_not_called()
@@ -814,12 +815,12 @@ class TestFileEventHandler:
         mock_stat.st_size = 42
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_file") as mock_hidden,
-            patch("hsync_client.file_event_handler.File.get", return_value=mock_file),
-            patch("hsync_client.file_event_handler.Path") as mock_path_cls,
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_file") as mock_hidden,
+            patch("hsync_client.sync.file_event_handler.File.get", return_value=mock_file),
+            patch_sync("Path") as mock_path_cls,
             patch.object(self.handler, "_on_file_ready") as mock_ready,
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe") as mock_run,
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe") as mock_run,
         ):
             mock_hidden.side_effect = lambda p: p.endswith(".goutputstream-XXXX")
             mock_path_cls.return_value.exists.return_value = True
@@ -860,12 +861,12 @@ class TestFileEventHandler:
         mock_stat.st_size = 42
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_file", return_value=False),
-            patch("hsync_client.file_event_handler.File.get", return_value=mock_file),
-            patch("hsync_client.file_event_handler.Path") as mock_path_cls,
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_file", return_value=False),
+            patch("hsync_client.sync.file_event_handler.File.get", return_value=mock_file),
+            patch_sync("Path") as mock_path_cls,
             patch.object(self.handler, "_on_file_ready") as mock_ready,
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe") as mock_run,
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe") as mock_run,
         ):
             mock_path_cls.return_value.exists.return_value = True
             mock_path_cls.return_value.is_symlink.return_value = False
@@ -908,10 +909,10 @@ class TestFileEventHandler:
         mock_stat.st_size = 42
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_file", return_value=False),
-            patch("hsync_client.file_event_handler.File.get", return_value=mock_file),
-            patch("hsync_client.file_event_handler.Path") as mock_path_cls,
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_file", return_value=False),
+            patch("hsync_client.sync.file_event_handler.File.get", return_value=mock_file),
+            patch_sync("Path") as mock_path_cls,
             patch.object(self.handler, "_on_file_ready") as mock_ready,
         ):
             mock_path_cls.return_value.exists.return_value = True
@@ -966,15 +967,15 @@ class TestFileEventHandler:
         closed_event.src_path = path
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_file", return_value=False),
-            patch("hsync_client.file_event_handler.File.get", return_value=mock_file),
-            patch("hsync_client.file_event_handler.Path") as mock_path_cls,
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_file", return_value=False),
+            patch("hsync_client.sync.file_event_handler.File.get", return_value=mock_file),
+            patch_sync("Path") as mock_path_cls,
             patch.object(self.handler, "_on_file_ready") as mock_ready,
             patch.object(self.handler, "_broadcast_event"),
             patch.object(self.handler, "_on_deleted"),
-            patch("hsync_client.file_event_handler.threading.Timer"),
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe"),
+            patch("hsync_client.sync.file_event_handler.threading.Timer"),
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe"),
         ):
             mock_path_cls.return_value.exists.return_value = True
             mock_path_cls.return_value.is_symlink.return_value = False
@@ -1028,13 +1029,13 @@ class TestFileEventHandler:
         closed_event.src_path = src
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_file", return_value=False),
-            patch("hsync_client.file_event_handler.File.get", return_value=mock_file),
-            patch("hsync_client.file_event_handler.Path") as mock_path_cls,
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_file", return_value=False),
+            patch("hsync_client.sync.file_event_handler.File.get", return_value=mock_file),
+            patch_sync("Path") as mock_path_cls,
             patch.object(self.handler, "_on_file_ready") as mock_ready,
             patch.object(self.handler, "_broadcast_event"),
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe"),
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe"),
         ):
             mock_path_cls.return_value.exists.return_value = True
             mock_path_cls.return_value.is_symlink.return_value = False
@@ -1055,7 +1056,7 @@ class TestFileEventHandler:
 
     def test_dedup_evicts_oldest_at_capacity(self):
         """_record_broadcast evicts the oldest entry when at capacity."""
-        from hsync_client.file_event_handler import DEDUP_MAX_ENTRIES
+        from hsync_client.sync.file_event_handler import DEDUP_MAX_ENTRIES
 
         # Fill to capacity
         for i in range(DEDUP_MAX_ENTRIES):
@@ -1082,9 +1083,9 @@ class TestFileEventHandler:
         config = {"DELETION_POLICY": "keep"}
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_file", return_value=False),
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe") as mock_run,
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_file", return_value=False),
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe") as mock_run,
         ):
             self.handler.on_deleted(event)
             mock_run.assert_not_called()
@@ -1098,9 +1099,9 @@ class TestFileEventHandler:
         config = {"DELETION_POLICY": "keep"}
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_dir", return_value=False),
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe") as mock_run,
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_dir", return_value=False),
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe") as mock_run,
         ):
             self.handler.on_deleted(event)
             mock_run.assert_not_called()
@@ -1125,8 +1126,8 @@ class TestFileEventHandler:
         )
         try:
             with (
-                patch("hsync_client.file_event_handler.CONFIG", config),
-                patch("hsync_client.file_event_handler.is_hidden_file", return_value=False),
+                patch_sync("CONFIG", config),
+                patch_sync("is_hidden_file", return_value=False),
             ):
                 self.handler.on_deleted(event)
         finally:
@@ -1151,10 +1152,10 @@ class TestFileEventHandler:
         }
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_dir", return_value=False),
-            patch("hsync_client.file_event_handler.threading.Timer"),
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe") as mock_run,
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_dir", return_value=False),
+            patch("hsync_client.sync.file_event_handler.threading.Timer"),
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe") as mock_run,
         ):
             self.handler.on_deleted(event)
             self.handler._flush_pending_deletes()
@@ -1187,10 +1188,10 @@ class TestFileEventHandler:
         root_dir.src_path = "/bucket/subdir"
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_file", return_value=False),
-            patch("hsync_client.file_event_handler.is_hidden_dir", return_value=False),
-            patch("hsync_client.file_event_handler.threading.Timer"),
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_file", return_value=False),
+            patch_sync("is_hidden_dir", return_value=False),
+            patch("hsync_client.sync.file_event_handler.threading.Timer"),
             patch.object(self.handler, "_broadcast_event") as mock_broadcast,
             patch.object(self.handler, "_on_deleted"),
         ):
@@ -1225,9 +1226,9 @@ class TestFileEventHandler:
         file_b.src_path = "/bucket/two.txt"
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_file", return_value=False),
-            patch("hsync_client.file_event_handler.threading.Timer"),
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_file", return_value=False),
+            patch("hsync_client.sync.file_event_handler.threading.Timer"),
             patch.object(self.handler, "_broadcast_event") as mock_broadcast,
             patch.object(self.handler, "_on_deleted"),
         ):
@@ -1260,9 +1261,9 @@ class TestFileEventHandler:
         event.src_path = str(live)
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_file", return_value=False),
-            patch("hsync_client.file_event_handler.threading.Timer"),
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_file", return_value=False),
+            patch("hsync_client.sync.file_event_handler.threading.Timer"),
             patch.object(self.handler, "_broadcast_event") as mock_broadcast,
             patch.object(self.handler, "_on_deleted") as mock_on_deleted,
         ):
@@ -1304,10 +1305,10 @@ class TestFileEventHandler:
         dir_event.src_path = str(root)
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_file", return_value=False),
-            patch("hsync_client.file_event_handler.is_hidden_dir", return_value=False),
-            patch("hsync_client.file_event_handler.threading.Timer"),
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_file", return_value=False),
+            patch_sync("is_hidden_dir", return_value=False),
+            patch("hsync_client.sync.file_event_handler.threading.Timer"),
             patch.object(self.handler, "_broadcast_event") as mock_broadcast,
             patch.object(self.handler, "_on_deleted"),
         ):
@@ -1341,10 +1342,10 @@ class TestFileEventHandler:
         root_dir.src_path = "/bucket/subdir"
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_file", return_value=False),
-            patch("hsync_client.file_event_handler.is_hidden_dir", return_value=False),
-            patch("hsync_client.file_event_handler.threading.Timer"),
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_file", return_value=False),
+            patch_sync("is_hidden_dir", return_value=False),
+            patch("hsync_client.sync.file_event_handler.threading.Timer"),
             patch.object(self.handler, "_broadcast_event"),
             patch.object(self.handler, "_on_deleted") as mock_on_deleted,
         ):
@@ -1364,7 +1365,7 @@ class TestFileEventHandler:
         event.src_path = "/bucket/dir"
 
         # on_closed should not process directories
-        with patch("hsync_client.remote_websocket.upload_file") as mock_upload:
+        with patch("hsync_client.remote.websocket.upload_file") as mock_upload:
             self.handler.on_closed(event)
             mock_upload.assert_not_called()
 
@@ -1375,8 +1376,8 @@ class TestFileEventHandler:
         event.src_path = "/bucket/.hidden"
 
         with (
-            patch("hsync_client.file_event_handler.is_hidden_file", return_value=True),
-            patch("hsync_client.remote_websocket.upload_file") as mock_upload,
+            patch_sync("is_hidden_file", return_value=True),
+            patch("hsync_client.remote.websocket.upload_file") as mock_upload,
         ):
             self.handler.on_closed(event)
             mock_upload.assert_not_called()
@@ -1392,12 +1393,12 @@ class TestFileEventHandler:
         mock_stat.st_size = 42
 
         with (
-            patch("hsync_client.file_event_handler.is_hidden_file", return_value=False),
+            patch_sync("is_hidden_file", return_value=False),
             patch("pathlib.Path.exists", return_value=True),
             patch("pathlib.Path.is_symlink", return_value=False),
             patch("pathlib.Path.stat", return_value=mock_stat),
-            patch("hsync_client.file_event_handler.File.get") as mock_get,
-            patch("hsync_client.remote_websocket.upload_file") as mock_upload,
+            patch("hsync_client.sync.file_event_handler.File.get") as mock_get,
+            patch("hsync_client.remote.websocket.upload_file") as mock_upload,
         ):
             mock_file = MagicMock()
             mock_file.sha256sum = "abc123"
@@ -1426,12 +1427,12 @@ class TestFileEventHandler:
         }
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_dir", return_value=False),
-            patch("hsync_client.file_event_handler.is_hidden_file", return_value=False),
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_dir", return_value=False),
+            patch_sync("is_hidden_file", return_value=False),
             patch("pathlib.Path.is_symlink", return_value=True),
-            patch("hsync_client.file_event_handler.Symlink.get") as mock_get,
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe"),
+            patch("hsync_client.sync.file_event_handler.Symlink.get") as mock_get,
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe"),
         ):
             mock_symlink = MagicMock()
             mock_get.return_value = mock_symlink
@@ -1451,12 +1452,12 @@ class TestFileEventHandler:
         }
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_dir", return_value=False),
-            patch("hsync_client.file_event_handler.is_hidden_file", return_value=False),
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_dir", return_value=False),
+            patch_sync("is_hidden_file", return_value=False),
             patch("pathlib.Path.is_symlink", return_value=True),
-            patch("hsync_client.file_event_handler.Symlink.get", return_value=None),
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe") as mock_run,
+            patch("hsync_client.sync.file_event_handler.Symlink.get", return_value=None),
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe") as mock_run,
         ):
             self.handler.on_created(event)
             mock_run.assert_not_called()
@@ -1483,12 +1484,12 @@ class TestFileEventHandler:
         mock_symlink.target = "/etc/passwd"
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_file", return_value=False),
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_file", return_value=False),
             patch("pathlib.Path.is_symlink", return_value=True),
-            patch("hsync_client.file_event_handler.Symlink.get", return_value=mock_symlink),
-            patch("hsync_client.file_event_handler.is_safe_symlink_target", return_value=False),
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe") as mock_run,
+            patch("hsync_client.sync.file_event_handler.Symlink.get", return_value=mock_symlink),
+            patch_sync("is_safe_symlink_target", return_value=False),
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe") as mock_run,
         ):
             self.handler.on_created(event)
             mock_run.assert_not_called()
@@ -1509,12 +1510,12 @@ class TestFileEventHandler:
         mock_symlink.target = "real.txt"
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_file", return_value=False),
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_file", return_value=False),
             patch("pathlib.Path.is_symlink", return_value=True),
-            patch("hsync_client.file_event_handler.Symlink.get", return_value=mock_symlink),
-            patch("hsync_client.file_event_handler.is_safe_symlink_target", return_value=True),
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe") as mock_run,
+            patch("hsync_client.sync.file_event_handler.Symlink.get", return_value=mock_symlink),
+            patch_sync("is_safe_symlink_target", return_value=True),
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe") as mock_run,
         ):
             self.handler.on_created(event)
             mock_run.assert_called_once()
@@ -1538,12 +1539,12 @@ class TestFileEventHandler:
         mock_stat.st_size = 4096
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_dir", return_value=False),
-            patch("hsync_client.file_event_handler.is_same_paths", return_value=False),
-            patch("hsync_client.file_event_handler.Dir.get") as mock_get,
-            patch("hsync_client.file_event_handler.Path") as mock_path_cls,
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe") as mock_run,
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_dir", return_value=False),
+            patch_sync("is_same_paths", return_value=False),
+            patch("hsync_client.sync.file_event_handler.Dir.get") as mock_get,
+            patch_sync("Path") as mock_path_cls,
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe") as mock_run,
         ):
             mock_dir = MagicMock()
             mock_get.return_value = mock_dir
@@ -1561,10 +1562,10 @@ class TestFileEventHandler:
         config = {"LOCAL_BUCKET": "/bucket"}
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_dir", return_value=False),
-            patch("hsync_client.file_event_handler.is_same_paths", return_value=True),
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe") as mock_run,
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_dir", return_value=False),
+            patch_sync("is_same_paths", return_value=True),
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe") as mock_run,
         ):
             self.handler.on_modified(event)
             mock_run.assert_not_called()
@@ -1594,13 +1595,13 @@ class TestFileEventHandler:
         mock_stat.st_size = 4096
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_dir", return_value=False),
-            patch("hsync_client.file_event_handler.is_same_paths", return_value=False),
-            patch("hsync_client.file_event_handler.Dir.get", return_value=MagicMock()),
-            patch("hsync_client.file_event_handler.Path") as mock_path_cls,
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_dir", return_value=False),
+            patch_sync("is_same_paths", return_value=False),
+            patch("hsync_client.sync.file_event_handler.Dir.get", return_value=MagicMock()),
+            patch_sync("Path") as mock_path_cls,
             patch.object(self.handler, "_broadcast_event") as mock_broadcast,
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe"),
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe"),
         ):
             mock_path_cls.return_value.stat.return_value = mock_stat
 
@@ -1639,15 +1640,15 @@ class TestFileEventHandler:
             stats.append(s)
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_dir", return_value=False),
-            patch("hsync_client.file_event_handler.is_same_paths", return_value=False),
-            patch("hsync_client.file_event_handler.Dir.get", return_value=MagicMock()),
-            patch("hsync_client.file_event_handler.Path") as mock_path_cls,
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_dir", return_value=False),
+            patch_sync("is_same_paths", return_value=False),
+            patch("hsync_client.sync.file_event_handler.Dir.get", return_value=MagicMock()),
+            patch_sync("Path") as mock_path_cls,
             patch.object(self.handler, "_broadcast_event") as mock_broadcast,
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe"),
-            patch(
-                "hsync_client.file_event_handler.monotonic",
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe"),
+            patch_sync(
+                "monotonic",
                 side_effect=[0.0, 0.01, 0.02, 0.03, 0.04],
             ),
         ):
@@ -1685,15 +1686,15 @@ class TestFileEventHandler:
         stat2.st_mode = 0o40700
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_dir", return_value=False),
-            patch("hsync_client.file_event_handler.is_same_paths", return_value=False),
-            patch("hsync_client.file_event_handler.Dir.get", return_value=MagicMock()),
-            patch("hsync_client.file_event_handler.Path") as mock_path_cls,
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_dir", return_value=False),
+            patch_sync("is_same_paths", return_value=False),
+            patch("hsync_client.sync.file_event_handler.Dir.get", return_value=MagicMock()),
+            patch_sync("Path") as mock_path_cls,
             patch.object(self.handler, "_broadcast_event") as mock_broadcast,
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe"),
-            patch(
-                "hsync_client.file_event_handler.monotonic",
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe"),
+            patch_sync(
+                "monotonic",
                 side_effect=[0.0, 0.01, 0.02],
             ),
         ):
@@ -1733,16 +1734,16 @@ class TestFileEventHandler:
         stat2.st_mode = 0o40700
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_dir", return_value=False),
-            patch("hsync_client.file_event_handler.is_same_paths", return_value=False),
-            patch("hsync_client.file_event_handler.Dir.get", return_value=MagicMock()),
-            patch("hsync_client.file_event_handler.Path") as mock_path_cls,
-            patch("hsync_client.file_event_handler.log") as mock_log,
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_dir", return_value=False),
+            patch_sync("is_same_paths", return_value=False),
+            patch("hsync_client.sync.file_event_handler.Dir.get", return_value=MagicMock()),
+            patch_sync("Path") as mock_path_cls,
+            patch_sync("log") as mock_log,
             patch.object(self.handler, "_broadcast_event") as mock_broadcast,
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe"),
-            patch(
-                "hsync_client.file_event_handler.monotonic",
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe"),
+            patch_sync(
+                "monotonic",
                 side_effect=[0.0, 0.0, 0.01, 0.01],
             ),
         ):
@@ -1790,15 +1791,15 @@ class TestFileEventHandler:
         stat2.st_mode = 0o40755
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_dir", return_value=False),
-            patch("hsync_client.file_event_handler.is_same_paths", return_value=False),
-            patch("hsync_client.file_event_handler.Dir.get", return_value=MagicMock()),
-            patch("hsync_client.file_event_handler.Path") as mock_path_cls,
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_dir", return_value=False),
+            patch_sync("is_same_paths", return_value=False),
+            patch("hsync_client.sync.file_event_handler.Dir.get", return_value=MagicMock()),
+            patch_sync("Path") as mock_path_cls,
             patch.object(self.handler, "_broadcast_event") as mock_broadcast,
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe"),
-            patch(
-                "hsync_client.file_event_handler.monotonic",
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe"),
+            patch_sync(
+                "monotonic",
                 side_effect=[0.0, 1.0, 1.5],
             ),
         ):
@@ -1844,13 +1845,13 @@ class TestFileEventHandler:
             self.handler.on_modified(event)
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_dir", return_value=False),
-            patch("hsync_client.file_event_handler.is_same_paths", return_value=False),
-            patch("hsync_client.file_event_handler.Dir.get", return_value=MagicMock()),
-            patch("hsync_client.file_event_handler.Path") as mock_path_cls,
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_dir", return_value=False),
+            patch_sync("is_same_paths", return_value=False),
+            patch("hsync_client.sync.file_event_handler.Dir.get", return_value=MagicMock()),
+            patch_sync("Path") as mock_path_cls,
             patch.object(self.handler, "_broadcast_event", side_effect=broadcast_reentrant),
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe"),
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe"),
         ):
             mock_path_cls.return_value.stat.return_value = mock_stat
             self.handler.on_modified(event)
@@ -1872,14 +1873,14 @@ class TestFileEventHandler:
         mock_stat.st_size = 42
 
         with (
-            patch("hsync_client.file_event_handler.SUPPORTS_ON_CLOSED", False),
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_file", return_value=False),
+            patch_sync("SUPPORTS_ON_CLOSED", False),
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_file", return_value=False),
             patch("pathlib.Path.exists", return_value=True),
             patch("pathlib.Path.is_symlink", return_value=False),
             patch("pathlib.Path.stat", return_value=mock_stat),
-            patch("hsync_client.file_event_handler.File.get") as mock_get,
-            patch("hsync_client.remote_websocket.upload_file") as mock_upload,
+            patch("hsync_client.sync.file_event_handler.File.get") as mock_get,
+            patch("hsync_client.remote.websocket.upload_file") as mock_upload,
         ):
             mock_file = MagicMock()
             mock_file.sha256sum = "abc123"
@@ -1910,11 +1911,11 @@ class TestFileEventHandler:
         mock_stat.st_size = 42
 
         with (
-            patch("hsync_client.file_event_handler.SUPPORTS_ON_CLOSED", False),
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_file", return_value=False),
-            patch("hsync_client.file_event_handler.Path") as mock_path_cls,
-            patch("hsync_client.remote_websocket.upload_file") as mock_upload,
+            patch_sync("SUPPORTS_ON_CLOSED", False),
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_file", return_value=False),
+            patch_sync("Path") as mock_path_cls,
+            patch("hsync_client.remote.websocket.upload_file") as mock_upload,
         ):
             # File exists, stat matches the pre-set broadcast stat
             mock_path_cls.return_value.exists.return_value = True
@@ -1934,10 +1935,10 @@ class TestFileEventHandler:
         config = {"SYNC_DIRECTION": "download-only"}
 
         with (
-            patch("hsync_client.file_event_handler.SUPPORTS_ON_CLOSED", False),
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_file", return_value=False),
-            patch("hsync_client.remote_websocket.upload_file") as mock_upload,
+            patch_sync("SUPPORTS_ON_CLOSED", False),
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_file", return_value=False),
+            patch("hsync_client.remote.websocket.upload_file") as mock_upload,
         ):
             self.handler.on_modified(event)
             mock_upload.assert_not_called()
@@ -1953,9 +1954,9 @@ class TestFileEventHandler:
         config = {"SYNC_DIRECTION": "download-only"}
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_file", return_value=False),
-            patch("hsync_client.remote_websocket.upload_file") as mock_upload,
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_file", return_value=False),
+            patch("hsync_client.remote.websocket.upload_file") as mock_upload,
         ):
             self.handler.on_closed(event)
             mock_upload.assert_not_called()
@@ -1967,9 +1968,9 @@ class TestFileEventHandler:
         event.src_path = "/bucket/gone.txt"
 
         with (
-            patch("hsync_client.file_event_handler.is_hidden_file", return_value=False),
+            patch_sync("is_hidden_file", return_value=False),
             patch("pathlib.Path.exists", return_value=False),
-            patch("hsync_client.file_event_handler.log") as mock_log,
+            patch_sync("log") as mock_log,
         ):
             self.handler.on_closed(event)
             assert mock_log.warning.called
@@ -1981,9 +1982,9 @@ class TestFileEventHandler:
         event.src_path = "/bucket/file.txt"
 
         with (
-            patch("hsync_client.file_event_handler.is_hidden_file", return_value=False),
+            patch_sync("is_hidden_file", return_value=False),
             patch("pathlib.Path.exists", side_effect=OSError("boom")),
-            patch("hsync_client.file_event_handler.log") as mock_log,
+            patch_sync("log") as mock_log,
         ):
             self.handler.on_closed(event)
             assert mock_log.error.called
@@ -2011,9 +2012,9 @@ class TestFileEventHandler:
         }
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_dir", return_value=False),
-            patch("hsync_client.file_event_handler.threading.Timer"),
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_dir", return_value=False),
+            patch("hsync_client.sync.file_event_handler.threading.Timer"),
             patch.object(self.handler, "_broadcast_event") as mock_broadcast,
             patch.object(self.handler, "_on_deleted"),
         ):
@@ -2054,10 +2055,10 @@ class TestFileEventHandler:
         }
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_dir", return_value=False),
-            patch("hsync_client.file_event_handler.is_same_paths", return_value=False),
-            patch("hsync_client.file_event_handler.threading.Timer"),
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_dir", return_value=False),
+            patch_sync("is_same_paths", return_value=False),
+            patch("hsync_client.sync.file_event_handler.threading.Timer"),
             patch.object(self.handler, "_broadcast_event") as mock_broadcast,
             patch.object(self.handler, "_on_deleted"),
         ):
@@ -2088,10 +2089,10 @@ class TestFileEventHandler:
         }
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_dir", return_value=False),
-            patch("hsync_client.file_event_handler.is_same_paths", return_value=False),
-            patch("hsync_client.file_event_handler.threading.Timer"),
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_dir", return_value=False),
+            patch_sync("is_same_paths", return_value=False),
+            patch("hsync_client.sync.file_event_handler.threading.Timer"),
             patch.object(self.handler, "_broadcast_event") as mock_broadcast,
             patch.object(self.handler, "_on_deleted"),
         ):
@@ -2125,12 +2126,12 @@ class TestFileEventHandler:
         }
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_dir", return_value=False),
-            patch("hsync_client.file_event_handler.is_same_paths", return_value=False),
-            patch("hsync_client.file_event_handler.Path") as mock_path_cls,
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_dir", return_value=False),
+            patch_sync("is_same_paths", return_value=False),
+            patch_sync("Path") as mock_path_cls,
             patch.object(self.handler, "_broadcast_event") as mock_broadcast,
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe"),
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe"),
         ):
             mock_path_cls.return_value.stat.side_effect = OSError("gone")
             self.handler.on_modified(event)
@@ -2154,13 +2155,13 @@ class TestFileEventHandler:
         mock_stat.st_size = 4096
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_dir", return_value=False),
-            patch("hsync_client.file_event_handler.is_same_paths", return_value=False),
-            patch("hsync_client.file_event_handler.Dir.get", return_value=MagicMock()),
-            patch("hsync_client.file_event_handler.Path") as mock_path_cls,
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_dir", return_value=False),
+            patch_sync("is_same_paths", return_value=False),
+            patch("hsync_client.sync.file_event_handler.Dir.get", return_value=MagicMock()),
+            patch_sync("Path") as mock_path_cls,
             patch.object(self.handler, "_broadcast_event") as mock_broadcast,
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe"),
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe"),
         ):
             mock_path_cls.return_value.stat.return_value = mock_stat
             self.handler.on_modified(event)
@@ -2190,10 +2191,10 @@ class TestFileEventHandler:
         }
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_dir", return_value=False),
-            patch("hsync_client.file_event_handler.is_same_paths", return_value=False),
-            patch("hsync_client.file_event_handler.threading.Timer"),
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_dir", return_value=False),
+            patch_sync("is_same_paths", return_value=False),
+            patch("hsync_client.sync.file_event_handler.threading.Timer"),
             patch.object(self.handler, "_broadcast_event") as mock_broadcast,
             patch.object(self.handler, "_on_deleted"),
         ):
@@ -2232,10 +2233,10 @@ class TestFileEventHandler:
         }
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_dir", return_value=False),
-            patch("hsync_client.file_event_handler.is_same_paths", return_value=False),
-            patch("hsync_client.file_event_handler.threading.Timer"),
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_dir", return_value=False),
+            patch_sync("is_same_paths", return_value=False),
+            patch("hsync_client.sync.file_event_handler.threading.Timer"),
             patch.object(self.handler, "_broadcast_event") as mock_broadcast,
             patch.object(self.handler, "_on_deleted"),
         ):
@@ -2275,14 +2276,14 @@ class TestFileEventHandler:
         mock_stat.st_size = 4096
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_dir", return_value=False),
-            patch("hsync_client.file_event_handler.is_same_paths", return_value=False),
-            patch("hsync_client.file_event_handler.threading.Timer"),
-            patch("hsync_client.file_event_handler.Dir.get", return_value=MagicMock()),
-            patch("hsync_client.file_event_handler.Path") as mock_path_cls,
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_dir", return_value=False),
+            patch_sync("is_same_paths", return_value=False),
+            patch("hsync_client.sync.file_event_handler.threading.Timer"),
+            patch("hsync_client.sync.file_event_handler.Dir.get", return_value=MagicMock()),
+            patch_sync("Path") as mock_path_cls,
             patch.object(self.handler, "_broadcast_event") as mock_broadcast,
-            patch("hsync_client.remote_websocket.run_coroutine_threadsafe"),
+            patch("hsync_client.remote.websocket.run_coroutine_threadsafe"),
         ):
             mock_path_cls.return_value.stat.return_value = mock_stat
             self.handler.on_deleted(delete_event)
@@ -2332,9 +2333,9 @@ class TestRemoteModeOriginLabels:
         }
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.Dir") as mock_dir,
-            patch("hsync_client.file_event_handler.log") as mock_log,
+            patch_sync("CONFIG", config),
+            patch_sync("Dir") as mock_dir,
+            patch_sync("log") as mock_log,
             patch.object(self.handler, "_broadcast_event"),
         ):
             mock_dir.get.return_value = MagicMock()
@@ -2357,9 +2358,9 @@ class TestRemoteModeOriginLabels:
         }
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.log") as mock_log,
-            patch("hsync_client.file_event_handler.threading.Timer"),
+            patch_sync("CONFIG", config),
+            patch_sync("log") as mock_log,
+            patch("hsync_client.sync.file_event_handler.threading.Timer"),
             patch.object(self.handler, "_broadcast_event"),
         ):
             self.handler.on_deleted(event)
@@ -2374,7 +2375,7 @@ class TestMetadataTouchLog:
     def test_the_line_includes_the_current_size(self):
         from hsync_common.format import format_bytes
 
-        from hsync_client.file_event_handler import touch_log_line
+        from hsync_client.sync.file_event_handler import touch_log_line
 
         size = 12 * 1024 * 1024
 
@@ -2383,7 +2384,7 @@ class TestMetadataTouchLog:
         assert line == f'[TOUCH] mtime change: "/bucket/song.mp3" {format_bytes(size)}'
 
     def test_content_unchanged_is_the_touch_rule(self):
-        from hsync_client.file_event_handler import content_unchanged
+        from hsync_client.sync.file_event_handler import content_unchanged
 
         assert content_unchanged("abc", "abc") is True
         assert content_unchanged("abc", "def") is False  # the bytes moved on
@@ -2391,7 +2392,7 @@ class TestMetadataTouchLog:
         assert content_unchanged("", "abc") is False  # no real identity
 
     def test_the_fold_folds_a_repeat_and_allows_a_later_change(self, monkeypatch):
-        from hsync_client import file_event_handler as feh
+        from hsync_client.sync import file_event_handler as feh
 
         stamps = iter([100.0, 100.2, 101.0])
         monkeypatch.setattr(feh, "monotonic", lambda: next(stamps))
@@ -2418,9 +2419,7 @@ class TestMetadataTouchLog:
             handler._last_broadcast_hash[str(path)] = file_obj.sha256sum
             monkeypatch.setattr(handler, "_on_metadata_changed", MagicMock())
 
-            with patch(
-                "hsync_client.file_event_handler.CONFIG", {"SYNC_DIRECTION": "bidirectional"}
-            ):
+            with patch_sync("CONFIG", {"SYNC_DIRECTION": "bidirectional"}):
                 for _ in range(3):
                     handler._last_mode[str(path)] = path.stat().st_mode & 0o7777
                     handler._last_mtime[str(path)] = 1  # stale: classifies as mtime

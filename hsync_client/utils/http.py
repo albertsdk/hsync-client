@@ -10,13 +10,13 @@ from typing import TYPE_CHECKING, Any, cast
 from hsync_common.protocol import rest as rest_protocol
 from hsync_common.protocol.events import ConnectionErrorCode
 
-from hsync_client.config import CONFIG
-from hsync_client.constants import (
+from hsync_client.config.constants import (
     HTTP_TIMEOUT_DEFAULT,
     MIN_BANDWIDTH_BPS,
     UPLOAD_STALL_TIMEOUT_MAX_S,
     UPLOAD_STALL_TIMEOUT_S,
 )
+from hsync_client.config.model import CONFIG
 
 if TYPE_CHECKING:
     from requests import Response, Session
@@ -175,7 +175,7 @@ def get_http_session(
 
     When ``MASTER_CERT_FINGERPRINT`` (P2P) or ``SERVER_CERT_FINGERPRINT`` (server)
     is set the session mounts a
-    :class:`~hsync_client.ssl_utils.FingerprintHTTPAdapter`, which binds the
+    :class:`~hsync_client.net.tls.FingerprintHTTPAdapter`, which binds the
     SHA-256 fingerprint check to the very TLS connection that carries the
     request. This eliminates the previous TOCTOU gap where the certificate was
     probed on a separate connection and the real request ran with
@@ -207,7 +207,7 @@ def get_http_session(
     session = Session()
     retries = _retry_policy()
     if fingerprint:
-        from hsync_client.ssl_utils import FingerprintHTTPAdapter
+        from hsync_client.net.tls import FingerprintHTTPAdapter
 
         _suppress_insecure_warning()
         session.mount("https://", FingerprintHTTPAdapter(str(fingerprint), max_retries=retries))

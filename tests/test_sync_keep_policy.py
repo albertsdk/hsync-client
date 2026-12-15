@@ -9,10 +9,11 @@ import asyncio
 from unittest.mock import patch
 
 from hsync_common.models.file import File
+from hsync_common.models.sync_action import SyncAction, SyncActionName
 from hsync_common.protocol.events import UiEventName
 
-from hsync_client import sync as sync_module
-from hsync_client.sync import SyncAction, SyncActionName
+from hsync_client.sync.cycle import sync as sync_module_sync
+from tests.sync_owner import patch_sync
 
 NAMES = ("a.txt", "b.txt", "c.txt")
 
@@ -37,23 +38,23 @@ def _run_cycle(tmp_path, policy: str, threshold: int):
     }
 
     with (
-        patch("hsync_client.sync.CONFIG", config),
-        patch("hsync_client.sync.get_files_local", return_value=[]),
-        patch("hsync_client.sync.get_files_remote", return_value=[]),
-        patch("hsync_client.sync.get_sync_actions", return_value=actions),
-        patch("hsync_client.sync.get_tombstones_remote", return_value={}),
-        patch("hsync_client.sync.get_dirs_remote", return_value=None),
-        patch("hsync_client.sync.push_tombstones_remote"),
-        patch("hsync_client.sync.emit_folder_size"),
-        patch("hsync_client.sync._cleanup_partial_files"),
-        patch("hsync_client.sync.ensure_hsynckeep_files"),
-        patch("hsync_client.sync.sync_state"),
-        patch(
-            "hsync_client.sync.emit_event",
+        patch_sync("CONFIG", config),
+        patch_sync("get_files_local", return_value=[]),
+        patch_sync("get_files_remote", return_value=[]),
+        patch_sync("get_sync_actions", return_value=actions),
+        patch_sync("get_tombstones_remote", return_value={}),
+        patch_sync("get_dirs_remote", return_value=None),
+        patch_sync("push_tombstones_remote"),
+        patch_sync("emit_folder_size"),
+        patch_sync("_cleanup_partial_files"),
+        patch_sync("ensure_hsynckeep_files"),
+        patch_sync("sync_state"),
+        patch_sync(
+            "emit_event",
             side_effect=lambda name, **kw: events.append((name, kw)),
         ),
     ):
-        result = asyncio.run(sync_module.sync())
+        result = asyncio.run(sync_module_sync())
     return result, events
 
 
@@ -120,22 +121,22 @@ def _run_with_a_tracked_missing_file(tmp_path, policy: str):
     }
 
     with (
-        patch("hsync_client.sync.CONFIG", config),
-        patch("hsync_client.sync.get_files_local", return_value=[]),
-        patch("hsync_client.sync.get_files_remote", return_value=[]),
-        patch("hsync_client.sync.get_sync_actions", return_value=[]),
-        patch("hsync_client.sync.get_tombstones_remote", return_value={}),
-        patch("hsync_client.sync.get_dirs_remote", return_value=None),
-        patch("hsync_client.sync.push_tombstones_remote"),
-        patch("hsync_client.sync.emit_folder_size"),
-        patch("hsync_client.sync.emit_event"),
-        patch("hsync_client.sync._cleanup_partial_files"),
-        patch("hsync_client.sync.ensure_hsynckeep_files"),
-        patch("hsync_client.sync.sync_state", state),
-        patch("hsync_client.tombstones.record_deletions_by_key", side_effect=_capture),
-        patch("hsync_client.tombstones.flush"),
+        patch_sync("CONFIG", config),
+        patch_sync("get_files_local", return_value=[]),
+        patch_sync("get_files_remote", return_value=[]),
+        patch_sync("get_sync_actions", return_value=[]),
+        patch_sync("get_tombstones_remote", return_value={}),
+        patch_sync("get_dirs_remote", return_value=None),
+        patch_sync("push_tombstones_remote"),
+        patch_sync("emit_folder_size"),
+        patch_sync("emit_event"),
+        patch_sync("_cleanup_partial_files"),
+        patch_sync("ensure_hsynckeep_files"),
+        patch_sync("sync_state", state),
+        patch("hsync_client.state.tombstones.record_deletions_by_key", side_effect=_capture),
+        patch("hsync_client.state.tombstones.flush"),
     ):
-        asyncio.run(sync_module.sync())
+        asyncio.run(sync_module_sync())
     return recorded
 
 
@@ -160,23 +161,23 @@ def _run_upload_only_cycle(tmp_path, peers):
         "MASS_DELETE_PERCENT": 0,
     }
     with (
-        patch("hsync_client.sync.CONFIG", config),
-        patch("hsync_client.sync.get_files_local", return_value=[]),
-        patch("hsync_client.sync.get_files_remote", return_value=[]),
-        patch("hsync_client.sync.get_sync_actions", return_value=[]),
-        patch("hsync_client.sync.get_tombstones_remote", return_value={}),
-        patch("hsync_client.sync.get_dirs_remote", return_value=None),
-        patch("hsync_client.sync.push_tombstones_remote"),
-        patch("hsync_client.sync.emit_folder_size"),
-        patch("hsync_client.sync._cleanup_partial_files"),
-        patch("hsync_client.sync.ensure_hsynckeep_files"),
-        patch("hsync_client.sync.sync_state"),
-        patch(
-            "hsync_client.sync.emit_event",
+        patch_sync("CONFIG", config),
+        patch_sync("get_files_local", return_value=[]),
+        patch_sync("get_files_remote", return_value=[]),
+        patch_sync("get_sync_actions", return_value=[]),
+        patch_sync("get_tombstones_remote", return_value={}),
+        patch_sync("get_dirs_remote", return_value=None),
+        patch_sync("push_tombstones_remote"),
+        patch_sync("emit_folder_size"),
+        patch_sync("_cleanup_partial_files"),
+        patch_sync("ensure_hsynckeep_files"),
+        patch_sync("sync_state"),
+        patch_sync(
+            "emit_event",
             side_effect=lambda name, **kw: events.append((name, kw)),
         ),
     ):
-        asyncio.run(sync_module.sync(p2p_mode=True, peer_direction_provider=lambda: list(peers)))
+        asyncio.run(sync_module_sync(p2p_mode=True, peer_direction_provider=lambda: list(peers)))
     return [payload for name, payload in events if name == UiEventName.sync_complete][0]
 
 
@@ -203,23 +204,23 @@ def test_the_report_is_absent_without_a_provider(tmp_path):
         "MASS_DELETE_PERCENT": 0,
     }
     with (
-        patch("hsync_client.sync.CONFIG", config),
-        patch("hsync_client.sync.get_files_local", return_value=[]),
-        patch("hsync_client.sync.get_files_remote", return_value=[]),
-        patch("hsync_client.sync.get_sync_actions", return_value=[]),
-        patch("hsync_client.sync.get_tombstones_remote", return_value={}),
-        patch("hsync_client.sync.get_dirs_remote", return_value=None),
-        patch("hsync_client.sync.push_tombstones_remote"),
-        patch("hsync_client.sync.emit_folder_size"),
-        patch("hsync_client.sync._cleanup_partial_files"),
-        patch("hsync_client.sync.ensure_hsynckeep_files"),
-        patch("hsync_client.sync.sync_state"),
-        patch(
-            "hsync_client.sync.emit_event",
+        patch_sync("CONFIG", config),
+        patch_sync("get_files_local", return_value=[]),
+        patch_sync("get_files_remote", return_value=[]),
+        patch_sync("get_sync_actions", return_value=[]),
+        patch_sync("get_tombstones_remote", return_value={}),
+        patch_sync("get_dirs_remote", return_value=None),
+        patch_sync("push_tombstones_remote"),
+        patch_sync("emit_folder_size"),
+        patch_sync("_cleanup_partial_files"),
+        patch_sync("ensure_hsynckeep_files"),
+        patch_sync("sync_state"),
+        patch_sync(
+            "emit_event",
             side_effect=lambda name, **kw: events.append((name, kw)),
         ),
     ):
-        asyncio.run(sync_module.sync(p2p_mode=True))
+        asyncio.run(sync_module_sync(p2p_mode=True))
     payload = [p for n, p in events if n == UiEventName.sync_complete][0]
     assert "send_accepted" not in payload
     assert "send_ignored" not in payload
@@ -236,24 +237,24 @@ def test_a_bidirectional_cycle_reports_nothing(tmp_path):
         "MASS_DELETE_PERCENT": 0,
     }
     with (
-        patch("hsync_client.sync.CONFIG", config),
-        patch("hsync_client.sync.get_files_local", return_value=[]),
-        patch("hsync_client.sync.get_files_remote", return_value=[]),
-        patch("hsync_client.sync.get_sync_actions", return_value=[]),
-        patch("hsync_client.sync.get_tombstones_remote", return_value={}),
-        patch("hsync_client.sync.get_dirs_remote", return_value=None),
-        patch("hsync_client.sync.push_tombstones_remote"),
-        patch("hsync_client.sync.emit_folder_size"),
-        patch("hsync_client.sync._cleanup_partial_files"),
-        patch("hsync_client.sync.ensure_hsynckeep_files"),
-        patch("hsync_client.sync.sync_state"),
-        patch(
-            "hsync_client.sync.emit_event",
+        patch_sync("CONFIG", config),
+        patch_sync("get_files_local", return_value=[]),
+        patch_sync("get_files_remote", return_value=[]),
+        patch_sync("get_sync_actions", return_value=[]),
+        patch_sync("get_tombstones_remote", return_value={}),
+        patch_sync("get_dirs_remote", return_value=None),
+        patch_sync("push_tombstones_remote"),
+        patch_sync("emit_folder_size"),
+        patch_sync("_cleanup_partial_files"),
+        patch_sync("ensure_hsynckeep_files"),
+        patch_sync("sync_state"),
+        patch_sync(
+            "emit_event",
             side_effect=lambda name, **kw: events.append((name, kw)),
         ),
     ):
         asyncio.run(
-            sync_module.sync(
+            sync_module_sync(
                 p2p_mode=True, peer_direction_provider=lambda: [("C" * 21, "upload-only")]
             )
         )

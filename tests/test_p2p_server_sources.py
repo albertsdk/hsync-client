@@ -6,8 +6,8 @@ from unittest.mock import patch
 import pytest
 import requests
 
-from hsync_client.p2p_peers import get_free_port
-from hsync_client.p2p_server import P2PServer
+from hsync_client.p2p.peers import get_free_port
+from hsync_client.p2p.server import P2PServer
 
 from .p2p_helpers import unauth_write_config
 
@@ -44,7 +44,7 @@ def server(tmp_path):
     service = _Service(response=_response())
     srv = P2PServer(port=port, use_https=False, source_service=service)
     srv.start()
-    with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+    with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
         yield srv, port, tmp_path, service
     srv.stop()
 
@@ -74,7 +74,7 @@ def test_no_source_service_is_not_found(tmp_path):
     srv = P2PServer(port=port, use_https=False)
     srv.start()
     try:
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             assert _post(port, payload=_payload()).status_code == 404
     finally:
         srv.stop()

@@ -47,7 +47,7 @@ pytestmark = pytest.mark.skipif(not _P2P_ENABLED, reason=_P2P_REASON)
 # Regression guard for the reported sequence: the slave recorded the offline
 # deletion marker from a merge base that did not carry the master's clock, so the
 # marker could not dominate the remote version and the file was downloaded again.
-# `sync.py::_reconcile_tombstones` now inherits that clock from the remote listing
+# `hsync_client/sync/deletions.py::_reconcile_tombstones` now inherits that clock from the remote listing
 # when the remote copy is byte-identical to the deleted base.
 # The album folder the user deleted, named like the reported one.
 TREE = "Crono"

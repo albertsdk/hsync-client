@@ -10,8 +10,8 @@ while the transfer was running.
 
 from pathlib import Path
 
-from hsync_client import config as client_config
-from hsync_client.tombstones import (
+from hsync_client.config import model as client_config
+from hsync_client.state.tombstones import (
     clear_deletion,
     deletion_marker_snapshot,
     destination_mutation_since,

@@ -19,9 +19,10 @@ from unittest.mock import patch
 
 import pytest
 from hsync_common import deletions
+from hsync_common.fs import rmtree_converging
 
-from hsync_client.p2p_peers import get_free_port
-from hsync_client.p2p_server import P2PServer, rmtree_converging
+from hsync_client.p2p.peers import get_free_port
+from hsync_client.p2p.server import P2PServer
 
 from .p2p_helpers import unauth_write_config
 
@@ -97,7 +98,7 @@ class TestDeleteEndpointClosesItsTree:
         import requests
 
         with (
-            patch("hsync_client.p2p_server.CONFIG", unauth_write_config(tmp_path)),
+            patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(tmp_path)),
             patch("shutil.rmtree", always_failing),
         ):
             response = requests.delete(
@@ -115,7 +116,7 @@ class TestWritesInsideAnInFlightDelete:
 
         _, port = server
         deletions.begin_tree_delete(str(tmp_path / "Music"))
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(tmp_path)):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(tmp_path)):
             response = requests.post(_dirs_url(port), params={"path": "Music/Crono"}, timeout=5)
 
         assert response.status_code == 409
@@ -128,7 +129,7 @@ class TestWritesInsideAnInFlightDelete:
         deletions.begin_tree_delete(str(tmp_path / "Music"))
         files = {"file": ("1.mp3", b"content")}
         data = {"path": "Music/i_o", "size": "7", "sha256sum": "0" * 64}
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(tmp_path)):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(tmp_path)):
             response = requests.post(_files_url(port), files=files, data=data, timeout=5)
 
         assert response.status_code == 409
@@ -141,7 +142,7 @@ class TestWritesInsideAnInFlightDelete:
         source = tmp_path / "track.mp3"
         source.write_text("x")
         deletions.begin_tree_delete(str(tmp_path / "Music"))
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(tmp_path)):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(tmp_path)):
             response = requests.patch(
                 _files_url(port),
                 params={"src": "track.mp3", "dst": "Music/track.mp3"},
@@ -161,7 +162,7 @@ class TestWritesInsideAnInFlightDelete:
         deletions.begin_tree_delete(str(tmp_path / "Music"))
         deletions.end_tree_delete(str(tmp_path / "Music"))
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(tmp_path)):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(tmp_path)):
             response = requests.post(_dirs_url(port), params={"path": "Music/Crono"}, timeout=5)
 
         assert response.status_code == 201
@@ -185,7 +186,7 @@ class TestARemoteDeleteOfTheLastFile:
         tree.mkdir()
         (tree / "01.mp3").write_text("x")
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(tmp_path)):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(tmp_path)):
             response = requests.delete(
                 _files_url(port),
                 params={
@@ -209,7 +210,7 @@ class TestARemoteDeleteOfTheLastFile:
         (tree / "01.mp3").write_text("x")
         (tree / "02.mp3").write_text("y")
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(tmp_path)):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(tmp_path)):
             response = requests.delete(
                 _files_url(port),
                 params={
@@ -233,7 +234,7 @@ class TestARemoteDeleteOfTheLastFile:
         tree.mkdir()
         (tree / "01.mp3").write_text("x")
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(tmp_path)):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(tmp_path)):
             response = requests.delete(
                 _files_url(port), params={"path": "Crono/01.mp3", "is_dir": "false"}, timeout=5
             )
@@ -253,7 +254,7 @@ class TestKeepPolicyRefusesPeerDelete:
         victim.write_text("payload")
 
         config = unauth_write_config(tmp_path, DELETION_POLICY="keep")
-        with patch("hsync_client.p2p_server.CONFIG", config):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", config):
             response = requests.delete(
                 _files_url(port), params={"path": "keep-me.txt", "is_dir": "false"}, timeout=5
             )
@@ -274,7 +275,7 @@ class TestKeepPolicyRefusesPeerDelete:
         (tree / "i_o" / "1.mp3").write_text("x")
 
         config = unauth_write_config(tmp_path, DELETION_POLICY="keep")
-        with patch("hsync_client.p2p_server.CONFIG", config):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", config):
             response = requests.delete(
                 _files_url(port), params={"path": "Music", "is_dir": "true"}, timeout=5
             )

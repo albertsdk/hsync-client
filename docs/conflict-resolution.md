@@ -225,7 +225,7 @@ per-folder state DB, keyed by the `.hsyncfolder` UUID. Properties:
 - **Outside the bucket** — WAL/FULL SQLite on the system state directory;
   the bucket only holds the `.hsyncfolder` marker.
 - **Garbage collected** — entries for files no longer in the bucket are pruned.
-- **Thread-safe** — wrapped by a re-entrant lock in `hsync_client.sync_state`
+- **Thread-safe** — wrapped by a re-entrant lock in `hsync_client.state.sync_state`
   because transfers record their base from the parallel transfer thread pool.
 
 The recorded clock after a sync is `merge(local_effective, remote_advertised)`

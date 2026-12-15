@@ -19,8 +19,8 @@ from unittest.mock import patch
 
 import pytest
 
-from hsync_client.p2p_peers import get_free_port
-from hsync_client.p2p_server import P2PServer
+from hsync_client.p2p.peers import get_free_port
+from hsync_client.p2p.server import P2PServer
 
 from .p2p_helpers import unauth_write_config
 
@@ -69,7 +69,7 @@ class TestLANResumableUpload:
         import requests
 
         _, port = server
-        with patch("hsync_client.p2p_server.CONFIG", config):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", config):
             resp = requests.get(
                 self._status_url(port),
                 params={"filename": "newfile.txt", "sha256sum": "a" * 64, "size": 100},
@@ -93,7 +93,7 @@ class TestLANResumableUpload:
 
         sha = hashlib.sha256(content).hexdigest()
 
-        with patch("hsync_client.p2p_server.CONFIG", config):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", config):
             resp = requests.get(
                 self._status_url(port),
                 params={"filename": "complete.txt", "sha256sum": sha, "size": len(content)},
@@ -117,7 +117,7 @@ class TestLANResumableUpload:
             b"partial content chunk 1" + b"\x00" * (declared_size - len(content))
         ).hexdigest()
 
-        with patch("hsync_client.p2p_server.CONFIG", config):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", config):
             # Upload first chunk with offset=0
             files = {"file": ("bigfile.txt", content)}
             data = {
@@ -160,7 +160,7 @@ class TestLANResumableUpload:
 
         sha = hashlib.sha256(full_content).hexdigest()
 
-        with patch("hsync_client.p2p_server.CONFIG", config):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", config):
             # Step 1: Upload first chunk (partial)
             files = {"file": ("resume.txt", chunk1)}
             data = {
@@ -220,7 +220,7 @@ class TestLANResumableUpload:
         from hsync_common.path_validation import is_internal_name
         from hsync_common.transfer_paths import transfer_sidecar
 
-        from hsync_client.constants import PARTIAL_DOWNLOAD_SUFFIX
+        from hsync_client.config.constants import PARTIAL_DOWNLOAD_SUFFIX
 
         _, port = server
         name = "f" * 255
@@ -243,7 +243,7 @@ class TestLANResumableUpload:
             "corrected_mtime": "0",
         }
 
-        with patch("hsync_client.p2p_server.CONFIG", config):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", config):
             resp = requests.post(
                 self._upload_url(port),
                 files={"file": (name, chunk1)},
@@ -287,7 +287,7 @@ class TestLANResumableUpload:
 
         import requests
 
-        from hsync_client.p2p_server import P2PEndpointMixin
+        from hsync_client.p2p.endpoints.endpoints import P2PEndpointMixin
         from hsync_client.utils.paths import is_inflight_partial
 
         _, port = server
@@ -302,7 +302,7 @@ class TestLANResumableUpload:
             return original(handler, ctx, form_fields)
 
         with (
-            patch("hsync_client.p2p_server.CONFIG", config),
+            patch("hsync_client.p2p.endpoints.core.CONFIG", config),
             patch.object(P2PEndpointMixin, "_finalize_upload", _spy),
         ):
             resp = requests.post(
@@ -340,7 +340,7 @@ class TestLANResumableUpload:
         sha = hashlib.sha256(chunk + b"\x00" * (declared - len(chunk))).hexdigest()
         part_file = tmp_path / "kept.txt.part"
 
-        with patch("hsync_client.p2p_server.CONFIG", config):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", config):
             resp = requests.post(
                 self._upload_url(port),
                 files={"file": ("kept.txt", chunk)},
@@ -371,7 +371,7 @@ class TestLANResumableUpload:
         _, port = server
         content = b"some compressed content"
 
-        with patch("hsync_client.p2p_server.CONFIG", config):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", config):
             files = {"file": ("compressed.txt", content)}
             data = {
                 "cid": "test_cid_12345678901",
@@ -405,7 +405,7 @@ class TestLANResumableUpload:
         part_file = tmp_path / "mismatch.txt.part"
         part_file.write_bytes(b"x" * 100)
 
-        with patch("hsync_client.p2p_server.CONFIG", config):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", config):
             files = {"file": ("mismatch.txt", b"new data")}
             data = {
                 "cid": "test_cid_12345678901",
@@ -436,7 +436,7 @@ class TestLANResumableUpload:
         import requests
 
         _, port = server
-        with patch("hsync_client.p2p_server.CONFIG", config):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", config):
             files = {"file": ("noresume.txt", b"new data")}
             data = {
                 "cid": "test_cid_12345678901",
@@ -469,7 +469,7 @@ class TestLANResumableUpload:
 
         import requests
 
-        from hsync_client.p2p_server import _path_lock_for
+        from hsync_client.p2p.endpoints.upload import _path_lock_for
 
         _, port = server
         lock = _path_lock_for(str(tmp_path / "locked.txt"))
@@ -478,7 +478,7 @@ class TestLANResumableUpload:
 
         def upload() -> None:
             try:
-                with patch("hsync_client.p2p_server.CONFIG", config):
+                with patch("hsync_client.p2p.endpoints.core.CONFIG", config):
                     requests.post(
                         self._upload_url(port),
                         files={"file": ("locked.txt", b"data")},
@@ -527,7 +527,7 @@ class TestUploadStatusEdgeCases:
         import requests
 
         _, port = server
-        with patch("hsync_client.p2p_server.CONFIG", config):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", config):
             response = requests.get(
                 f"http://localhost:{port}/api/v1/buckets/test/files/upload-status",
                 timeout=5,
@@ -540,7 +540,7 @@ class TestUploadStatusEdgeCases:
         _, port = server
         (tmp_path / "resume.bin.part").write_bytes(b"0123456789")
 
-        with patch("hsync_client.p2p_server.CONFIG", config):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", config):
             response = requests.get(
                 f"http://localhost:{port}/api/v1/buckets/test/files/upload-status",
                 params={"filename": "resume.bin", "size": 100},
@@ -561,7 +561,7 @@ class TestUploadStatusEdgeCases:
         part = tmp_path / "too-big.bin.part"
         part.write_bytes(b"x" * 200)
 
-        with patch("hsync_client.p2p_server.CONFIG", config):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", config):
             response = requests.get(
                 f"http://localhost:{port}/api/v1/buckets/test/files/upload-status",
                 params={"filename": "too-big.bin", "size": 100},
@@ -576,7 +576,7 @@ class TestUploadStatusEdgeCases:
         import requests
 
         _, port = server
-        with patch("hsync_client.p2p_server.CONFIG", config):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", config):
             response = requests.get(
                 f"http://localhost:{port}/api/v1/buckets/test/files/upload-status",
                 params={"filename": "../escape.bin"},
@@ -590,7 +590,7 @@ class TestUploadStatusEdgeCases:
         _, port = server
         (tmp_path / "resume.bin.part").write_bytes(b"0123456789")
 
-        with patch("hsync_client.p2p_server.CONFIG", config):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", config):
             response = requests.get(
                 f"http://localhost:{port}/api/v1/buckets/test/files/upload-status",
                 params={"filename": "resume.bin", "size": "not-a-number"},

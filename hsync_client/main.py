@@ -47,7 +47,7 @@ def _answer_display_flag() -> bool:
         return True
 
     if argv[0] == "--help-symbols":
-        from hsync_client.log_labels import legend_lines
+        from hsync_client.telemetry.log_labels import legend_lines
 
         for line in legend_lines():
             print(line)
@@ -92,7 +92,7 @@ def main() -> None:
 
     # Imported here, after the helper diversion, so the diverted child never
     # pays for the heavy CLI import.
-    from hsync_client.cli import run
+    from hsync_client.cli.app import run
 
     run()
 

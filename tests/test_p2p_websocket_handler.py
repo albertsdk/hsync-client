@@ -16,7 +16,9 @@ from watchdog.events import (
     FileMovedEvent,
 )
 
-from hsync_client.p2p_websocket import P2PMasterFileEventHandler, P2PWebSocketServer
+from hsync_client.p2p.ws.handlers import P2PMasterFileEventHandler
+from hsync_client.p2p.ws.server import P2PWebSocketServer
+from tests.sync_owner import patch_sync
 
 
 class TestLANFileEventHandler:
@@ -47,7 +49,7 @@ class TestLANFileEventHandler:
         re-classify even when the master broadcasts nothing.
         """
         config = {"SYNC_DIRECTION": "download-only"}
-        with patch("hsync_client.p2p_websocket.CONFIG", config):
+        with patch("hsync_client.p2p.ws.runtime.CONFIG", config):
             handler._broadcast_event(FileCreatedEvent("/share/a.bin"))
 
         ws_server._notify_local_change.assert_called_once_with()
@@ -79,8 +81,8 @@ class TestLANFileEventHandler:
         }
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.Dir") as mock_dir,
+            patch_sync("CONFIG", config),
+            patch_sync("Dir") as mock_dir,
         ):
             mock_dir_obj = MagicMock()
             mock_dir.get.return_value = mock_dir_obj
@@ -107,8 +109,8 @@ class TestLANFileEventHandler:
         }
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.Symlink") as mock_symlink,
+            patch_sync("CONFIG", config),
+            patch_sync("Symlink") as mock_symlink,
         ):
             mock_symlink_obj = MagicMock()
             mock_symlink.get.return_value = mock_symlink_obj
@@ -131,7 +133,7 @@ class TestLANFileEventHandler:
             "REMOTE_BUCKET": "remote",
         }
 
-        with patch("hsync_client.file_event_handler.CONFIG", config):
+        with patch_sync("CONFIG", config):
             handler.on_created(event)
 
             # Should not broadcast
@@ -157,8 +159,8 @@ class TestLANFileEventHandler:
         }
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.Dir") as mock_dir,
+            patch_sync("CONFIG", config),
+            patch_sync("Dir") as mock_dir,
         ):
             mock_dir_obj = MagicMock()
             mock_dir.get.return_value = mock_dir_obj
@@ -191,10 +193,10 @@ class TestLANFileEventHandler:
         }
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.is_hidden_dir", return_value=False),
-            patch("hsync_client.file_event_handler.Dir") as mock_dir,
-            patch("hsync_client.file_event_handler.threading.Timer"),
+            patch_sync("CONFIG", config),
+            patch_sync("is_hidden_dir", return_value=False),
+            patch_sync("Dir") as mock_dir,
+            patch("hsync_client.sync.file_event_handler.threading.Timer"),
         ):
             mock_dir_obj = MagicMock()
             mock_dir.get.return_value = mock_dir_obj
@@ -233,9 +235,9 @@ class TestLANFileEventHandler:
         }
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.Dir") as mock_dir,
-            patch("hsync_client.file_event_handler.is_hidden_dir", return_value=False),
+            patch_sync("CONFIG", config),
+            patch_sync("Dir") as mock_dir,
+            patch_sync("is_hidden_dir", return_value=False),
         ):
             mock_dir_obj = MagicMock()
             mock_dir.get.return_value = mock_dir_obj
@@ -277,8 +279,8 @@ class TestLANFileEventHandler:
         }
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.Dir") as mock_dir,
+            patch_sync("CONFIG", config),
+            patch_sync("Dir") as mock_dir,
         ):
             mock_dir_obj = MagicMock()
             mock_dir.get.return_value = mock_dir_obj
@@ -303,9 +305,9 @@ class TestLANFileEventHandler:
         }
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.p2p_websocket.CONFIG", config),
-            patch("hsync_client.file_event_handler.File") as mock_file,
+            patch_sync("CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
+            patch_sync("File") as mock_file,
         ):
             mock_file_obj = MagicMock()
             mock_file_obj.filepath = str(test_file)
@@ -327,7 +329,7 @@ class TestLANFileEventHandler:
             patch.object(handler, "_on_deleted") as marker,
             patch.object(handler, "_make_event", return_value=MagicMock()),
             patch.object(handler, "_broadcast_event"),
-            patch("hsync_client.file_event_handler.File") as mock_file,
+            patch_sync("File") as mock_file,
         ):
             mock_file.get.return_value = MagicMock()
             handler.on_moved(FileMovedEvent(str(src), str(dst)))
@@ -347,7 +349,7 @@ class TestLANFileEventHandler:
             patch.object(handler, "_on_deleted") as marker,
             patch.object(handler, "_make_event", return_value=MagicMock()),
             patch.object(handler, "_broadcast_event"),
-            patch("hsync_client.file_event_handler.Dir") as mock_dir,
+            patch_sync("Dir") as mock_dir,
         ):
             mock_dir.get.return_value = MagicMock()
             handler.on_moved(DirMovedEvent(str(old_dir), str(new_dir)))
@@ -368,7 +370,7 @@ class TestLANFileEventHandler:
         with (
             patch.object(handler, "on_deleted") as deleted,
             patch.object(handler, "_broadcast_symlink") as broadcast,
-            patch("hsync_client.file_event_handler.File") as mock_file,
+            patch_sync("File") as mock_file,
         ):
             handler.on_moved(FileMovedEvent(str(src), str(dst)))
 
@@ -386,15 +388,15 @@ class TestLANFileEventHandler:
         """
         from hsync_common.models.tombstone import tombstone_key
 
-        from hsync_client import tombstones as ts_mod
-        from hsync_client.p2p_websocket import _record_deletion_marker
-        from hsync_client.sync import _tombstone_clock_dominates
+        from hsync_client.p2p.ws.events import _record_deletion_marker
+        from hsync_client.state import tombstones as ts_mod
+        from hsync_client.sync.paths import _tombstone_clock_dominates
 
         cid = "TestMaster12345678901"
         config = {"LOCAL_BUCKET": str(tmp_path), "CID": cid}
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
-            patch("hsync_client.state_backend.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
+            patch("hsync_client.state.backend.CONFIG", config),
         ):
             _record_deletion_marker(str(tmp_path / "x.jpg"))
             entry = ts_mod.get_payload()[tombstone_key("x.jpg")]
@@ -404,7 +406,7 @@ class TestLANFileEventHandler:
 
     def test_peek_inbound_origin(self):
         """Test peek_inbound_origin returns the CID without consuming it."""
-        from hsync_client.p2p_websocket import (
+        from hsync_client.p2p.ws.events import (
             consume_inbound_origin,
             mark_inbound_origin,
             peek_inbound_origin,
@@ -420,7 +422,7 @@ class TestLANFileEventHandler:
 
     def test_origin_cid_on_rename_log(self, handler, tmp_path):
         """Test _origin_cid returns the origin CID for a marked path."""
-        from hsync_client.p2p_websocket import mark_inbound_origin
+        from hsync_client.p2p.ws.events import mark_inbound_origin
 
         src = str(tmp_path / "old.txt")
         dst = str(tmp_path / "new.txt")
@@ -452,8 +454,8 @@ class TestLANFileEventHandler:
         file_obj.filepath = str(test_file)
 
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
-            patch("hsync_client.p2p_websocket.log") as mock_log,
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
+            patch("hsync_client.p2p.ws.handlers.log") as mock_log,
         ):
             handler._on_file_ready(file_obj, str(test_file), from_closed=True)
             handler._on_file_ready(file_obj, str(test_file), from_closed=False)
@@ -471,7 +473,7 @@ class TestLANFileEventHandler:
         inbound-origin map attributes the resulting watchdog event to the
         peer: the label must be REMOTE-prefixed and carry the CID suffix.
         """
-        from hsync_client.p2p_websocket import mark_inbound_origin
+        from hsync_client.p2p.ws.events import mark_inbound_origin
 
         test_file = tmp_path / "test.txt"
         test_file.write_text("content")
@@ -488,8 +490,8 @@ class TestLANFileEventHandler:
         file_obj.filepath = str(test_file)
 
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
-            patch("hsync_client.p2p_websocket.log") as mock_log,
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
+            patch("hsync_client.p2p.ws.handlers.log") as mock_log,
         ):
             handler._on_file_ready(file_obj, str(test_file), from_closed=True)
 
@@ -504,7 +506,7 @@ class TestLANFileEventHandler:
         the inbound-origin map attributes the resulting watchdog event to
         the peer: the label must be REMOTE-prefixed and carry the CID suffix.
         """
-        from hsync_client.p2p_websocket import mark_inbound_origin
+        from hsync_client.p2p.ws.events import mark_inbound_origin
 
         test_file = tmp_path / "deleted.txt"
         mark_inbound_origin(str(test_file), "peer-cid-321")
@@ -520,9 +522,9 @@ class TestLANFileEventHandler:
         }
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.log") as mock_log,
-            patch("hsync_client.file_event_handler.threading.Timer"),
+            patch_sync("CONFIG", config),
+            patch_sync("log") as mock_log,
+            patch("hsync_client.sync.file_event_handler.threading.Timer"),
         ):
             handler.on_deleted(event)
             handler._flush_pending_deletes()
@@ -540,7 +542,7 @@ class TestLANFileEventHandler:
         though the change was peer-caused — the CID suffix degrades together
         with the prefix, keeping the line internally coherent.
         """
-        from hsync_client.p2p_websocket import mark_inbound_origin
+        from hsync_client.p2p.ws.events import mark_inbound_origin
 
         test_file = tmp_path / "test.txt"
         test_file.write_text("content")
@@ -557,8 +559,8 @@ class TestLANFileEventHandler:
         file_obj.filepath = str(test_file)
 
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
-            patch("hsync_client.p2p_websocket.log") as mock_log,
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
+            patch("hsync_client.p2p.ws.handlers.log") as mock_log,
         ):
             handler._on_file_ready(file_obj, str(test_file), from_closed=True)
 
@@ -581,8 +583,8 @@ class TestLANFileEventHandler:
         }
 
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.threading.Timer"),
+            patch_sync("CONFIG", config),
+            patch("hsync_client.sync.file_event_handler.threading.Timer"),
         ):
             handler.on_deleted(event)
             # Deletes are coalesced: the broadcast happens on flush.
@@ -604,7 +606,7 @@ class TestLANFileEventHandler:
             "DELETION_POLICY": "keep",
         }
 
-        with patch("hsync_client.file_event_handler.CONFIG", config):
+        with patch_sync("CONFIG", config):
             handler.on_deleted(event)
 
             # Should not broadcast
@@ -625,7 +627,7 @@ class TestLANFileEventHandler:
         file_obj = File("/test/file.txt")
         event = Event("test-client", "/test", "remote", EventName.added, file_obj)
 
-        with patch("hsync_client.p2p_websocket.CONFIG", config):
+        with patch("hsync_client.p2p.ws.runtime.CONFIG", config):
             handler._broadcast_event(event)
 
             # Should not broadcast in download-only mode
@@ -646,7 +648,7 @@ class TestLANFileEventHandler:
         file_obj = File("/test/file.txt")
         event = Event("test-client", "/test", "remote", EventName.added, file_obj)
 
-        with patch("hsync_client.p2p_websocket.CONFIG", config):
+        with patch("hsync_client.p2p.ws.runtime.CONFIG", config):
             handler._broadcast_event(event)
             ws_server.broadcast_sync.assert_called_once()
 
@@ -684,8 +686,8 @@ class TestLANFileEventHandler:
             "SYNC_DIRECTION": "bidirectional",
         }
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.Dir") as D,
+            patch_sync("CONFIG", config),
+            patch_sync("Dir") as D,
         ):
             D.get.return_value = None
             handler.on_created(event)
@@ -705,8 +707,8 @@ class TestLANFileEventHandler:
             "SYNC_DIRECTION": "bidirectional",
         }
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.Symlink") as S,
+            patch_sync("CONFIG", config),
+            patch_sync("Symlink") as S,
         ):
             S.get.return_value = None
             handler.on_created(event)
@@ -718,7 +720,7 @@ class TestLANFileEventHandler:
         f.write_text("x")
         event = FileCreatedEvent(str(f))
         config = {"CID": "c", "LOCAL_BUCKET": str(tmp_path), "REMOTE_BUCKET": "r"}
-        with patch("hsync_client.file_event_handler.CONFIG", config):
+        with patch_sync("CONFIG", config):
             handler.on_created(event)
             ws_server.broadcast_sync.assert_not_called()
 
@@ -732,7 +734,7 @@ class TestLANFileEventHandler:
             "REMOTE_BUCKET": "r",
             "SYNC_DIRECTION": "bidirectional",
         }
-        with patch("hsync_client.file_event_handler.CONFIG", config):
+        with patch_sync("CONFIG", config):
             handler.on_modified(event)
             ws_server.broadcast_sync.assert_not_called()
 
@@ -749,8 +751,8 @@ class TestLANFileEventHandler:
             "SYNC_DIRECTION": "bidirectional",
         }
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.Dir") as D,
+            patch_sync("CONFIG", config),
+            patch_sync("Dir") as D,
         ):
             D.get.return_value = None
             handler.on_modified(event)
@@ -769,10 +771,10 @@ class TestLANFileEventHandler:
             "SYNC_DIRECTION": "bidirectional",
         }
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.p2p_websocket.CONFIG", config),
-            patch("hsync_client.file_event_handler.SUPPORTS_ON_CLOSED", False),
-            patch("hsync_client.file_event_handler.File") as F,
+            patch_sync("CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
+            patch_sync("SUPPORTS_ON_CLOSED", False),
+            patch_sync("File") as F,
         ):
             F.get.return_value = MagicMock()
             handler.on_modified(event)
@@ -797,8 +799,8 @@ class TestLANFileEventHandler:
 
         config = {"CID": "c", "LOCAL_BUCKET": str(tmp_path), "REMOTE_BUCKET": "r"}
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.SUPPORTS_ON_CLOSED", False),
+            patch_sync("CONFIG", config),
+            patch_sync("SUPPORTS_ON_CLOSED", False),
         ):
             handler.on_modified(event)
             ws_server.broadcast_sync.assert_not_called()
@@ -825,7 +827,7 @@ class TestLANFileEventHandler:
             "REMOTE_BUCKET": "r",
             "SYNC_DIRECTION": "bidirectional",
         }
-        with patch("hsync_client.file_event_handler.CONFIG", config):
+        with patch_sync("CONFIG", config):
             handler._process_file_ready(str(tmp_path / "gone.txt"))
             ws_server.broadcast_sync.assert_not_called()
 
@@ -840,8 +842,8 @@ class TestLANFileEventHandler:
             "SYNC_DIRECTION": "bidirectional",
         }
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.File") as F,
+            patch_sync("CONFIG", config),
+            patch_sync("File") as F,
         ):
             F.get.return_value = None
             handler._process_file_ready(str(f))
@@ -873,7 +875,7 @@ class TestLANFileEventHandler:
             "SYNC_DIRECTION": "bidirectional",
             "DELETION_POLICY": "propagate",
         }
-        with patch("hsync_client.file_event_handler.CONFIG", config):
+        with patch_sync("CONFIG", config):
             handler.on_moved(event)
             ws_server.broadcast_sync.assert_not_called()
 
@@ -889,8 +891,8 @@ class TestLANFileEventHandler:
             "SYNC_DIRECTION": "bidirectional",
         }
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.Dir") as D,
+            patch_sync("CONFIG", config),
+            patch_sync("Dir") as D,
         ):
             D.get.return_value = MagicMock()
             handler.on_moved(event)
@@ -907,8 +909,8 @@ class TestLANFileEventHandler:
             "DELETION_POLICY": "propagate",
         }
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.threading.Timer"),
+            patch_sync("CONFIG", config),
+            patch("hsync_client.sync.file_event_handler.threading.Timer"),
         ):
             # visible->hidden synthesizes on_deleted (now coalesced): flush first.
             handler.on_moved(event)
@@ -925,8 +927,8 @@ class TestLANFileEventHandler:
             "SYNC_DIRECTION": "bidirectional",
         }
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.Dir") as D,
+            patch_sync("CONFIG", config),
+            patch_sync("Dir") as D,
         ):
             D.get.return_value = None
             handler.on_moved(event)
@@ -942,8 +944,8 @@ class TestLANFileEventHandler:
             "SYNC_DIRECTION": "bidirectional",
         }
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.Dir") as D,
+            patch_sync("CONFIG", config),
+            patch_sync("Dir") as D,
         ):
             mock_dir = MagicMock()
             D.get.return_value = mock_dir
@@ -954,7 +956,7 @@ class TestLANFileEventHandler:
         """Test on_moved returns when file source is OS cache."""
         event = FileMovedEvent(str(tmp_path / "Thumbs.db"), str(tmp_path / "visible"))
         config = {"CID": "c", "LOCAL_BUCKET": str(tmp_path), "REMOTE_BUCKET": "r"}
-        with patch("hsync_client.file_event_handler.CONFIG", config):
+        with patch_sync("CONFIG", config):
             handler.on_moved(event)
             ws_server.broadcast_sync.assert_not_called()
 
@@ -968,8 +970,8 @@ class TestLANFileEventHandler:
             "SYNC_DIRECTION": "bidirectional",
         }
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.File") as F,
+            patch_sync("CONFIG", config),
+            patch_sync("File") as F,
         ):
             mock_file = MagicMock()
             F.get.return_value = mock_file
@@ -986,8 +988,8 @@ class TestLANFileEventHandler:
             "SYNC_DIRECTION": "bidirectional",
         }
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.File") as F,
+            patch_sync("CONFIG", config),
+            patch_sync("File") as F,
         ):
             F.get.return_value = None
             handler.on_moved(event)
@@ -1002,7 +1004,7 @@ class TestLANFileEventHandler:
             "REMOTE_BUCKET": "r",
             "SYNC_DIRECTION": "bidirectional",
         }
-        with patch("hsync_client.file_event_handler.CONFIG", config):
+        with patch_sync("CONFIG", config):
             handler.on_deleted(event)
             ws_server.broadcast_sync.assert_not_called()
 
@@ -1015,7 +1017,7 @@ class TestLANFileEventHandler:
             "REMOTE_BUCKET": "r",
             "SYNC_DIRECTION": "bidirectional",
         }
-        with patch("hsync_client.file_event_handler.CONFIG", config):
+        with patch_sync("CONFIG", config):
             handler.on_deleted(event)
             ws_server.broadcast_sync.assert_not_called()
 
@@ -1030,8 +1032,8 @@ class TestLANFileEventHandler:
             "DELETION_POLICY": "propagate",
         }
         with (
-            patch("hsync_client.file_event_handler.CONFIG", config),
-            patch("hsync_client.file_event_handler.threading.Timer"),
+            patch_sync("CONFIG", config),
+            patch("hsync_client.sync.file_event_handler.threading.Timer"),
         ):
             handler.on_deleted(event)
             handler._flush_pending_deletes()

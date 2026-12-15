@@ -8,8 +8,8 @@ Tests for parallel worker optimization in sync.py.
 import os
 from unittest.mock import patch
 
-from hsync_client.constants import WORKER_MEMORY_BUDGET_BYTES
-from hsync_client.sync import _get_optimal_workers
+from hsync_client.config.constants import WORKER_MEMORY_BUDGET_BYTES
+from hsync_client.sync.listings import _get_optimal_workers
 
 
 class TestGetOptimalWorkers:

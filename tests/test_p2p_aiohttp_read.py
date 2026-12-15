@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 from aiohttp import HttpVersion
 
-from hsync_client.p2p_server import _AiohttpTransport
+from hsync_client.p2p.endpoints.transport import _AiohttpTransport
 
 
 class _ChunkedContent:

@@ -36,7 +36,7 @@ from .p2p_helpers import (
 
 _P2P_ENABLED = os.environ.get("HSYNC_BB_P2P") == "1"
 _P2P_REASON = "master-endpoint-change e2e needs the sibling rendezvous + two live clients; set HSYNC_BB_P2P=1 to enable"
-# The runtime seam (see hsync_client/p2p_rendezvous_rdv.py::_test_advertised_endpoints_raw):
+# The runtime seam (see hsync_client/p2p/rendezvous/rdv.py::_test_advertised_endpoints_raw):
 # the file is re-read on every publish, so a test can move a running master.
 _ADV_FILE_ENV = "HSYNC_P2P_TEST_ADVERTISED_ENDPOINTS_FILE"
 

@@ -11,9 +11,11 @@ from requests.exceptions import (
     Timeout,
 )
 
-from hsync_client import sync as sync_mod
-from hsync_client.exceptions import NetworkError, ServerError
+from hsync_client.runtime.errors import NetworkError, ServerError
+from hsync_client.sync import paths as sync_mod
+from hsync_client.sync.cycle import _report_sync_failure as sync_mod__report_sync_failure
 from hsync_client.utils.http import classify_connection_error
+from tests.sync_owner import sync_module_for
 
 
 class TestClassifyConnectionError:
@@ -59,7 +61,9 @@ class TestReportSyncFailure:
     def _capture(self, monkeypatch) -> list[tuple[str, dict]]:
         events: list[tuple[str, dict]] = []
         monkeypatch.setattr(
-            sync_mod, "emit_event", lambda event, **payload: events.append((str(event), payload))
+            sync_module_for("cycle"),
+            "emit_event",
+            lambda event, **payload: events.append((str(event), payload)),
         )
         return events
 
@@ -75,14 +79,14 @@ class TestReportSyncFailure:
             def error(self, message: str, *a, **k) -> None:
                 lines.append(("error", message))
 
-        monkeypatch.setattr(sync_mod, "log", _Recorder())
+        monkeypatch.setattr(sync_module_for("cycle"), "log", _Recorder())
         return lines
 
     def test_a_network_error_carries_reason_and_code(self, monkeypatch):
         events = self._capture(monkeypatch)
         monkeypatch.setitem(sync_mod.CONFIG, "P2P_MODE", False)
 
-        sync_mod._report_sync_failure(
+        sync_mod__report_sync_failure(
             NetworkError(message="Error downloading files list: Connection refused")
         )
 
@@ -103,7 +107,7 @@ class TestReportSyncFailure:
         lines = self._record_log(monkeypatch)
         monkeypatch.setitem(sync_mod.CONFIG, "P2P_MODE", True)
 
-        sync_mod._report_sync_failure(
+        sync_mod__report_sync_failure(
             NetworkError(
                 message=(
                     "Error downloading files list: HTTPSConnectionPool(host='192.168.1.102', "
@@ -127,7 +131,7 @@ class TestReportSyncFailure:
         events = self._capture(monkeypatch)
         monkeypatch.setitem(sync_mod.CONFIG, "P2P_MODE", True)
 
-        sync_mod._report_sync_failure(
+        sync_mod__report_sync_failure(
             NetworkError(message="Error downloading files list: Read timed out")
         )
 
@@ -138,7 +142,7 @@ class TestReportSyncFailure:
         events = self._capture(monkeypatch)
         monkeypatch.setitem(sync_mod.CONFIG, "P2P_MODE", True)
 
-        sync_mod._report_sync_failure(
+        sync_mod__report_sync_failure(
             NetworkError(message="Invalid files list response: Expecting value")
         )
 
@@ -147,7 +151,7 @@ class TestReportSyncFailure:
     def test_a_server_error_is_not_a_connection_reason(self, monkeypatch):
         events = self._capture(monkeypatch)
 
-        sync_mod._report_sync_failure(ServerError(message="500 Internal Server Error"))
+        sync_mod__report_sync_failure(ServerError(message="500 Internal Server Error"))
 
         event, payload = events[0]
         assert event == "error"
@@ -156,11 +160,11 @@ class TestReportSyncFailure:
 
     def test_a_missing_bucket_carries_the_share_missing_reason(self, monkeypatch):
         """The GUI localizes this reason and offers to create the share."""
-        from hsync_client.exceptions import BucketMissingError
+        from hsync_client.runtime.errors import BucketMissingError
 
         events = self._capture(monkeypatch)
 
-        sync_mod._report_sync_failure(BucketMissingError(message="Bucket 'barbara' does not exist"))
+        sync_mod__report_sync_failure(BucketMissingError(message="Bucket 'barbara' does not exist"))
 
         event, payload = events[0]
         assert event == "error"

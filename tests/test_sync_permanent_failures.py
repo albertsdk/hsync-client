@@ -15,16 +15,17 @@ from unittest.mock import MagicMock, patch
 import pytest
 from hsync_common.models.file import File
 
-from hsync_client.events import UiEventName
-from hsync_client.exceptions import PermanentDownloadError
-from hsync_client.sync import (
+from hsync_client.runtime.errors import PermanentDownloadError
+from hsync_client.sync.failures import (
     _download_deferred,
     _is_permanently_failed,
     _permanent_skip_key,
     _reset_download_deferrals,
     _reset_permanent_failures,
-    update_file,
 )
+from hsync_client.sync.update import update_file
+from hsync_client.telemetry.events import UiEventName
+from tests.sync_owner import patch_sync
 
 
 @pytest.fixture(autouse=True)
@@ -49,7 +50,7 @@ class TestPermanentSkipSet:
         assert not _is_permanently_failed(f)
 
     def test_reset_clears_failures(self):
-        from hsync_client.sync import _permanent_download_failures
+        from hsync_client.sync.failures import _permanent_download_failures
 
         f = File(filepath="x.txt", sha256sum="h", size=1)
         _permanent_download_failures.add(_permanent_skip_key(f))
@@ -84,14 +85,17 @@ class TestRemoteVersionChangedIsDeferred:
     }
 
     def test_a_remote_version_change_is_not_added_to_the_skip_set(self, tmp_path):
-        from hsync_client.exceptions import RemoteVersionChangedError
-        from hsync_client.sync import _permanent_download_failures, _record_download_deferral
+        from hsync_client.runtime.errors import RemoteVersionChangedError
+        from hsync_client.sync.failures import (
+            _permanent_download_failures,
+            _record_download_deferral,
+        )
 
         f = File(filepath="grew.bin", sha256sum="deadbeef", size=1)
         with (
-            patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-            patch("hsync_client.sync.emit_event") as emit,
-            patch("hsync_client.sync.emit_deferred_transfer") as deferred,
+            patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch("hsync_client.sync.failures.emit_event") as emit,
+            patch("hsync_client.sync.failures.emit_deferred_transfer") as deferred,
         ):
             escalated = _record_download_deferral(
                 f, RemoteVersionChangedError("received more bytes than declared")
@@ -113,16 +117,16 @@ class TestRemoteVersionChangedIsDeferred:
 
     def test_a_streak_that_spends_the_retry_budget_escalates(self):
         """The window stops growing once the whole ladder is spent: escalate."""
-        from hsync_client.exceptions import RemoteVersionChangedError
-        from hsync_client.sync import _record_download_deferral
+        from hsync_client.runtime.errors import RemoteVersionChangedError
+        from hsync_client.sync.failures import _record_download_deferral
 
         clock = [1000.0]
         f = File(filepath="stuck.bin", sha256sum="deadbeef", size=1)
         escalated = False
         with (
-            patch("hsync_client.sync.monotonic", lambda: clock[0]),
-            patch("hsync_client.sync.emit_event") as emit,
-            patch("hsync_client.sync.emit_deferred_transfer") as deferred,
+            patch("hsync_client.sync.failures.monotonic", lambda: clock[0]),
+            patch("hsync_client.sync.failures.emit_event") as emit,
+            patch("hsync_client.sync.failures.emit_deferred_transfer") as deferred,
         ):
             for _ in range(20):
                 escalated = _record_download_deferral(
@@ -139,13 +143,13 @@ class TestRemoteVersionChangedIsDeferred:
         assert "still not settling after 7 attempts" in message
 
     def test_an_absolute_cap_failure_still_lands_in_the_skip_set(self, tmp_path):
-        from hsync_client.sync import (
+        from hsync_client.sync.failures import (
             _permanent_download_failures,
             _record_permanent_download_failure,
         )
 
         f = File(filepath="big.bin", sha256sum="deadbeef", size=1)
-        with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             _record_permanent_download_failure(f, PermanentDownloadError("over the cap"))
 
         assert _permanent_skip_key(f) in _permanent_download_failures
@@ -153,15 +157,15 @@ class TestRemoteVersionChangedIsDeferred:
 
     def test_a_second_event_inside_the_window_is_coalesced(self, tmp_path):
         """The ``modified`` burst an appending writer emits costs one attempt."""
-        from hsync_client.exceptions import RemoteVersionChangedError
+        from hsync_client.runtime.errors import RemoteVersionChangedError
 
         def _boom(_file, **kwargs):
             raise RemoteVersionChangedError("received more bytes than declared")
 
         mock_download = MagicMock(side_effect=_boom)
         with (
-            patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-            patch("hsync_client.transfer.download_file", mock_download),
+            patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch("hsync_client.transfer.download.download_file", mock_download),
         ):
             update_file(dict(self.DATA))
             update_file(dict(self.DATA))
@@ -169,7 +173,7 @@ class TestRemoteVersionChangedIsDeferred:
         assert mock_download.call_count == 1
 
     def test_the_download_retries_once_the_window_expires(self, tmp_path):
-        from hsync_client.exceptions import RemoteVersionChangedError
+        from hsync_client.runtime.errors import RemoteVersionChangedError
 
         clock = [1000.0]
 
@@ -178,9 +182,9 @@ class TestRemoteVersionChangedIsDeferred:
 
         mock_download = MagicMock(side_effect=_boom)
         with (
-            patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-            patch("hsync_client.sync.monotonic", lambda: clock[0]),
-            patch("hsync_client.transfer.download_file", mock_download),
+            patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch("hsync_client.sync.failures.monotonic", lambda: clock[0]),
+            patch("hsync_client.transfer.download.download_file", mock_download),
         ):
             update_file(dict(self.DATA))
             assert mock_download.call_count == 1
@@ -193,13 +197,13 @@ class TestRemoteVersionChangedIsDeferred:
             assert mock_download.call_count == 2
 
     def test_consecutive_deferrals_double_the_window_up_to_the_cap(self):
-        from hsync_client.sync import _DEFER_MAX_S, _deferred_downloads
+        from hsync_client.sync.failures import _DEFER_MAX_S, _deferred_downloads
 
         clock = [1000.0]
         f = File(filepath="grew.bin", sha256sum="deadbeef", size=1)
-        from hsync_client.sync import _defer_download
+        from hsync_client.sync.failures import _defer_download
 
-        with patch("hsync_client.sync.monotonic", lambda: clock[0]):
+        with patch("hsync_client.sync.failures.monotonic", lambda: clock[0]):
             for expected in (1.0, 2.0, 4.0, 8.0):
                 _defer_download(f)
                 deadline, _ = _deferred_downloads[f.filepath]
@@ -211,12 +215,12 @@ class TestRemoteVersionChangedIsDeferred:
 
     def test_a_lapsed_window_restarts_the_delay(self):
         """A path that stops failing must not resume from a doubled window."""
-        from hsync_client.sync import _defer_download, _deferred_downloads
+        from hsync_client.sync.failures import _defer_download, _deferred_downloads
 
         clock = [1000.0]
         f = File(filepath="grew.bin", sha256sum="deadbeef", size=1)
 
-        with patch("hsync_client.sync.monotonic", lambda: clock[0]):
+        with patch("hsync_client.sync.failures.monotonic", lambda: clock[0]):
             _defer_download(f)
             _defer_download(f)
             deadline, _ = _deferred_downloads[f.filepath]
@@ -230,7 +234,7 @@ class TestRemoteVersionChangedIsDeferred:
 
     def test_a_successful_download_clears_the_window(self, tmp_path):
         """A path that converges starts over instead of keeping its backoff."""
-        from hsync_client.exceptions import RemoteVersionChangedError
+        from hsync_client.runtime.errors import RemoteVersionChangedError
 
         clock = [1000.0]
         attempts = {"count": 0}
@@ -242,9 +246,9 @@ class TestRemoteVersionChangedIsDeferred:
             return None
 
         with (
-            patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-            patch("hsync_client.sync.monotonic", lambda: clock[0]),
-            patch("hsync_client.transfer.download_file", side_effect=_download),
+            patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch("hsync_client.sync.failures.monotonic", lambda: clock[0]),
+            patch("hsync_client.transfer.download.download_file", side_effect=_download),
         ):
             update_file(dict(self.DATA))
             clock[0] += 2.0
@@ -276,8 +280,8 @@ class TestUpdateFilePermanentFailure:
             raise PermanentDownloadError("exceeds max download size")
 
         with (
-            patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-            patch("hsync_client.transfer.download_file", side_effect=_boom),
+            patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch("hsync_client.transfer.download.download_file", side_effect=_boom),
         ):
             update_file(data)
 
@@ -304,9 +308,9 @@ class TestUpdateFilePermanentFailure:
             raise PermanentDownloadError("exceeds max download size")
 
         with (
-            patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-            patch("hsync_client.transfer.download_file", side_effect=_boom),
-            patch("hsync_client.sync.emit_event") as emit,
+            patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch("hsync_client.transfer.download.download_file", side_effect=_boom),
+            patch_sync("emit_event") as emit,
         ):
             update_file(data)
 
@@ -336,14 +340,14 @@ class TestUpdateFilePermanentFailure:
 
         mock_download = MagicMock()
         with (
-            patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-            patch("hsync_client.transfer.download_file", mock_download),
+            patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch("hsync_client.transfer.download.download_file", mock_download),
         ):
             # Pre-seed the skip-set so the download is skipped. The "new file"
             # branch builds the File with strip_dir_prefix=True (relpath), so
             # the skip key must match that construction.
             f = File.from_dict(data, str(tmp_path))
-            from hsync_client.sync import _permanent_download_failures
+            from hsync_client.sync.failures import _permanent_download_failures
 
             _permanent_download_failures.add(_permanent_skip_key(f))
 

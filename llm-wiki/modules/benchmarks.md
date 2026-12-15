@@ -38,18 +38,18 @@ requester (`download_file`, `P2PSourceResolver`, telemetry) and the peer seeder.
 | --- | --- |
 | `bench/README.md` | Tier table, per-script scope, run commands, methodology |
 | `bench/common.py` | Stdlib-only measurement core (mean/p50/p99/stdev/min/max) + deterministic CIDs; never imports `hsync_client` |
-| `bench/bench_autotune.py` | `hsync_client/autotune.py` policy scenarios |
+| `bench/bench_autotune.py` | `hsync_client/net/autotune.py` policy scenarios |
 | `bench/bench_utils.py` | the `hsync_client/utils/` package per-request/path helper scenarios |
-| `bench/bench_event_queue.py` | `hsync_client/event_queue.py` outbound-event scenarios |
-| `bench/bench_pinning.py` | `hsync_client/pinning.py` TOFU store scenarios |
-| `bench/bench_sync_state.py` | `hsync_client/sync_state.py` wrapper scenarios |
-| `bench/bench_tombstones.py` | `hsync_client/tombstones.py` wrapper scenarios |
-| `bench/bench_arbitration.py` | `hsync_client/arbitration.py` upload-gate scenarios |
-| `bench/bench_reconcile.py` | `hsync_client/sync.py` reconcile-core scenarios (decision leaves + bulk `get_sync_actions`) |
+| `bench/bench_event_queue.py` | `hsync_client/sync/event_queue.py` outbound-event scenarios |
+| `bench/bench_pinning.py` | `hsync_client/trust/pinning.py` TOFU store scenarios |
+| `bench/bench_sync_state.py` | `hsync_client/state/sync_state.py` wrapper scenarios |
+| `bench/bench_tombstones.py` | `hsync_client/state/tombstones.py` wrapper scenarios |
+| `bench/bench_arbitration.py` | `hsync_client/sync/arbitration.py` upload-gate scenarios |
+| `bench/bench_reconcile.py` | `hsync_client/sync/` reconcile-core scenarios (decision leaves + bulk `get_sync_actions`) |
 | `bench/bench_p2p_peer_transfer.py` | **L2** p2p peer-download wire scenarios: peer cold/warm vs master warm per size, seeder read-cap sweep, concurrent production fallback, cycle acceptance, and (`--latency`) the per-cycle TLS-handshake question behind an injected RTT |
 | `bench/bench_p2p_sources.py` | **L2** source-lookup scenarios: eligibility filter, batch splitting, wire `POST /files/sources`, telemetry rank/record |
 | `bench/bench_p2p_rendezvous_transport.py` | **L2** rendezvous-channel scenario, **per transport** (TLS/TCP then QUIC/UDP): handshake-only (`fetch_fingerprint`), `register`/`query`/`refresh`/`leave` against a real sibling node run with `--no-rate-limit`; `--stress` adds N concurrent lease cycles with cycles/s, frames/s, error rate and both processes' RSS |
-| `bench/bench_startup.py` | **Startup** — wall-clock of every fast `hsync` invocation (`--version`, `--capabilities-json`, `--help`, `--help-symbols`) plus `import hsync_client.cli` / `import hsync_client.main_logic` and the two mode stacks (`import hsync_client.p2p_handler` / `import hsync_client.remote_websocket`), from source and from the packaged `--onefile`/`--onedir` binary; standalone (spawns processes), compared with `compare.py` |
+| `bench/bench_startup.py` | **Startup** — wall-clock of every fast `hsync` invocation (`--version`, `--capabilities-json`, `--help`, `--help-symbols`) plus `import hsync_client.cli.app` / `import hsync_client.main_logic` and the two mode stacks (`import hsync_client.p2p.handler` / `import hsync_client.remote.websocket`), from source and from the packaged `--onefile`/`--onedir` binary; standalone (spawns processes), compared with `compare.py` |
 | `bench/soak_p2p.py` | **L3 soak** — real master+slave over loopback mDNS; mutation waves with quiet-poll convergence, RSS of both peers from `/proc`; PASS = 0 mismatches + RSS delta under `--max-rss-mb` |
 | `bench/p2p_peer_common.py` | Shared L2 fixtures: loopback seeder/master harness (`P2PServer` + temp cert + bucket), requester env (CONFIG/state dir/pin file/session cache), `measure_with_setup`, `LatencyRelay` (unprivileged RTT injection that counts TLS handshakes) |
 | `bench/run_all.py` | Chained runner → `bench_result.txt` (committed baseline, **L1 scripts only**); `--json-out-dir` also dumps one `<script>.json` per scenario |
@@ -59,12 +59,12 @@ requester (`download_file`, `P2PSourceResolver`, telemetry) and the peer seeder.
 
 | Scenario | Public API measured |
 | --- | --- |
-| `classify_network(mixed)` / `classify_bandwidth(mixed)` | `autotune.classify_network` (`hsync_client/autotune.py::classify_network`), `classify_bandwidth` (`hsync_client/autotune.py::classify_bandwidth`) |
-| `derive_timeout(lan\|unknown)` | `autotune.derive_timeout` (`hsync_client/autotune.py::derive_timeout`) |
-| `derive_retry(lan)` | `autotune.derive_retry` (`hsync_client/autotune.py::derive_retry`) |
-| `derive_concurrency(ssd,mid)` | `autotune.derive_concurrency` (`hsync_client/autotune.py::derive_concurrency`) |
-| `derive_profile` | `autotune.derive_profile` (`hsync_client/autotune.py::derive_profile`) |
-| `profile_queue(many_small\|few_large\|mixed)` | `autotune.profile_transfer_queue` (`hsync_client/autotune.py::profile_transfer_queue`) |
+| `classify_network(mixed)` / `classify_bandwidth(mixed)` | `autotune.classify_network` (`hsync_client/net/autotune.py::classify_network`), `classify_bandwidth` (`hsync_client/net/autotune.py::classify_bandwidth`) |
+| `derive_timeout(lan\|unknown)` | `autotune.derive_timeout` (`hsync_client/net/autotune.py::derive_timeout`) |
+| `derive_retry(lan)` | `autotune.derive_retry` (`hsync_client/net/autotune.py::derive_retry`) |
+| `derive_concurrency(ssd,mid)` | `autotune.derive_concurrency` (`hsync_client/net/autotune.py::derive_concurrency`) |
+| `derive_profile` | `autotune.derive_profile` (`hsync_client/net/autotune.py::derive_profile`) |
+| `profile_queue(many_small\|few_large\|mixed)` | `autotune.profile_transfer_queue` (`hsync_client/net/autotune.py::profile_transfer_queue`) |
 | `http_to_ws(http\|https)` | `utils.http_to_ws` (`hsync_client/utils/http.py::http_to_ws`) |
 | `redact_headers(auth\|plain)` | `utils.redact_headers` (`hsync_client/utils/http.py::redact_headers`) — log-secret masking gate |
 | `request_headers` | `utils.request_headers` (`hsync_client/utils/http.py::request_headers`) |
@@ -72,36 +72,36 @@ requester (`download_file`, `P2PSourceResolver`, telemetry) and the peer seeder.
 | `http_connect_timeout` / `upload_timeout` | `utils.http_connect_timeout` (`hsync_client/utils/http.py::http_connect_timeout`), `upload_timeout` (`hsync_client/utils/http.py::upload_timeout`) |
 | `is_same_paths` / `ensure_str_path` | `utils.is_same_paths` (`hsync_client/utils/paths.py::is_same_paths`), `ensure_str_path` (`hsync_client/utils/paths.py::ensure_str_path`) |
 | `normalize_bucket_relpath(in\|out)` | `utils.normalize_bucket_relpath` (`hsync_client/utils/paths.py::normalize_bucket_relpath`) — wire-path gate before upload |
-| `get_backoff_delay(mixed)` | `event_queue.QueuedEvent.get_backoff_delay` (`hsync_client/event_queue.py::get_backoff_delay`) |
-| `enqueue` | `event_queue.EventQueue.enqueue` (`hsync_client/event_queue.py::enqueue`) |
-| `send_event(success\|failure\|unserializable)` | `event_queue.EventQueue._send_event` (`hsync_client/event_queue.py::EventQueue._send_event`) — `json.dumps` + awaited send; transient raise → held for retry (`False`); permanent drop → `True` without touching the socket |
-| `PinStore.get(hit\|miss)` / `check_and_record(match\|changed\|first_use)` / `set(repin)` | `pinning.PinStore` (`hsync_client/pinning.py::PinStore.get`,`hsync_client/pinning.py::PinStore.check_and_record`,`hsync_client/pinning.py::PinStore.set`) |
-| `get_sync_state_store(cached)` | `sync_state.get_sync_state_store` (`hsync_client/sync_state.py::get_sync_state_store`) |
-| `get_base_hash(hit)` | `sync_state.get_base_hash` (`hsync_client/sync_state.py::get_base_hash`) |
-| `record_base` | `sync_state.record_base` (`hsync_client/sync_state.py::record_base`) — includes `os.stat` corrected-mtime fallback |
-| `upload_version_fields(same\|ticked)` | `sync_state.upload_version_fields` (`hsync_client/sync_state.py::upload_version_fields`) → `local_version_for_compare` (`hsync_client/sync_state.py::local_version_for_compare`) |
-| `local_version_and_base(same\|ticked)` | `sync_state.local_version_and_base` (`hsync_client/sync_state.py::local_version_and_base`) — effective version + stored base in one store read |
-| `merge_and_record` | `sync_state.merge_and_record` (`hsync_client/sync_state.py::merge_and_record`) — convergence merge (ADR-0022 §5) |
-| `flush` | `sync_state.flush` (`hsync_client/sync_state.py::flush`) — once-per-cycle SQLite save |
-| `get_tombstone_store(cached)` / `get_payload` | `tombstones.get_tombstone_store` (`hsync_client/tombstones.py::get_tombstone_store`), `get_payload` (`hsync_client/tombstones.py::get_payload`) |
-| `record_deletion(persist)` | `tombstones.record_deletion` (`hsync_client/tombstones.py::record_deletion`) — realtime, flushes per deletion |
-| `record_deletion_by_key(persist=False)` / `flush` | `tombstones.record_deletion_by_key` (`hsync_client/tombstones.py::record_deletion_by_key`), `flush` (`hsync_client/tombstones.py::flush`) — deferred mint + batched persist |
+| `get_backoff_delay(mixed)` | `event_queue.QueuedEvent.get_backoff_delay` (`hsync_client/sync/event_queue.py::get_backoff_delay`) |
+| `enqueue` | `event_queue.EventQueue.enqueue` (`hsync_client/sync/event_queue.py::enqueue`) |
+| `send_event(success\|failure\|unserializable)` | `event_queue.EventQueue._send_event` (`hsync_client/sync/event_queue.py::EventQueue._send_event`) — `json.dumps` + awaited send; transient raise → held for retry (`False`); permanent drop → `True` without touching the socket |
+| `PinStore.get(hit\|miss)` / `check_and_record(match\|changed\|first_use)` / `set(repin)` | `pinning.PinStore` (`hsync_client/trust/pinning.py::PinStore.get`,`hsync_client/trust/pinning.py::PinStore.check_and_record`,`hsync_client/trust/pinning.py::PinStore.set`) |
+| `get_sync_state_store(cached)` | `sync_state.get_sync_state_store` (`hsync_client/state/sync_state.py::get_sync_state_store`) |
+| `get_base_hash(hit)` | `sync_state.get_base_hash` (`hsync_client/state/sync_state.py::get_base_hash`) |
+| `record_base` | `sync_state.record_base` (`hsync_client/state/sync_state.py::record_base`) — includes `os.stat` corrected-mtime fallback |
+| `upload_version_fields(same\|ticked)` | `sync_state.upload_version_fields` (`hsync_client/state/sync_state.py::upload_version_fields`) → `local_version_for_compare` (`hsync_client/state/sync_state.py::local_version_for_compare`) |
+| `local_version_and_base(same\|ticked)` | `sync_state.local_version_and_base` (`hsync_client/state/sync_state.py::local_version_and_base`) — effective version + stored base in one store read |
+| `merge_and_record` | `sync_state.merge_and_record` (`hsync_client/state/sync_state.py::merge_and_record`) — convergence merge (ADR-0022 §5) |
+| `flush` | `sync_state.flush` (`hsync_client/state/sync_state.py::flush`) — once-per-cycle SQLite save |
+| `get_tombstone_store(cached)` / `get_payload` | `tombstones.get_tombstone_store` (`hsync_client/state/tombstones.py::get_tombstone_store`), `get_payload` (`hsync_client/state/tombstones.py::get_payload`) |
+| `record_deletion(persist)` | `tombstones.record_deletion` (`hsync_client/state/tombstones.py::record_deletion`) — realtime, flushes per deletion |
+| `record_deletion_by_key(persist=False)` / `flush` | `tombstones.record_deletion_by_key` (`hsync_client/state/tombstones.py::record_deletion_by_key`), `flush` (`hsync_client/state/tombstones.py::flush`) — deferred mint + batched persist |
 | `mint_50(memory)` / `mint_50_then_flush` | offline-deletion mint loop end-to-end (`record_deletion_by_key(persist=False)` × 50 + one `flush`) |
-| `merge_payload(dominant)` | `tombstones.merge_payload` (`hsync_client/tombstones.py::merge_payload`) — causal merge + persist |
-| `arbitrate_upload(first\|dominant\|superseded\|conflict)` | `arbitration.arbitrate_upload` (`hsync_client/arbitration.py::arbitrate_upload`) — client store/cid binding over `resolve_three_way` |
-| `conflicted_copy_name` | `hsync-common/hsync_common/arbitration.py::conflicted_copy_name` — ADR-0021 loser-path builder (re-exported by `hsync_client/arbitration.py`) |
-| `compare_files(in_sync\|download\|upload\|conflict_*)` | `sync._compare_files` (`hsync_client/sync.py::_compare_files`) — per-file causal decision over `resolve_three_way` |
-| `tombstone_clock_dominates(dom\|sub\|invalid)` | `sync._tombstone_clock_dominates` (`hsync_client/sync.py::_tombstone_clock_dominates`) — deletion proof via `compare_vclocks` |
-| `tombstone_deletes_local(delete\|keep)` | `sync._tombstone_deletes_local` (`hsync_client/sync.py::_tombstone_deletes_local`) |
-| `parse_advertised_version(valid\|absent\|malformed)` | `sync._parse_advertised_version` (`hsync_client/sync.py::_parse_advertised_version`) — wire `version` decode |
-| `get_sync_actions(100 in_sync)` | `sync.get_sync_actions` (`hsync_client/sync.py::get_sync_actions`, `persist_state=False`) — full steady-state diff (divisibile per 100 per il costo per-file) |
-| `identity(eligible_1KiB\|eligible_4KiB\|rejected_bad_hash)` | `p2p_sources.P2PSourceResolver._identity` (`hsync_client/p2p_sources.py::P2PSourceResolver._identity`) — the lookup gate; size is deliberately not part of it (ADR-0030), so a 1 KiB and a 4 KiB file take the same branch |
-| `batch_split(10\|100\|500\|1000)` | `p2p_sources.P2PSourceResolver._source_batches` (`hsync_client/p2p_sources.py::P2PSourceResolver._source_batches`) — identity, byte-budget and 500-per-request splitting |
-| `source_lookup(100\|500)` | `p2p_sources.P2PSourceResolver.resolve` (`hsync_client/p2p_sources.py::P2PSourceResolver.resolve`) against a live master (`p2p_server._handle_sources`, `hsync_client/p2p_server.py::_handle_sources`) |
-| `telemetry_rank(4)` / `telemetry_record_success` | `p2p_sources.P2PSourceTelemetry.rank` (`hsync_client/p2p_sources.py::P2PSourceTelemetry.rank`), `record_success` (`hsync_client/p2p_sources.py::P2PSourceTelemetry.record_success`) |
-| `peer_cold_*` / `peer_warm_*` / `master_warm_*` | `transfer.download_file` (`hsync_client/transfer.py::download_file`) with a real seeder (`transfer._download_file_attempt`, `hsync_client/transfer.py::_download_file_attempt`) vs the master fallback |
+| `merge_payload(dominant)` | `tombstones.merge_payload` (`hsync_client/state/tombstones.py::merge_payload`) — causal merge + persist |
+| `arbitrate_upload(first\|dominant\|superseded\|conflict)` | `arbitration.arbitrate_upload` (`hsync_client/sync/arbitration.py::arbitrate_upload`) — client store/cid binding over `resolve_three_way` |
+| `conflicted_copy_name` | `hsync-common/hsync_common/arbitration.py::conflicted_copy_name` — ADR-0021 loser-path builder (re-exported by `hsync_client/sync/arbitration.py`) |
+| `compare_files(in_sync\|download\|upload\|conflict_*)` | `sync._compare_files` (`hsync_client/sync/reconcile.py::_compare_files`) — per-file causal decision over `resolve_three_way` |
+| `tombstone_clock_dominates(dom\|sub\|invalid)` | `sync._tombstone_clock_dominates` (`hsync_client/sync/paths.py::_tombstone_clock_dominates`) — deletion proof via `compare_vclocks` |
+| `tombstone_deletes_local(delete\|keep)` | `sync._tombstone_deletes_local` (`hsync_client/sync/paths.py::_tombstone_deletes_local`) |
+| `parse_advertised_version(valid\|absent\|malformed)` | `sync._parse_advertised_version` (`hsync_client/sync/paths.py::_parse_advertised_version`) — wire `version` decode |
+| `get_sync_actions(100 in_sync)` | `sync.get_sync_actions` (`hsync_client/sync/reconcile.py::get_sync_actions`, `persist_state=False`) — full steady-state diff (divisibile per 100 per il costo per-file) |
+| `identity(eligible_1KiB\|eligible_4KiB\|rejected_bad_hash)` | `p2p_sources.P2PSourceResolver._identity` (`hsync_client/p2p/sources.py::P2PSourceResolver._identity`) — the lookup gate; size is deliberately not part of it (ADR-0030), so a 1 KiB and a 4 KiB file take the same branch |
+| `batch_split(10\|100\|500\|1000)` | `p2p_sources.P2PSourceResolver._source_batches` (`hsync_client/p2p/sources.py::P2PSourceResolver._source_batches`) — identity, byte-budget and 500-per-request splitting |
+| `source_lookup(100\|500)` | `p2p_sources.P2PSourceResolver.resolve` (`hsync_client/p2p/sources.py::P2PSourceResolver.resolve`) against a live master (`p2p_server._handle_sources`, `hsync_client/p2p/endpoints/endpoints.py::P2PEndpointMixin._handle_sources`) |
+| `telemetry_rank(4)` / `telemetry_record_success` | `p2p_sources.P2PSourceTelemetry.rank` (`hsync_client/p2p/sources.py::P2PSourceTelemetry.rank`), `record_success` (`hsync_client/p2p/sources.py::P2PSourceTelemetry.record_success`) |
+| `peer_cold_*` / `peer_warm_*` / `master_warm_*` | `transfer.download_file` (`hsync_client/transfer/download.py::download_file`) with a real seeder (`transfer._download_file_attempt`, `hsync_client/transfer/download.py::_download_file_attempt`) vs the master fallback |
 | `peer_warm_4KiB_no_bookkeeping` | same, with `transfer._record_synced_base` patched out, to size the per-file sync-state write |
-| `seeder_readcap_batch(1\|2\|4\|8)` | `p2p_server` seeder route + read-cap semaphore (`P2PServer(peer_read_cap=…)`, `hsync_client/p2p_server.py::P2PServer`) |
+| `seeder_readcap_batch(1\|2\|4\|8)` | `p2p_server` seeder route + read-cap semaphore (`P2PServer(peer_read_cap=…)`, `hsync_client/p2p/server.py::P2PServer`) |
 | `peer_cap2_fallback(4 files)` | production `download_file` under the same cap: peer `503` → failure record → master fallback |
 | `latency_peer_{0\|40}ms(24f,2\|8w)` | the production peer path driven through ONE long-lived `ThreadPoolExecutor`, behind `p2p_peer_common.LatencyRelay` (counts accepted connections = TLS handshakes): the worker-to-seeder affinity question |
 | `latency_master_{0\|40}ms(24f,1\|4w)` | the production master path (API retargeted through the relay) on the same pool shape: prices bounded bulk parallelism against the sequential loop, the mobile sync's concurrency decision |
@@ -118,7 +118,7 @@ machine, warm page cache), never production SLAs.
 
 L2 additions: `bench/p2p_peer_common.py::measure_with_setup` runs per-sample setup
 (dropping the destination, evicting this thread's HTTP session) outside the timed
-region; the harness patches the server-role `CONFIG` of `hsync_client.p2p_server`
+region; the harness patches the server-role `CONFIG` of `hsync_client.p2p.server`
 so one process hosts both a seeder and a master with separate buckets, exactly as
 two processes would; `HSYNC_DEVICE_DIR` / `HSYNC_STATE_DIR` / `HSYNC_P2P_PIN_FILE`
 are pointed at the temp fixture so no real device identity, sync-state DB or pin
@@ -145,7 +145,7 @@ producing false positives. A scenario present in `before` but missing from
   `get_state_db` folder SELECT **and** an `INSERT … ON CONFLICT DO UPDATE`
   upsert) on every per-file call even when the store was already cached.
   `resolve_bucket_folder` now memoizes the `(folder_id, db_path)` result keyed
-  by the raw `bucket_dir` string (`hsync_client/state_backend.py`), so the
+  by the raw `bucket_dir` string (`hsync_client/state/backend.py`), so the
   steady-state call is a bare dict lookup (no `Path.resolve()` syscall, no
   `HSYNC_STATE_DIR` env read). `get_sync_state_store(cached)` dropped
   **~0.0554 ms → ~0.0003 ms (~185x)** and the whole column followed:
@@ -222,7 +222,7 @@ producing false positives. A scenario present in `before` but missing from
   ~0.0002–0.0003 ms on the in-sync/download/upload branches (it routes straight
   through `resolve_three_way`); the conflict branches are ~0.0011–0.0014 ms
   (the corrected-mtime tie-break plus an **eager `log.debug` f-string** in the
-  conflict-download branch, `hsync_client/sync.py::_compare_files` — a candidate lazy-logging fix). The
+  conflict-download branch, `hsync_client/sync/reconcile.py::_compare_files` — a candidate lazy-logging fix). The
   tombstone and `parse_advertised_version` helpers are ~0.0001–0.0018 ms.
 * **The full steady-state reconcile is ~2.27 ms / 100 files ≈ ~23 µs/file**
   (`get_sync_actions(persist_state=False)` over an in-sync listing): the
@@ -232,7 +232,7 @@ producing false positives. A scenario present in `before` but missing from
 * **Double `sync_state` read folded (candidate D, fixed)** — the reconcile used
   `local_version_for_compare` *then* `get_base_hash` per file (two relpath
   resolutions + two lock acquisitions + two reads of the same store entry). A
-  single `sync_state.local_version_and_base` (`hsync_client/sync_state.py::local_version_and_base`) now returns
+  single `sync_state.local_version_and_base` (`hsync_client/state/sync_state.py::local_version_and_base`) now returns
   both the effective version and the stored base hash in one read;
   `get_sync_actions` and `update_file` use it (`sync.py`).
   `local_version_and_base(same)` costs ~0.0022 ms vs the old pair
@@ -423,7 +423,7 @@ too.
 
 ## Serving-role classification (measured 2026-10-25, dev laptop, share on `tmpfs`)
 
-Inputs of `hsync_client/master_status.py::classify`, measured on a share of 3000 × 1 KB files
+Inputs of `hsync_client/p2p/master_status.py::classify`, measured on a share of 3000 × 1 KB files
 plus one 64 MB file (3001 entries, one publisher session with one holder row per
 local file):
 
@@ -452,7 +452,7 @@ and at 400 holders), which no timing-based test could do portably.
 ## Startup fast paths (measured 2026-11-14, dev laptop, `bench_startup.py`)
 
 `--version` / `-V` and `--help-symbols` are now answered by
-`hsync_client/main.py::_answer_display_flag` before `hsync_client.cli` is
+`hsync_client/main.py::_answer_display_flag` before `hsync_client.cli.app` is
 imported, and `hsync_client/__init__.py` reads the version from the SSOT instead
 of the client constants module. p50 over 40 runs:
 
@@ -460,7 +460,7 @@ of the client constants module. p50 over 40 runs:
 | --- | --- | --- |
 | source `--version` | 89.6 ms | **27.9 ms** |
 | source `--help-symbols` | 90.4 ms | **28.0 ms** |
-| source `import hsync_client.cli` | 87.5 ms | 82.2 ms |
+| source `import hsync_client.cli.app` | 87.5 ms | 82.2 ms |
 | source `import hsync_client.main_logic` | 285 ms | 292 ms |
 | source `--capabilities-json` | 100.8 ms | 103.5 ms |
 | installed `--onedir` `--version` | 129.6 ms | **71.1 ms** |

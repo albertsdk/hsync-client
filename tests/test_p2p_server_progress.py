@@ -17,9 +17,9 @@ from unittest.mock import patch
 import pytest
 from hsync_common.compression import decompress_data
 
-from hsync_client import progress as progress_mod
-from hsync_client.p2p_peers import get_free_port
-from hsync_client.p2p_server import P2PServer
+from hsync_client.p2p.peers import get_free_port
+from hsync_client.p2p.server import P2PServer
+from hsync_client.telemetry import progress as progress_mod
 from tests.p2p_helpers import unauth_write_config
 
 _PAYLOAD = b"0123456789abcdef" * 40_000  # 640 KB: several serve chunks
@@ -109,7 +109,7 @@ class TestServeProgress:
         (tmp_path / "served.bin").write_bytes(_PAYLOAD)
 
         with patch(
-            "hsync_client.p2p_server.CONFIG",
+            "hsync_client.p2p.endpoints.core.CONFIG",
             unauth_write_config(tmp_path, COMPRESSION_ENABLED=False),
         ):
             status, _headers, body = _download(port, "served.bin")
@@ -142,7 +142,7 @@ class TestServeProgress:
         (tmp_path / "compressible.txt").write_bytes(_PAYLOAD)
 
         with patch(
-            "hsync_client.p2p_server.CONFIG",
+            "hsync_client.p2p.endpoints.core.CONFIG",
             unauth_write_config(tmp_path, COMPRESSION_ENABLED=True),
         ):
             status, headers, body = _download(port, "compressible.txt", accept_encoding="zstd")
@@ -170,12 +170,15 @@ class TestServeProgress:
         """
         import http.client
 
-        from hsync_client import p2p_server as server_mod
+        from hsync_client.p2p.endpoints import download as server_mod
+        from hsync_client.p2p.endpoints.download import (
+            _write_served_chunk as server_mod__write_served_chunk,
+        )
 
         _, port = server
         (tmp_path / "served.bin").write_bytes(_PAYLOAD)
 
-        real = server_mod._write_served_chunk
+        real = server_mod__write_served_chunk
         calls = {"n": 0}
 
         def _boom(wfile, chunk, reporter, sent):
@@ -189,7 +192,7 @@ class TestServeProgress:
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
         try:
             with patch(
-                "hsync_client.p2p_server.CONFIG",
+                "hsync_client.p2p.endpoints.core.CONFIG",
                 unauth_write_config(tmp_path, COMPRESSION_ENABLED=False),
             ):
                 conn.request(
@@ -220,7 +223,7 @@ class TestReceivedUploadProgress:
         _, port = server
 
         with patch(
-            "hsync_client.p2p_server.CONFIG",
+            "hsync_client.p2p.endpoints.core.CONFIG",
             unauth_write_config(tmp_path, MIN_FREE_DISK_SPACE=0, MAX_INBOUND_SIZE=0),
         ):
             response = _post_file(port, _PAYLOAD)
@@ -248,7 +251,7 @@ class TestReceivedUploadProgress:
         srv.set_progress_echo(lambda cid, frame: echoed.append((cid, frame)))
 
         with patch(
-            "hsync_client.p2p_server.CONFIG",
+            "hsync_client.p2p.endpoints.core.CONFIG",
             unauth_write_config(tmp_path, MIN_FREE_DISK_SPACE=0, MAX_INBOUND_SIZE=0),
         ):
             response = _post_file(port, _PAYLOAD)
@@ -281,7 +284,7 @@ class TestReceivedUploadProgress:
         _, port = server
 
         with patch(
-            "hsync_client.p2p_server.CONFIG",
+            "hsync_client.p2p.endpoints.core.CONFIG",
             unauth_write_config(tmp_path, MIN_FREE_DISK_SPACE=0, MAX_INBOUND_SIZE=0),
         ):
             response = requests.post(

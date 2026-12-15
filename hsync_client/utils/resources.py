@@ -11,12 +11,12 @@ from pathlib import Path
 from hsync_common.ignore import should_skip
 from loguru import logger as log
 
-from hsync_client.constants import (
+from hsync_client.config.constants import (
     INOTIFY_MAX_USER_WATCHES_PATH,
     INOTIFY_WATCH_WARN_RATIO,
     OPEN_FDS_WARN_RATIO,
 )
-from hsync_client.events import WarningReason, WarningSource, emit_warning
+from hsync_client.telemetry.events import WarningReason, WarningSource, emit_warning
 
 
 @dataclass(frozen=True, slots=True)

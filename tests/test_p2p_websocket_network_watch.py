@@ -18,8 +18,7 @@ from __future__ import annotations
 import asyncio
 from unittest.mock import patch
 
-import hsync_client.p2p_websocket as ws
-from hsync_client.constants import (
+from hsync_client.config.constants import (
     WS_MOBILE_OPEN_TIMEOUT_S,
     WS_MOBILE_PING_INTERVAL_S,
     WS_MOBILE_PING_TIMEOUT_S,
@@ -27,7 +26,9 @@ from hsync_client.constants import (
     WS_PING_INTERVAL_S,
     WS_PING_TIMEOUT_S,
 )
-from hsync_client.net_watch import NetworkSignature
+from hsync_client.net.watch import NetworkSignature
+from hsync_client.p2p.ws import client as ws
+from hsync_client.p2p.ws import runtime as ws_runtime
 
 
 class _FakeMonitor:
@@ -48,22 +49,22 @@ class _FakeMonitor:
 
 class TestWSLivenessTimeouts:
     def test_default_and_mobile_classes(self):
-        with patch.dict(ws.CONFIG, {"P2P_NET_CLASS": "unknown"}, clear=False):
-            assert ws._ws_liveness_timeouts() == (
+        with patch.dict(ws_runtime.CONFIG, {"P2P_NET_CLASS": "unknown"}, clear=False):
+            assert ws_runtime._ws_liveness_timeouts() == (
                 WS_OPEN_TIMEOUT_S,
                 WS_PING_INTERVAL_S,
                 WS_PING_TIMEOUT_S,
             )
-        with patch.dict(ws.CONFIG, {"P2P_NET_CLASS": "mobile"}, clear=False):
-            assert ws._ws_liveness_timeouts() == (
+        with patch.dict(ws_runtime.CONFIG, {"P2P_NET_CLASS": "mobile"}, clear=False):
+            assert ws_runtime._ws_liveness_timeouts() == (
                 WS_MOBILE_OPEN_TIMEOUT_S,
                 WS_MOBILE_PING_INTERVAL_S,
                 WS_MOBILE_PING_TIMEOUT_S,
             )
 
     def test_missing_class_keeps_the_defaults(self):
-        with patch.dict(ws.CONFIG, {}, clear=True):
-            assert ws._ws_liveness_timeouts() == (
+        with patch.dict(ws_runtime.CONFIG, {}, clear=True):
+            assert ws_runtime._ws_liveness_timeouts() == (
                 WS_OPEN_TIMEOUT_S,
                 WS_PING_INTERVAL_S,
                 WS_PING_TIMEOUT_S,

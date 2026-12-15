@@ -125,7 +125,7 @@ def test_identity_imports_without_fcntl():
     """Windows has no ``fcntl``: importing the lock owner must not need it."""
     code = (
         "import sys; sys.modules['fcntl'] = None\n"
-        "import hsync_client.identity as identity\n"
+        "import hsync_client.runtime.identity as identity\n"
         "print(identity.InstanceLock.__name__)\n"
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)

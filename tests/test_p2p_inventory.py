@@ -23,10 +23,10 @@ from hsync_common.protocol.peer_download import (
 )
 from loguru import logger
 
-from hsync_client.p2p_inventory import P2PInventoryStore
-from hsync_client.p2p_inventory_publisher import P2PInventoryPublisher
-from hsync_client.p2p_server import P2PServer
-from hsync_client.p2p_websocket import P2PWebSocketServer
+from hsync_client.p2p.inventory import P2PInventoryStore
+from hsync_client.p2p.inventory_publisher import P2PInventoryPublisher
+from hsync_client.p2p.server import P2PServer
+from hsync_client.p2p.ws.server import P2PWebSocketServer
 
 CID_A = "A" * 21
 DIGEST_A = "a" * 64
@@ -350,7 +350,7 @@ async def test_ack_timeout_retries_without_closing_channel(
     and a fresh snapshot is retried after a backoff, leaving the master with this
     peer's inventory rather than none.
     """
-    import hsync_client.p2p_inventory_publisher as publisher_module
+    import hsync_client.p2p.inventory_publisher as publisher_module
 
     monkeypatch.setattr(publisher_module, "P2P_INVENTORY_ACK_RETRY_MIN_S", 0.05)
     monkeypatch.setattr(publisher_module, "P2P_INVENTORY_ACK_RETRY_MAX_S", 0.05)
@@ -376,7 +376,7 @@ async def test_ack_timeout_retries_without_closing_channel(
 async def test_publisher_uses_contiguous_sequences_across_multi_frame_delta(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import hsync_client.p2p_inventory_publisher as publisher_module
+    import hsync_client.p2p.inventory_publisher as publisher_module
 
     monkeypatch.setattr(publisher_module, "P2P_INVENTORY_MAX_ENTRIES", 2)
     publisher = P2PInventoryPublisher(tmp_path)
@@ -445,7 +445,7 @@ async def test_master_wss_routes_inventory_to_store_and_returns_ack(tmp_path: Pa
     import aiohttp
 
     try:
-        with patch("hsync_client.p2p_websocket.CONFIG", {"P2P_KEY": None}):
+        with patch("hsync_client.p2p.ws.runtime.CONFIG", {"P2P_KEY": None}):
             async with aiohttp.ClientSession() as session:
                 url = f"http://127.0.0.1:{server.port}/api/v1/buckets/bucket/events/{CID_A}"
                 async with session.ws_connect(url) as ws:
@@ -495,7 +495,7 @@ async def test_master_wss_rejects_inventory_when_slave_does_not_publish(tmp_path
     import aiohttp
 
     try:
-        with patch("hsync_client.p2p_websocket.CONFIG", {"P2P_KEY": None}):
+        with patch("hsync_client.p2p.ws.runtime.CONFIG", {"P2P_KEY": None}):
             async with aiohttp.ClientSession() as session:
                 url = f"http://127.0.0.1:{server.port}/api/v1/buckets/bucket/events/{CID_A}"
                 async with session.ws_connect(url) as ws:
@@ -548,7 +548,7 @@ async def test_master_wss_auth_path_rejects_inventory_when_slave_does_not_publis
     import aiohttp
 
     try:
-        with patch("hsync_client.p2p_websocket.CONFIG", {"P2P_KEY": "secret"}):
+        with patch("hsync_client.p2p.ws.runtime.CONFIG", {"P2P_KEY": "secret"}):
             async with aiohttp.ClientSession() as session:
                 url = f"http://127.0.0.1:{server.port}/api/v1/buckets/bucket/events/{CID_A}"
                 async with session.ws_connect(url) as ws:
@@ -605,7 +605,7 @@ async def test_hello_failure_releases_the_reserved_inventory_session(tmp_path: P
             patch.object(server, "_release_failed_admission", _fake_release),
             # The only statement between a successful admission and the return is a
             # log line: failing it exercises the helper's error path.
-            patch("hsync_client.p2p_websocket.log.info", side_effect=RuntimeError("boom")),
+            patch("hsync_client.p2p.ws.server.log.info", side_effect=RuntimeError("boom")),
         ):
             admitted, _cid, _token, _rejection = await server._hello_websocket(
                 AsyncMock(), "127.0.0.1", set()
@@ -664,7 +664,7 @@ async def test_wss_reconnect_installs_new_inventory_owner_before_closing_old(
 
 @pytest.mark.asyncio
 async def test_master_wss_configures_bounded_message_size() -> None:
-    from hsync_client.constants import WS_MAX_MESSAGE_BYTES
+    from hsync_client.config.constants import WS_MAX_MESSAGE_BYTES
 
     server = P2PWebSocketServer(port=9999)
     fake_ws = MagicMock()
@@ -680,7 +680,7 @@ async def test_master_wss_configures_bounded_message_size() -> None:
     fake_ws.__aiter__ = _empty_iter
 
     request = SimpleNamespace(remote="192.168.1.20")
-    with patch("hsync_client.p2p_websocket.web.WebSocketResponse", return_value=fake_ws) as factory:
+    with patch("hsync_client.p2p.ws.server.web.WebSocketResponse", return_value=fake_ws) as factory:
         await server.handle(request)
 
     assert factory.call_args.kwargs["max_msg_size"] == WS_MAX_MESSAGE_BYTES

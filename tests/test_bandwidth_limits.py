@@ -11,9 +11,9 @@ runtime ``SET_BANDWIDTH`` command.
 import asyncio
 import io
 
-import hsync_client.p2p_server as p2p_server
-import hsync_client.preview as preview
-import hsync_client.transfer as transfer
+import hsync_client.sync.preview as preview
+from hsync_client.p2p.endpoints import core as p2p_server
+from hsync_client.transfer import common as transfer
 
 
 class TestCompressedDownloadThrottle:

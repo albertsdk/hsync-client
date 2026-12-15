@@ -15,9 +15,9 @@ from unittest.mock import MagicMock
 import pytest
 from hsync_common.protocol.peer_download import build_p2p_inventory_frame
 
-from hsync_client.config import CONFIG
-from hsync_client.p2p_handler import _MasterChannel
-from hsync_client.p2p_inventory import P2PInventoryStore
+from hsync_client.config.model import CONFIG
+from hsync_client.p2p.handler import _MasterChannel
+from hsync_client.p2p.inventory import P2PInventoryStore
 
 CID_A = "A" * 21
 DIGEST_A = "a" * 64
@@ -58,7 +58,7 @@ def _channel(store: P2PInventoryStore) -> _MasterChannel:
 
 @pytest.fixture()
 def events(monkeypatch):
-    from hsync_client import master_status
+    from hsync_client.p2p import master_status
 
     seen: list[str] = []
 
@@ -120,7 +120,7 @@ class TestMasterChannel:
 
     def test_a_failed_drain_keeps_the_channel_and_stops_the_transition(self):
         """Fail closed: the loop must not enter the requester role."""
-        from hsync_client.p2p_handler import _retire_master_channel
+        from hsync_client.p2p.handler import _retire_master_channel
 
         state = SimpleNamespace(master_channel=MagicMock())
         state.master_channel.retire.return_value = False
@@ -141,7 +141,7 @@ class TestMasterChannel:
         until its TTL expired, and nothing else wakes the serving role when only
         its own folder changed.
         """
-        from hsync_client import master_status
+        from hsync_client.p2p import master_status
 
         monkeypatch.setitem(CONFIG, "LOCAL_BUCKET", str(tmp_path))
         store = _store(tmp_path)  # the device holds a.bin
@@ -236,8 +236,8 @@ class TestRoleTransitionBarrier:
     """An undrained status pass must stop the transition, not race the preview."""
 
     def test_a_failed_drain_refuses_to_enter_the_requester_role(self, monkeypatch):
-        from hsync_client import p2p_handler
-        from hsync_client.exitcodes import ExitCode
+        from hsync_client.cli.exitcodes import ExitCode
+        from hsync_client.p2p import handler as p2p_handler
 
         state = SimpleNamespace(
             master_channel=MagicMock(),
@@ -271,7 +271,7 @@ class TestRoleTransitionBarrier:
 
     def test_a_lost_lease_never_starts_the_status_producer(self, monkeypatch):
         """The producer must not be born after the lease is already gone."""
-        from hsync_client import p2p_handler
+        from hsync_client.p2p import handler as p2p_handler
 
         created: list[object] = []
         monkeypatch.setattr(p2p_handler, "_MasterChannel", lambda *_a, **_k: created.append(1))

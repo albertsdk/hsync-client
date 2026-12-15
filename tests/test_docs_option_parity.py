@@ -17,7 +17,7 @@ from pathlib import Path
 import typer.core
 import typer.main
 
-from hsync_client.cli import app
+from hsync_client.cli.app import app
 
 _CLIENT_ROOT = Path(__file__).resolve().parents[1]
 _MAN_PAGE = _CLIENT_ROOT / "packaging" / "deb" / "usr" / "share" / "man" / "man1" / "hsync.1"

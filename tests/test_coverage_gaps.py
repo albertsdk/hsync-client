@@ -15,15 +15,15 @@ from unittest.mock import patch
 import pytest
 from hsync_common.path_validation import is_valid_filename
 
-from hsync_client.config import CONFIG
-from hsync_client.events import EventEmitter, emit_event, init_emitter
-from hsync_client.pinning import PinStore, PinStoreError, default_pin_store_path
-from hsync_client.tombstones import (
+from hsync_client.config.model import CONFIG
+from hsync_client.state.tombstones import (
     clear_deletion,
     get_payload,
     merge_payload,
     record_deletion,
 )
+from hsync_client.telemetry.events import EventEmitter, emit_event, init_emitter
+from hsync_client.trust.pinning import PinStore, PinStoreError, default_pin_store_path
 from hsync_client.utils import (
     ensure_str_path,
     get_cid,
@@ -137,14 +137,14 @@ class TestSyncStateCoverageGaps:
     def test_get_base_hash_empty_bucket(self):
         """get_base_hash returns None when LOCAL_BUCKET is empty."""
         CONFIG["LOCAL_BUCKET"] = ""
-        from hsync_client.sync_state import get_base_hash
+        from hsync_client.state.sync_state import get_base_hash
 
         assert get_base_hash("/some/path") is None
 
     def test_record_base_empty_hash(self, tmp_path):
         """record_base is a no-op when base_hash is empty."""
         CONFIG["LOCAL_BUCKET"] = str(tmp_path)
-        from hsync_client.sync_state import get_base_hash, record_base
+        from hsync_client.state.sync_state import get_base_hash, record_base
 
         record_base(str(tmp_path / "file.txt"), "")
         assert get_base_hash("file.txt") is None
@@ -152,7 +152,7 @@ class TestSyncStateCoverageGaps:
     def test_clear_base_empty_bucket(self):
         """clear_base is a no-op when LOCAL_BUCKET is empty."""
         CONFIG["LOCAL_BUCKET"] = ""
-        from hsync_client.sync_state import clear_base, get_base_hash
+        from hsync_client.state.sync_state import clear_base, get_base_hash
 
         clear_base("/some/path")
         assert get_base_hash("/some/path") is None
@@ -160,7 +160,7 @@ class TestSyncStateCoverageGaps:
     def test_retain_drops_missing(self, tmp_path):
         """retain drops entries for paths not in the provided list."""
         CONFIG["LOCAL_BUCKET"] = str(tmp_path)
-        from hsync_client.sync_state import (
+        from hsync_client.state.sync_state import (
             flush,
             get_sync_state_store,
             retain,
@@ -431,7 +431,7 @@ class TestEventsCoverageGaps:
 
     def test_emit_event_no_emitter(self):
         """emit_event is a no-op when no emitter is installed."""
-        from hsync_client.events import get_emitter
+        from hsync_client.telemetry.events import get_emitter
 
         init_emitter(None)
         emit_event("test", data="value")

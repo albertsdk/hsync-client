@@ -5,8 +5,9 @@
 
 from __future__ import annotations
 
-import hsync_client.sync as sync_mod
-from hsync_client.sync import emit_folder_size, folder_size_totals
+from hsync_client.sync import paths as sync_mod
+from hsync_client.sync.folder_size import emit_folder_size, folder_size_totals
+from tests.sync_owner import sync_module_for
 
 
 class TestFolderSizeTotals:
@@ -81,9 +82,11 @@ class TestFolderSizeTotals:
 class TestEmitFolderSize:
     def test_emits_the_pair(self, monkeypatch):
         monkeypatch.delitem(sync_mod.CONFIG, "FILTER_PATH", raising=False)
-        monkeypatch.setattr(sync_mod, "_last_folder_size", None)
+        monkeypatch.setattr(sync_module_for("folder_size"), "_last_folder_size", None)
         calls: list[dict] = []
-        monkeypatch.setattr(sync_mod, "emit_event", lambda *a, **k: calls.append(k))
+        monkeypatch.setattr(
+            sync_module_for("folder_size"), "emit_event", lambda *a, **k: calls.append(k)
+        )
 
         emit_folder_size([{"filepath": "a", "size": 10}], [{"filepath": "b", "size": 5}])
 
@@ -91,9 +94,11 @@ class TestEmitFolderSize:
 
     def test_identical_values_are_deduplicated(self, monkeypatch):
         monkeypatch.delitem(sync_mod.CONFIG, "FILTER_PATH", raising=False)
-        monkeypatch.setattr(sync_mod, "_last_folder_size", None)
+        monkeypatch.setattr(sync_module_for("folder_size"), "_last_folder_size", None)
         calls: list[dict] = []
-        monkeypatch.setattr(sync_mod, "emit_event", lambda *a, **k: calls.append(k))
+        monkeypatch.setattr(
+            sync_module_for("folder_size"), "emit_event", lambda *a, **k: calls.append(k)
+        )
         local = [{"filepath": "a", "size": 10}]
 
         emit_folder_size(local, [])
@@ -106,7 +111,9 @@ class TestEmitFolderSize:
     def test_scoped_runs_do_not_emit(self, monkeypatch):
         monkeypatch.setitem(sync_mod.CONFIG, "FILTER_PATH", "sub")
         calls: list[dict] = []
-        monkeypatch.setattr(sync_mod, "emit_event", lambda *a, **k: calls.append(k))
+        monkeypatch.setattr(
+            sync_module_for("folder_size"), "emit_event", lambda *a, **k: calls.append(k)
+        )
 
         emit_folder_size([{"filepath": "a", "size": 10}], [])
 

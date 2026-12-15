@@ -36,7 +36,7 @@ from common import (
     print_table,
 )
 
-from hsync_client.config import set_config
+from hsync_client.config.model import set_config
 from hsync_client.utils import (
     ensure_str_path,
     http_connect_timeout,

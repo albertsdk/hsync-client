@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 from aiohttp import HttpVersion
 
-from hsync_client.p2p_server import _AiohttpTransport
+from hsync_client.p2p.endpoints.transport import _AiohttpTransport
 
 _PEER_IP = "192.168.1.102"
 _PEER_CID = "2Sj6kGCTEYxRKUjlX1opB"
@@ -59,8 +59,8 @@ def test_an_authenticated_request_renews_the_presence_session_with_the_peer_ip()
     transport = _transport(f"/api/v1/buckets/bucket/files?cid={_PEER_CID}")
 
     with (
-        patch("hsync_client.p2p_server.CONFIG", {"P2P_KEY": "shared-secret"}),
-        patch("hsync_client.group_presence.get_active", return_value=coordinator),
+        patch("hsync_client.p2p.endpoints.core.CONFIG", {"P2P_KEY": "shared-secret"}),
+        patch("hsync_client.p2p.presence.get_active", return_value=coordinator),
     ):
         assert transport._check_auth() is True
 

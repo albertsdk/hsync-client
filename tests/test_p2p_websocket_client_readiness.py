@@ -70,12 +70,13 @@ class TestP2PWebsocketClientReadiness:
         ``cycle`` replaces the reconcile cycle the client runs after the
         handshake: the real one would scan the bucket and reach for the master.
         """
-        import hsync_client.p2p_websocket as ws
-        import hsync_client.sync as sync_module
+        from hsync_client.p2p.ws import client as ws
+        from hsync_client.p2p.ws import runtime as ws_runtime
+        from tests.sync_owner import patch_sync
 
         with (
             patch.dict(
-                ws.CONFIG,
+                ws_runtime.CONFIG,
                 {
                     "LOCAL_BUCKET": str(tmp_path),
                     "REMOTE_BUCKET": "test-bucket",
@@ -88,7 +89,7 @@ class TestP2PWebsocketClientReadiness:
             patch.object(ws, "WatcherManager", MagicMock()),
             patch.object(ws, "P2PSlaveFileEventHandler", MagicMock()),
             patch.object(ws, "log", mock_log),
-            patch.object(sync_module, "sync", cycle or AsyncMock()),
+            patch_sync("sync", cycle or AsyncMock()),
             patch("websockets.connect", return_value=socket),
         ):
             yield
@@ -96,7 +97,7 @@ class TestP2PWebsocketClientReadiness:
     @pytest.mark.asyncio
     async def test_ready_logged_after_hello_handshake(self, tmp_path):
         """[READY] appears after watcher start + completed hello handshake."""
-        import hsync_client.p2p_websocket as ws
+        from hsync_client.p2p.ws import client as ws
 
         socket = self._make_socket(json.dumps({"type": "hello"}))
         mock_log = MagicMock()
@@ -117,7 +118,7 @@ class TestP2PWebsocketClientReadiness:
         """A refused auth handshake must never emit [READY]."""
         from hsync_common.protocol.handshake import PROTOCOL_VERSION_P2P
 
-        import hsync_client.p2p_websocket as ws
+        from hsync_client.p2p.ws import client as ws
 
         greeting = json.dumps(
             {
@@ -142,7 +143,7 @@ class TestP2PWebsocketClientReadiness:
     @pytest.mark.asyncio
     async def test_status_connected_then_waiting(self, tmp_path):
         """The slave reports the link up (connected) and the drop (waiting)."""
-        import hsync_client.p2p_websocket as ws
+        from hsync_client.p2p.ws import client as ws
 
         socket = self._make_socket(json.dumps({"type": "hello"}))
         mock_log = MagicMock()
@@ -164,7 +165,7 @@ class TestP2PWebsocketClientReadiness:
         change made in between is in neither the listing nor the event stream;
         one reconcile cycle after ``[READY]`` closes that window.
         """
-        import hsync_client.p2p_websocket as ws
+        from hsync_client.p2p.ws import client as ws
 
         socket = self._make_socket(json.dumps({"type": "hello"}), yield_rounds=3)
         cycles: list[dict] = []
@@ -183,7 +184,7 @@ class TestP2PWebsocketClientReadiness:
         """A link that never became an event stream has no window to close."""
         from hsync_common.protocol.handshake import PROTOCOL_VERSION_P2P
 
-        import hsync_client.p2p_websocket as ws
+        from hsync_client.p2p.ws import client as ws
 
         greeting = json.dumps(
             {
@@ -206,7 +207,7 @@ class TestP2PWebsocketClientReadiness:
     @pytest.mark.asyncio
     async def test_invalid_json_from_the_master_is_logged(self, tmp_path):
         """A malformed control frame must not kill the event reader."""
-        import hsync_client.p2p_websocket as ws
+        from hsync_client.p2p.ws import client as ws
 
         socket = self._make_socket(json.dumps({"type": "hello"}), messages=("not-json",))
         mock_log = MagicMock()
@@ -220,7 +221,7 @@ class TestP2PWebsocketClientReadiness:
 
     @pytest.mark.asyncio
     async def test_a_non_object_event_is_logged(self, tmp_path):
-        import hsync_client.p2p_websocket as ws
+        from hsync_client.p2p.ws import client as ws
 
         socket = self._make_socket(json.dumps({"type": "hello"}), messages=("[]",))
         mock_log = MagicMock()
@@ -234,7 +235,7 @@ class TestP2PWebsocketClientReadiness:
 
     @pytest.mark.asyncio
     async def test_a_pin_mismatch_never_reports_the_link_connected(self, tmp_path):
-        import hsync_client.p2p_websocket as ws
+        from hsync_client.p2p.ws import client as ws
 
         socket = self._make_socket(json.dumps({"type": "hello"}))
         statuses: list[str] = []
@@ -251,14 +252,15 @@ class TestP2PWebsocketClientReadiness:
 
     @pytest.mark.asyncio
     async def test_a_missing_watch_path_is_created(self, tmp_path):
-        import hsync_client.p2p_websocket as ws
+        from hsync_client.p2p.ws import client as ws
+        from hsync_client.p2p.ws import runtime as ws_runtime
 
         socket = self._make_socket(json.dumps({"type": "hello"}))
         missing = tmp_path / "missing" / "bucket"
 
         with (
             self._client_patches(tmp_path, MagicMock(), socket),
-            patch.dict(ws.CONFIG, {"LOCAL_BUCKET": str(missing)}, clear=False),
+            patch.dict(ws_runtime.CONFIG, {"LOCAL_BUCKET": str(missing)}, clear=False),
         ):
             await ws.p2p_websocket_client("master.local", 9000)
 

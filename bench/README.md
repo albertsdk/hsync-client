@@ -30,7 +30,7 @@ standalone (see below) and compare with `--json-out` + `compare.py`.
 
 | Script | Measures |
 |---|---|
-| `bench_startup.py` | **Startup** — wall-clock of every fast `hsync` invocation (`--version`, `--capabilities-json`, `--help`, `--help-symbols`) plus `import hsync_client.cli` / `import hsync_client.main_logic` and the two mode stacks (`import hsync_client.p2p_handler` / `import hsync_client.remote_websocket`), from source (venv console script / `python -m hsync_client`) and from the packaged `--onefile`/`--onedir` binary |
+| `bench_startup.py` | **Startup** — wall-clock of every fast `hsync` invocation (`--version`, `--capabilities-json`, `--help`, `--help-symbols`) plus `import hsync_client.cli.app` / `import hsync_client.main_logic` and the two mode stacks (`import hsync_client.p2p.handler` / `import hsync_client.remote.websocket`), from source (venv console script / `python -m hsync_client`) and from the packaged `--onefile`/`--onedir` binary |
 | `soak_p2p.py` | **L3 soak (manual, long)** — real master+slave over loopback mDNS (BB harness helpers); seeds a tree, applies mutation waves for `--duration`, measures per-wave convergence (quiet poll) and both peers' RSS from `/proc`; PASS = 0 mismatches + RSS delta under `--max-rss-mb` |
 | `bench_autotune.py` | `classify_network`, `classify_bandwidth`, `derive_timeout`, `derive_retry`, `derive_concurrency`, `derive_profile`, `profile_transfer_queue` (pure policy, no I/O) |
 | `bench_utils.py` | `http_to_ws`, `redact_headers`, `request_headers`, `inbound_size_cap`, `http_connect_timeout`, `upload_timeout`, `is_same_paths`, `ensure_str_path`, `normalize_bucket_relpath` (pure per-request/path helpers) |

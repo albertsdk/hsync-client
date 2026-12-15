@@ -17,12 +17,10 @@ from hsync_common.constants import PARTIAL_DOWNLOAD_SUFFIX
 from hsync_common.models.file import File
 from hsync_common.models.symlink import Symlink
 
-from hsync_client.sync import (
-    _apply_local_rename,
-    _drop_case_collisions,
-    _is_case_only_rename,
-    replace_with_retry,
-)
+from hsync_client.sync.collisions import _drop_case_collisions, _is_case_only_rename
+from hsync_client.sync.tombstones import _apply_local_rename
+from hsync_client.utils.fs_ops import replace_with_retry
+from tests.sync_owner import patch_sync
 
 
 class TestCaseCollisions:
@@ -41,9 +39,9 @@ class TestCaseCollisions:
         local_file.write_text("content", encoding="utf-8")
 
         with (
-            patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-            patch("hsync_client.sync.is_case_insensitive", return_value=True),
-            patch("hsync_client.sync.emit_warning") as warn,
+            patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch_sync("is_case_insensitive", return_value=True),
+            patch_sync("emit_warning") as warn,
         ):
             local_out, remote_out = _drop_case_collisions(
                 [{"filepath": str(local_file), "name": "foo.txt"}],
@@ -73,11 +71,11 @@ class TestCaseCollisions:
                 return  # the OS sees a single file: the stored name is unchanged
             real_replace(src, dst)
 
-        monkeypatch.setattr("hsync_client.sync.replace_with_retry", ntfs_like_replace)
+        monkeypatch.setattr("hsync_client.sync.collisions.replace_with_retry", ntfs_like_replace)
 
         with (
-            patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-            patch("hsync_client.sync.is_case_insensitive", return_value=True),
+            patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch_sync("is_case_insensitive", return_value=True),
         ):
             local_out, _remote_out = _drop_case_collisions(
                 [{"filepath": str(local_file), "name": "foo.txt"}],
@@ -92,8 +90,8 @@ class TestCaseCollisions:
             local_file = tmp_path / local_name
             local_file.write_text("x", encoding="utf-8")
             with (
-                patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-                patch("hsync_client.sync.is_case_insensitive", return_value=True),
+                patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+                patch_sync("is_case_insensitive", return_value=True),
             ):
                 local_out, _remote_out = _drop_case_collisions(
                     [{"filepath": str(local_file)}], [{"filepath": remote_name}]
@@ -106,9 +104,9 @@ class TestCaseCollisions:
         local_file.write_text("local", encoding="utf-8")
 
         with (
-            patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-            patch("hsync_client.sync.is_case_insensitive", return_value=True),
-            patch("hsync_client.sync.emit_warning") as warn,
+            patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch_sync("is_case_insensitive", return_value=True),
+            patch_sync("emit_warning") as warn,
         ):
             local_out, remote_out = _drop_case_collisions(
                 [{"filepath": str(local_file)}],
@@ -124,10 +122,10 @@ class TestCaseCollisions:
 
     def test_a_conflict_free_cycle_retracts_the_report(self, tmp_path):
         with (
-            patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-            patch("hsync_client.sync.is_case_insensitive", return_value=True),
-            patch("hsync_client.sync.emit_warning") as warn,
-            patch("hsync_client.sync.emit_warning_cleared") as cleared,
+            patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch_sync("is_case_insensitive", return_value=True),
+            patch_sync("emit_warning") as warn,
+            patch_sync("emit_warning_cleared") as cleared,
         ):
             _drop_case_collisions([{"filepath": str(tmp_path / "a.txt")}], [])
 
@@ -137,8 +135,8 @@ class TestCaseCollisions:
     def test_case_sensitive_filesystem_is_left_alone(self, tmp_path):
         remote = [{"filepath": "A.txt"}, {"filepath": "a.txt"}]
         with (
-            patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-            patch("hsync_client.sync.is_case_insensitive", return_value=False),
+            patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch_sync("is_case_insensitive", return_value=False),
         ):
             local_out, remote_out = _drop_case_collisions([], remote)
 
@@ -154,8 +152,8 @@ class TestCaseCollisions:
         assert nfc != nfd
         remote = [{"filepath": nfc}, {"filepath": nfd}]
         with (
-            patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-            patch("hsync_client.sync.is_case_insensitive", return_value=False),
+            patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch_sync("is_case_insensitive", return_value=False),
         ):
             _local, remote_out = _drop_case_collisions([], remote)
 
@@ -164,14 +162,14 @@ class TestCaseCollisions:
 
 class TestCaseOnlyRename:
     def test_detects_a_case_only_pair(self, monkeypatch):
-        monkeypatch.setattr("hsync_client.sync.is_case_insensitive", lambda _root: True)
+        monkeypatch.setattr("hsync_client.sync.collisions.is_case_insensitive", lambda _root: True)
 
         assert _is_case_only_rename("/b/Old.txt", "/b/old.txt") is True
         assert _is_case_only_rename("/b/Old.txt", "/b/new.txt") is False
         assert _is_case_only_rename("/b/same.txt", "/b/same.txt") is False
 
     def test_case_sensitive_filesystem_is_not_two_stepped(self, monkeypatch):
-        monkeypatch.setattr("hsync_client.sync.is_case_insensitive", lambda _root: False)
+        monkeypatch.setattr("hsync_client.sync.collisions.is_case_insensitive", lambda _root: False)
 
         assert _is_case_only_rename("/b/Old.txt", "/b/old.txt") is False
 
@@ -190,9 +188,9 @@ class TestCaseOnlyRename:
             sha256sum=old_file.sha256sum,
             permissions=old_file.permissions,
         )
-        monkeypatch.setattr("hsync_client.sync.is_case_insensitive", lambda _root: True)
+        monkeypatch.setattr("hsync_client.sync.collisions.is_case_insensitive", lambda _root: True)
 
-        with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             assert _apply_local_rename(old_file, new_file) is True
 
         assert destination.exists()
@@ -219,13 +217,13 @@ class TestCaseOnlyRename:
         )
         recorded: list[str] = []
         monkeypatch.setattr(
-            "hsync_client.sync.sync_state.merge_and_record",
+            "hsync_client.state.sync_state.merge_and_record",
             lambda path, *args: recorded.append(path),
         )
-        monkeypatch.setattr("hsync_client.sync.sync_state.clear_base", lambda _path: None)
-        monkeypatch.setattr("hsync_client.sync.is_case_insensitive", lambda _root: False)
+        monkeypatch.setattr("hsync_client.state.sync_state.clear_base", lambda _path: None)
+        monkeypatch.setattr("hsync_client.sync.collisions.is_case_insensitive", lambda _root: False)
 
-        with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             assert _apply_local_rename(old_file, new_file) is True
 
         moved = tmp_path / "sub" / "renamed.txt"
@@ -237,12 +235,12 @@ class TestInterruptedRenameRecovery:
     """A crash between the two renames of a case-only move must not lose bytes."""
 
     def test_the_sweep_restores_a_stranded_rename_marker(self, tmp_path):
-        from hsync_client.sync import _cleanup_partial_files
+        from hsync_client.sync.maintenance import _cleanup_partial_files
 
         stranded = tmp_path / "a.txt.hsync-rename.part"
         stranded.write_text("content", encoding="utf-8")
 
-        with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             removed = _cleanup_partial_files()
 
         assert removed == 0
@@ -250,13 +248,13 @@ class TestInterruptedRenameRecovery:
         assert (tmp_path / "a.txt").read_text(encoding="utf-8") == "content"
 
     def test_the_sweep_deletes_a_marker_whose_target_still_exists(self, tmp_path):
-        from hsync_client.sync import _cleanup_partial_files
+        from hsync_client.sync.maintenance import _cleanup_partial_files
 
         (tmp_path / "a.txt").write_text("new", encoding="utf-8")
         stranded = tmp_path / "a.txt.hsync-rename.part"
         stranded.write_text("old", encoding="utf-8")
 
-        with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             removed = _cleanup_partial_files()
 
         assert removed == 1
@@ -266,20 +264,20 @@ class TestInterruptedRenameRecovery:
 
 class TestLongPath:
     def test_download_skips_a_path_over_the_platform_limit(self, tmp_path):
-        from hsync_client.transfer import download_file
+        from hsync_client.transfer.download import download_file
 
         file = File(filepath="deep/file.bin", sha256sum="a" * 64, size=3)
         with (
-            patch("hsync_client.transfer.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-            patch("hsync_client.transfer.local_path_length_ok", return_value=False),
-            patch("hsync_client.transfer.get") as mock_get,
+            patch("hsync_client.transfer.download.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch("hsync_client.transfer.download.local_path_length_ok", return_value=False),
+            patch("hsync_client.transfer.download.get") as mock_get,
         ):
             assert download_file(file) is True  # skipped, not a failure
         mock_get.assert_not_called()
 
     def test_download_skips_when_the_partial_name_exceeds_the_limit(self, tmp_path):
         """The gate must cover the .part temporary, not just the final path."""
-        from hsync_client.transfer import download_file
+        from hsync_client.transfer.download import download_file
 
         file = File(filepath="x.bin", sha256sum="a" * 64, size=3)
 
@@ -287,16 +285,16 @@ class TestLongPath:
             return not rel.endswith(PARTIAL_DOWNLOAD_SUFFIX)
 
         with (
-            patch("hsync_client.transfer.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-            patch("hsync_client.transfer.local_path_length_ok", side_effect=length_ok),
-            patch("hsync_client.transfer.get") as mock_get,
+            patch("hsync_client.transfer.download.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch("hsync_client.transfer.download.local_path_length_ok", side_effect=length_ok),
+            patch("hsync_client.transfer.download.get") as mock_get,
         ):
             assert download_file(file) is True  # skipped, not a failure
         mock_get.assert_not_called()
 
     def test_download_skips_when_the_parked_payload_name_exceeds_the_limit(self, tmp_path):
         """The longest transient is the parked literal payload."""
-        from hsync_client.transfer import download_file
+        from hsync_client.transfer.download import download_file
 
         file = File(filepath="x.bin", sha256sum="a" * 64, size=3)
 
@@ -304,9 +302,9 @@ class TestLongPath:
             return not rel.endswith(".delta.part.lit")
 
         with (
-            patch("hsync_client.transfer.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-            patch("hsync_client.transfer.local_path_length_ok", side_effect=length_ok),
-            patch("hsync_client.transfer.get") as mock_get,
+            patch("hsync_client.transfer.download.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch("hsync_client.transfer.download.local_path_length_ok", side_effect=length_ok),
+            patch("hsync_client.transfer.download.get") as mock_get,
         ):
             assert download_file(file) is True  # skipped, not a failure
         mock_get.assert_not_called()
@@ -315,14 +313,14 @@ class TestLongPath:
 class TestDirectoryPermissionConverge:
     def test_lossy_host_skips_a_directory_permission_divergence(self, tmp_path):
         """A lossy host cannot represent 555 dirs; converging would ping-pong."""
-        from hsync_client.sync import converge_directory_permissions
+        from hsync_client.sync.directories import converge_directory_permissions
 
         (tmp_path / "d").mkdir()
         remote_dirs = [{"path": "d", "permissions": "555"}]
         with (
-            patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-            patch("hsync_client.sync.local_permissions_are_lossy", return_value=True),
-            patch("hsync_client.sync.set_permissions_on_dir") as mock_set,
+            patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch_sync("local_permissions_are_lossy", return_value=True),
+            patch_sync("set_permissions_on_dir") as mock_set,
         ):
             converge_directory_permissions(remote_dirs)
 
@@ -331,13 +329,13 @@ class TestDirectoryPermissionConverge:
 
 class TestSymlinkPrivilege:
     def test_materializing_skips_when_the_host_cannot_create_links(self, tmp_path):
-        from hsync_client.transfer import materialize_symlink_local
+        from hsync_client.transfer.symlink import materialize_symlink_local
 
         target = tmp_path / "target.bin"
         target.write_text("x", encoding="utf-8")
         link = Symlink(filepath="link.bin", target="target.bin")
         with (
-            patch("hsync_client.transfer.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch("hsync_client.transfer.symlink.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
             patch(
                 "hsync_common.symlink_fs.create_symlink_or_skip", return_value=False
             ) as mock_create,

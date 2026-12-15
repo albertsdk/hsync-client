@@ -12,8 +12,9 @@ from unittest.mock import patch
 
 import pytest
 
-from hsync_client.p2p_peers import get_free_port
-from hsync_client.p2p_server import P2PServer
+from hsync_client.p2p.peers import get_free_port
+from hsync_client.p2p.server import P2PServer
+from tests.sync_owner import patch_sync
 
 from .p2p_helpers import unauth_write_config
 
@@ -24,8 +25,8 @@ _CID = "TestClientA1234567890"
 def _config(config):
     """Patch both the server's and the policy module's CONFIG reference."""
     with (
-        patch("hsync_client.p2p_server.CONFIG", config),
-        patch("hsync_client.temporary.CONFIG", config),
+        patch("hsync_client.p2p.endpoints.core.CONFIG", config),
+        patch_sync("CONFIG", config),
     ):
         yield
 

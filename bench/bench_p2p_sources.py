@@ -49,9 +49,9 @@ from p2p_peer_common import (
     env_override,
 )
 
-from hsync_client.p2p_inventory import P2PInventoryStore
-from hsync_client.p2p_server import P2PServerMode
-from hsync_client.p2p_sources import (
+from hsync_client.p2p.endpoints.core import P2PServerMode
+from hsync_client.p2p.inventory import P2PInventoryStore
+from hsync_client.p2p.sources import (
     P2PPeerSource,
     P2PSourceResolver,
     P2PSourceService,

@@ -16,7 +16,7 @@ import os
 
 from hsync_common.models.file import File
 
-from hsync_client.file_event_handler import BaseFileEventHandler
+from hsync_client.sync.file_event_handler import BaseFileEventHandler
 
 
 class _CapturingHandler(BaseFileEventHandler):

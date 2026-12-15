@@ -19,9 +19,10 @@ import pytest
 import zstandard as zstd
 from hsync_common.models.file import File
 
-from hsync_client.event_dispatch import EventDispatchContext, apply_inbound_event
-from hsync_client.p2p_server import P2PServer
-from hsync_client.remote_websocket import REMOTE_DISPATCH_CTX
+from hsync_client.p2p.server import P2PServer
+from hsync_client.remote.websocket import REMOTE_DISPATCH_CTX
+from hsync_client.sync.event_dispatch import EventDispatchContext, apply_inbound_event
+from tests.sync_owner import patch_sync
 
 from .p2p_helpers import unauth_write_config
 
@@ -37,7 +38,7 @@ class TestInboundEventPathValidation:
             "name": "deleted",
             "src": {"filepath": "../outside_keep.txt", "sha256sum": "x"},
         }
-        with patch("hsync_client.event_dispatch.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
         assert outside.exists()
 
@@ -49,7 +50,7 @@ class TestInboundEventPathValidation:
             "src": {"filepath": "src.txt"},
             "dst": {"filepath": "/tmp/evil_dst.txt"},
         }
-        with patch("hsync_client.event_dispatch.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
         assert src_file.exists()
         assert not (tmp_path / "evil_dst.txt").exists()
@@ -60,7 +61,7 @@ class TestInboundEventPathValidation:
             "name": "deleted",
             "src": {"filepath": "..\\..\\evil.txt"},
         }
-        with patch("hsync_client.event_dispatch.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
         # Nothing to assert on disk: the point is no exception and no delete.
         assert (tmp_path).exists()
@@ -82,8 +83,8 @@ class TestInboundEventPathValidation:
             "src": {"filepath": internal, "sha256sum": "a" * 64, "size": 1, "mtime": 1},
         }
         with (
-            patch("hsync_client.event_dispatch.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-            patch("hsync_client.event_dispatch.update_file") as mock_update,
+            patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch_sync("update_file") as mock_update,
         ):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
             mock_update.assert_not_called()
@@ -95,8 +96,8 @@ class TestInboundEventPathValidation:
             "src": {"filepath": "../evil.txt"},
         }
         with (
-            patch("hsync_client.event_dispatch.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-            patch("hsync_client.event_dispatch.emit_event") as mock_emit,
+            patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch_sync("emit_event") as mock_emit,
         ):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
         from hsync_common.protocol.events import UiEventName
@@ -111,8 +112,8 @@ class TestInboundEventPathValidation:
             "src": {"path": "docs/sub", "permissions": "755"},
         }
         with (
-            patch("hsync_client.event_dispatch.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-            patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
         ):
             await apply_inbound_event(src_dir_event, REMOTE_DISPATCH_CTX)
         assert (tmp_path / "docs" / "sub").is_dir()
@@ -128,7 +129,7 @@ class TestInboundEventPathValidation:
         """
         from loguru import logger
 
-        from hsync_client.logger import _format_record_plain
+        from hsync_client.telemetry.logger import _format_record_plain
 
         src_dir_event = {
             "name": "added",
@@ -143,8 +144,8 @@ class TestInboundEventPathValidation:
         handler_id = logger.add(sink, level="INFO", format=_format_record_plain, catch=False)
         try:
             with (
-                patch("hsync_client.event_dispatch.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-                patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+                patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+                patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
             ):
                 await apply_inbound_event(src_dir_event, REMOTE_DISPATCH_CTX)
         finally:
@@ -166,7 +167,7 @@ class TestInboundEventPathValidation:
         """
         from loguru import logger
 
-        from hsync_client.logger import _format_record_plain
+        from hsync_client.telemetry.logger import _format_record_plain
 
         src_dir_event = {
             "name": "added",
@@ -181,9 +182,9 @@ class TestInboundEventPathValidation:
         handler_id = logger.add(sink, level="INFO", format=_format_record_plain, catch=False)
         try:
             with (
-                patch("hsync_client.event_dispatch.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-                patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-                patch("hsync_client.event_dispatch.update_dir", return_value=None),
+                patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+                patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+                patch_sync("update_dir", return_value=None),
             ):
                 await apply_inbound_event(src_dir_event, REMOTE_DISPATCH_CTX)
         finally:
@@ -205,7 +206,7 @@ class TestInboundEventPathValidation:
         """
         from loguru import logger
 
-        from hsync_client.logger import _format_record_plain
+        from hsync_client.telemetry.logger import _format_record_plain
 
         ctx = EventDispatchContext()  # own dir_dedup cache
 
@@ -217,8 +218,8 @@ class TestInboundEventPathValidation:
         handler_id = logger.add(sink, level="DEBUG", format=_format_record_plain, catch=False)
         try:
             with (
-                patch("hsync_client.event_dispatch.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-                patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+                patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+                patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
             ):
                 # A modification presupposes existence: the create is `added`.
                 added = {"name": "added", "src": {"path": "d", "permissions": "755"}}
@@ -246,7 +247,7 @@ class TestInboundEventPathValidation:
         with the same permissions is a real change and must be logged again."""
         from loguru import logger
 
-        from hsync_client.logger import _format_record_plain
+        from hsync_client.telemetry.logger import _format_record_plain
 
         ctx = EventDispatchContext()
 
@@ -258,8 +259,8 @@ class TestInboundEventPathValidation:
         handler_id = logger.add(sink, level="INFO", format=_format_record_plain, catch=False)
         try:
             with (
-                patch("hsync_client.event_dispatch.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-                patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+                patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+                patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
             ):
                 event = {"name": "added", "src": {"path": "d", "permissions": "755"}}
                 await apply_inbound_event(event, ctx)  # create + log
@@ -277,7 +278,7 @@ class TestInboundEventPathValidation:
         """Remote-mode inbound dispatch: a deleted event logs [REMOTE DELETE]."""
         from loguru import logger
 
-        from hsync_client.logger import _format_record_plain
+        from hsync_client.telemetry.logger import _format_record_plain
 
         target = tmp_path / "old.txt"
         target.write_text("data")
@@ -293,7 +294,7 @@ class TestInboundEventPathValidation:
 
         handler_id = logger.add(sink, level="INFO", format=_format_record_plain, catch=False)
         try:
-            with patch("hsync_client.event_dispatch.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+            with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
                 await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
         finally:
             logger.remove(handler_id)
@@ -311,7 +312,7 @@ class TestSymlinkTargetValidation:
             "name": "symlink",
             "src": {"type": "symlink", "filepath": "link.txt", "target": "/etc/passwd"},
         }
-        with patch("hsync_client.event_dispatch.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             await apply_inbound_event(event, ctx)
         assert not (tmp_path / "link.txt").exists()
 
@@ -321,7 +322,7 @@ class TestSymlinkTargetValidation:
             "name": "symlink",
             "src": {"type": "symlink", "filepath": "sub/link.txt", "target": "../../out"},
         }
-        with patch("hsync_client.event_dispatch.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             await apply_inbound_event(event, ctx)
         assert not (tmp_path / "sub" / "link.txt").exists()
 
@@ -333,7 +334,7 @@ class TestSymlinkTargetValidation:
             "name": "symlink",
             "src": {"type": "symlink", "filepath": "link.txt", "target": "real.txt"},
         }
-        with patch("hsync_client.event_dispatch.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             await apply_inbound_event(event, ctx)
         link = tmp_path / "link.txt"
         assert link.is_symlink()
@@ -344,41 +345,41 @@ class TestLocalDestPath:
     """transfer._local_dest_path confines downloads to the bucket."""
 
     def test_traversal_returns_none(self, tmp_path):
-        from hsync_client.transfer import _local_dest_path
+        from hsync_client.transfer.download import _local_dest_path
 
         f = File(filepath="../evil.txt", sha256sum="a" * 64, size=1)
-        with patch("hsync_client.transfer.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch("hsync_client.transfer.download.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             assert _local_dest_path(f) is None
 
     def test_absolute_returns_none(self, tmp_path):
-        from hsync_client.transfer import _local_dest_path
+        from hsync_client.transfer.download import _local_dest_path
 
         f = File(filepath="/etc/passwd", sha256sum="a" * 64, size=1)
-        with patch("hsync_client.transfer.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch("hsync_client.transfer.download.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             assert _local_dest_path(f) is None
 
     def test_internal_name_returns_none(self, tmp_path):
-        from hsync_client.transfer import _local_dest_path
+        from hsync_client.transfer.download import _local_dest_path
 
         f = File(filepath=".hsyncignore", sha256sum="a" * 64, size=1)
-        with patch("hsync_client.transfer.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch("hsync_client.transfer.download.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             assert _local_dest_path(f) is None
 
     def test_valid_relative_resolved(self, tmp_path):
-        from hsync_client.transfer import _local_dest_path
+        from hsync_client.transfer.download import _local_dest_path
 
         f = File(filepath="sub/file.txt", sha256sum="a" * 64, size=1)
-        with patch("hsync_client.transfer.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch("hsync_client.transfer.download.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             dest = _local_dest_path(f)
         assert dest == str((tmp_path / "sub" / "file.txt").resolve())
 
     def test_download_file_refuses_unsafe_path(self, tmp_path):
-        from hsync_client.transfer import download_file
+        from hsync_client.transfer.download import download_file
 
         f = File(filepath="../evil.txt", sha256sum="a" * 64, size=1)
         with (
-            patch("hsync_client.transfer.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-            patch("hsync_client.transfer.get") as mock_get,
+            patch("hsync_client.transfer.download.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch("hsync_client.transfer.download.get") as mock_get,
         ):
             download_file(f)
             mock_get.assert_not_called()
@@ -388,7 +389,7 @@ class TestDownloadDecompressionBomb:
     """Compressed downloads must be capped at the declared size."""
 
     def test_oversized_compressed_payload_rejected(self, tmp_path):
-        from hsync_client.transfer import download_file
+        from hsync_client.transfer.download import download_file
 
         # A 1 KB frame expanding to 5 MB, while the listing declares 100 bytes.
         content = b"B" * 5_000_000
@@ -409,9 +410,9 @@ class TestDownloadDecompressionBomb:
             "TRANSFER_RETRY_ATTEMPTS": 1,
         }
         with (
-            patch("hsync_client.transfer.CONFIG", config),
-            patch("hsync_client.transfer.get", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download.CONFIG", config),
+            patch("hsync_client.transfer.download.get", return_value=mock_response),
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
         ):
             download_file(f)
 
@@ -424,9 +425,9 @@ class TestListingValidation:
     """get_sync_actions must skip unsafe listing entries."""
 
     def _run(self, remote_files, tmp_path):
-        from hsync_client.sync import get_sync_actions
+        from hsync_client.sync.reconcile import get_sync_actions
 
-        with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             return get_sync_actions(remote_files, [])
 
     def test_traversal_entry_skipped(self, tmp_path):
@@ -454,18 +455,18 @@ class TestListingValidation:
         """A listing entry that cannot be compared (local stat OSError) must
         be skipped for comparison but still count as remotely present —
         otherwise a download-only slave would DELETE the local copy."""
-        from hsync_client.sync import get_sync_actions
+        from hsync_client.sync.reconcile import get_sync_actions
 
         local = tmp_path / "present.txt"
         local.write_text("keep me")
         remote_entry = {"filepath": "present.txt", "size": 1, "mtime": 1, "sha256sum": "a" * 64}
 
         with (
-            patch(
-                "hsync_client.sync.CONFIG",
+            patch_sync(
+                "CONFIG",
                 {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "download-only"},
             ),
-            patch("hsync_client.sync.File.get", side_effect=OSError("EMFILE")),
+            patch("hsync_common.models.file.File.get", side_effect=OSError("EMFILE")),
         ):
             actions = get_sync_actions(
                 [remote_entry],
@@ -479,19 +480,19 @@ class TestListingValidation:
 
 class TestUpdateGuards:
     def test_update_file_rejects_traversal(self, tmp_path):
-        from hsync_client.sync import update_file
+        from hsync_client.sync.update import update_file
 
         with (
-            patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-            patch("hsync_client.transfer.download_file") as mock_dl,
+            patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch("hsync_client.transfer.download.download_file") as mock_dl,
         ):
             update_file({"filepath": "../evil.txt", "sha256sum": "a" * 64})
             mock_dl.assert_not_called()
 
     def test_update_dir_rejects_traversal(self, tmp_path):
-        from hsync_client.sync import update_dir
+        from hsync_client.sync.update import update_dir
 
-        with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             assert update_dir({"path": "../evil"}) is None
         assert not (tmp_path.parent / "evil").exists()
 
@@ -536,7 +537,7 @@ class TestLANServerHardening:
 
     @pytest.fixture
     def server(self):
-        from hsync_client.p2p_peers import get_free_port
+        from hsync_client.p2p.peers import get_free_port
 
         port = get_free_port()
         server = P2PServer(port=port)
@@ -555,7 +556,7 @@ class TestLANServerHardening:
         (evil / "secret.txt").write_text("secret")
 
         srv, port = server
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(bucket))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(bucket))):
             url = f"http://localhost:{port}/api/v1/buckets/test/files/download"
             response = requests.get(url, params={"filename": "../sync-evil/secret.txt"}, timeout=5)
             assert response.status_code in (400, 403, 404)
@@ -571,7 +572,7 @@ class TestLANServerHardening:
         (evil / "keep.txt").write_text("keep")
 
         srv, port = server
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(bucket))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(bucket))):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
             response = requests.delete(url, params={"path": "../sync-evil"}, timeout=5)
             assert response.status_code == 400
@@ -587,7 +588,7 @@ class TestLANServerHardening:
         evil.mkdir()
 
         srv, port = server
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(bucket))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(bucket))):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
             response = requests.patch(
                 url, params={"src": "a.txt", "dst": "../sync-evil/a.txt"}, timeout=5
@@ -603,7 +604,7 @@ class TestLANServerHardening:
         bucket.mkdir()
         srv, port = server
         with patch(
-            "hsync_client.p2p_server.CONFIG", {"LOCAL_BUCKET": str(bucket), "P2P_KEY": None}
+            "hsync_client.p2p.endpoints.core.CONFIG", {"LOCAL_BUCKET": str(bucket), "P2P_KEY": None}
         ):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
             data = {
@@ -622,7 +623,7 @@ class TestLANServerHardening:
         import requests
 
         srv, port = server
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
             data = {
                 "cid": "t",
@@ -640,7 +641,7 @@ class TestLANServerHardening:
         import requests
 
         srv, port = server
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
             data = {
                 "cid": "t",
@@ -658,7 +659,7 @@ class TestLANServerHardening:
         import requests
 
         srv, port = server
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
             data = {"cid": "t", "path": "", "mtime": "", "ctime": ""}
             files = {"file": ("f.txt", b"real content")}
@@ -674,7 +675,7 @@ class TestLANServerHardening:
         compressed = zstd.ZstdCompressor().compress(content)
 
         srv, port = server
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
             data = {
                 "cid": "t",
@@ -696,9 +697,9 @@ class TestLANServerHardening:
 
         srv, port = server
         with (
-            patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))),
-            patch("hsync_client.p2p_server.MAX_TOMBSTONE_PAYLOAD_BYTES", 1024),
-            patch("hsync_client.tombstones.merge_payload", return_value=0) as mock_merge,
+            patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))),
+            patch("hsync_client.p2p.endpoints.core.MAX_TOMBSTONE_PAYLOAD_BYTES", 1024),
+            patch("hsync_client.state.tombstones.merge_payload", return_value=0) as mock_merge,
         ):
             url = f"http://localhost:{port}/api/v1/buckets/test/tombstones"
             now = int(time.time())
@@ -721,7 +722,7 @@ class TestLANServerHardening:
 
         srv, port = server
         future = str(time.time() + 10_000_000)
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
             data = {
                 "cid": "t",

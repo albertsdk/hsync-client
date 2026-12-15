@@ -6,7 +6,7 @@
 from hsync_common.protocol.rdv_tokens import derive_group_key
 from typer.testing import CliRunner
 
-from hsync_client.cli import app
+from hsync_client.cli.app import app
 
 runner = CliRunner()
 

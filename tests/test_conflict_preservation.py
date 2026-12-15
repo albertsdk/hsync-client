@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from hsync_client.arbitration import preserve_conflict_copy
+from hsync_client.sync.arbitration import preserve_conflict_copy
 
 
 def _copies(root: Path, stem: str) -> list[Path]:
@@ -47,7 +47,7 @@ def test_a_failed_move_keeps_the_source_and_reports_failure(tmp_path, monkeypatc
     def _fail(*_args, **_kwargs):
         raise OSError("read-only")
 
-    monkeypatch.setattr("hsync_client.arbitration.os.replace", _fail)
+    monkeypatch.setattr("hsync_client.sync.arbitration.os.replace", _fail)
 
     assert preserve_conflict_copy(str(source), str(dest), "PeerA", side="incoming") is False
     assert source.read_text() == "loser\n"

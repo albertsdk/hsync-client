@@ -8,10 +8,20 @@ from __future__ import annotations
 import pytest
 from hsync_common.models.file import File
 
-from hsync_client import progress, transfer
-from hsync_client.events import UiEventName
-from hsync_client.p2p_inventory import NOOP_INVENTORY_OBSERVER
-from hsync_client.p2p_sources import P2PPeerSource
+from hsync_client.p2p.inventory import NOOP_INVENTORY_OBSERVER
+from hsync_client.p2p.sources import P2PPeerSource
+from hsync_client.telemetry import progress
+from hsync_client.telemetry.events import UiEventName
+from hsync_client.transfer import download as transfer
+from hsync_client.transfer import upload as transfer_upload
+from hsync_client.transfer.common import (
+    _build_multipart_streaming as transfer__build_multipart_streaming,
+)
+from hsync_client.transfer.download import (
+    _download_delivery_echo as transfer__download_delivery_echo,
+)
+from hsync_client.transfer.download import _finalize_download as transfer__finalize_download
+from hsync_client.transfer.upload import _UPLOAD_CHUNK_SIZE as transfer__UPLOAD_CHUNK_SIZE
 
 
 class _RecordingObserver:
@@ -293,7 +303,7 @@ class TestDownloadDeliveryEcho:
         monkeypatch.setattr(transfer, "CONFIG", {"LOCAL_BUCKET": "/share"})
         observer = _RecordingObserver()
 
-        echo = transfer._download_delivery_echo(
+        echo = transfer__download_delivery_echo(
             observer,
             self._file("sub/f.bin", 100),
             "/share/sub/f.bin",
@@ -317,7 +327,7 @@ class TestDownloadDeliveryEcho:
             serve_slots=1,
         )
 
-        echo = transfer._download_delivery_echo(
+        echo = transfer__download_delivery_echo(
             _RecordingObserver(), self._file("sub/f.bin", 100), "/share/sub/f.bin", 100, source
         )
 
@@ -326,7 +336,7 @@ class TestDownloadDeliveryEcho:
     def test_a_sentinel_has_no_echo(self, monkeypatch):
         monkeypatch.setattr(transfer, "CONFIG", {"LOCAL_BUCKET": "/share"})
 
-        echo = transfer._download_delivery_echo(
+        echo = transfer__download_delivery_echo(
             _RecordingObserver(),
             self._file("docs/.hsynckeep", 0),
             "/share/docs/.hsynckeep",
@@ -340,7 +350,7 @@ class TestDownloadDeliveryEcho:
         """A transport with no master session reports nothing, without raising."""
         monkeypatch.setattr(transfer, "CONFIG", {"LOCAL_BUCKET": "/share"})
 
-        echo = transfer._download_delivery_echo(
+        echo = transfer__download_delivery_echo(
             NOOP_INVENTORY_OBSERVER, self._file("sub/f.bin", 100), "/share/sub/f.bin", 100, None
         )
 
@@ -353,11 +363,11 @@ class TestStreamingBodyProgress:
 
     def test_reports_cumulative_bytes(self, tmp_path):
         payload = tmp_path / "f.bin"
-        size = transfer._UPLOAD_CHUNK_SIZE * 2 + 5
+        size = transfer__UPLOAD_CHUNK_SIZE * 2 + 5
         payload.write_bytes(b"x" * size)
 
         seen: list[int] = []
-        body, _content_type = transfer._build_multipart_streaming(
+        body, _content_type = transfer__build_multipart_streaming(
             str(payload), {}, boundary="BOUNDARY", on_progress=seen.append
         )
         b"".join(body)  # drain the streaming body
@@ -369,7 +379,7 @@ class TestStreamingBodyProgress:
         payload = tmp_path / "f.bin"
         payload.write_bytes(b"x" * 10)
 
-        body, _content_type = transfer._build_multipart_streaming(
+        body, _content_type = transfer__build_multipart_streaming(
             str(payload), {}, boundary="BOUNDARY"
         )
 
@@ -428,19 +438,17 @@ def test_nested_attempts_reuse_the_outer_transfer_id():
 def test_a_full_download_terminal_event_shares_the_attempt_id(monkeypatch):
     from unittest.mock import MagicMock
 
-    from hsync_client import transfer
-
     events: list[dict] = []
     monkeypatch.setattr(transfer, "emit_event", lambda _name, **kw: events.append(kw))
     monkeypatch.setattr(transfer, "_apply_remote_metadata", lambda *_a: None)
     monkeypatch.setattr(transfer, "_record_synced_base", lambda *_a, **_k: None)
-    monkeypatch.setattr(transfer, "_remote_vclock", lambda _f: None)
-    monkeypatch.setattr(transfer, "_remote_corrected_mtime", lambda _f: None)
+    monkeypatch.setattr(transfer_upload, "_remote_vclock", lambda _f: None)
+    monkeypatch.setattr(transfer_upload, "_remote_corrected_mtime", lambda _f: None)
     file = MagicMock()
     file.filepath = "f.bin"
     file.size = 3
 
     with progress.transfer_attempt() as transfer_id:
-        transfer._finalize_download(file, "/bucket/f.bin", 0.0)
+        transfer__finalize_download(file, "/bucket/f.bin", 0.0)
 
     assert events[-1]["transfer_id"] == transfer_id

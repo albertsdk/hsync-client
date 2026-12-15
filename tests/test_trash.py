@@ -18,13 +18,15 @@ import uuid
 import pytest
 from hsync_common.constants import TRASH_ENTRY_FILENAME
 
-from hsync_client.trash import (
+from hsync_client.state import sync_state
+from hsync_client.sync.trash import (
     TrashSettings,
     TrashStore,
     delete_local_tree,
     empty_store,
     stats_store,
 )
+from tests.sync_owner import patch_sync
 
 
 @pytest.fixture
@@ -154,7 +156,7 @@ class TestListAndRestore:
         nanosecond field can order them: a bare restore must not depend on
         chance.
         """
-        import hsync_client.trash as trash_mod
+        import hsync_client.sync.trash as trash_mod
 
         monkeypatch.setattr(
             trash_mod, "time", _StepClock(1_700_000_000_000_000_000, step_ns=1_000_000)
@@ -442,7 +444,7 @@ class TestRestoreAll:
 
     def test_duplicate_paths_restore_only_the_newest(self, store, folder, monkeypatch):
         """One attempt per path, so the counters match ``problems`` exactly."""
-        import hsync_client.trash as trash_mod
+        import hsync_client.sync.trash as trash_mod
 
         monkeypatch.setattr(
             trash_mod, "time", _StepClock(1_700_000_000_000_000_000, step_ns=1_000_000)
@@ -460,7 +462,7 @@ class TestRestoreAll:
 
     def test_force_never_lets_an_older_duplicate_win(self, store, folder, monkeypatch):
         """``--force`` replaces an existing file, not the freshly restored newest."""
-        import hsync_client.trash as trash_mod
+        import hsync_client.sync.trash as trash_mod
 
         monkeypatch.setattr(
             trash_mod, "time", _StepClock(1_700_000_000_000_000_000, step_ns=1_000_000)
@@ -560,7 +562,7 @@ class TestAddCommand:
     def _run(monkeypatch, tmp_path, folder, *args):
         from typer.testing import CliRunner
 
-        from hsync_client.cli import app
+        from hsync_client.cli.app import app
 
         monkeypatch.setenv("HSYNC_STATE_DIR", str(tmp_path / "state"))
         monkeypatch.setenv("HSYNC_TRASH_DIR", str(tmp_path / "trash"))
@@ -661,8 +663,8 @@ class TestSyncCycle:
     def _run(monkeypatch, tmp_path, folder, files, *, config=None):
         from unittest.mock import patch
 
-        from hsync_client import config as config_mod
-        from hsync_client import sync as sync_mod
+        from hsync_client.config import model as config_mod
+        from hsync_client.sync.deletions import _apply_deletions as sync_mod__apply_deletions
 
         class _Observer:
             def remove_file(self, _path):
@@ -677,13 +679,13 @@ class TestSyncCycle:
         }
         active.update(config or {})
         with (
-            patch.object(sync_mod, "CONFIG", active),
+            patch_sync("CONFIG", active),
             # The store reads the shared CONFIG object (``set_config`` updates it
             # in place), so the settings must be visible there too.
             patch.dict(config_mod.CONFIG, active, clear=True),
-            patch.object(sync_mod.sync_state, "clear_base", lambda *a, **k: None),
+            patch.object(sync_state, "clear_base", lambda *a, **k: None),
         ):
-            return sync_mod._apply_deletions(list(files), [], [], [], [], _Observer())
+            return sync_mod__apply_deletions(list(files), [], [], [], [], _Observer())
 
     def test_the_deleted_bytes_reach_the_store(self, monkeypatch, tmp_path):
         folder = tmp_path / "shared"
@@ -778,7 +780,7 @@ class TestTreeDelete:
         assert not (folder / "photos" / "2024" / "a.jpg").exists()
 
     def test_the_file_cap_leaves_the_rest_and_reports_it(self, store, folder, monkeypatch):
-        import hsync_client.trash as trash_mod
+        import hsync_client.sync.trash as trash_mod
 
         monkeypatch.setattr(trash_mod, "TREE_TRASH_MAX_FILES", 2)
         for name in ("a.txt", "b.txt", "c.txt"):
@@ -849,7 +851,7 @@ class TestCommands:
     def _run(monkeypatch, tmp_path, *args):
         from typer.testing import CliRunner
 
-        from hsync_client.cli import app
+        from hsync_client.cli.app import app
 
         monkeypatch.setenv("HSYNC_STATE_DIR", str(tmp_path / "state"))
         monkeypatch.setenv("HSYNC_TRASH_DIR", str(tmp_path / "trash"))
@@ -1122,7 +1124,7 @@ class TestStoreLocation:
     @staticmethod
     def _frame(folder, trash_dir):
         """A ``p2p``/``server`` option frame with everything validation reads."""
-        from hsync_client.cli_options import _SHARED_VALIDATION_KEYS
+        from hsync_client.cli.options import _SHARED_VALIDATION_KEYS
 
         frame = dict.fromkeys(_SHARED_VALIDATION_KEYS)
         frame.update(
@@ -1136,7 +1138,7 @@ class TestStoreLocation:
 
     @staticmethod
     def _validate(frame):
-        from hsync_client.cli_options import _validate_shared_options
+        from hsync_client.cli.options import _validate_shared_options
 
         return _validate_shared_options(frame)
 

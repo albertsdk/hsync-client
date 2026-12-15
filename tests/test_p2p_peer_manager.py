@@ -6,15 +6,15 @@
 import time
 from unittest.mock import patch
 
-from hsync_client.constants import PEER_TIMEOUT, RENDEZVOUS_SOURCE_LEASE_S
-from hsync_client.nat_traversal import TCP_PROTO, CandidateEndpoint
-from hsync_client.p2p_mdns_listener import HsyncServiceListener
-from hsync_client.p2p_peers import (
+from hsync_client.config.constants import PEER_TIMEOUT, RENDEZVOUS_SOURCE_LEASE_S
+from hsync_client.net.nat import TCP_PROTO, CandidateEndpoint
+from hsync_client.p2p.peers import (
     HEARTBEAT_SOURCE,
     Peer,
     PeerManager,
     dial_candidates,
 )
+from hsync_client.p2p.rendezvous.mdns_listener import HsyncServiceListener
 
 
 def _age_heartbeat(peer: Peer, seconds: float) -> None:
@@ -350,7 +350,7 @@ class TestPeerManager:
             bucket="photos",
             sync_direction="upload-only",
         )
-        with patch("hsync_client.p2p_peers.log") as mock_log:
+        with patch("hsync_client.p2p.peers.log") as mock_log:
             pm.add_peer(
                 Peer(
                     cid="zzz999",
@@ -390,7 +390,7 @@ class TestPeerManager:
 
     def test_get_alive_peers(self):
         """Test getting only alive peers."""
-        from hsync_client.p2p_peers import PeerManager
+        from hsync_client.p2p.peers import PeerManager
 
         pm = PeerManager(local_cid="local123", bucket="photos")
         # Add alive peer
@@ -419,7 +419,7 @@ class TestPeerManager:
 
     def test_prefer_master_conflict_detection(self):
         """Test detection of prefer_master conflicts."""
-        from hsync_client.p2p_peers import PeerManager
+        from hsync_client.p2p.peers import PeerManager
 
         pm = PeerManager(
             local_cid="zzz999",
@@ -427,7 +427,7 @@ class TestPeerManager:
             prefer_master=True,
         )
         # Add another prefer_master peer that started later
-        with patch("hsync_client.p2p_peers.log") as mock_log:
+        with patch("hsync_client.p2p.peers.log") as mock_log:
             pm.add_peer(
                 Peer(
                     cid="aaa111",
@@ -447,7 +447,7 @@ class TestPeerManager:
 
     def test_prefer_master_takeover_detection(self):
         """Test detection of prefer_master takeover."""
-        from hsync_client.p2p_peers import PeerManager
+        from hsync_client.p2p.peers import PeerManager
 
         pm = PeerManager(
             local_cid="local",
@@ -467,7 +467,7 @@ class TestPeerManager:
         assert pm.get_master_cid() == "local"
 
         # Now a prefer_master peer joins
-        with patch("hsync_client.p2p_peers.log") as mock_log:
+        with patch("hsync_client.p2p.peers.log") as mock_log:
             pm.add_peer(
                 Peer(
                     cid="new_force",
@@ -487,7 +487,7 @@ class TestPeerManager:
 
     def test_server_ready_incumbent_wins_over_prefer_master(self):
         """An already-serving (server_ready) peer wins over a prefer_master newcomer."""
-        from hsync_client.p2p_peers import PeerManager
+        from hsync_client.p2p.peers import PeerManager
 
         pm = PeerManager(
             local_cid="local",
@@ -509,7 +509,7 @@ class TestPeerManager:
 
     def test_local_incumbent_not_taken_over(self):
         """A local incumbent master is not displaced by a prefer_master newcomer."""
-        from hsync_client.p2p_peers import PeerManager
+        from hsync_client.p2p.peers import PeerManager
 
         pm = PeerManager(
             local_cid="local",
@@ -534,14 +534,14 @@ class TestPeerManager:
 
     def test_local_is_master_logs_reason_prefer_master(self):
         """Test that local becoming master logs correct reason for prefer_master."""
-        from hsync_client.p2p_peers import PeerManager
+        from hsync_client.p2p.peers import PeerManager
 
         pm = PeerManager(
             local_cid="local",
             bucket="photos",
             prefer_master=True,
         )
-        with patch("hsync_client.p2p_peers.log") as mock_log:
+        with patch("hsync_client.p2p.peers.log") as mock_log:
             pm.add_peer(
                 Peer(
                     cid="peer1",
@@ -562,13 +562,13 @@ class TestPeerManager:
 
     def test_remote_is_master_logs_reason(self):
         """Test that remote becoming master logs correct reason."""
-        from hsync_client.p2p_peers import PeerManager
+        from hsync_client.p2p.peers import PeerManager
 
         pm = PeerManager(
             local_cid="zzz999",
             bucket="photos",
         )
-        with patch("hsync_client.p2p_peers.log") as mock_log:
+        with patch("hsync_client.p2p.peers.log") as mock_log:
             pm.add_peer(
                 Peer(
                     cid="aaa111",
@@ -886,7 +886,7 @@ class TestAddPeerUpdate:
                 cid="peer1", bucket="photos", address="192.168.1.100", port=9753, server_ready=False
             )
         )
-        with patch("hsync_client.p2p_peers.log") as mock_log:
+        with patch("hsync_client.p2p.peers.log") as mock_log:
             pm.add_peer(
                 Peer(
                     cid="peer1",
@@ -1019,8 +1019,8 @@ class TestPreferMasterConflictWon:
             prefer_master=True,
         )
         with (
-            patch("hsync_client.p2p_peers.log") as mock_log,
-            patch("hsync_client.p2p_peers.emit_event") as mock_emit,
+            patch("hsync_client.p2p.peers.log") as mock_log,
+            patch("hsync_client.p2p.peers.emit_event") as mock_emit,
         ):
             pm.add_peer(
                 Peer(
@@ -1056,7 +1056,7 @@ class TestRemoteMasterLogging:
             bucket="photos",
             sync_direction="download-only",
         )
-        with patch("hsync_client.p2p_peers.log") as mock_log:
+        with patch("hsync_client.p2p.peers.log") as mock_log:
             pm.add_peer(
                 Peer(
                     cid="aaa111",
@@ -1075,7 +1075,7 @@ class TestRemoteMasterLogging:
     def test_remote_prefer_master_logs_reason(self):
         """A remote prefer_master master is logged with the prefer_master reason."""
         pm = PeerManager(local_cid="zzz999", bucket="photos")
-        with patch("hsync_client.p2p_peers.log") as mock_log:
+        with patch("hsync_client.p2p.peers.log") as mock_log:
             pm.add_peer(
                 Peer(
                     cid="aaa111",
@@ -1113,7 +1113,7 @@ class TestRemoteMasterLogging:
                 return default
 
         pm._peers = _NullGetDict(pm._peers)
-        with patch("hsync_client.p2p_peers.log") as mock_log:
+        with patch("hsync_client.p2p.peers.log") as mock_log:
             pm.add_peer(
                 Peer(
                     cid="a00000",
@@ -1153,7 +1153,7 @@ class TestDuplicateIdentityDetection:
             local_address="192.168.1.1",
             local_cert_fingerprint="fp-local",
         )
-        with patch("hsync_client.p2p_peers.log") as mock_log:
+        with patch("hsync_client.p2p.peers.log") as mock_log:
             pm.add_peer(
                 Peer(
                     cid="local123",
@@ -1174,7 +1174,7 @@ class TestDuplicateIdentityDetection:
             local_address="192.168.1.1",
             local_cert_fingerprint="fp-local",
         )
-        with patch("hsync_client.p2p_peers.log") as mock_log:
+        with patch("hsync_client.p2p.peers.log") as mock_log:
             pm.add_peer(
                 Peer(
                     cid="local123",
@@ -1198,7 +1198,7 @@ class TestDuplicateIdentityDetection:
             bucket="photos",
             local_cert_fingerprint="fp-local",
         )
-        with patch("hsync_client.p2p_peers.log") as mock_log:
+        with patch("hsync_client.p2p.peers.log") as mock_log:
             pm.add_peer(
                 Peer(
                     cid="local123",
@@ -1218,7 +1218,7 @@ class TestDuplicateIdentityDetection:
             bucket="photos",
             local_address="192.168.1.1",
         )
-        with patch("hsync_client.p2p_peers.log") as mock_log:
+        with patch("hsync_client.p2p.peers.log") as mock_log:
             for _ in range(3):
                 pm.add_peer(
                     Peer(
@@ -1238,10 +1238,10 @@ class TestDuplicateIdentityDetection:
         once, and a hostile LAN peer can mint signatures forever; the memo keeps
         the most recent ones instead of growing with the attack.
         """
-        from hsync_client.p2p_peers import _DUPLICATE_IDENTITY_MAX_SIGNATURES
+        from hsync_client.p2p.peers import _DUPLICATE_IDENTITY_MAX_SIGNATURES
 
         pm = PeerManager(local_cid="local123", bucket="photos", local_address="192.168.1.1")
-        with patch("hsync_client.p2p_peers.log"):
+        with patch("hsync_client.p2p.peers.log"):
             for i in range(_DUPLICATE_IDENTITY_MAX_SIGNATURES + 50):
                 pm.add_peer(
                     Peer(
@@ -1257,14 +1257,14 @@ class TestDuplicateIdentityDetection:
 
     def test_duplicate_identity_emits_ui_event(self):
         """Rendezvous detection emits the duplicate_identity UI event once."""
-        from hsync_client.events import UiEventName
+        from hsync_client.telemetry.events import UiEventName
 
         pm = PeerManager(
             local_cid="local123",
             bucket="photos",
             local_address="192.168.1.1",
         )
-        with patch("hsync_client.p2p_peers.emit_event") as mock_emit:
+        with patch("hsync_client.p2p.peers.emit_event") as mock_emit:
             pm.add_peer(Peer(cid="local123", bucket="photos", address="192.168.1.50", port=9753))
         assert mock_emit.call_count == 1
         assert mock_emit.call_args.kwargs["peer_cid"] == "local123"
@@ -1276,7 +1276,7 @@ class TestDuplicateIdentityDetection:
         # cannot distinguish self from a clone, so the historical silent-ignore
         # behaviour is preserved (no false-positive error).
         pm = PeerManager(local_cid="local123", bucket="photos")
-        with patch("hsync_client.p2p_peers.log") as mock_log:
+        with patch("hsync_client.p2p.peers.log") as mock_log:
             pm.add_peer(Peer(cid="local123", bucket="photos", address="192.168.1.50", port=9753))
         assert pm._peers == {}
         assert mock_log.error.call_count == 0
@@ -1294,7 +1294,7 @@ class TestDuplicateIdentityDetection:
             local_cert_fingerprint="fp-local",
         )
         pm.set_local_addresses(["192.168.1.99"])
-        with patch("hsync_client.p2p_peers.log") as mock_log:
+        with patch("hsync_client.p2p.peers.log") as mock_log:
             pm.add_peer(
                 Peer(
                     cid="local123",
@@ -1319,7 +1319,7 @@ class TestDuplicateIdentityDetection:
             local_addresses=["192.168.1.1", "10.0.0.9"],
             local_cert_fingerprint="fp-local",
         )
-        with patch("hsync_client.p2p_peers.log") as mock_log:
+        with patch("hsync_client.p2p.peers.log") as mock_log:
             pm.add_peer(
                 Peer(
                     cid="local123",
@@ -1340,7 +1340,7 @@ class TestDuplicateIdentityDetection:
             local_addresses=["192.168.1.1"],
             local_cert_fingerprint="fp-local",
         )
-        with patch("hsync_client.p2p_peers.log") as mock_log:
+        with patch("hsync_client.p2p.peers.log") as mock_log:
             pm.add_peer(
                 Peer(
                     cid="local123",

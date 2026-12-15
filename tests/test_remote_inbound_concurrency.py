@@ -12,8 +12,9 @@ import time
 from json import dumps
 from unittest.mock import AsyncMock, patch
 
-from hsync_client import event_dispatch as dispatch
-from hsync_client.remote_websocket import _process_remote_events
+from hsync_client.remote.websocket import _process_remote_events
+from hsync_client.sync import event_dispatch as dispatch
+from tests.sync_owner import patch_sync
 
 
 class _StopLoop(Exception):
@@ -64,10 +65,10 @@ async def test_delete_is_applied_while_a_download_is_in_flight(tmp_path):
     )
 
     with (
-        patch("hsync_client.remote_websocket.CONFIG", config),
-        patch("hsync_client.event_dispatch.CONFIG", config),
-        patch("hsync_client.event_dispatch.update_file", side_effect=slow_download),
-        patch("hsync_client.event_dispatch._remove_locked", side_effect=recording_remove),
+        patch("hsync_client.remote.websocket.CONFIG", config),
+        patch_sync("CONFIG", config),
+        patch_sync("update_file", side_effect=slow_download),
+        patch_sync("_remove_locked", side_effect=recording_remove),
     ):
         with contextlib.suppress(_StopLoop):
             await _process_remote_events(websocket, "bucket")
@@ -89,9 +90,9 @@ async def test_distinct_inbound_downloads_overlap(tmp_path):
     config = {"CID": "my_client", "LOCAL_BUCKET": str(tmp_path)}
 
     with (
-        patch("hsync_client.remote_websocket.CONFIG", config),
-        patch("hsync_client.event_dispatch.CONFIG", config),
-        patch("hsync_client.event_dispatch.update_file", side_effect=slow_download),
+        patch("hsync_client.remote.websocket.CONFIG", config),
+        patch_sync("CONFIG", config),
+        patch_sync("update_file", side_effect=slow_download),
     ):
         with contextlib.suppress(_StopLoop):
             await _process_remote_events(_websocket(_added("a.bin"), _added("b.bin")), "bucket")

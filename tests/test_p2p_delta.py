@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2025 Alberto Basso
 
-"""Extended tests for the P2P master delta handlers (``hsync_client.p2p_delta``).
+"""Extended tests for the P2P master delta handlers (``hsync_client.p2p.delta``).
 
 Covers the paths left out by ``test_delta_transfer.py``: input validation and
 security gating on every endpoint, error status codes (400/403/404/409/410/
@@ -30,8 +30,8 @@ import zstandard as zstd
 from hsync_common.constants import PARTIAL_DELTA_SUFFIX
 from hsync_common.delta import DeltaTokenStore, compute_signatures, find_matches
 
-from hsync_client import p2p_delta as ld
-from hsync_client import progress as progress_mod
+from hsync_client.p2p import delta as ld
+from hsync_client.telemetry import progress as progress_mod
 
 BLOCK = 4096  # DELTA_BLOCK_SIZE_SMALL
 
@@ -280,7 +280,7 @@ class TestSignaturesPostValidation:
         data_handler = _FakeHandler()
         ld.handle_delta_data(data_handler, "bucket1", token)
         assert data_handler.response_status == 200
-        from hsync_client.compression import CONTENT_ENCODING_ZSTD
+        from hsync_client.transfer.compression import CONTENT_ENCODING_ZSTD
 
         assert data_handler.response_headers.get("Content-Encoding") == CONTENT_ENCODING_ZSTD
         payload = (
@@ -527,7 +527,7 @@ class TestApplyValidation:
         monkeypatch.setitem(ld.CONFIG, "P2P_KEY", "secret")
         marked: list[tuple[str, str]] = []
         monkeypatch.setattr(
-            "hsync_client.p2p_websocket.mark_inbound_origin",
+            "hsync_client.p2p.ws.events.mark_inbound_origin",
             lambda fp, cid: marked.append((fp, cid)),
         )
         perms: list[tuple[str, object]] = []
@@ -566,7 +566,7 @@ class TestApplyValidation:
         monkeypatch.setitem(ld.CONFIG, "P2P_KEY", "secret")
         seen_at_mark: list[bytes] = []
         monkeypatch.setattr(
-            "hsync_client.p2p_websocket.mark_inbound_origin",
+            "hsync_client.p2p.ws.events.mark_inbound_origin",
             lambda fp, cid: seen_at_mark.append(Path(fp).read_bytes()),
         )
 
@@ -791,7 +791,7 @@ class TestTokenStore:
         registered ``atexit`` handler.
         """
         script = (
-            "import hsync_client.p2p_delta as ld\n"
+            "import hsync_client.p2p.delta as ld\n"
             "token = ld._token_store.issue(bucket='b', payload=b'x', compressed=False)\n"
             "print(ld._get_payload_dir())\n"
         )
@@ -922,7 +922,7 @@ class TestApplyDestinationMutation:
     @staticmethod
     def _align_runtime_bucket(p2p_config: dict, monkeypatch) -> None:
         """Make the tombstone store resolve the same bucket the handler writes."""
-        from hsync_client import config as client_config
+        from hsync_client.config import model as client_config
 
         monkeypatch.setitem(client_config.CONFIG, "LOCAL_BUCKET", p2p_config["LOCAL_BUCKET"])
 
@@ -981,7 +981,7 @@ class TestApplyDestinationMutation:
             result = real_reconstruct(*args, **kwargs)
             base_file.unlink()
             base_file.write_bytes(recreated)
-            from hsync_client.tombstones import record_deletion
+            from hsync_client.state.tombstones import record_deletion
 
             record_deletion(str(base_file), origin_cid="testcid")
             return result

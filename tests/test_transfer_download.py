@@ -15,10 +15,15 @@ from hsync_common.models.file import File
 from hsync_common.path_validation import is_internal_name
 from requests import RequestException
 
-from hsync_client.events import UiEventName
-from hsync_client.exceptions import PermanentDownloadError, RemoteVersionChangedError
-from hsync_client.p2p_sources import P2PPeerSource, PeerFailureKind
-from hsync_client.transfer import _parse_retry_after, _prepare_download_target, download_file
+from hsync_client.p2p.sources import P2PPeerSource, PeerFailureKind
+from hsync_client.runtime.errors import PermanentDownloadError, RemoteVersionChangedError
+from hsync_client.telemetry.events import UiEventName
+from hsync_client.transfer.download import (
+    _parse_retry_after,
+    _prepare_download_target,
+    download_file,
+)
+from tests.sync_owner import patch_sync
 
 
 class TestDownloadFile:
@@ -30,7 +35,7 @@ class TestDownloadFile:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.download.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -40,8 +45,8 @@ class TestDownloadFile:
                     "TRANSFER_RETRY_ATTEMPTS": 1,
                 },
             ),
-            patch("hsync_client.transfer.get") as mock_get,
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download.get") as mock_get,
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
         ):
             mock_get.side_effect = RequestException("Connection error")
             download_file(file)
@@ -56,7 +61,7 @@ class TestDownloadFile:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.download.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -64,8 +69,8 @@ class TestDownloadFile:
                     "LOCAL_BUCKET": str(tmp_path),
                 },
             ),
-            patch("hsync_client.transfer.get", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download.get", return_value=mock_response),
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
         ):
             download_file(file)
 
@@ -78,7 +83,7 @@ class TestDownloadFile:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.download.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -86,8 +91,8 @@ class TestDownloadFile:
                     "LOCAL_BUCKET": str(tmp_path),
                 },
             ),
-            patch("hsync_client.transfer.get", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download.get", return_value=mock_response),
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
         ):
             download_file(file)
 
@@ -100,7 +105,7 @@ class TestDownloadFile:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.download.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -110,8 +115,8 @@ class TestDownloadFile:
                     "TRANSFER_RETRY_ATTEMPTS": 1,
                 },
             ),
-            patch("hsync_client.transfer.get", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download.get", return_value=mock_response),
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
         ):
             download_file(file)
 
@@ -135,7 +140,7 @@ class TestDownloadFile:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.download.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -143,16 +148,16 @@ class TestDownloadFile:
                     "LOCAL_BUCKET": str(tmp_path),
                 },
             ),
-            patch("hsync_client.transfer.get", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download.get", return_value=mock_response),
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
             patch(
-                "hsync_client.transfer.compute_sha256",
+                "hsync_client.transfer.download.compute_sha256",
                 return_value=expected_sha,
             ),
-            patch("hsync_client.transfer.replace_with_retry") as mock_replace,
-            patch("hsync_client.transfer.utime") as mock_utime,
-            patch("hsync_client.transfer.set_permissions") as mock_set_perms,
-            patch("hsync_client.transfer.remove"),
+            patch("hsync_client.transfer.download.replace_with_retry") as mock_replace,
+            patch("hsync_client.transfer.download.utime") as mock_utime,
+            patch("hsync_client.transfer.download.set_permissions") as mock_set_perms,
+            patch("hsync_client.transfer.download.remove"),
         ):
             download_file(file)
             mock_replace.assert_called_once()
@@ -176,7 +181,7 @@ class TestDownloadFile:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.download.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -186,8 +191,8 @@ class TestDownloadFile:
                 },
             ),
             patch("hsync_common.disk.disk_usage", return_value=fake_usage),
-            patch("hsync_client.transfer.get") as mock_get,
-            patch("hsync_client.transfer.replace_with_retry") as mock_replace,
+            patch("hsync_client.transfer.download.get") as mock_get,
+            patch("hsync_client.transfer.download.replace_with_retry") as mock_replace,
         ):
             download_file(file)
             # Guard fires before any network request or final commit
@@ -214,7 +219,7 @@ class TestDownloadFile:
         mock_response.iter_content = MagicMock(return_value=[b""])
         mock_response.headers = {"X-Checksum-SHA256": expected_sha}
 
-        from hsync_client import config as client_config
+        from hsync_client.config import model as client_config
 
         monkeypatch.setitem(client_config.CONFIG, "LOCAL_BUCKET", str(tmp_path))
 
@@ -224,7 +229,7 @@ class TestDownloadFile:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.download.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -232,9 +237,9 @@ class TestDownloadFile:
                     "LOCAL_BUCKET": str(tmp_path),
                 },
             ),
-            patch("hsync_client.transfer.get", side_effect=_remove_dest),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer.replace_with_retry") as mock_replace,
+            patch("hsync_client.transfer.download.get", side_effect=_remove_dest),
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download.replace_with_retry") as mock_replace,
         ):
             download_file(file)
         mock_replace.assert_not_called()
@@ -262,8 +267,8 @@ class TestDownloadFile:
         mock_response.iter_content = MagicMock(return_value=[b""])
         mock_response.headers = {"X-Checksum-SHA256": expected_sha}
 
-        from hsync_client import config as client_config
-        from hsync_client.tombstones import record_deletion
+        from hsync_client.config import model as client_config
+        from hsync_client.state.tombstones import record_deletion
 
         monkeypatch.setitem(client_config.CONFIG, "LOCAL_BUCKET", str(tmp_path))
 
@@ -275,7 +280,7 @@ class TestDownloadFile:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.download.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -283,9 +288,9 @@ class TestDownloadFile:
                     "LOCAL_BUCKET": str(tmp_path),
                 },
             ),
-            patch("hsync_client.transfer.get", side_effect=_recreate_dest),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer.replace_with_retry") as mock_replace,
+            patch("hsync_client.transfer.download.get", side_effect=_recreate_dest),
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download.replace_with_retry") as mock_replace,
         ):
             download_file(file)
         mock_replace.assert_not_called()
@@ -302,7 +307,7 @@ class TestDownloadFile:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.download.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -310,11 +315,11 @@ class TestDownloadFile:
                     "LOCAL_BUCKET": str(tmp_path),
                 },
             ),
-            patch("hsync_client.transfer.get", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer.compute_sha256", return_value="different_sha256"),
-            patch("hsync_client.transfer.replace_with_retry") as mock_replace,
-            patch("hsync_client.transfer.remove"),
+            patch("hsync_client.transfer.download.get", return_value=mock_response),
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download.compute_sha256", return_value="different_sha256"),
+            patch("hsync_client.transfer.download.replace_with_retry") as mock_replace,
+            patch("hsync_client.transfer.download.remove"),
         ):
             download_file(file)
             mock_replace.assert_not_called()
@@ -329,7 +334,7 @@ class TestDownloadRetry:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.download.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -340,9 +345,9 @@ class TestDownloadRetry:
                     "TRANSFER_RETRY_MAX_WAIT": 0,
                 },
             ),
-            patch("hsync_client.transfer.get") as mock_get,
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer.emit_event") as mock_emit,
+            patch("hsync_client.transfer.download.get") as mock_get,
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.common.emit_event") as mock_emit,
         ):
             mock_get.side_effect = RequestException("flaky network")
             download_file(file)
@@ -397,7 +402,7 @@ class TestDownloadFileResume:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.download.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -405,12 +410,12 @@ class TestDownloadFileResume:
                     "LOCAL_BUCKET": str(tmp_path),
                 },
             ),
-            patch("hsync_client.transfer.get", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer.replace_with_retry"),
-            patch("hsync_client.transfer.remove") as mock_remove,
-            patch("hsync_client.transfer.utime"),
-            patch("hsync_client.transfer.set_permissions"),
+            patch("hsync_client.transfer.download.get", return_value=mock_response),
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download.replace_with_retry"),
+            patch("hsync_client.transfer.download.remove") as mock_remove,
+            patch("hsync_client.transfer.download.utime"),
+            patch("hsync_client.transfer.download.set_permissions"),
         ):
             download_file(file)
             # Should append to partial file, not restart it
@@ -431,7 +436,7 @@ class TestDownloadFileResume:
         """
         import hashlib
 
-        from hsync_client.sync import _cleanup_partial_files
+        from hsync_client.sync.maintenance import _cleanup_partial_files
 
         first = b"A" * 4096
         second = b"B" * 4096
@@ -458,7 +463,7 @@ class TestDownloadFileResume:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.download.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -468,11 +473,11 @@ class TestDownloadFileResume:
             ),
             # ``_cleanup_partial_files`` reads the bucket from the sync module's
             # own CONFIG reference, so both must point at the test bucket.
-            patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-            patch("hsync_client.transfer.get", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer.utime"),
-            patch("hsync_client.transfer.set_permissions"),
+            patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch("hsync_client.transfer.download.get", return_value=mock_response),
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download.utime"),
+            patch("hsync_client.transfer.download.set_permissions"),
         ):
             download_file(file)
 
@@ -501,7 +506,7 @@ class TestDownloadFileResume:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.download.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -509,13 +514,13 @@ class TestDownloadFileResume:
                     "LOCAL_BUCKET": str(tmp_path),
                 },
             ),
-            patch("hsync_client.transfer.get", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer.compute_sha256", return_value="abc123def"),
-            patch("hsync_client.transfer.replace_with_retry"),
-            patch("hsync_client.transfer.remove") as mock_remove,
-            patch("hsync_client.transfer.utime"),
-            patch("hsync_client.transfer.set_permissions"),
+            patch("hsync_client.transfer.download.get", return_value=mock_response),
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download.compute_sha256", return_value="abc123def"),
+            patch("hsync_client.transfer.download.replace_with_retry"),
+            patch("hsync_client.transfer.download.remove") as mock_remove,
+            patch("hsync_client.transfer.download.utime"),
+            patch("hsync_client.transfer.download.set_permissions"),
         ):
             download_file(file)
             # Should remove the too-large partial file
@@ -542,7 +547,7 @@ class TestDownloadFileResume:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.download.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -550,8 +555,8 @@ class TestDownloadFileResume:
                     "LOCAL_BUCKET": str(tmp_path),
                 },
             ),
-            patch("hsync_client.transfer.get") as mock_get,
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download.get") as mock_get,
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
         ):
             download_file(file)
             # Should not download
@@ -583,7 +588,7 @@ class TestDownloadFileResume:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.download.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -591,13 +596,16 @@ class TestDownloadFileResume:
                     "LOCAL_BUCKET": str(tmp_path),
                 },
             ),
-            patch("hsync_client.transfer.get", side_effect=[mock_response_416, mock_response_200]),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer.compute_sha256", return_value="abc123def"),
-            patch("hsync_client.transfer.replace_with_retry"),
-            patch("hsync_client.transfer.remove") as mock_remove,
-            patch("hsync_client.transfer.utime"),
-            patch("hsync_client.transfer.set_permissions"),
+            patch(
+                "hsync_client.transfer.download.get",
+                side_effect=[mock_response_416, mock_response_200],
+            ),
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download.compute_sha256", return_value="abc123def"),
+            patch("hsync_client.transfer.download.replace_with_retry"),
+            patch("hsync_client.transfer.download.remove") as mock_remove,
+            patch("hsync_client.transfer.download.utime"),
+            patch("hsync_client.transfer.download.set_permissions"),
         ):
             download_file(file)
             # Should remove partial file and retry
@@ -639,7 +647,7 @@ class TestDownloadCompressed:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.download.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -647,8 +655,8 @@ class TestDownloadCompressed:
                     "LOCAL_BUCKET": str(tmp_path),
                 },
             ),
-            patch("hsync_client.transfer.get", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download.get", return_value=mock_response),
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
         ):
             download_file(file)
 
@@ -685,7 +693,7 @@ class TestDownloadCompressed:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.download.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -693,11 +701,11 @@ class TestDownloadCompressed:
                     "LOCAL_BUCKET": str(tmp_path),
                 },
             ),
-            patch("hsync_client.transfer.get", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer.replace_with_retry") as mock_replace,
-            patch("hsync_client.transfer.utime"),
-            patch("hsync_client.transfer.set_permissions"),
+            patch("hsync_client.transfer.download.get", return_value=mock_response),
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download.replace_with_retry") as mock_replace,
+            patch("hsync_client.transfer.download.utime"),
+            patch("hsync_client.transfer.download.set_permissions"),
         ):
             download_file(file)
             mock_replace.assert_called()
@@ -733,9 +741,9 @@ class TestDownloadChecksumFormat:
         mock_response.iter_content.return_value = [content]
 
         with (
-            patch("hsync_client.transfer.CONFIG", self._config(tmp_path)),
-            patch("hsync_client.transfer.get", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download.CONFIG", self._config(tmp_path)),
+            patch("hsync_client.transfer.download.get", return_value=mock_response),
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
         ):
             download_file(file)
 
@@ -753,9 +761,9 @@ class TestDownloadChecksumFormat:
         mock_response.iter_content.return_value = [content]
 
         with (
-            patch("hsync_client.transfer.CONFIG", self._config(tmp_path)),
-            patch("hsync_client.transfer.get", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download.CONFIG", self._config(tmp_path)),
+            patch("hsync_client.transfer.download.get", return_value=mock_response),
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
         ):
             download_file(file)
 
@@ -808,9 +816,9 @@ class TestDownloadSizeCap:
         mock_response.raw = io.BytesIO(compressed_content)
 
         with (
-            patch("hsync_client.transfer.CONFIG", self._config(tmp_path, 50)),
-            patch("hsync_client.transfer.get", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download.CONFIG", self._config(tmp_path, 50)),
+            patch("hsync_client.transfer.download.get", return_value=mock_response),
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
         ):
             with pytest.raises(PermanentDownloadError):
                 download_file(file)
@@ -832,9 +840,9 @@ class TestDownloadSizeCap:
         # (instead of returning silently) so the caller can skip the file on
         # subsequent resync cycles.
         with (
-            patch("hsync_client.transfer.CONFIG", self._config(tmp_path, 50)),
-            patch("hsync_client.transfer.get", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download.CONFIG", self._config(tmp_path, 50)),
+            patch("hsync_client.transfer.download.get", return_value=mock_response),
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
         ):
             with pytest.raises(PermanentDownloadError, match="exceeds the maximum download size"):
                 download_file(file)
@@ -861,9 +869,9 @@ class TestDownloadSizeCap:
         mock_response.iter_content.return_value = [content]
 
         with (
-            patch("hsync_client.transfer.CONFIG", big_cap),
-            patch("hsync_client.transfer.get", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download.CONFIG", big_cap),
+            patch("hsync_client.transfer.download.get", return_value=mock_response),
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
         ):
             with pytest.raises(
                 RemoteVersionChangedError,
@@ -891,9 +899,9 @@ class TestDownloadSizeCap:
         mock_response.iter_content.return_value = [content]
 
         with (
-            patch("hsync_client.transfer.CONFIG", self._config(tmp_path, 1024)),
-            patch("hsync_client.transfer.get", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download.CONFIG", self._config(tmp_path, 1024)),
+            patch("hsync_client.transfer.download.get", return_value=mock_response),
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
         ):
             download_file(file)
 
@@ -959,12 +967,12 @@ class TestPeerDownloadFallback:
         response = self._response(content, digest)
 
         with (
-            patch("hsync_client.transfer.CONFIG", self._config(tmp_path)),
-            patch("hsync_client.transfer.get", return_value=response) as mock_get,
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer._record_synced_base"),
-            patch("hsync_client.transfer.emit_event") as mock_emit,
-            patch("hsync_client.transfer.log.info") as mock_log,
+            patch("hsync_client.transfer.download.CONFIG", self._config(tmp_path)),
+            patch("hsync_client.transfer.download.get", return_value=response) as mock_get,
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download._record_synced_base"),
+            patch("hsync_client.transfer.download.emit_event") as mock_emit,
+            patch("hsync_client.transfer.download.log.info") as mock_log,
         ):
             download_file(file, source_resolver=resolver)
 
@@ -986,7 +994,7 @@ class TestPeerDownloadFallback:
 
     def test_delta_is_attempted_before_peer_and_master_full_fallback(self):
         """The frozen order is master delta, ranked peer full, then master full."""
-        from hsync_client.transfer import _download_file_attempt, _PeerSourceFailure
+        from hsync_client.transfer.download import _download_file_attempt, _PeerSourceFailure
 
         file = File(filepath="ordered.bin", sha256sum="d" * 64, size=10)
         source = self._source("s" * 21)
@@ -1007,7 +1015,9 @@ class TestPeerDownloadFallback:
                 raise _PeerSourceFailure(PeerFailureKind.conflict, "stale")
             return True
 
-        with patch("hsync_client.transfer._download_from_source_attempt", side_effect=attempt):
+        with patch(
+            "hsync_client.transfer.download._download_from_source_attempt", side_effect=attempt
+        ):
             _download_file_attempt(file, source_resolver=resolver)
 
         assert calls == [
@@ -1032,13 +1042,13 @@ class TestPeerDownloadFallback:
         master_response = self._response(content, digest)
 
         with (
-            patch("hsync_client.transfer.CONFIG", self._config(tmp_path)),
+            patch("hsync_client.transfer.download.CONFIG", self._config(tmp_path)),
             patch(
-                "hsync_client.transfer.get",
+                "hsync_client.transfer.download.get",
                 side_effect=[peer_response, master_response],
             ) as mock_get,
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer._record_synced_base"),
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download._record_synced_base"),
         ):
             download_file(file, source_resolver=resolver)
 
@@ -1065,10 +1075,10 @@ class TestPeerDownloadFallback:
         master = self._response(content, digest)
 
         with (
-            patch("hsync_client.transfer.CONFIG", self._config(tmp_path)),
-            patch("hsync_client.transfer.get", side_effect=[busy, master]) as mock_get,
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer._record_synced_base"),
+            patch("hsync_client.transfer.download.CONFIG", self._config(tmp_path)),
+            patch("hsync_client.transfer.download.get", side_effect=[busy, master]) as mock_get,
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download._record_synced_base"),
         ):
             download_file(file, source_resolver=resolver)
 
@@ -1093,10 +1103,10 @@ class TestPeerDownloadFallback:
         master = self._response(content, digest)
 
         with (
-            patch("hsync_client.transfer.CONFIG", self._config(tmp_path)),
-            patch("hsync_client.transfer.get", side_effect=[limited, master]) as mock_get,
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer._record_synced_base"),
+            patch("hsync_client.transfer.download.CONFIG", self._config(tmp_path)),
+            patch("hsync_client.transfer.download.get", side_effect=[limited, master]) as mock_get,
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download._record_synced_base"),
         ):
             download_file(file, source_resolver=resolver)
 
@@ -1130,13 +1140,13 @@ class TestPeerDownloadFallback:
         )
 
         with (
-            patch("hsync_client.transfer.CONFIG", self._config(tmp_path)),
+            patch("hsync_client.transfer.download.CONFIG", self._config(tmp_path)),
             patch(
-                "hsync_client.transfer.get",
+                "hsync_client.transfer.download.get",
                 side_effect=[peer_response, master_response],
             ) as mock_get,
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer._record_synced_base"),
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download._record_synced_base"),
         ):
             download_file(file, source_resolver=resolver)
 
@@ -1162,13 +1172,13 @@ class TestPeerDownloadFallback:
         good_response = self._response(content, digest)
 
         with (
-            patch("hsync_client.transfer.CONFIG", self._config(tmp_path)),
+            patch("hsync_client.transfer.download.CONFIG", self._config(tmp_path)),
             patch(
-                "hsync_client.transfer.get",
+                "hsync_client.transfer.download.get",
                 side_effect=[bad_response, good_response],
             ) as mock_get,
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer._record_synced_base"),
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download._record_synced_base"),
         ):
             download_file(file, source_resolver=resolver)
 
@@ -1193,13 +1203,13 @@ class TestPeerDownloadFallback:
         good_response = self._response(content, digest)
 
         with (
-            patch("hsync_client.transfer.CONFIG", self._config(tmp_path)),
+            patch("hsync_client.transfer.download.CONFIG", self._config(tmp_path)),
             patch(
-                "hsync_client.transfer.get",
+                "hsync_client.transfer.download.get",
                 side_effect=[short_response, good_response],
             ) as mock_get,
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer._record_synced_base"),
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download._record_synced_base"),
         ):
             download_file(file, source_resolver=resolver)
 
@@ -1222,10 +1232,10 @@ class TestPeerDownloadFallback:
         empty = self._response(b"", digest)
 
         with (
-            patch("hsync_client.transfer.CONFIG", self._config(tmp_path)),
-            patch("hsync_client.transfer.get", side_effect=[oversized, empty]),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer._record_synced_base"),
+            patch("hsync_client.transfer.download.CONFIG", self._config(tmp_path)),
+            patch("hsync_client.transfer.download.get", side_effect=[oversized, empty]),
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download._record_synced_base"),
         ):
             download_file(file, source_resolver=resolver)
 
@@ -1247,10 +1257,10 @@ class TestPeerDownloadFallback:
         fresh = self._response(content, digest)
 
         with (
-            patch("hsync_client.transfer.CONFIG", self._config(tmp_path)),
-            patch("hsync_client.transfer.get", side_effect=[resumed, fresh]) as mock_get,
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer._record_synced_base"),
+            patch("hsync_client.transfer.download.CONFIG", self._config(tmp_path)),
+            patch("hsync_client.transfer.download.get", side_effect=[resumed, fresh]) as mock_get,
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download._record_synced_base"),
         ):
             download_file(file)
 
@@ -1281,10 +1291,10 @@ class TestPeerDownloadFallback:
         response.raw = io.BytesIO(compressed)
 
         with (
-            patch("hsync_client.transfer.CONFIG", self._config(tmp_path)),
-            patch("hsync_client.transfer.get", return_value=response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer._record_synced_base"),
+            patch("hsync_client.transfer.download.CONFIG", self._config(tmp_path)),
+            patch("hsync_client.transfer.download.get", return_value=response),
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download._record_synced_base"),
         ):
             download_file(file, source_resolver=resolver)
 
@@ -1318,13 +1328,13 @@ class TestPeerDownloadFallback:
         good_response = self._response(content, digest)
 
         with (
-            patch("hsync_client.transfer.CONFIG", self._config(tmp_path)),
+            patch("hsync_client.transfer.download.CONFIG", self._config(tmp_path)),
             patch(
-                "hsync_client.transfer.get",
+                "hsync_client.transfer.download.get",
                 side_effect=[bad_response, good_response],
             ) as mock_get,
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer._record_synced_base"),
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download._record_synced_base"),
         ):
             download_file(file, source_resolver=resolver)
 
@@ -1356,10 +1366,12 @@ class TestDownloadPathLocking:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.download.CONFIG",
                 {"LOCAL_BUCKET": str(tmp_path), "TRANSFER_RETRY_ATTEMPTS": 1},
             ),
-            patch("hsync_client.transfer._download_file_attempt", side_effect=fake_attempt),
+            patch(
+                "hsync_client.transfer.download._download_file_attempt", side_effect=fake_attempt
+            ),
         ):
 
             def worker(f):
@@ -1435,7 +1447,7 @@ class TestFullLengthNames:
     def test_the_download_target_uses_a_compact_partial(self, tmp_path):
         file = File(filepath=self.NAME, sha256sum="a" * 64, size=10)
 
-        with patch("hsync_client.transfer.CONFIG", self._config(tmp_path)):
+        with patch("hsync_client.transfer.download.CONFIG", self._config(tmp_path)):
             target = _prepare_download_target(file)
 
         assert target is not None
@@ -1458,9 +1470,9 @@ class TestFullLengthNames:
 
         monkeypatch.setattr("hsync_client.utils.paths.absolute_path_length_ok", component_limited)
         with (
-            patch("hsync_client.transfer.CONFIG", self._config(tmp_path)),
-            patch("hsync_client.transfer.get") as mock_get,
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download.CONFIG", self._config(tmp_path)),
+            patch("hsync_client.transfer.download.get") as mock_get,
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
         ):
             mock_get.side_effect = RequestException("Connection error")
             download_file(file)
@@ -1505,9 +1517,9 @@ class TestFramedDownloadBounds:
         response.iter_content.return_value = [content]
 
         with (
-            patch("hsync_client.transfer.CONFIG", self._config(tmp_path)),
-            patch("hsync_client.transfer.get", return_value=response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download.CONFIG", self._config(tmp_path)),
+            patch("hsync_client.transfer.download.get", return_value=response),
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
         ):
             download_file(file)
 
@@ -1534,9 +1546,9 @@ class TestFramedDownloadBounds:
         response.iter_content.return_value = [other]
 
         with (
-            patch("hsync_client.transfer.CONFIG", self._config(tmp_path)),
-            patch("hsync_client.transfer.get", return_value=response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download.CONFIG", self._config(tmp_path)),
+            patch("hsync_client.transfer.download.get", return_value=response),
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
         ):
             with pytest.raises(
                 RemoteVersionChangedError,
@@ -1564,9 +1576,9 @@ class TestFramedDownloadBounds:
         response.iter_content.return_value = [content]
 
         with (
-            patch("hsync_client.transfer.CONFIG", self._config(tmp_path, 1024)),
-            patch("hsync_client.transfer.get", return_value=response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download.CONFIG", self._config(tmp_path, 1024)),
+            patch("hsync_client.transfer.download.get", return_value=response),
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
         ):
             with pytest.raises(PermanentDownloadError, match="exceeds the maximum download size"):
                 download_file(file)
@@ -1592,9 +1604,9 @@ class TestFramedDownloadBounds:
         response.raw = io.BytesIO(compressed)
 
         with (
-            patch("hsync_client.transfer.CONFIG", self._config(tmp_path)),
-            patch("hsync_client.transfer.get", return_value=response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download.CONFIG", self._config(tmp_path)),
+            patch("hsync_client.transfer.download.get", return_value=response),
+            patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
         ):
             assert download_file(file) is False
 

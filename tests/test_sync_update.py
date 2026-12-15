@@ -9,7 +9,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 from hsync_common.models.file import File
 
-from hsync_client.sync import update_dir, update_file
+from hsync_client.sync.update import update_dir, update_file
+from tests.sync_owner import patch_sync
 
 
 class TestUpdateDir:
@@ -22,7 +23,7 @@ class TestUpdateDir:
             "permissions": "755",
         }
 
-        with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             result = update_dir(data)
             assert result is not None
             assert os.path.exists(tmp_path / "new_dir")
@@ -35,7 +36,7 @@ class TestUpdateDir:
             "permissions": "755",
         }
 
-        with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             result = update_dir(data)
             assert result is not None
             assert os.path.exists(tmp_path / "level1" / "level2" / "level3")
@@ -51,7 +52,7 @@ class TestUpdateDir:
             "permissions": "755",
         }
 
-        with patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             result = update_dir(data)
             assert result is not None
             # Check permissions were updated
@@ -76,8 +77,8 @@ class TestUpdateFile:
 
         mock_download = MagicMock()
         with (
-            patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-            patch("hsync_client.transfer.download_file", mock_download),
+            patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch("hsync_client.transfer.download.download_file", mock_download),
         ):
             update_file(data)
             mock_download.assert_called_once()
@@ -99,10 +100,10 @@ class TestUpdateFile:
 
         # Record the merge base so the local side is "at base" and the remote
         # is causally ahead (dominance → download).
-        from hsync_client import sync_state
+        from hsync_client.state import sync_state
 
         with patch(
-            "hsync_client.state_backend.CONFIG",
+            "hsync_client.state.backend.CONFIG",
             {"LOCAL_BUCKET": str(tmp_path), "CID": "clientcid000000000000"},
         ):
             sync_state.record_base(str(local_file), local_sha)
@@ -122,15 +123,15 @@ class TestUpdateFile:
 
         mock_download = MagicMock()
         with (
-            patch(
-                "hsync_client.sync.CONFIG",
+            patch_sync(
+                "CONFIG",
                 {"LOCAL_BUCKET": str(tmp_path), "CID": "clientcid000000000000"},
             ),
             patch(
-                "hsync_client.state_backend.CONFIG",
+                "hsync_client.state.backend.CONFIG",
                 {"LOCAL_BUCKET": str(tmp_path), "CID": "clientcid000000000000"},
             ),
-            patch("hsync_client.transfer.download_file", mock_download),
+            patch("hsync_client.transfer.download.download_file", mock_download),
         ):
             update_file(data)
             mock_download.assert_called_once()
@@ -154,10 +155,10 @@ class TestUpdateFile:
 
         # Record a base that differs from both sides so both have "moved on".
         base_sha = "0" * 64
-        from hsync_client import sync_state
+        from hsync_client.state import sync_state
 
         with patch(
-            "hsync_client.state_backend.CONFIG",
+            "hsync_client.state.backend.CONFIG",
             {"LOCAL_BUCKET": str(tmp_path), "CID": "clientcid000000000000"},
         ):
             sync_state.record_base(str(local_file), base_sha)
@@ -188,15 +189,15 @@ class TestUpdateFile:
 
         mock_download = MagicMock()
         with (
-            patch(
-                "hsync_client.sync.CONFIG",
+            patch_sync(
+                "CONFIG",
                 {"LOCAL_BUCKET": str(tmp_path), "CID": "clientcid000000000000"},
             ),
             patch(
-                "hsync_client.state_backend.CONFIG",
+                "hsync_client.state.backend.CONFIG",
                 {"LOCAL_BUCKET": str(tmp_path), "CID": "clientcid000000000000"},
             ),
-            patch("hsync_client.transfer.download_file", mock_download),
+            patch("hsync_client.transfer.download.download_file", mock_download),
         ):
             update_file(data)
             mock_download.assert_called_once()
@@ -224,8 +225,8 @@ class TestUpdateFile:
 
         mock_set_perms = MagicMock()
         with (
-            patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-            patch("hsync_client.sync.set_permissions", mock_set_perms),
+            patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch_sync("set_permissions", mock_set_perms),
         ):
             update_file(data)
             mock_set_perms.assert_called_once()
@@ -252,9 +253,9 @@ class TestUpdateFile:
         # its real home in transfer.py. set_permissions is patched at its
         # module-level binding in sync.py.
         with (
-            patch("hsync_client.sync.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
-            patch("hsync_client.transfer.download_file") as mock_download,
-            patch("hsync_client.sync.set_permissions") as mock_set_perms,
+            patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch("hsync_client.transfer.download.download_file") as mock_download,
+            patch_sync("set_permissions") as mock_set_perms,
         ):
             update_file(data)
 
@@ -268,7 +269,7 @@ class TestSync:
     @pytest.mark.asyncio
     async def test_sync_downloads_remote_files(self, tmp_path):
         """sync downloads files from remote."""
-        from hsync_client.sync import sync
+        from hsync_client.sync.cycle import sync
 
         remote_files = [
             {
@@ -288,14 +289,14 @@ class TestSync:
         }
 
         with (
-            patch("hsync_client.sync.CONFIG", config),
-            patch("hsync_client.sync.get_files_remote", return_value=remote_files),
-            patch("hsync_client.sync.get_tombstones_remote", return_value={}),
-            patch("hsync_client.sync.push_tombstones_remote"),
-            patch("hsync_client.sync.ensure_hsynckeep_files"),
-            patch("hsync_client.sync.sync_state.flush"),
-            patch("hsync_client.transfer.download_file") as mock_download,
-            patch("hsync_client.transfer.upload_file") as mock_upload,
+            patch_sync("CONFIG", config),
+            patch_sync("get_files_remote", return_value=remote_files),
+            patch_sync("get_tombstones_remote", return_value={}),
+            patch_sync("push_tombstones_remote"),
+            patch_sync("ensure_hsynckeep_files"),
+            patch("hsync_client.state.sync_state.flush"),
+            patch("hsync_client.transfer.download.download_file") as mock_download,
+            patch("hsync_client.transfer.upload.upload_file") as mock_upload,
         ):
             await sync()
             mock_download.assert_called_once()
@@ -304,7 +305,7 @@ class TestSync:
     @pytest.mark.asyncio
     async def test_sync_uploads_local_files(self, tmp_path):
         """sync uploads local files not on remote."""
-        from hsync_client.sync import sync
+        from hsync_client.sync.cycle import sync
 
         # Create local file
         local_file = tmp_path / "local.txt"
@@ -315,13 +316,13 @@ class TestSync:
         }
 
         with (
-            patch("hsync_client.sync.CONFIG", config),
-            patch("hsync_client.sync.get_files_remote", return_value=[]),
-            patch("hsync_client.sync.get_tombstones_remote", return_value={}),
-            patch("hsync_client.sync.push_tombstones_remote"),
-            patch("hsync_client.sync.sync_state.flush"),
-            patch("hsync_client.transfer.download_file") as mock_download,
-            patch("hsync_client.transfer.upload_file") as mock_upload,
+            patch_sync("CONFIG", config),
+            patch_sync("get_files_remote", return_value=[]),
+            patch_sync("get_tombstones_remote", return_value={}),
+            patch_sync("push_tombstones_remote"),
+            patch("hsync_client.state.sync_state.flush"),
+            patch("hsync_client.transfer.download.download_file") as mock_download,
+            patch("hsync_client.transfer.upload.upload_file") as mock_upload,
         ):
             await sync()
             mock_download.assert_not_called()
@@ -330,20 +331,20 @@ class TestSync:
     @pytest.mark.asyncio
     async def test_sync_handles_auth_error(self, tmp_path):
         """sync logs authentication errors and re-raises so the CLI exits non-zero."""
-        from hsync_client.exceptions import AuthenticationError
-        from hsync_client.sync import sync
+        from hsync_client.runtime.errors import AuthenticationError
+        from hsync_client.sync.cycle import sync
 
         config = {
             "LOCAL_BUCKET": str(tmp_path),
         }
 
         with (
-            patch("hsync_client.sync.CONFIG", config),
-            patch(
-                "hsync_client.sync.get_files_remote",
+            patch_sync("CONFIG", config),
+            patch_sync(
+                "get_files_remote",
                 side_effect=AuthenticationError("Invalid API key"),
             ),
-            patch("hsync_client.sync.is_debug", return_value=False),
+            patch_sync("is_debug", return_value=False),
         ):
             # The error is logged and then re-raised so the caller (CLI)
             # can exit non-zero instead of reporting success.
@@ -353,19 +354,20 @@ class TestSync:
     @pytest.mark.asyncio
     async def test_sync_handles_network_error(self, tmp_path):
         """sync logs network errors and re-raises so the CLI exits non-zero."""
-        from hsync_client.exceptions import NetworkError
-        from hsync_client.sync import sync
+        from hsync_client.runtime.errors import NetworkError
+        from hsync_client.sync.cycle import sync
 
         config = {
             "LOCAL_BUCKET": str(tmp_path),
         }
 
         with (
-            patch("hsync_client.sync.CONFIG", config),
-            patch(
-                "hsync_client.sync.get_files_remote", side_effect=NetworkError("Connection failed")
+            patch_sync("CONFIG", config),
+            patch_sync(
+                "get_files_remote",
+                side_effect=NetworkError("Connection failed"),
             ),
-            patch("hsync_client.sync.is_debug", return_value=False),
+            patch_sync("is_debug", return_value=False),
         ):
             # The error is logged and then re-raised so the caller (CLI)
             # can exit non-zero instead of reporting success.
@@ -375,7 +377,7 @@ class TestSync:
     @pytest.mark.asyncio
     async def test_sync_handles_unexpected_error(self, tmp_path):
         """sync logs unexpected errors and re-raises so the CLI exits non-zero."""
-        from hsync_client.sync import sync
+        from hsync_client.sync.cycle import sync
 
         config = {
             "LOCAL_BUCKET": str(tmp_path),
@@ -385,9 +387,9 @@ class TestSync:
             """Sentinel for an unexpected failure inside sync."""
 
         with (
-            patch("hsync_client.sync.CONFIG", config),
-            patch("hsync_client.sync.get_files_remote", side_effect=_Boom("Unexpected")),
-            patch("hsync_client.sync.is_debug", return_value=False),
+            patch_sync("CONFIG", config),
+            patch_sync("get_files_remote", side_effect=_Boom("Unexpected")),
+            patch_sync("is_debug", return_value=False),
         ):
             # The error is logged and then re-raised so the caller (CLI)
             # can exit non-zero instead of reporting success.

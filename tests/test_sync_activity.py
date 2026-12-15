@@ -13,12 +13,13 @@ from __future__ import annotations
 
 import asyncio
 import os
-from unittest.mock import patch
 
 from hsync_common.protocol.events import parse_event_line
 
-from hsync_client.events import get_emitter, init_emitter, set_link_status
-from hsync_client.sync import log_initial_sync_start, sync
+from hsync_client.sync.cycle import sync
+from hsync_client.sync.cycle_state import log_initial_sync_start
+from hsync_client.telemetry.events import get_emitter, init_emitter, set_link_status
+from tests.sync_owner import patch_sync
 
 
 def _capture() -> int:
@@ -78,11 +79,11 @@ def test_a_cycle_on_a_live_link_keeps_the_link_and_brackets_the_phase(tmp_path):
 
     async def _run():
         with (
-            patch("hsync_client.sync.CONFIG", cfg),
-            patch("hsync_client.sync.get_files_remote", return_value=[]),
-            patch("hsync_client.sync.get_tombstones_remote", return_value={}),
-            patch("hsync_client.sync.push_tombstones_remote"),
-            patch("hsync_client.sync.get_dirs_remote", return_value=[]),
+            patch_sync("CONFIG", cfg),
+            patch_sync("get_files_remote", return_value=[]),
+            patch_sync("get_tombstones_remote", return_value={}),
+            patch_sync("push_tombstones_remote"),
+            patch_sync("get_dirs_remote", return_value=[]),
         ):
             await sync()
 

@@ -15,8 +15,8 @@ from unittest.mock import patch
 import pytest
 from hsync_common.compression import decompress_data
 
-from hsync_client.p2p_peers import get_free_port
-from hsync_client.p2p_server import P2PServer
+from hsync_client.p2p.peers import get_free_port
+from hsync_client.p2p.server import P2PServer
 
 _CONTENT = b"0123456789" * 15_000  # 150 KB of trivially compressible data
 
@@ -65,7 +65,7 @@ def _serve(
 ) -> tuple[int, dict[str, str], bytes]:
     """Download ``big.txt`` through a master configured for this test."""
     with patch(
-        "hsync_client.p2p_server.CONFIG",
+        "hsync_client.p2p.endpoints.core.CONFIG",
         {
             "LOCAL_BUCKET": str(tmp_path),
             "P2P_KEY": None,

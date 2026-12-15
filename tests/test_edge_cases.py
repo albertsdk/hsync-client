@@ -141,7 +141,7 @@ class TestFileLocking:
         """Test that file operations retry on permission errors."""
         from errno import EACCES
 
-        from hsync_client.sync import _get_single_file_metadata
+        from hsync_client.sync.listings import _get_single_file_metadata
 
         test_file = tmp_path / "locked.txt"
         test_file.write_text("content")
@@ -169,7 +169,7 @@ class TestFileLocking:
         """Test that operations fail after max retries."""
         from errno import EACCES
 
-        from hsync_client.sync import _get_single_file_metadata
+        from hsync_client.sync.listings import _get_single_file_metadata
 
         test_file = tmp_path / "always_locked.txt"
         test_file.write_text("content")
@@ -289,9 +289,9 @@ class TestEdgeCasesFileOperations:
 
     def test_update_file_with_permissions(self, tmp_path):
         """Test updating file when only permissions differ."""
-        from hsync_client import sync_state
-        from hsync_client.config import CONFIG
-        from hsync_client.sync import update_file
+        from hsync_client.config.model import CONFIG
+        from hsync_client.state import sync_state
+        from hsync_client.sync.update import update_file
 
         # Create remote file data (wire paths are bucket-relative). Use the
         # local file's real hash and a recorded base equal to it so the causal
@@ -319,12 +319,12 @@ class TestEdgeCasesFileOperations:
         CONFIG["CID"] = "EdgeClient1234567890"
 
         try:
-            with patch("hsync_client.state_backend.CONFIG", CONFIG):
+            with patch("hsync_client.state.backend.CONFIG", CONFIG):
                 sync_state.record_base(str(local_file), "0" * 64)
                 sync_state.flush()
                 sync_state._registry.clear()
             # Mock download_file to avoid network calls
-            with patch("hsync_client.transfer.download_file") as mock_download:
+            with patch("hsync_client.transfer.download.download_file") as mock_download:
                 update_file(remote_data)
 
                 # Content matches the remote hash (both are local_sha), so no
@@ -370,11 +370,11 @@ class TestLANHandler:
         """Test _run_preview calls the preview implementation."""
         from unittest.mock import patch
 
-        from hsync_client import p2p_handler
+        from hsync_client.p2p import handler as p2p_handler
 
         mock_log = MagicMock()
 
-        with patch("hsync_client.p2p_handler._run_preview") as mock_preview_impl:
+        with patch("hsync_client.p2p.handler._run_preview") as mock_preview_impl:
             p2p_handler._run_preview(mock_log)
 
         mock_preview_impl.assert_called_once_with(mock_log)

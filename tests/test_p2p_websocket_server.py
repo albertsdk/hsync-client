@@ -21,8 +21,8 @@ from hsync_common.protocol.handshake import (
     build_p2p_hello,
 )
 
-from hsync_client.p2p_server import P2PServer
-from hsync_client.p2p_websocket import P2PWebSocketServer, SlaveCidRegistry
+from hsync_client.p2p.server import P2PServer
+from hsync_client.p2p.ws.server import P2PWebSocketServer, SlaveCidRegistry
 
 MASTER_CID = "m" * 21
 SLAVE_CID = "s" * 21
@@ -106,8 +106,8 @@ class TestHandshake:
         server, _ws = _start(key=None)
         try:
             with (
-                patch("hsync_client.p2p_websocket.CONFIG", _config(None)),
-                patch("hsync_client.p2p_server.CONFIG", _config(None)),
+                patch("hsync_client.p2p.ws.runtime.CONFIG", _config(None)),
+                patch("hsync_client.p2p.endpoints.core.CONFIG", _config(None)),
             ):
                 import aiohttp
 
@@ -132,8 +132,8 @@ class TestHandshake:
         server, _ws = _start(key="secret")
         try:
             with (
-                patch("hsync_client.p2p_websocket.CONFIG", _config("secret")),
-                patch("hsync_client.p2p_server.CONFIG", _config("secret")),
+                patch("hsync_client.p2p.ws.runtime.CONFIG", _config("secret")),
+                patch("hsync_client.p2p.endpoints.core.CONFIG", _config("secret")),
             ):
                 import aiohttp
 
@@ -156,8 +156,8 @@ class TestHandshake:
         server, _ws = _start(key="secret")
         try:
             with (
-                patch("hsync_client.p2p_websocket.CONFIG", _config("secret")),
-                patch("hsync_client.p2p_server.CONFIG", _config("secret")),
+                patch("hsync_client.p2p.ws.runtime.CONFIG", _config("secret")),
+                patch("hsync_client.p2p.endpoints.core.CONFIG", _config("secret")),
             ):
                 import aiohttp
 
@@ -179,8 +179,8 @@ class TestHandshake:
         server, _ws = _start(key="secret")
         try:
             with (
-                patch("hsync_client.p2p_websocket.CONFIG", _config("secret")),
-                patch("hsync_client.p2p_server.CONFIG", _config("secret")),
+                patch("hsync_client.p2p.ws.runtime.CONFIG", _config("secret")),
+                patch("hsync_client.p2p.endpoints.core.CONFIG", _config("secret")),
             ):
                 import aiohttp
 
@@ -199,8 +199,8 @@ class TestHandshake:
         server, _ws = _start(key="secret")
         try:
             with (
-                patch("hsync_client.p2p_websocket.CONFIG", _config("secret")),
-                patch("hsync_client.p2p_server.CONFIG", _config("secret")),
+                patch("hsync_client.p2p.ws.runtime.CONFIG", _config("secret")),
+                patch("hsync_client.p2p.endpoints.core.CONFIG", _config("secret")),
             ):
                 import aiohttp
 
@@ -218,8 +218,8 @@ class TestHandshake:
         server, _ws = _start(key="secret")
         try:
             with (
-                patch("hsync_client.p2p_websocket.CONFIG", _config("secret")),
-                patch("hsync_client.p2p_server.CONFIG", _config("secret")),
+                patch("hsync_client.p2p.ws.runtime.CONFIG", _config("secret")),
+                patch("hsync_client.p2p.endpoints.core.CONFIG", _config("secret")),
             ):
                 import aiohttp
 
@@ -240,8 +240,8 @@ class TestHandshake:
         server, _ws = _start(key=None)
         try:
             with (
-                patch("hsync_client.p2p_websocket.CONFIG", _config(None)),
-                patch("hsync_client.p2p_server.CONFIG", _config(None)),
+                patch("hsync_client.p2p.ws.runtime.CONFIG", _config(None)),
+                patch("hsync_client.p2p.endpoints.core.CONFIG", _config(None)),
             ):
                 import aiohttp
 
@@ -269,8 +269,8 @@ class TestHandshake:
         server, _ws = _start(key="secret")
         try:
             with (
-                patch("hsync_client.p2p_websocket.CONFIG", _config("secret")),
-                patch("hsync_client.p2p_server.CONFIG", _config("secret")),
+                patch("hsync_client.p2p.ws.runtime.CONFIG", _config("secret")),
+                patch("hsync_client.p2p.endpoints.core.CONFIG", _config("secret")),
             ):
                 import aiohttp
 
@@ -296,8 +296,8 @@ class TestHandshake:
         server, _ws = _start(key=None)
         try:
             with (
-                patch("hsync_client.p2p_websocket.CONFIG", _config(None)),
-                patch("hsync_client.p2p_server.CONFIG", _config(None)),
+                patch("hsync_client.p2p.ws.runtime.CONFIG", _config(None)),
+                patch("hsync_client.p2p.endpoints.core.CONFIG", _config(None)),
             ):
                 import aiohttp
 
@@ -314,8 +314,8 @@ class TestHandshake:
         server, _ws = _start(key=None)
         try:
             with (
-                patch("hsync_client.p2p_websocket.CONFIG", _config(None)),
-                patch("hsync_client.p2p_server.CONFIG", _config(None)),
+                patch("hsync_client.p2p.ws.runtime.CONFIG", _config(None)),
+                patch("hsync_client.p2p.endpoints.core.CONFIG", _config(None)),
             ):
                 import aiohttp
 
@@ -334,8 +334,8 @@ class TestHandshake:
         server, _ws = _start(key=None)
         try:
             with (
-                patch("hsync_client.p2p_websocket.CONFIG", _config(None)),
-                patch("hsync_client.p2p_server.CONFIG", _config(None)),
+                patch("hsync_client.p2p.ws.runtime.CONFIG", _config(None)),
+                patch("hsync_client.p2p.endpoints.core.CONFIG", _config(None)),
             ):
                 import aiohttp
 

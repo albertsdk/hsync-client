@@ -22,11 +22,11 @@ from hsync_common.protocol.peer_download import (
 )
 from hsync_common.text import compact_json_bytes
 
-from hsync_client.nat_traversal import TCP_PROTO, CandidateEndpoint
-from hsync_client.p2p_inventory import P2PInventoryStore
-from hsync_client.p2p_peers import Peer, PeerManager, PeerSnapshot
-from hsync_client.p2p_server import P2PServer
-from hsync_client.p2p_sources import (
+from hsync_client.net.nat import TCP_PROTO, CandidateEndpoint
+from hsync_client.p2p.inventory import P2PInventoryStore
+from hsync_client.p2p.peers import Peer, PeerManager, PeerSnapshot
+from hsync_client.p2p.server import P2PServer
+from hsync_client.p2p.sources import (
     _SOURCE_FILE_JSON_OVERHEAD,
     BUSY_DEFAULT_BACKOFF_S,
     P2PPeerSource,
@@ -35,8 +35,8 @@ from hsync_client.p2p_sources import (
     P2PSourceTelemetry,
     PeerFailureKind,
 )
-from hsync_client.p2p_websocket import SlaveCidRegistry
-from hsync_client.pinning import PinStore
+from hsync_client.p2p.ws.server import SlaveCidRegistry
+from hsync_client.trust.pinning import PinStore
 
 MASTER_CID = "M" * 21
 REQUESTER_CID = "R" * 21
@@ -342,7 +342,7 @@ def test_sources_endpoint_strict_validation_and_cid_ownership() -> None:
         cid_guard=registry,
         source_service=service,  # type: ignore[arg-type]
     )
-    with patch("hsync_client.p2p_server.CONFIG", {"P2P_KEY": None}):
+    with patch("hsync_client.p2p.endpoints.core.CONFIG", {"P2P_KEY": None}):
         server.start()
         port = server.port
         path = "/api/v1/buckets/bucket/files/sources"
@@ -427,7 +427,7 @@ def test_requester_batches_once_per_500_and_pins_master_session(tmp_path: Path) 
 
     resolver = _source_resolver(tmp_path)
     with patch(
-        "hsync_client.p2p_sources.http_post", side_effect=_empty_sources_response
+        "hsync_client.p2p.sources.http_post", side_effect=_empty_sources_response
     ) as mock_post:
         candidates = resolver.resolve(files)
 
@@ -474,7 +474,7 @@ def test_maximum_paths_bound_request_and_guaranteed_empty_response(tmp_path: Pat
 
     resolver = _source_resolver(tmp_path)
     with patch(
-        "hsync_client.p2p_sources.http_post", side_effect=_empty_sources_response
+        "hsync_client.p2p.sources.http_post", side_effect=_empty_sources_response
     ) as mock_post:
         candidates = resolver.resolve(files)
 
@@ -507,8 +507,8 @@ def test_authenticated_capability_overrides_stale_txt_hint(tmp_path: Path) -> No
 @pytest.mark.parametrize(
     "failure_target",
     (
-        "hsync_client.p2p_sources.build_p2p_sources_request",
-        "hsync_client.p2p_sources.compact_json_bytes",
+        "hsync_client.p2p.sources.build_p2p_sources_request",
+        "hsync_client.p2p.sources.compact_json_bytes",
     ),
 )
 def test_source_builder_and_serialization_faults_are_master_only(
@@ -519,7 +519,7 @@ def test_source_builder_and_serialization_faults_are_master_only(
 
     with (
         patch(failure_target, side_effect=ValueError("invalid wire payload")),
-        patch("hsync_client.p2p_sources.http_post") as mock_post,
+        patch("hsync_client.p2p.sources.http_post") as mock_post,
     ):
         assert resolver.resolve([file]) == {}
     mock_post.assert_not_called()
@@ -532,7 +532,7 @@ def test_source_response_content_length_is_rejected_before_buffering(tmp_path: P
     file = File(filepath="docs/file.bin", sha256sum=DIGEST, size=1)
     resolver = _source_resolver(tmp_path)
 
-    with patch("hsync_client.p2p_sources.http_post", return_value=response):
+    with patch("hsync_client.p2p.sources.http_post", return_value=response):
         assert resolver.resolve([file]) == {}
 
     response.iter_content.assert_not_called()
@@ -570,7 +570,7 @@ def test_resolved_candidate_map_expires_after_ten_minutes(tmp_path: Path) -> Non
     response.iter_content.return_value = [content]
     resolver = _source_resolver(tmp_path, clock=lambda: now[0])
 
-    with patch("hsync_client.p2p_sources.http_post", return_value=response):
+    with patch("hsync_client.p2p.sources.http_post", return_value=response):
         candidates = resolver.resolve([file])
 
     assert [source.cid for source in resolver.candidates_for(file, candidates)] == [PEER_B]
@@ -604,7 +604,7 @@ def test_wrong_bucket_source_is_rejected_before_tofu(tmp_path: Path) -> None:
     response.iter_content.return_value = [content]
     resolver = _source_resolver(tmp_path)
 
-    with patch("hsync_client.p2p_sources.http_post", return_value=response):
+    with patch("hsync_client.p2p.sources.http_post", return_value=response):
         candidates = resolver.resolve([file])
 
     assert candidates[("docs/file.bin", DIGEST)] == ()
@@ -632,7 +632,7 @@ def test_requester_tofu_pins_each_source_and_refuses_rotation(tmp_path: Path) ->
         compression=True,
         serve_slots=2,
     )
-    with patch("hsync_client.p2p_sources.log") as mock_log:
+    with patch("hsync_client.p2p.sources.log") as mock_log:
         assert resolver.authorize(rotated) is False
     file = File(filepath="docs/file.bin", sha256sum=DIGEST, size=1)
     assert resolver.candidates_for(file, {("docs/file.bin", DIGEST): (rotated,)}) == ()

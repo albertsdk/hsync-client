@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
-from hsync_client.p2p_server import P2PServer
+from hsync_client.p2p.server import P2PServer
 
 from .p2p_helpers import unauth_write_config
 
@@ -17,7 +17,7 @@ class TestLANRequestHandlerDownloadSecurity:
     @pytest.fixture
     def server(self):
         """Create and start a test server."""
-        from hsync_client.p2p_peers import get_free_port
+        from hsync_client.p2p.peers import get_free_port
 
         port = get_free_port()
         server = P2PServer(port=port)
@@ -36,7 +36,7 @@ class TestLANRequestHandlerDownloadSecurity:
         test_file = tmp_path / "safe.txt"
         test_file.write_text("safe content")
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             # Try path traversal with a file that exists outside bucket
             # Use a relative path that gets resolved outside bucket
             url = f"http://localhost:{port}/api/v1/buckets/test/files/download"
@@ -54,7 +54,7 @@ class TestLANRequestHandlerUploadSecurity:
     @pytest.fixture
     def server(self):
         """Create and start a test server."""
-        from hsync_client.p2p_peers import get_free_port
+        from hsync_client.p2p.peers import get_free_port
 
         port = get_free_port()
         server = P2PServer(port=port)
@@ -68,7 +68,7 @@ class TestLANRequestHandlerUploadSecurity:
 
         srv, port = server
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             # Try path traversal
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
             data = {
@@ -90,7 +90,7 @@ class TestLANRequestHandlerDeleteSecurity:
     @pytest.fixture
     def server(self):
         """Create and start a test server."""
-        from hsync_client.p2p_peers import get_free_port
+        from hsync_client.p2p.peers import get_free_port
 
         port = get_free_port()
         server = P2PServer(port=port)
@@ -104,7 +104,7 @@ class TestLANRequestHandlerDeleteSecurity:
 
         srv, port = server
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
             response = requests.delete(url, params={"path": "../somefile.txt"}, timeout=5)
 
@@ -118,7 +118,7 @@ class TestLANRequestHandlerRenameSecurity:
     @pytest.fixture
     def server(self):
         """Create and start a test server."""
-        from hsync_client.p2p_peers import get_free_port
+        from hsync_client.p2p.peers import get_free_port
 
         port = get_free_port()
         server = P2PServer(port=port)
@@ -132,7 +132,7 @@ class TestLANRequestHandlerRenameSecurity:
 
         srv, port = server
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
             response = requests.patch(
                 url, params={"src": "safe.txt", "dst": "../malicious.txt"}, timeout=5
@@ -148,7 +148,7 @@ class TestLANUploadAbsoluteCap:
     @pytest.fixture
     def server(self):
         """Create and start a test server."""
-        from hsync_client.p2p_peers import get_free_port
+        from hsync_client.p2p.peers import get_free_port
 
         port = get_free_port()
         server = P2PServer(port=port)
@@ -170,7 +170,7 @@ class TestLANUploadAbsoluteCap:
         content = b"A" * 1000
 
         with patch(
-            "hsync_client.p2p_server.CONFIG",
+            "hsync_client.p2p.endpoints.core.CONFIG",
             unauth_write_config(tmp_path, MIN_FREE_DISK_SPACE=0, MAX_INBOUND_SIZE=50),
         ):
             # A valid sha256sum makes the cap the ONLY possible rejection
@@ -199,7 +199,7 @@ class TestLANUploadAbsoluteCap:
         content = b"A" * 1000
 
         with patch(
-            "hsync_client.p2p_server.CONFIG",
+            "hsync_client.p2p.endpoints.core.CONFIG",
             unauth_write_config(tmp_path, MIN_FREE_DISK_SPACE=0, MAX_INBOUND_SIZE=50),
         ):
             response = self._post_file(
@@ -221,7 +221,7 @@ class TestLANUploadAbsoluteCap:
         content = b"small legit upload"
 
         with patch(
-            "hsync_client.p2p_server.CONFIG",
+            "hsync_client.p2p.endpoints.core.CONFIG",
             unauth_write_config(tmp_path, MIN_FREE_DISK_SPACE=0, MAX_INBOUND_SIZE=1024),
         ):
             response = self._post_file(
@@ -247,7 +247,7 @@ class TestLANUploadCidValidation:
     @pytest.fixture
     def server(self):
         """Create and start a test server."""
-        from hsync_client.p2p_peers import get_free_port
+        from hsync_client.p2p.peers import get_free_port
 
         port = get_free_port()
         server = P2PServer(port=port)
@@ -287,8 +287,8 @@ class TestLANUploadCidValidation:
         srv, port = server
 
         with (
-            patch("hsync_client.p2p_server.CONFIG", self._config(tmp_path)),
-            patch("hsync_client.p2p_websocket.mark_inbound_origin") as mock_mark,
+            patch("hsync_client.p2p.endpoints.core.CONFIG", self._config(tmp_path)),
+            patch("hsync_client.p2p.ws.events.mark_inbound_origin") as mock_mark,
         ):
             response = self._upload(port, "bad cid!")
 
@@ -300,8 +300,8 @@ class TestLANUploadCidValidation:
         srv, port = server
 
         with (
-            patch("hsync_client.p2p_server.CONFIG", self._config(tmp_path)),
-            patch("hsync_client.p2p_websocket.mark_inbound_origin") as mock_mark,
+            patch("hsync_client.p2p.endpoints.core.CONFIG", self._config(tmp_path)),
+            patch("hsync_client.p2p.ws.events.mark_inbound_origin") as mock_mark,
         ):
             response = self._upload(port, "GoodClientId123456789")
 
@@ -316,7 +316,7 @@ class TestLANMultipartCaps:
     @pytest.fixture
     def server(self):
         """Create and start a test server."""
-        from hsync_client.p2p_peers import get_free_port
+        from hsync_client.p2p.peers import get_free_port
 
         port = get_free_port()
         server = P2PServer(port=port)
@@ -331,7 +331,7 @@ class TestLANMultipartCaps:
         srv, port = server
 
         with patch(
-            "hsync_client.p2p_server.CONFIG",
+            "hsync_client.p2p.endpoints.core.CONFIG",
             unauth_write_config(tmp_path, MIN_FREE_DISK_SPACE=0),
         ):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
@@ -347,7 +347,7 @@ class TestLANRequestHandlerBucketNotConfigured:
     @pytest.fixture
     def server(self):
         """Create and start a test server."""
-        from hsync_client.p2p_peers import get_free_port
+        from hsync_client.p2p.peers import get_free_port
 
         port = get_free_port()
         server = P2PServer(port=port)
@@ -361,7 +361,7 @@ class TestLANRequestHandlerBucketNotConfigured:
 
         srv, port = server
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config("")):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config("")):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
             response = requests.get(url, timeout=5)
 
@@ -373,7 +373,7 @@ class TestLANRequestHandlerBucketNotConfigured:
 
         srv, port = server
 
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config("")):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config("")):
             url = f"http://localhost:{port}/api/v1/buckets/test/files/download"
             response = requests.get(url, params={"filename": "test.txt"}, timeout=5)
 

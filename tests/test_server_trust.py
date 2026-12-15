@@ -8,15 +8,15 @@ from __future__ import annotations
 import pytest
 from hsync_common.protocol.tls_trust import TrustPolicy
 
-from hsync_client import server_trust
-from hsync_client.server_trust import (
+from hsync_client.trust import server as server_trust
+from hsync_client.trust.messages import server_mismatch_guidance, server_pairing_needed_guidance
+from hsync_client.trust.server import (
     SERVER_TRUST_FILE_ENV,
     ServerTrustStore,
     default_server_trust_path,
     fetch_server_fingerprint,
     resolve_server_trust,
 )
-from hsync_client.trust_messages import server_mismatch_guidance, server_pairing_needed_guidance
 
 _FP_A = "a" * 64
 _FP_B = "b" * 64
@@ -127,7 +127,7 @@ class TestTrustPolicyResolutionParity:
     def test_transports_agree(
         self, monkeypatch, policy, fingerprints, tofu, verify_ssl, env_default
     ):
-        from hsync_client import server_trust_resolution as trust_mod
+        from hsync_client.trust import server_resolution as trust_mod
 
         monkeypatch.setattr(trust_mod, "get_rendezvous_server_trust", lambda: env_default)
         monkeypatch.setattr(trust_mod, "get_server_trust", lambda: env_default)

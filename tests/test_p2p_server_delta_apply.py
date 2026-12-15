@@ -8,8 +8,8 @@ import pytest
 import requests
 from hsync_common.delta import compute_signatures, find_matches, optimal_block_size
 
-from hsync_client.p2p_peers import get_free_port
-from hsync_client.p2p_server import P2PServer
+from hsync_client.p2p.peers import get_free_port
+from hsync_client.p2p.server import P2PServer
 
 from .p2p_helpers import unauth_write_config
 
@@ -61,8 +61,8 @@ def server(tmp_path):
     srv.start()
     config = unauth_write_config(str(tmp_path), DELTA_ENABLED=True)
     with (
-        patch("hsync_client.p2p_server.CONFIG", config),
-        patch("hsync_client.p2p_delta.CONFIG", config),
+        patch("hsync_client.p2p.endpoints.core.CONFIG", config),
+        patch("hsync_client.p2p.delta.CONFIG", config),
     ):
         yield port, tmp_path
     srv.stop()

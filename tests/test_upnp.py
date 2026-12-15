@@ -13,8 +13,8 @@ from __future__ import annotations
 
 from hsync_common.upnp import IgdService, UpnpError
 
-import hsync_client.upnp as upnp_module
-from hsync_client.upnp import UpnpFailure, UpnpMapper
+import hsync_client.net.upnp as upnp_module
+from hsync_client.net.upnp import UpnpFailure, UpnpMapper
 
 OLD = IgdService(control_url="http://192.168.1.1:5000/ctl/IPConn", local_ip="192.168.1.50")
 NEW = IgdService(control_url="http://192.168.1.1:5001/ctl/IPConn", local_ip="192.168.1.50")

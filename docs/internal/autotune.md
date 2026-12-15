@@ -1,6 +1,6 @@
 # Auto-Tuning — Developer Guide
 
-> **Source**: `hsync_client/autotune.py`
+> **Source**: `hsync_client/net/autotune.py`
 
 ## Overview
 

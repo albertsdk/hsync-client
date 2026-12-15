@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from hsync_common.path_validation import is_valid_filename
 
-from hsync_client.config import CONFIG, set_config
+from hsync_client.config.model import CONFIG, set_config
 from hsync_client.utils import (
     WatchBudget,
     _suppress_insecure_warning,
@@ -43,7 +43,7 @@ class TestUploadTimeout:
     """
 
     def test_a_small_body_gets_the_floor(self):
-        from hsync_client.constants import UPLOAD_STALL_TIMEOUT_S
+        from hsync_client.config.constants import UPLOAD_STALL_TIMEOUT_S
         from hsync_client.utils.http import upload_timeout
 
         connect, io_timeout = upload_timeout(1_000)
@@ -54,7 +54,7 @@ class TestUploadTimeout:
         assert UPLOAD_STALL_TIMEOUT_S <= io_timeout < UPLOAD_STALL_TIMEOUT_S + 1
 
     def test_a_large_body_gets_a_window_proportional_to_its_size(self):
-        from hsync_client.constants import (
+        from hsync_client.config.constants import (
             MIN_BANDWIDTH_BPS,
             UPLOAD_STALL_TIMEOUT_S,
         )
@@ -65,13 +65,13 @@ class TestUploadTimeout:
         assert upload_stall_timeout(size) == size / MIN_BANDWIDTH_BPS + UPLOAD_STALL_TIMEOUT_S
 
     def test_the_window_is_capped(self):
-        from hsync_client.constants import UPLOAD_STALL_TIMEOUT_MAX_S
+        from hsync_client.config.constants import UPLOAD_STALL_TIMEOUT_MAX_S
         from hsync_client.utils.http import upload_stall_timeout
 
         assert upload_stall_timeout(10**15) == UPLOAD_STALL_TIMEOUT_MAX_S
 
     def test_an_unknown_length_still_has_a_window(self):
-        from hsync_client.constants import UPLOAD_STALL_TIMEOUT_S
+        from hsync_client.config.constants import UPLOAD_STALL_TIMEOUT_S
         from hsync_client.utils.http import upload_stall_timeout
 
         assert upload_stall_timeout(0) == UPLOAD_STALL_TIMEOUT_S
@@ -535,7 +535,7 @@ class TestGetHttpSession:
 
     def test_plain_session_without_fingerprint(self):
         """No MASTER_CERT_FINGERPRINT → no fingerprint adapter is mounted."""
-        from hsync_client.ssl_utils import FingerprintHTTPAdapter
+        from hsync_client.net.tls import FingerprintHTTPAdapter
 
         original = CONFIG.copy()
         try:
@@ -551,7 +551,7 @@ class TestGetHttpSession:
 
     def test_mounts_fingerprint_adapter(self):
         """MASTER_CERT_FINGERPRINT → an HTTPS fingerprint adapter is mounted."""
-        from hsync_client.ssl_utils import FingerprintHTTPAdapter
+        from hsync_client.net.tls import FingerprintHTTPAdapter
 
         original = CONFIG.copy()
         try:

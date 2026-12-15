@@ -12,11 +12,12 @@ from unittest.mock import patch
 
 import pytest
 from hsync_common.models.file import File
+from hsync_common.models.sync_action import SyncAction, SyncActionName
 from hsync_common.protocol.events import UiEventName
 
-from hsync_client import preview as preview_module
-from hsync_client import sync as sync_module
-from hsync_client.sync import SyncAction, SyncActionName
+from hsync_client.sync import preview as preview_module
+from hsync_client.sync.cycle import sync as sync_module_sync
+from tests.sync_owner import patch_sync
 
 
 def _config(tmp_path):
@@ -41,26 +42,26 @@ def _run_cycle(tmp_path, actions):
         events.append((str(name), kw))
 
     with (
-        patch("hsync_client.sync.CONFIG", _config(tmp_path)),
-        patch("hsync_client.sync.get_files_local", return_value=[]),
-        patch("hsync_client.sync.get_files_remote", return_value=[]),
-        patch("hsync_client.sync.get_sync_actions", return_value=actions),
-        patch("hsync_client.sync.get_tombstones_remote", return_value={}),
-        patch("hsync_client.sync.get_dirs_remote", return_value=None),
-        patch("hsync_client.sync.push_tombstones_remote"),
-        patch("hsync_client.sync.emit_folder_size"),
-        patch("hsync_client.sync._cleanup_partial_files"),
-        patch("hsync_client.sync.ensure_hsynckeep_files"),
-        patch("hsync_client.sync.sync_state"),
-        patch("hsync_client.sync._retain_merge_bases"),
-        patch("hsync_client.sync._refresh_concurrency_from_queue"),
-        patch("hsync_client.sync._apply_deletions", return_value=(0, False)),
-        patch("hsync_client.sync._preserve_conflicts", return_value=0),
-        patch("hsync_client.sync._execute_parallel_transfers", new=_fake_transfers),
-        patch("hsync_client.sync.emit_event", side_effect=_record),
-        patch("hsync_client.plan_events.emit_event", side_effect=_record),
+        patch_sync("CONFIG", _config(tmp_path)),
+        patch_sync("get_files_local", return_value=[]),
+        patch_sync("get_files_remote", return_value=[]),
+        patch_sync("get_sync_actions", return_value=actions),
+        patch_sync("get_tombstones_remote", return_value={}),
+        patch_sync("get_dirs_remote", return_value=None),
+        patch_sync("push_tombstones_remote"),
+        patch_sync("emit_folder_size"),
+        patch_sync("_cleanup_partial_files"),
+        patch_sync("ensure_hsynckeep_files"),
+        patch_sync("sync_state"),
+        patch_sync("_retain_merge_bases"),
+        patch_sync("_refresh_concurrency_from_queue"),
+        patch_sync("_apply_deletions", return_value=(0, False)),
+        patch_sync("_preserve_conflicts", return_value=0),
+        patch_sync("_execute_parallel_transfers", new=_fake_transfers),
+        patch_sync("emit_event", side_effect=_record),
+        patch("hsync_client.telemetry.plan_events.emit_event", side_effect=_record),
     ):
-        asyncio.run(sync_module.sync())
+        asyncio.run(sync_module_sync())
     return events, started
 
 
@@ -138,10 +139,10 @@ def test_emit_sync_plan_always_closes_the_bracket():
         if name == UiEventName.file_status:
             raise RuntimeError("row emitter failed")
 
-    from hsync_client.plan_events import emit_sync_plan
+    from hsync_client.telemetry.plan_events import emit_sync_plan
 
     file = File(filepath="boom.txt", size=1)
-    with patch("hsync_client.plan_events.emit_event", side_effect=_record):
+    with patch("hsync_client.telemetry.plan_events.emit_event", side_effect=_record):
         with pytest.raises(RuntimeError):
             emit_sync_plan([file], [])
 
@@ -153,7 +154,7 @@ def test_preview_emits_no_plan_event(tmp_path):
     """A dry-run comparison must never announce an applied-cycle queue."""
     from loguru import logger
 
-    from hsync_client.state_backend import FolderAvailability
+    from hsync_client.state.backend import FolderAvailability
 
     events: list[str] = []
 
@@ -162,17 +163,18 @@ def test_preview_emits_no_plan_event(tmp_path):
 
     (tmp_path / "only.txt").write_text("x\n")
     with (
-        patch("hsync_client.preview.CONFIG", _config(tmp_path)),
-        patch("hsync_client.preview.get_files_local", return_value=[]),
-        patch("hsync_client.preview.get_files_remote", return_value=[]),
-        patch("hsync_client.preview.ensure_hsynckeep_files"),
-        patch("hsync_client.preview.emit_folder_size"),
-        patch(
-            "hsync_client.preview.bucket_availability", return_value=FolderAvailability.available
+        patch_sync("CONFIG", _config(tmp_path)),
+        patch_sync("get_files_local", return_value=[]),
+        patch_sync("get_files_remote", return_value=[]),
+        patch_sync("ensure_hsynckeep_files"),
+        patch_sync("emit_folder_size"),
+        patch_sync(
+            "bucket_availability",
+            return_value=FolderAvailability.available,
         ),
-        patch("hsync_client.plan_events.synced_at_for_relpath", return_value=0),
-        patch("hsync_client.preview.emit_event", side_effect=_record),
-        patch("hsync_client.plan_events.emit_event", side_effect=_record),
+        patch("hsync_client.telemetry.plan_events.synced_at_for_relpath", return_value=0),
+        patch_sync("emit_event", side_effect=_record),
+        patch("hsync_client.telemetry.plan_events.emit_event", side_effect=_record),
     ):
         preview_module._run_preview(logger)
 

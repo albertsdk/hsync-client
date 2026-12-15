@@ -12,14 +12,16 @@ import pytest
 from hsync_common.models.file import File
 from requests import RequestException
 
-from hsync_client.config import CONFIG
-from hsync_client.event_dispatch import EventDispatchContext, apply_inbound_event
-from hsync_client.p2p_inventory_publisher import (
+from hsync_client.config.model import CONFIG
+from hsync_client.p2p.inventory_publisher import (
     refresh_active_inventory,
     set_active_inventory_publisher,
 )
-from hsync_client.sync import sync
-from hsync_client.transfer import download_file, upload_file
+from hsync_client.sync.cycle import sync
+from hsync_client.sync.event_dispatch import EventDispatchContext, apply_inbound_event
+from hsync_client.transfer.download import download_file
+from hsync_client.transfer.upload import upload_file
+from tests.sync_owner import patch_sync
 
 
 class RecordingObserver:
@@ -56,7 +58,7 @@ def test_ignore_reload_refreshes_active_seeder_snapshot() -> None:
     local = [{"filepath": "visible.txt", "sha256sum": "a" * 64, "size": 1}]
     set_active_inventory_publisher(observer)  # type: ignore[arg-type]
     try:
-        with patch("hsync_client.sync.get_files_local", return_value=local):
+        with patch_sync("get_files_local", return_value=local):
             assert refresh_active_inventory() is True
     finally:
         set_active_inventory_publisher(None)
@@ -70,10 +72,10 @@ async def test_sync_replaces_inventory_before_remote_lookup(tmp_path: Path) -> N
     local = [{"filepath": "local.txt", "sha256sum": "a" * 64, "size": 1}]
     with (
         patch.dict(CONFIG, {"LOCAL_BUCKET": str(tmp_path)}, clear=False),
-        patch("hsync_client.sync._cleanup_partial_files"),
-        patch("hsync_client.sync.ensure_hsynckeep_files"),
-        patch("hsync_client.sync.get_files_local", return_value=local),
-        patch("hsync_client.sync.get_files_remote", side_effect=RuntimeError("stop")),
+        patch_sync("_cleanup_partial_files"),
+        patch_sync("ensure_hsynckeep_files"),
+        patch_sync("get_files_local", return_value=local),
+        patch_sync("get_files_remote", side_effect=RuntimeError("stop")),
         pytest.raises(RuntimeError, match="stop"),
     ):
         await sync(p2p_mode=True, inventory_observer=observer)
@@ -129,9 +131,9 @@ def test_stable_upload_notifies_inventory_before_transport_failure(tmp_path: Pat
             },
             clear=False,
         ),
-        patch("hsync_client.transfer._wait_for_stable_file", return_value=True),
+        patch("hsync_client.transfer.upload._wait_for_stable_file", return_value=True),
         patch(
-            "hsync_client.transfer._upload_file_attempt",
+            "hsync_client.transfer.upload._upload_file_attempt",
             side_effect=RequestException("offline"),
         ),
     ):
@@ -160,7 +162,7 @@ async def test_inbound_rename_and_delete_update_explicit_observer(tmp_path: Path
     }
     delete_event = {"name": "deleted", "src": {"filepath": "dest.txt", **attrs}}
 
-    with patch("hsync_client.event_dispatch.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
+    with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
         await apply_inbound_event(rename_event, context)
         await apply_inbound_event(delete_event, context)
 

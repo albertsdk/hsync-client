@@ -21,10 +21,9 @@ from types import SimpleNamespace
 
 from hsync_common.protocol.events import parse_event_line
 
-import hsync_client.p2p_handler as handler
-import hsync_client.p2p_master_connect as master_connect
-from hsync_client import events
-from hsync_client.p2p_handler import (
+import hsync_client.p2p.handler as handler
+import hsync_client.p2p.transport.master_connect as master_connect
+from hsync_client.p2p.handler import (
     RETRY_IMMEDIATE_MIN_SESSION_S,
     _request_immediate_retry,
     _run_as_slave,
@@ -32,7 +31,8 @@ from hsync_client.p2p_handler import (
     _wait_for_rendezvous,
     _warn_no_master,
 )
-from hsync_client.p2p_peers import Peer, PeerManager
+from hsync_client.p2p.peers import Peer, PeerManager
+from hsync_client.telemetry import events
 
 LOCAL = "slave"
 MASTER = "master"
@@ -114,7 +114,7 @@ def test_an_alternative_path_retracts_the_relay_notice(monkeypatch):
     monkeypatch.setattr(handler, "_restore_relay_transfer_tuning", lambda *a, **k: None)
     monkeypatch.setattr(handler, "_refresh_p2p_network_tuning", lambda *a, **k: None)
     monkeypatch.setattr(
-        "hsync_client.timesync.start_authority_clock_offset_probe", lambda *a, **k: None
+        "hsync_client.net.timesync.start_authority_clock_offset_probe", lambda *a, **k: None
     )
     monkeypatch.setattr(master_connect, "_direct_warning_cid", MASTER)
 

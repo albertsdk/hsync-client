@@ -244,7 +244,7 @@ def _p2p_send_command(proc: subprocess.Popen, command: dict) -> None:
     """Send one JSON command to a peer started with ``command_stdin=True``.
 
     The client reads one JSON object per line from stdin and dispatches it to the
-    matching handler (``hsync_client.stdin_commands``), which is the channel the
+    matching handler (``hsync_client.cli.stdin``), which is the channel the
     desktop uses for its controls.
     """
     if proc.stdin is None:

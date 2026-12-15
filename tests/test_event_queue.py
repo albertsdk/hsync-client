@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from hsync_client.event_queue import (
+from hsync_client.sync.event_queue import (
     INITIAL_BACKOFF,
     MAX_BACKOFF,
     MAX_RETRIES,

@@ -15,7 +15,7 @@ from __future__ import annotations
 import gc
 import tracemalloc
 
-from hsync_client.event_queue import EVENT_QUEUE_MAXSIZE, EventQueue
+from hsync_client.sync.event_queue import EVENT_QUEUE_MAXSIZE, EventQueue
 
 _STALLED_WEBSOCKET = object()
 

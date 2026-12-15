@@ -13,7 +13,7 @@ peer resurrect the tree that was being deleted.
 
 from unittest.mock import MagicMock
 
-from hsync_client.p2p_websocket import P2PMasterFileEventHandler
+from hsync_client.p2p.ws.handlers import P2PMasterFileEventHandler
 
 
 class TestPendingDeleteCoverage:

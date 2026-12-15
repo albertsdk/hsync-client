@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from hsync_client import runtime_resolvers as resolvers
+from hsync_client.config import runtime_resolvers as resolvers
 
 
 def _log() -> MagicMock:

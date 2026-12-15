@@ -19,12 +19,9 @@ import pytest
 from hsync_common.fs_identity import open_file_identity
 from hsync_common.hashing import digest_of_descriptor
 
-from hsync_client.p2p_peers import get_free_port
-from hsync_client.p2p_server import (
-    P2PServer,
-    _ChecksumCache,
-    _same_open_file,
-)
+from hsync_client.p2p.endpoints.core import _ChecksumCache, _same_open_file
+from hsync_client.p2p.peers import get_free_port
+from hsync_client.p2p.server import P2PServer
 
 from .p2p_helpers import unauth_write_config
 
@@ -93,7 +90,7 @@ class TestDownloadChecksumCacheIntegration:
     @pytest.fixture
     def fresh_cache(self):
         cache = _ChecksumCache(maxsize=8)
-        with patch("hsync_client.p2p_server._CHECKSUM_CACHE", cache):
+        with patch("hsync_client.p2p.endpoints.core._CHECKSUM_CACHE", cache):
             yield cache
 
     @pytest.fixture
@@ -105,7 +102,7 @@ class TestDownloadChecksumCacheIntegration:
         srv.stop()
 
     def _download(self, port: int, filename: str, tmp_path) -> tuple[int, bytes, str | None]:
-        with patch("hsync_client.p2p_server.CONFIG", unauth_write_config(str(tmp_path))):
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             conn = HTTPConnection("localhost", port, timeout=5)
             conn.request("GET", f"/api/v1/buckets/test/files/download?filename={filename}")
             response = conn.getresponse()
@@ -127,7 +124,7 @@ class TestDownloadChecksumCacheIntegration:
             calls.append(1)
             return real_hash(stream)
 
-        with patch("hsync_client.p2p_server.digest_of_descriptor", counting_hash):
+        with patch("hsync_client.p2p.endpoints.download.digest_of_descriptor", counting_hash):
             status1, body1, checksum1 = self._download(port, "cached.txt", tmp_path)
             status2, body2, checksum2 = self._download(port, "cached.txt", tmp_path)
             status3, body3, checksum3 = self._download(port, "cached.txt", tmp_path)

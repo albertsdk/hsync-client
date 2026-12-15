@@ -8,7 +8,7 @@ single-process P2P topology — a read-only seeder and a master on loopback, eac
 with its own self-signed certificate — together with the requester-side global
 state (``CONFIG``, state dirs, TOFU pin file, per-thread HTTPS sessions) that the
 production transfer path reads. Because a role's configuration is patched into
-``hsync_client.p2p_server.CONFIG`` for the harness lifetime, one process can run
+``hsync_client.p2p.endpoints.core.CONFIG`` for the harness lifetime, one process can run
 both roles with different buckets exactly like two real nodes.
 
 Consumers: ``bench_p2p_peer_transfer.py`` and ``bench_p2p_sources.py`` only.
@@ -42,20 +42,21 @@ from common import BenchResult, scaled_warmup
 from hsync_common.models.file import File
 from requests import RequestException
 
-from hsync_client import sync_state
 from hsync_client import utils as client_utils
-from hsync_client.config import CONFIG as GLOBAL_CONFIG
-from hsync_client.config import HsyncConfig, set_config
-from hsync_client.p2p_server import P2PServer, P2PServerMode
-from hsync_client.p2p_sources import (
+from hsync_client.config.model import CONFIG as GLOBAL_CONFIG
+from hsync_client.config.model import HsyncConfig, set_config
+from hsync_client.net.tls import load_or_create_master_cert
+from hsync_client.p2p.endpoints.core import P2PServerMode
+from hsync_client.p2p.server import P2PServer
+from hsync_client.p2p.sources import (
     P2PPeerSource,
     P2PSourceResolver,
     P2PSourceService,
     build_peer_download_url,
 )
-from hsync_client.pinning import PinStore
-from hsync_client.ssl_utils import load_or_create_master_cert
-from hsync_client.state_backend import reset_bucket_folder_cache
+from hsync_client.state import sync_state
+from hsync_client.state.backend import reset_bucket_folder_cache
+from hsync_client.trust.pinning import PinStore
 from hsync_client.utils import http as http_utils
 
 # Bucket name shared by every bench node: it is part of the peer download URL,
@@ -270,7 +271,7 @@ def measure_with_setup(
 class P2PServerHarness:
     """One loopback ``p2p/1`` node: bucket, device identity, certificate, role.
 
-    The node's role configuration lives in ``hsync_client.p2p_server.CONFIG`` for
+    The node's role configuration lives in ``hsync_client.p2p.endpoints.core.CONFIG`` for
     the whole harness lifetime, so the seeder and the master can coexist in one
     process with independent buckets — the same separation two processes have.
     """
@@ -364,13 +365,13 @@ class P2PServerHarness:
             "CID": self._cid,
             "API": {"buckets": f"{self.base_url}/api/v1/buckets"},
         }
-        self._patcher = patch("hsync_client.p2p_server.CONFIG", server_config)
+        self._patcher = patch("hsync_client.p2p.endpoints.core.CONFIG", server_config)
         self._patcher.start()
         # The L2 matrix drives thousands of requests per minute over loopback;
         # the production per-IP admission bucket would answer 429 mid-measurement
         # and fail the run on an unrelated limit rather than a transport defect.
         self._rate_patcher = patch.multiple(
-            "hsync_client.p2p_server",
+            "hsync_client.p2p.server",
             P2P_REQ_RATE_CAPACITY=10**9,
             P2P_REQ_RATE_REFILL=10**9,
         )
@@ -677,9 +678,12 @@ def install_outcome_recorder(recorder: DownloadOutcomeRecorder) -> Any:
     Returns the started ``unittest.mock.patch`` object: the caller must stop it
     (or use it as a context manager) so the module attribute is restored.
     """
-    from hsync_client import transfer as transfer_module
+    from hsync_client.transfer import download as transfer_module
+    from hsync_client.transfer.download import (
+        _download_from_source_attempt as transfer_module__download_from_source_attempt,
+    )
 
-    original = transfer_module._download_from_source_attempt
+    original = transfer_module__download_from_source_attempt
 
     def recorder_wrapper(
         file: Any,
@@ -725,7 +729,7 @@ def install_failure_recorder(recorder: DownloadOutcomeRecorder) -> Any:
     observation point (it is also what drives the cooldown/invalidation), and
     the original method runs unchanged afterwards.
     """
-    from hsync_client.p2p_sources import P2PSourceResolver
+    from hsync_client.p2p.sources import P2PSourceResolver
 
     original = P2PSourceResolver.record_failure
 

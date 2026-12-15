@@ -10,7 +10,7 @@ from unittest.mock import patch
 import pytest
 from typer.testing import CliRunner
 
-from hsync_client.cli import app
+from hsync_client.cli.app import app
 
 runner = CliRunner()
 _CREATOR = "TestClientA1234567890"

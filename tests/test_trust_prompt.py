@@ -6,7 +6,7 @@
 import pytest
 from hsync_common.protocol.tls_trust import TrustPolicy
 
-from hsync_client import trust_prompt
+from hsync_client.trust import prompt as trust_prompt
 
 
 @pytest.fixture

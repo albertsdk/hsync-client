@@ -28,7 +28,8 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from hsync_client.lan import get_free_port
 
-from hsync_client.p2p_server import P2PServer
+from hsync_client.p2p.endpoints import core
+from hsync_client.p2p.server import P2PServer
 
 N_HEALTH = 1500
 N_STATUS = 500
@@ -92,9 +93,7 @@ def main() -> None:
             for _ in range(BIG_FILE_MB * 1024 * 1024 // len(big)):
                 f.write(big)
 
-        from hsync_client import p2p_server
-
-        p2p_server.CONFIG = {
+        core.CONFIG = {
             "LOCAL_BUCKET": str(tmp),
             "P2P_KEY": None,
         }
@@ -134,7 +133,7 @@ def main() -> None:
             # Phase D — big compressible file: zstd (in-RAM, below cap) vs raw
             big_dl = "/api/v1/buckets/test/files/download?filename=big.txt"
             for enabled in (True, False):
-                p2p_server.CONFIG["COMPRESSION_ENABLED"] = enabled
+                core.CONFIG["COMPRESSION_ENABLED"] = enabled
                 conn = http.client.HTTPConnection("127.0.0.1", port, timeout=120)
                 t0 = time.perf_counter()
                 conn.request("GET", big_dl)

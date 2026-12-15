@@ -7,7 +7,7 @@ from hsync_common.permissions import apply_remote_permissions
 from hsync_common.permissions import get_permissions as _read_permissions
 from loguru import logger as log
 
-from hsync_client.constants import ActionLabel
+from hsync_client.config.constants import ActionLabel
 
 
 def get_permissions(obj_path: str) -> str:

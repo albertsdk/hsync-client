@@ -8,13 +8,15 @@ from unittest.mock import MagicMock, patch
 import pytest
 from hsync_common.models.file import File
 
+from tests.sync_owner import patch_sync
+
 
 class TestGetFilesRemote:
     """Tests for get_files_remote function."""
 
     def test_get_files_remote_success(self):
         """get_files_remote returns file list on success."""
-        from hsync_client.sync import get_files_remote
+        from hsync_client.sync.listings import get_files_remote
 
         mock_response = MagicMock()
         mock_response.status_code = 200
@@ -28,8 +30,8 @@ class TestGetFilesRemote:
         }
 
         with (
-            patch("hsync_client.sync.CONFIG", config),
-            patch("hsync_client.sync.remote_get", return_value=mock_response),
+            patch_sync("CONFIG", config),
+            patch_sync("remote_get", return_value=mock_response),
             patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
         ):
             result = get_files_remote()
@@ -37,7 +39,7 @@ class TestGetFilesRemote:
 
     def test_get_files_remote_with_filter_path(self):
         """get_files_remote includes filter path in request."""
-        from hsync_client.sync import get_files_remote
+        from hsync_client.sync.listings import get_files_remote
 
         mock_response = MagicMock()
         mock_response.status_code = 200
@@ -52,8 +54,8 @@ class TestGetFilesRemote:
         }
 
         with (
-            patch("hsync_client.sync.CONFIG", config),
-            patch("hsync_client.sync.remote_get", return_value=mock_response) as mock_get,
+            patch_sync("CONFIG", config),
+            patch_sync("remote_get", return_value=mock_response) as mock_get,
             patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
         ):
             get_files_remote()
@@ -63,8 +65,8 @@ class TestGetFilesRemote:
 
     def test_get_files_remote_401_raises_auth_error(self):
         """get_files_remote raises AuthenticationError on 401."""
-        from hsync_client.exceptions import AuthenticationError
-        from hsync_client.sync import get_files_remote
+        from hsync_client.runtime.errors import AuthenticationError
+        from hsync_client.sync.listings import get_files_remote
 
         mock_response = MagicMock()
         mock_response.status_code = 401
@@ -77,8 +79,8 @@ class TestGetFilesRemote:
         }
 
         with (
-            patch("hsync_client.sync.CONFIG", config),
-            patch("hsync_client.sync.remote_get", return_value=mock_response),
+            patch_sync("CONFIG", config),
+            patch_sync("remote_get", return_value=mock_response),
             patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
         ):
             with pytest.raises(AuthenticationError, match="Invalid API key"):
@@ -86,8 +88,8 @@ class TestGetFilesRemote:
 
     def test_get_files_remote_403_raises_auth_error(self):
         """get_files_remote raises AuthenticationError on 403."""
-        from hsync_client.exceptions import AuthenticationError
-        from hsync_client.sync import get_files_remote
+        from hsync_client.runtime.errors import AuthenticationError
+        from hsync_client.sync.listings import get_files_remote
 
         mock_response = MagicMock()
         mock_response.status_code = 403
@@ -100,8 +102,8 @@ class TestGetFilesRemote:
         }
 
         with (
-            patch("hsync_client.sync.CONFIG", config),
-            patch("hsync_client.sync.remote_get", return_value=mock_response),
+            patch_sync("CONFIG", config),
+            patch_sync("remote_get", return_value=mock_response),
             patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
         ):
             with pytest.raises(AuthenticationError, match="API key required"):
@@ -109,8 +111,8 @@ class TestGetFilesRemote:
 
     def test_get_files_remote_500_raises_server_error(self):
         """get_files_remote raises ServerError on 500."""
-        from hsync_client.exceptions import ServerError
-        from hsync_client.sync import get_files_remote
+        from hsync_client.runtime.errors import ServerError
+        from hsync_client.sync.listings import get_files_remote
 
         mock_response = MagicMock()
         mock_response.status_code = 500
@@ -124,8 +126,8 @@ class TestGetFilesRemote:
         }
 
         with (
-            patch("hsync_client.sync.CONFIG", config),
-            patch("hsync_client.sync.remote_get", return_value=mock_response),
+            patch_sync("CONFIG", config),
+            patch_sync("remote_get", return_value=mock_response),
             patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
             pytest.raises(ServerError, match="Server returned status 500"),
         ):
@@ -133,8 +135,8 @@ class TestGetFilesRemote:
 
     def test_get_files_remote_404_raises_bucket_missing(self):
         """A 404 names the bucket and the fix instead of a bare status code."""
-        from hsync_client.exceptions import BucketMissingError
-        from hsync_client.sync import get_files_remote
+        from hsync_client.runtime.errors import BucketMissingError
+        from hsync_client.sync.listings import get_files_remote
 
         mock_response = MagicMock()
         mock_response.status_code = 404
@@ -147,8 +149,8 @@ class TestGetFilesRemote:
         }
 
         with (
-            patch("hsync_client.sync.CONFIG", config),
-            patch("hsync_client.sync.remote_get", return_value=mock_response),
+            patch_sync("CONFIG", config),
+            patch_sync("remote_get", return_value=mock_response),
             patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
         ):
             with pytest.raises(BucketMissingError) as excinfo:
@@ -163,8 +165,8 @@ class TestGetFilesRemote:
         """get_files_remote raises NetworkError on connection failure."""
         from requests.exceptions import RequestException
 
-        from hsync_client.exceptions import NetworkError
-        from hsync_client.sync import get_files_remote
+        from hsync_client.runtime.errors import NetworkError
+        from hsync_client.sync.listings import get_files_remote
 
         config = {
             "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
@@ -174,9 +176,10 @@ class TestGetFilesRemote:
         }
 
         with (
-            patch("hsync_client.sync.CONFIG", config),
-            patch(
-                "hsync_client.sync.remote_get", side_effect=RequestException("Connection failed")
+            patch_sync("CONFIG", config),
+            patch_sync(
+                "remote_get",
+                side_effect=RequestException("Connection failed"),
             ),
             patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
         ):
@@ -204,15 +207,15 @@ class TestGetFilesRemoteRetry:
 
     def test_does_not_retry_on_401(self):
         """A permanent auth failure (401) must be attempted exactly once."""
-        from hsync_client.exceptions import AuthenticationError
-        from hsync_client.sync import get_files_remote
+        from hsync_client.runtime.errors import AuthenticationError
+        from hsync_client.sync.listings import get_files_remote
 
         mock_response = MagicMock()
         mock_response.status_code = 401
 
         with (
-            patch("hsync_client.sync.CONFIG", self._CONFIG),
-            patch("hsync_client.sync.remote_get", return_value=mock_response) as mock_get,
+            patch_sync("CONFIG", self._CONFIG),
+            patch_sync("remote_get", return_value=mock_response) as mock_get,
             patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
         ):
             with pytest.raises(AuthenticationError):
@@ -222,15 +225,15 @@ class TestGetFilesRemoteRetry:
 
     def test_does_not_retry_on_404(self):
         """A missing bucket is permanent: exactly one attempt, no retry storm."""
-        from hsync_client.exceptions import BucketMissingError
-        from hsync_client.sync import get_files_remote
+        from hsync_client.runtime.errors import BucketMissingError
+        from hsync_client.sync.listings import get_files_remote
 
         mock_response = MagicMock()
         mock_response.status_code = 404
 
         with (
-            patch("hsync_client.sync.CONFIG", self._CONFIG),
-            patch("hsync_client.sync.remote_get", return_value=mock_response) as mock_get,
+            patch_sync("CONFIG", self._CONFIG),
+            patch_sync("remote_get", return_value=mock_response) as mock_get,
             patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
         ):
             with pytest.raises(BucketMissingError):
@@ -242,13 +245,14 @@ class TestGetFilesRemoteRetry:
         """A transient connection failure is retried until attempts are exhausted."""
         from requests.exceptions import RequestException
 
-        from hsync_client.exceptions import NetworkError
-        from hsync_client.sync import get_files_remote
+        from hsync_client.runtime.errors import NetworkError
+        from hsync_client.sync.listings import get_files_remote
 
         with (
-            patch("hsync_client.sync.CONFIG", self._CONFIG),
-            patch(
-                "hsync_client.sync.remote_get", side_effect=RequestException("Connection failed")
+            patch_sync("CONFIG", self._CONFIG),
+            patch_sync(
+                "remote_get",
+                side_effect=RequestException("Connection failed"),
             ) as mock_get,
             patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
         ):
@@ -259,16 +263,16 @@ class TestGetFilesRemoteRetry:
 
     def test_retries_transient_server_error(self):
         """A transient 5xx (ServerError) is still retried."""
-        from hsync_client.exceptions import ServerError
-        from hsync_client.sync import get_files_remote
+        from hsync_client.runtime.errors import ServerError
+        from hsync_client.sync.listings import get_files_remote
 
         mock_response = MagicMock()
         mock_response.status_code = 500
         mock_response.text = "Internal Server Error"
 
         with (
-            patch("hsync_client.sync.CONFIG", self._CONFIG),
-            patch("hsync_client.sync.remote_get", return_value=mock_response) as mock_get,
+            patch_sync("CONFIG", self._CONFIG),
+            patch_sync("remote_get", return_value=mock_response) as mock_get,
             patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
         ):
             with pytest.raises(ServerError):
@@ -283,7 +287,7 @@ class TestExecuteParallelTransfers:
     @pytest.mark.asyncio
     async def test_executes_downloads_in_parallel(self):
         """Downloads are executed in parallel."""
-        from hsync_client.sync import _execute_parallel_transfers
+        from hsync_client.sync.transfers import _execute_parallel_transfers
 
         files = [
             File(filepath="/path/file1.txt"),
@@ -297,7 +301,7 @@ class TestExecuteParallelTransfers:
             download_calls.append(file.filepath)
 
         # Patch in transfer module (local import in _execute_parallel_transfers)
-        with patch("hsync_client.transfer.download_file", mock_download):
+        with patch("hsync_client.transfer.download.download_file", mock_download):
             await _execute_parallel_transfers(files, [])
 
         assert len(download_calls) == 3
@@ -308,7 +312,7 @@ class TestExecuteParallelTransfers:
     @pytest.mark.asyncio
     async def test_executes_uploads_in_parallel(self):
         """Uploads are executed in parallel."""
-        from hsync_client.sync import _execute_parallel_transfers
+        from hsync_client.sync.transfers import _execute_parallel_transfers
 
         files = [
             File(filepath="/path/file1.txt"),
@@ -321,7 +325,7 @@ class TestExecuteParallelTransfers:
             upload_calls.append(file.filepath)
 
         # Patch in transfer module (local import in _execute_parallel_transfers)
-        with patch("hsync_client.transfer.upload_file", mock_upload):
+        with patch("hsync_client.transfer.upload.upload_file", mock_upload):
             await _execute_parallel_transfers([], files)
 
         assert len(upload_calls) == 2
@@ -331,7 +335,7 @@ class TestExecuteParallelTransfers:
     @pytest.mark.asyncio
     async def test_executes_mixed_transfers(self):
         """Downloads and uploads are executed together."""
-        from hsync_client.sync import _execute_parallel_transfers
+        from hsync_client.sync.transfers import _execute_parallel_transfers
 
         downloads = [
             File(filepath="/path/download.txt"),
@@ -351,8 +355,8 @@ class TestExecuteParallelTransfers:
 
         # Patch in transfer module (local import in _execute_parallel_transfers)
         with (
-            patch("hsync_client.transfer.download_file", mock_download),
-            patch("hsync_client.transfer.upload_file", mock_upload),
+            patch("hsync_client.transfer.download.download_file", mock_download),
+            patch("hsync_client.transfer.upload.upload_file", mock_upload),
         ):
             await _execute_parallel_transfers(downloads, uploads)
 
@@ -362,7 +366,7 @@ class TestExecuteParallelTransfers:
     @pytest.mark.asyncio
     async def test_handles_transfer_errors_gracefully(self):
         """Transfer errors are logged but don't stop other transfers."""
-        from hsync_client.sync import _execute_parallel_transfers
+        from hsync_client.sync.transfers import _execute_parallel_transfers
 
         files = [
             File(filepath="/path/file1.txt"),
@@ -378,7 +382,7 @@ class TestExecuteParallelTransfers:
                 raise Exception("Download failed")
 
         # Patch in transfer module (local import in _execute_parallel_transfers)
-        with patch("hsync_client.transfer.download_file", mock_download):
+        with patch("hsync_client.transfer.download.download_file", mock_download):
             # Should not raise exception
             await _execute_parallel_transfers(files, [])
 
@@ -388,7 +392,7 @@ class TestExecuteParallelTransfers:
     @pytest.mark.asyncio
     async def test_empty_lists_do_nothing(self):
         """Empty download and upload lists complete without error."""
-        from hsync_client.sync import _execute_parallel_transfers
+        from hsync_client.sync.transfers import _execute_parallel_transfers
 
         # Should complete without error
         await _execute_parallel_transfers([], [])
@@ -411,8 +415,8 @@ class TestGetFilesRemoteErrorPropagation:
 
     def test_401_raises_authentication_error(self):
         """401 Unauthorized raises AuthenticationError (real server contract)."""
-        from hsync_client.exceptions import AuthenticationError
-        from hsync_client.sync import get_files_remote
+        from hsync_client.runtime.errors import AuthenticationError
+        from hsync_client.sync.listings import get_files_remote
 
         mock_response = MagicMock()
         mock_response.status_code = 401
@@ -425,8 +429,8 @@ class TestGetFilesRemoteErrorPropagation:
         }
 
         with (
-            patch("hsync_client.sync.CONFIG", config),
-            patch("hsync_client.sync.remote_get", return_value=mock_response),
+            patch_sync("CONFIG", config),
+            patch_sync("remote_get", return_value=mock_response),
             patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
             pytest.raises(AuthenticationError, match="Invalid API key"),
         ):
@@ -434,8 +438,8 @@ class TestGetFilesRemoteErrorPropagation:
 
     def test_404_raises_bucket_missing(self):
         """404 Not Found is the missing-bucket contract, not a generic error."""
-        from hsync_client.exceptions import BucketMissingError
-        from hsync_client.sync import get_files_remote
+        from hsync_client.runtime.errors import BucketMissingError
+        from hsync_client.sync.listings import get_files_remote
 
         mock_response = MagicMock()
         mock_response.status_code = 404
@@ -449,8 +453,8 @@ class TestGetFilesRemoteErrorPropagation:
         }
 
         with (
-            patch("hsync_client.sync.CONFIG", config),
-            patch("hsync_client.sync.remote_get", return_value=mock_response),
+            patch_sync("CONFIG", config),
+            patch_sync("remote_get", return_value=mock_response),
             patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
             pytest.raises(BucketMissingError, match="nonexistent"),
         ):
@@ -458,8 +462,8 @@ class TestGetFilesRemoteErrorPropagation:
 
     def test_non_200_status_raises_server_error(self):
         """Any non-200 status (that isn't 401/403) raises ServerError."""
-        from hsync_client.exceptions import ServerError
-        from hsync_client.sync import get_files_remote
+        from hsync_client.runtime.errors import ServerError
+        from hsync_client.sync.listings import get_files_remote
 
         mock_response = MagicMock()
         mock_response.status_code = 429
@@ -473,8 +477,8 @@ class TestGetFilesRemoteErrorPropagation:
         }
 
         with (
-            patch("hsync_client.sync.CONFIG", config),
-            patch("hsync_client.sync.remote_get", return_value=mock_response),
+            patch_sync("CONFIG", config),
+            patch_sync("remote_get", return_value=mock_response),
             patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
             pytest.raises(ServerError, match="Server returned status 429"),
         ):
@@ -486,7 +490,7 @@ class TestSyncActionsWithRealisticServerData:
 
     def test_server_listing_with_checksum_is_processed(self):
         """Files from server with sha256sum produce valid sync actions."""
-        from hsync_client.sync import get_sync_actions
+        from hsync_client.sync.reconcile import get_sync_actions
 
         remote = [
             {
@@ -502,7 +506,7 @@ class TestSyncActionsWithRealisticServerData:
 
         config = {"LOCAL_BUCKET": "/tmp/test-local"}
 
-        with patch("hsync_client.sync.CONFIG", config):
+        with patch_sync("CONFIG", config):
             actions = get_sync_actions(remote, local)
 
         # File exists remotely but not locally: exactly one action, a download.
@@ -512,7 +516,7 @@ class TestSyncActionsWithRealisticServerData:
 
     def test_server_listing_with_zstd_content_encoding_is_processed(self):
         """Files from compressed server responses are processed correctly."""
-        from hsync_client.sync import get_files_remote
+        from hsync_client.sync.listings import get_files_remote
 
         mock_response = MagicMock()
         mock_response.status_code = 200
@@ -537,8 +541,8 @@ class TestSyncActionsWithRealisticServerData:
         }
 
         with (
-            patch("hsync_client.sync.CONFIG", config),
-            patch("hsync_client.sync.remote_get", return_value=mock_response),
+            patch_sync("CONFIG", config),
+            patch_sync("remote_get", return_value=mock_response),
             patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
         ):
             result = get_files_remote()
@@ -577,7 +581,7 @@ class TestRemoteRoundLinkStatus:
     def _run_until_listing(tmp_path, *, p2p_mode: bool) -> None:
         import asyncio
 
-        from hsync_client import sync as sync_mod
+        from hsync_client.sync.cycle import sync as sync_mod_sync
 
         config = {
             "LOCAL_BUCKET": str(tmp_path),
@@ -588,18 +592,19 @@ class TestRemoteRoundLinkStatus:
             "NO_VERIFY_SSL": True,
         }
         with (
-            patch.object(sync_mod, "CONFIG", config),
-            patch.object(sync_mod, "offset_store", MagicMock()),
-            patch.object(sync_mod, "_cleanup_partial_files", MagicMock()),
-            patch.object(sync_mod, "ensure_hsynckeep_files", MagicMock()),
-            patch.object(sync_mod, "get_files_local", return_value=[]),
-            patch.object(sync_mod, "get_files_remote", return_value=[]),
-            patch.object(
-                sync_mod, "get_tombstones_remote", side_effect=TestRemoteRoundLinkStatus._Stop()
+            patch_sync("CONFIG", config),
+            patch_sync("offset_store", MagicMock()),
+            patch_sync("_cleanup_partial_files", MagicMock()),
+            patch_sync("ensure_hsynckeep_files", MagicMock()),
+            patch_sync("get_files_local", return_value=[]),
+            patch_sync("get_files_remote", return_value=[]),
+            patch_sync(
+                "get_tombstones_remote",
+                side_effect=TestRemoteRoundLinkStatus._Stop(),
             ),
             pytest.raises(TestRemoteRoundLinkStatus._Stop),
         ):
-            asyncio.run(sync_mod.sync())
+            asyncio.run(sync_mod_sync())
 
     @staticmethod
     def _statuses(tmp_path, *, p2p_mode: bool) -> list[str]:
@@ -607,7 +612,7 @@ class TestRemoteRoundLinkStatus:
 
         from hsync_common.protocol.events import parse_event_line
 
-        from hsync_client.events import get_emitter, init_emitter
+        from hsync_client.telemetry.events import get_emitter, init_emitter
 
         read_fd, write_fd = os.pipe()
         init_emitter(write_fd)
@@ -631,9 +636,8 @@ class TestRemoteRoundLinkStatus:
 
     def test_a_refused_event_channel_keeps_the_status(self, tmp_path):
         """The REST round does not override a refused event channel."""
-        from hsync_client import sync as sync_mod
 
-        with patch.object(sync_mod, "event_channel_ready", return_value=False):
+        with patch_sync("event_channel_ready", return_value=False):
             assert self._statuses(tmp_path, p2p_mode=False) == []
 
     def test_a_p2p_round_keeps_the_peer_based_status(self, tmp_path):

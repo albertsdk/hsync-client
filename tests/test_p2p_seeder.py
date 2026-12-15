@@ -11,7 +11,8 @@ import pytest
 import requests
 from hsync_common.constants import HEADER_CHECKSUM_SHA256
 
-from hsync_client.p2p_server import SEEDER_RETRY_AFTER_S, P2PServer, P2PServerMode
+from hsync_client.p2p.endpoints.core import SEEDER_RETRY_AFTER_S, P2PServerMode
+from hsync_client.p2p.server import P2PServer
 
 
 def _free_port() -> int:
@@ -55,7 +56,9 @@ def test_exact_hash_download_and_canonical_header(seeder):
     _server, port, bucket = seeder
     content = b"peer payload"
     (bucket / "file.bin").write_bytes(content)
-    with patch("hsync_client.p2p_server.CONFIG", {"LOCAL_BUCKET": str(bucket), "P2P_KEY": None}):
+    with patch(
+        "hsync_client.p2p.endpoints.core.CONFIG", {"LOCAL_BUCKET": str(bucket), "P2P_KEY": None}
+    ):
         response = requests.get(_url(port), params=_params("file.bin", content), timeout=5)
 
     assert response.status_code == 200
@@ -80,7 +83,9 @@ def test_exact_hash_download_and_canonical_header(seeder):
 def test_invalid_or_non_exact_query_is_400(seeder, params):
     _server, port, bucket = seeder
     (bucket / "file.bin").write_bytes(b"payload")
-    with patch("hsync_client.p2p_server.CONFIG", {"LOCAL_BUCKET": str(bucket), "P2P_KEY": None}):
+    with patch(
+        "hsync_client.p2p.endpoints.core.CONFIG", {"LOCAL_BUCKET": str(bucket), "P2P_KEY": None}
+    ):
         response = requests.get(_url(port), params=params, timeout=5)
     assert response.status_code == 400
 
@@ -90,7 +95,9 @@ def test_repeated_query_parameter_is_400(seeder):
     content = b"payload"
     (bucket / "file.bin").write_bytes(content)
     params = list(_params("file.bin", content).items()) + [("cid", "T" * 21)]
-    with patch("hsync_client.p2p_server.CONFIG", {"LOCAL_BUCKET": str(bucket), "P2P_KEY": None}):
+    with patch(
+        "hsync_client.p2p.endpoints.core.CONFIG", {"LOCAL_BUCKET": str(bucket), "P2P_KEY": None}
+    ):
         response = requests.get(_url(port), params=params, timeout=5)
     assert response.status_code == 400
 
@@ -98,7 +105,9 @@ def test_repeated_query_parameter_is_400(seeder):
 def test_stale_expected_hash_is_409(seeder):
     _server, port, bucket = seeder
     (bucket / "file.bin").write_bytes(b"current")
-    with patch("hsync_client.p2p_server.CONFIG", {"LOCAL_BUCKET": str(bucket), "P2P_KEY": None}):
+    with patch(
+        "hsync_client.p2p.endpoints.core.CONFIG", {"LOCAL_BUCKET": str(bucket), "P2P_KEY": None}
+    ):
         response = requests.get(_url(port), params=_params("file.bin", b"stale"), timeout=5)
     assert response.status_code == 409
 
@@ -107,7 +116,9 @@ def test_range_resume_is_identity_and_hash_bound(seeder):
     _server, port, bucket = seeder
     content = b"0123456789"
     (bucket / "file.bin").write_bytes(content)
-    with patch("hsync_client.p2p_server.CONFIG", {"LOCAL_BUCKET": str(bucket), "P2P_KEY": None}):
+    with patch(
+        "hsync_client.p2p.endpoints.core.CONFIG", {"LOCAL_BUCKET": str(bucket), "P2P_KEY": None}
+    ):
         response = requests.get(
             _url(port),
             params=_params("file.bin", content),
@@ -125,7 +136,7 @@ def test_key_authentication_applies_to_reads(seeder):
     content = b"private"
     (bucket / "file.bin").write_bytes(content)
     config = {"LOCAL_BUCKET": str(bucket), "P2P_KEY": "secret"}
-    with patch("hsync_client.p2p_server.CONFIG", config):
+    with patch("hsync_client.p2p.endpoints.core.CONFIG", config):
         denied = requests.get(_url(port), params=_params("file.bin", content), timeout=5)
         allowed = requests.get(
             _url(port),
@@ -145,7 +156,7 @@ def test_read_cap_returns_503_before_file_open(seeder):
     server._peer_read_slots.acquire()
     try:
         with patch(
-            "hsync_client.p2p_server.CONFIG", {"LOCAL_BUCKET": str(bucket), "P2P_KEY": None}
+            "hsync_client.p2p.endpoints.core.CONFIG", {"LOCAL_BUCKET": str(bucket), "P2P_KEY": None}
         ):
             response = requests.get(_url(port), params=_params("file.bin", content), timeout=5)
     finally:
@@ -161,7 +172,9 @@ def test_unsupported_routes_and_methods_are_405(seeder):
     _server, port, bucket = seeder
     untouched = Path(bucket) / "file.bin"
     untouched.write_bytes(b"payload")
-    with patch("hsync_client.p2p_server.CONFIG", {"LOCAL_BUCKET": str(bucket), "P2P_KEY": None}):
+    with patch(
+        "hsync_client.p2p.endpoints.core.CONFIG", {"LOCAL_BUCKET": str(bucket), "P2P_KEY": None}
+    ):
         route = requests.get(_url(port, "/api/v1/buckets/test/files"), timeout=5)
         mutation = requests.delete(
             _url(port, "/api/v1/buckets/test/files"), params={"path": "file.bin"}, timeout=5
@@ -184,7 +197,9 @@ def test_unsupported_body_closes_connection_before_pipelined_bytes(seeder):
     )
 
     with (
-        patch("hsync_client.p2p_server.CONFIG", {"LOCAL_BUCKET": str(bucket), "P2P_KEY": None}),
+        patch(
+            "hsync_client.p2p.endpoints.core.CONFIG", {"LOCAL_BUCKET": str(bucket), "P2P_KEY": None}
+        ),
         socket.create_connection(("127.0.0.1", port), timeout=5) as connection,
     ):
         connection.sendall(request)
@@ -201,7 +216,9 @@ def test_symlink_is_never_followed(seeder, tmp_path):
     outside = tmp_path.parent / "outside-secret"
     outside.write_bytes(b"secret")
     (bucket / "link.bin").symlink_to(outside)
-    with patch("hsync_client.p2p_server.CONFIG", {"LOCAL_BUCKET": str(bucket), "P2P_KEY": None}):
+    with patch(
+        "hsync_client.p2p.endpoints.core.CONFIG", {"LOCAL_BUCKET": str(bucket), "P2P_KEY": None}
+    ):
         response = requests.get(_url(port), params=_params("link.bin", b"secret"), timeout=5)
     assert response.status_code == 403
 
@@ -213,7 +230,9 @@ def test_uppercase_hash_is_rejected_by_exact_wire_contract(seeder):
     params = _params("upper.bin", content)
     params["sha256"] = params["sha256"].upper()
 
-    with patch("hsync_client.p2p_server.CONFIG", {"LOCAL_BUCKET": str(bucket), "P2P_KEY": None}):
+    with patch(
+        "hsync_client.p2p.endpoints.core.CONFIG", {"LOCAL_BUCKET": str(bucket), "P2P_KEY": None}
+    ):
         response = requests.get(_url(port), params=params, timeout=5)
 
     assert response.status_code == 400

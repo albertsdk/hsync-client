@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 
-from hsync_client.p2p_handler import _MasterEndpointGuard
+from hsync_client.p2p.handler import _MasterEndpointGuard
 
 _CID = "B" * 21
 

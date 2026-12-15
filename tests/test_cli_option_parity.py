@@ -19,12 +19,12 @@ import typer.main
 from hsync_common import defaults
 from typer.testing import CliRunner
 
-from hsync_client import constants
-from hsync_client.cli import app
-from hsync_client.cli_options import (
+from hsync_client.cli.app import app
+from hsync_client.cli.options import (
     _SHARED_VALIDATION_KEYS,
     _validate_shared_options,
 )
+from hsync_client.config import constants
 
 COMMON_OPTIONS = frozenset(
     {

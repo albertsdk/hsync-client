@@ -18,7 +18,7 @@ import time
 import pytest
 from loguru import logger as log
 
-import hsync_client.p2p_master_connect as p2p_master_connect
+import hsync_client.p2p.transport.master_connect as p2p_master_connect
 
 
 @pytest.fixture(autouse=True)
@@ -35,16 +35,16 @@ def _reset_relay_state() -> None:
     _PEERS.relay.clear()
 
 
-from hsync_client.constants import RELAY_SESSION_WAIT_S
-from hsync_client.p2p_master_connect import _close_relay_dialer, _relay_master_endpoint
-from hsync_client.p2p_rendezvous import RendezvousPlanState
-from hsync_client.rdv_client import RendezvousProtocolError, frame_line
-from hsync_client.rdv_relay import (
+from hsync_client.config.constants import RELAY_SESSION_WAIT_S
+from hsync_client.p2p.rendezvous.base import RendezvousPlanState
+from hsync_client.p2p.rendezvous.rdv_client import RendezvousProtocolError, frame_line
+from hsync_client.p2p.transport.master_connect import _close_relay_dialer, _relay_master_endpoint
+from hsync_client.p2p.transport.relay import (
     FailoverRelayDialer,
     GroupRelayAcceptor,
     RelayDialer,
 )
-from hsync_client.rdv_relay_transport import refusal_code
+from hsync_client.p2p.transport.relay_transport import refusal_code
 
 
 class _Peers:
@@ -408,7 +408,7 @@ async def test_the_relay_acceptor_stops_when_its_control_stream_dies(monkeypatch
     """
     import contextlib
 
-    from hsync_client.rdv_relay import RelayAcceptor
+    from hsync_client.p2p.transport.relay import RelayAcceptor
 
     listening = (
         json.dumps({"protocol_version": "rdv/1", "type": "relay_listening", "ttl": 60}) + "\n"
@@ -419,7 +419,9 @@ async def test_the_relay_acceptor_stops_when_its_control_stream_dies(monkeypatch
     async def _fake_quic_session(client):
         yield _FakeQuic(reader, _FakeWriter())
 
-    monkeypatch.setattr("hsync_client.rdv_relay_transport._quic_session", _fake_quic_session)
+    monkeypatch.setattr(
+        "hsync_client.p2p.transport.relay_transport._quic_session", _fake_quic_session
+    )
     client = type("_Client", (), {"timeout": 5.0})()
 
     acceptor = RelayAcceptor(client, cid="A1b2C3d4E5f6G7h8I9j0K", bucket="b", local_port=9000)
@@ -441,8 +443,8 @@ async def test_the_quic_relay_session_reports_an_unreachable_node(monkeypatch) -
     ``RuntimeError: generator didn't yield`` with no cause — the relay stopped
     with a message that hid the real connection failure.
     """
-    import hsync_client.rdv_relay_transport as relay_transport_mod
-    from hsync_client.rdv_client import RendezvousUnreachable
+    import hsync_client.p2p.transport.relay_transport as relay_transport_mod
+    from hsync_client.p2p.rendezvous.rdv_client import RendezvousUnreachable
 
     class _FailingConnect:
         async def __aenter__(self):
@@ -500,9 +502,9 @@ def test_a_dropped_session_is_re_paired_on_the_same_endpoint(monkeypatch) -> Non
     """
     import contextlib
 
-    import hsync_client.rdv_relay as relay_mod
-    import hsync_client.rdv_relay_transport as relay_transport_mod
-    from hsync_client.rdv_relay import RelayDialer
+    import hsync_client.p2p.transport.relay as relay_mod
+    import hsync_client.p2p.transport.relay_transport as relay_transport_mod
+    from hsync_client.p2p.transport.relay import RelayDialer
 
     ok = (
         json.dumps({"protocol_version": "rdv/1", "type": "relay_ok", "relay_id": "0" * 32}) + "\n"
@@ -609,7 +611,7 @@ def test_the_dialer_keepalive_keeps_the_tunnel_alive(monkeypatch) -> None:
     (30 s), so only a keepalive that actually sends frames closes the gap. This
     test drives the loop directly with a fake writer and a zero interval.
     """
-    import hsync_client.rdv_relay as relay_mod
+    import hsync_client.p2p.transport.relay as relay_mod
 
     dialer = RelayDialer(object(), cid=_Master.cid, bucket="b", target_cid="peer")
     writer = _FakeWriter()
@@ -737,7 +739,7 @@ def test_the_acceptor_reports_success_when_any_server_registers() -> None:
 def test_a_refusal_carries_the_wait_the_node_asked_for() -> None:
     """``rate_limited`` names the wait, and it is the only signal that the
     ``relay_connect`` budget is spent: the tunnel must honour it."""
-    from hsync_client.rdv_relay_transport import refusal_retry_after
+    from hsync_client.p2p.transport.relay_transport import refusal_retry_after
 
     raw = json.dumps(
         {
@@ -792,12 +794,12 @@ def test_a_closed_relay_stream_is_not_reopened_by_a_late_data_frame() -> None:
     master's TLS listener sees the handshake bytes as garbage
     (``WRONG_VERSION_NUMBER``); the acceptor must drop the frame instead.
     """
-    from hsync_client.p2p_tunnel import (
+    from hsync_client.p2p.transport.relay import RelayAcceptor
+    from hsync_client.p2p.transport.tunnel import (
         SUBSTREAM_CLOSE,
         SUBSTREAM_DATA,
         encode_substream,
     )
-    from hsync_client.rdv_relay import RelayAcceptor
 
     accepted = 0
 
@@ -848,13 +850,13 @@ def test_a_stream_whose_local_open_fails_is_closed_back() -> None:
     """
     import socket
 
-    from hsync_client.p2p_tunnel import (
+    from hsync_client.p2p.transport.relay import RelayAcceptor
+    from hsync_client.p2p.transport.tunnel import (
         SUBSTREAM_CLOSE,
         SUBSTREAM_DATA,
         SUBSTREAM_HEADER,
         encode_substream,
     )
-    from hsync_client.rdv_relay import RelayAcceptor
 
     probe = socket.socket()
     probe.bind(("127.0.0.1", 0))

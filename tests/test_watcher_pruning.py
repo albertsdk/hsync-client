@@ -14,7 +14,7 @@ import time
 import pytest
 from watchdog.events import FileSystemEventHandler
 
-from hsync_client.watcher import _filtered_scandir, _watch_scope_allows
+from hsync_client.sync.watcher import _filtered_scandir, _watch_scope_allows
 
 _HAS_INOTIFY = sys.platform.startswith("linux")
 
@@ -89,7 +89,7 @@ def _watched_paths(manager) -> set[str]:
 
 @pytest.mark.skipif(not _HAS_INOTIFY, reason="inotify-only behaviour")
 def test_excluded_dir_gets_no_inotify_watch(ignoring_matcher, tmp_path):
-    from hsync_client.watcher import WatcherManager
+    from hsync_client.sync.watcher import WatcherManager
 
     (tmp_path / "kept").mkdir()
     (tmp_path / "ignored").mkdir()

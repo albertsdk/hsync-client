@@ -3,7 +3,7 @@
 
 """Tests for P2P utility functions."""
 
-from hsync_client.p2p_peers import HSYNC_P2P_LISTEN_PORT, get_free_port
+from hsync_client.p2p.peers import HSYNC_P2P_LISTEN_PORT, get_free_port
 
 
 class TestGetFreePort:

@@ -9,21 +9,21 @@ from unittest.mock import patch
 import pytest
 from hsync_common.compression import decompress_data
 
-from hsync_client import remote_websocket
-from hsync_client import sync as sync_mod
-from hsync_client.transfer import _compress_to_temp_file
+from hsync_client.remote import websocket as remote_websocket
+from hsync_client.transfer.common import _compress_to_temp_file
+from tests.sync_owner import sync_module_for
 
 
 class TestTransferExecutor:
     def test_executor_is_reused_for_same_worker_count(self):
-        from hsync_client.sync import _get_transfer_executor
+        from hsync_client.sync.transfers import _get_transfer_executor
 
         executor_a = _get_transfer_executor(3)
         executor_b = _get_transfer_executor(3)
         assert executor_a is executor_b
 
     def test_executor_is_recreated_when_worker_count_changes(self):
-        from hsync_client.sync import _get_transfer_executor
+        from hsync_client.sync.transfers import _get_transfer_executor
 
         executor_small = _get_transfer_executor(2)
         executor_large = _get_transfer_executor(4)
@@ -32,15 +32,15 @@ class TestTransferExecutor:
 
     def test_module_state_reset_by_fixture(self):
         """The conftest isolation fixture clears the cached singleton."""
-        from hsync_client.sync import _get_transfer_executor
+        from hsync_client.sync.transfers import _get_transfer_executor
 
         assert _get_transfer_executor(2) is not None
-        assert sync_mod._transfer_executor is not None
+        assert sync_module_for("transfers")._transfer_executor is not None
 
 
 class TestRemoteRealtimePool:
     def test_executor_is_singleton(self):
-        from hsync_client.remote_websocket import _get_remote_upload_executor
+        from hsync_client.remote.websocket import _get_remote_upload_executor
 
         assert _get_remote_upload_executor() is _get_remote_upload_executor()
 
@@ -92,13 +92,13 @@ class TestRemoteRealtimePool:
 
 
 class TestPoolsFactory:
-    """Direct tests for the shared lazy-singleton factory (hsync_client.pools)."""
+    """Direct tests for the shared lazy-singleton factory (hsync_client.runtime.pools)."""
 
     def test_fixed_pool_is_singleton_and_ignores_worker_count(self):
         """A non-resizable pool is created once and never replaced."""
         import types
 
-        from hsync_client.pools import get_singleton_executor
+        from hsync_client.runtime.pools import get_singleton_executor
 
         module = types.ModuleType("pools_factory_fake_module")
         executor_a = get_singleton_executor(module, "_pool", max_workers=3, thread_name_prefix="t")
@@ -114,7 +114,7 @@ class TestPoolsFactory:
         """A resizable pool is swapped when the requested size changes."""
         import types
 
-        from hsync_client.pools import get_singleton_executor
+        from hsync_client.runtime.pools import get_singleton_executor
 
         module = types.ModuleType("pools_factory_fake_module")
         small = get_singleton_executor(
@@ -137,7 +137,7 @@ class TestPoolsFactory:
 
         from loguru import logger as log
 
-        from hsync_client import pools
+        from hsync_client.runtime import pools
 
         messages: list[str] = []
         sink_id = log.add(messages.append, level="ERROR")
@@ -162,7 +162,7 @@ class TestPoolsFactory:
 
         from loguru import logger as log
 
-        from hsync_client import pools
+        from hsync_client.runtime import pools
 
         messages: list[str] = []
         sink_id = log.add(messages.append, level="ERROR")
@@ -197,7 +197,7 @@ class TestCompressToTempFile:
         before = {p.name for p in Path(tempfile.gettempdir()).glob("hsync-upload-*")}
         with (
             patch(
-                "hsync_client.transfer.compress_file_to_file",
+                "hsync_client.transfer.common.compress_file_to_file",
                 side_effect=OSError("boom"),
             ),
             pytest.raises(OSError),

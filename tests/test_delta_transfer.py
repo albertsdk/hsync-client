@@ -15,8 +15,8 @@ import pytest
 from hsync_common.delta import compute_signatures
 from hsync_common.models.file import File
 
-from hsync_client import delta_transfer as dt
-from hsync_client.delta_transfer import (
+from hsync_client.transfer import delta as dt
+from hsync_client.transfer.delta import (
     DeltaTransferError,
     download_file_delta,
     prepare_delta_download,
@@ -57,7 +57,7 @@ def client_config(monkeypatch, tmp_path):
     # Lower the delta size floor so small fixtures are eligible.
     monkeypatch.setattr(dt, "_delta_min_size", lambda: 1024)
     monkeypatch.setattr(
-        "hsync_client.delta_transfer.get_base_hash", lambda p: _FAKE_BASE_HASHES.get(p)
+        "hsync_client.transfer.delta.get_base_hash", lambda p: _FAKE_BASE_HASHES.get(p)
     )
     Path(cfg["LOCAL_BUCKET"]).mkdir(parents=True, exist_ok=True)
     return cfg
@@ -295,7 +295,7 @@ class TestUploadDelta:
         monkeypatch.setattr(dt, "post", fake_post)
         samples: list[dict] = []
         monkeypatch.setattr(
-            "hsync_client.progress.emit_progress",
+            "hsync_client.telemetry.progress.emit_progress",
             lambda name, **payload: samples.append(payload),
         )
 
@@ -409,7 +409,7 @@ class TestUploadDelta:
         upload_file_delta(f, ctx)
 
     def test_apply_5xx_raises_server_error(self, client_config, tmp_path, monkeypatch):
-        from hsync_client.exceptions import ServerError
+        from hsync_client.runtime.errors import ServerError
 
         base = _base_bytes()
         abs_path = _mk_file(tmp_path, "big.bin", base)
@@ -506,7 +506,7 @@ class TestDownloadDelta:
         assert ctx is not None
 
         events: list[tuple] = []
-        from hsync_client import progress as progress_mod
+        from hsync_client.telemetry import progress as progress_mod
 
         monkeypatch.setattr(
             progress_mod, "emit_event", lambda name, **kw: events.append((name, kw))
@@ -522,7 +522,7 @@ class TestDownloadDelta:
         assert not Path(f"{abs_path}.delta.part").exists()
         assert not Path(f"{abs_path}.delta.part.lit").exists()
 
-        from hsync_client.events import UiEventName
+        from hsync_client.telemetry.events import UiEventName
 
         progress_events = [kw for name, kw in events if name == UiEventName.progress]
         assert progress_events, "delta download must emit progress"
@@ -661,7 +661,7 @@ class _FakeHandler:
 
 @pytest.fixture
 def p2p_config(monkeypatch, tmp_path):
-    from hsync_client import p2p_delta as ld
+    from hsync_client.p2p import delta as ld
 
     cfg = {
         "LOCAL_BUCKET": str(tmp_path / "master"),
@@ -679,7 +679,7 @@ def p2p_config(monkeypatch, tmp_path):
 
 class TestP2PDelta:
     def test_signatures_get(self, p2p_config, tmp_path):
-        from hsync_client import p2p_delta as ld
+        from hsync_client.p2p import delta as ld
 
         base = _base_bytes()
         target = Path(p2p_config["LOCAL_BUCKET"]) / "big.bin"
@@ -693,7 +693,7 @@ class TestP2PDelta:
         assert len(body["signatures"]) == 12
 
     def test_signatures_get_disabled_is_404(self, p2p_config, monkeypatch):
-        from hsync_client import p2p_delta as ld
+        from hsync_client.p2p import delta as ld
 
         monkeypatch.setitem(ld.CONFIG, "DELTA_ENABLED", False)
         handler = _FakeHandler()
@@ -701,7 +701,7 @@ class TestP2PDelta:
         assert handler.sent[0][0] == 404
 
     def test_signatures_post_and_data_roundtrip(self, p2p_config, tmp_path):
-        from hsync_client import p2p_delta as ld
+        from hsync_client.p2p import delta as ld
 
         base = _base_bytes()
         new = bytearray(base)
@@ -744,7 +744,7 @@ class TestP2PDelta:
         assert again.sent[0][0] == 404
 
     def test_signatures_post_not_worthwhile(self, p2p_config, tmp_path):
-        from hsync_client import p2p_delta as ld
+        from hsync_client.p2p import delta as ld
 
         new = _base_bytes(seed=1)
         base = _base_bytes(seed=2)
@@ -763,7 +763,7 @@ class TestP2PDelta:
         assert resp_body["reason"] == "too_many_changed_blocks"
 
     def test_data_wrong_bucket_is_404(self, p2p_config, tmp_path):
-        from hsync_client import p2p_delta as ld
+        from hsync_client.p2p import delta as ld
 
         token = ld._token_store.issue(
             bucket="bucket1", payload=b"data", compressed=False, meta={"relpath": "x"}
@@ -773,7 +773,7 @@ class TestP2PDelta:
         assert handler.sent[0][0] == 404
 
     def test_apply_roundtrip(self, p2p_config, tmp_path):
-        from hsync_client import p2p_delta as ld
+        from hsync_client.p2p import delta as ld
 
         base = _base_bytes()
         new = bytearray(base)
@@ -809,7 +809,7 @@ class TestP2PDelta:
         assert target.read_bytes() == bytes(new)
 
     def test_apply_base_changed_is_409(self, p2p_config, tmp_path):
-        from hsync_client import p2p_delta as ld
+        from hsync_client.p2p import delta as ld
 
         base = _base_bytes()
         target = Path(p2p_config["LOCAL_BUCKET"]) / "big.bin"

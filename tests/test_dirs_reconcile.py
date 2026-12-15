@@ -9,12 +9,13 @@ the initial sync. It must create missing entries on either side, respect the
 sync direction, and never push in remote-server mode.
 """
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 from requests import RequestException
 
-from hsync_client import sync as sync_mod
-from hsync_client.sync import get_dirs_remote, reconcile_directories
+from hsync_client.sync.directories import reconcile_directories
+from hsync_client.sync.listings import get_dirs_remote
+from tests.sync_owner import patch_sync
 
 
 def _config(tmp_path, direction: str = "bidirectional") -> dict:
@@ -31,7 +32,7 @@ def _config(tmp_path, direction: str = "bidirectional") -> dict:
 
 class TestReconcileDirectories:
     def test_remote_directories_are_created_locally(self, tmp_path):
-        with patch.object(sync_mod, "CONFIG", _config(tmp_path)):
+        with patch_sync("CONFIG", _config(tmp_path)):
             reconcile_directories(
                 [
                     {"path": "empty", "permissions": "755"},
@@ -52,8 +53,8 @@ class TestReconcileDirectories:
             return MagicMock(status_code=201)
 
         with (
-            patch.object(sync_mod, "CONFIG", _config(tmp_path)),
-            patch.object(sync_mod, "remote_post", side_effect=fake_post),
+            patch_sync("CONFIG", _config(tmp_path)),
+            patch_sync("remote_post", side_effect=fake_post),
         ):
             reconcile_directories([], p2p_mode=True)
 
@@ -66,8 +67,8 @@ class TestReconcileDirectories:
     def test_download_only_never_pushes_local_directories(self, tmp_path):
         (tmp_path / "localempty").mkdir()
         with (
-            patch.object(sync_mod, "CONFIG", _config(tmp_path, "download-only")),
-            patch.object(sync_mod, "remote_post") as mock_post,
+            patch_sync("CONFIG", _config(tmp_path, "download-only")),
+            patch_sync("remote_post") as mock_post,
         ):
             reconcile_directories([], p2p_mode=True)
 
@@ -75,8 +76,8 @@ class TestReconcileDirectories:
 
     def test_upload_only_does_not_create_remote_directories_locally(self, tmp_path):
         with (
-            patch.object(sync_mod, "CONFIG", _config(tmp_path, "upload-only")),
-            patch.object(sync_mod, "remote_post") as mock_post,
+            patch_sync("CONFIG", _config(tmp_path, "upload-only")),
+            patch_sync("remote_post") as mock_post,
         ):
             reconcile_directories([{"path": "remoteonly", "permissions": "755"}], p2p_mode=True)
 
@@ -86,8 +87,8 @@ class TestReconcileDirectories:
     def test_remote_server_mode_does_not_push(self, tmp_path):
         (tmp_path / "localempty").mkdir()
         with (
-            patch.object(sync_mod, "CONFIG", _config(tmp_path)),
-            patch.object(sync_mod, "remote_post") as mock_post,
+            patch_sync("CONFIG", _config(tmp_path)),
+            patch_sync("remote_post") as mock_post,
         ):
             reconcile_directories([], p2p_mode=False)
 
@@ -96,7 +97,7 @@ class TestReconcileDirectories:
     def test_filter_path_skips_out_of_scope_remote_directories(self, tmp_path):
         config = _config(tmp_path)
         config["FILTER_PATH"] = "sub_a"
-        with patch.object(sync_mod, "CONFIG", config):
+        with patch_sync("CONFIG", config):
             reconcile_directories([{"path": "sub_a"}, {"path": "sub_b"}], p2p_mode=False)
 
         assert (tmp_path / "sub_a").is_dir()
@@ -114,8 +115,8 @@ class TestReconcileDirectories:
             return MagicMock(status_code=201)
 
         with (
-            patch.object(sync_mod, "CONFIG", config),
-            patch.object(sync_mod, "remote_post", side_effect=fake_post),
+            patch_sync("CONFIG", config),
+            patch_sync("remote_post", side_effect=fake_post),
         ):
             reconcile_directories([], p2p_mode=True)
 
@@ -136,22 +137,22 @@ class TestGetDirsRemoteContract:
         response = MagicMock(status_code=200)
         response.json.return_value = []
         with (
-            patch.object(sync_mod, "CONFIG", self._config()),
-            patch.object(sync_mod, "remote_get", return_value=response),
+            patch_sync("CONFIG", self._config()),
+            patch_sync("remote_get", return_value=response),
         ):
             assert get_dirs_remote() == []
 
     def test_error_status_is_unavailable(self):
         response = MagicMock(status_code=500)
         with (
-            patch.object(sync_mod, "CONFIG", self._config()),
-            patch.object(sync_mod, "remote_get", return_value=response),
+            patch_sync("CONFIG", self._config()),
+            patch_sync("remote_get", return_value=response),
         ):
             assert get_dirs_remote() is None
 
     def test_request_exception_is_unavailable(self):
         with (
-            patch.object(sync_mod, "CONFIG", self._config()),
-            patch.object(sync_mod, "remote_get", side_effect=RequestException("boom")),
+            patch_sync("CONFIG", self._config()),
+            patch_sync("remote_get", side_effect=RequestException("boom")),
         ):
             assert get_dirs_remote() is None

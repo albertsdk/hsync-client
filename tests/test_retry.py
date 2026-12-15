@@ -14,7 +14,8 @@ from unittest.mock import MagicMock, patch
 from hsync_common.models.file import File
 from requests import RequestException
 
-from hsync_client.transfer import download_file, upload_file
+from hsync_client.transfer.download import download_file
+from hsync_client.transfer.upload import upload_file
 
 # Config with retry enabled (3 attempts) so the backoff path is exercised.
 _RETRY_CONFIG = {
@@ -88,12 +89,12 @@ class TestUploadRetryBehavior:
             return _mock_200_response()
 
         with (
-            patch("hsync_client.transfer.CONFIG", _RETRY_CONFIG),
-            patch("hsync_client.transfer.post", side_effect=_transient_then_success),
-            patch("hsync_client.transfer.compute_sha256", return_value="abc123"),
-            patch("hsync_client.transfer._wait_for_stable_file", return_value=True),
-            patch("hsync_client.transfer._record_synced_base"),
-            patch("hsync_client.transfer.prepare_delta_upload", return_value=None),
+            patch("hsync_client.transfer.upload.CONFIG", _RETRY_CONFIG),
+            patch("hsync_client.transfer.upload.post", side_effect=_transient_then_success),
+            patch("hsync_client.transfer.upload.compute_sha256", return_value="abc123"),
+            patch("hsync_client.transfer.upload._wait_for_stable_file", return_value=True),
+            patch("hsync_client.transfer.upload._record_synced_base"),
+            patch("hsync_client.transfer.upload.prepare_delta_upload", return_value=None),
         ):
             upload_file(file, check_size=False)
 
@@ -122,13 +123,13 @@ class TestUploadRetryBehavior:
             return resp
 
         with (
-            patch("hsync_client.transfer.CONFIG", _RETRY_CONFIG),
-            patch("hsync_client.transfer.post", side_effect=_always_400),
-            patch("hsync_client.transfer.compute_sha256", return_value="abc123"),
-            patch("hsync_client.transfer._wait_for_stable_file", return_value=True),
-            patch("hsync_client.transfer._record_synced_base"),
-            patch("hsync_client.transfer.prepare_delta_upload", return_value=None),
-            patch("hsync_client.transfer._emit_transfer_failed"),
+            patch("hsync_client.transfer.upload.CONFIG", _RETRY_CONFIG),
+            patch("hsync_client.transfer.upload.post", side_effect=_always_400),
+            patch("hsync_client.transfer.upload.compute_sha256", return_value="abc123"),
+            patch("hsync_client.transfer.upload._wait_for_stable_file", return_value=True),
+            patch("hsync_client.transfer.upload._record_synced_base"),
+            patch("hsync_client.transfer.upload.prepare_delta_upload", return_value=None),
+            patch("hsync_client.transfer.upload._emit_transfer_failed"),
         ):
             upload_file(file, check_size=False)
 
@@ -160,12 +161,12 @@ class TestUploadRetryBehavior:
             return _mock_200_response()
 
         with (
-            patch("hsync_client.transfer.CONFIG", _RETRY_CONFIG),
-            patch("hsync_client.transfer.post", side_effect=_five_hundred_then_success),
-            patch("hsync_client.transfer.compute_sha256", return_value="abc123"),
-            patch("hsync_client.transfer._wait_for_stable_file", return_value=True),
-            patch("hsync_client.transfer._record_synced_base"),
-            patch("hsync_client.transfer.prepare_delta_upload", return_value=None),
+            patch("hsync_client.transfer.upload.CONFIG", _RETRY_CONFIG),
+            patch("hsync_client.transfer.upload.post", side_effect=_five_hundred_then_success),
+            patch("hsync_client.transfer.upload.compute_sha256", return_value="abc123"),
+            patch("hsync_client.transfer.upload._wait_for_stable_file", return_value=True),
+            patch("hsync_client.transfer.upload._record_synced_base"),
+            patch("hsync_client.transfer.upload.prepare_delta_upload", return_value=None),
         ):
             upload_file(file, check_size=False)
 
@@ -194,12 +195,12 @@ class TestUploadRetryBehavior:
             return _mock_200_response()
 
         with (
-            patch("hsync_client.transfer.CONFIG", _RETRY_CONFIG),
-            patch("hsync_client.transfer.post", side_effect=_rate_limited_then_success),
-            patch("hsync_client.transfer.compute_sha256", return_value="abc123"),
-            patch("hsync_client.transfer._wait_for_stable_file", return_value=True),
-            patch("hsync_client.transfer._record_synced_base"),
-            patch("hsync_client.transfer.prepare_delta_upload", return_value=None),
+            patch("hsync_client.transfer.upload.CONFIG", _RETRY_CONFIG),
+            patch("hsync_client.transfer.upload.post", side_effect=_rate_limited_then_success),
+            patch("hsync_client.transfer.upload.compute_sha256", return_value="abc123"),
+            patch("hsync_client.transfer.upload._wait_for_stable_file", return_value=True),
+            patch("hsync_client.transfer.upload._record_synced_base"),
+            patch("hsync_client.transfer.upload.prepare_delta_upload", return_value=None),
         ):
             upload_file(file, check_size=False)
 
@@ -226,13 +227,13 @@ class TestUploadRetryBehavior:
             raise RequestException("always fails")
 
         with (
-            patch("hsync_client.transfer.CONFIG", _RETRY_CONFIG),
-            patch("hsync_client.transfer.post", side_effect=_always_transient),
-            patch("hsync_client.transfer.compute_sha256", return_value="abc123"),
-            patch("hsync_client.transfer._wait_for_stable_file", return_value=True),
-            patch("hsync_client.transfer._record_synced_base"),
-            patch("hsync_client.transfer.prepare_delta_upload", return_value=None),
-            patch("hsync_client.transfer._emit_transfer_failed") as mock_emit,
+            patch("hsync_client.transfer.upload.CONFIG", _RETRY_CONFIG),
+            patch("hsync_client.transfer.upload.post", side_effect=_always_transient),
+            patch("hsync_client.transfer.upload.compute_sha256", return_value="abc123"),
+            patch("hsync_client.transfer.upload._wait_for_stable_file", return_value=True),
+            patch("hsync_client.transfer.upload._record_synced_base"),
+            patch("hsync_client.transfer.upload.prepare_delta_upload", return_value=None),
+            patch("hsync_client.transfer.upload._emit_transfer_failed") as mock_emit,
         ):
             upload_file(file, check_size=False)
 
@@ -261,13 +262,13 @@ class TestDownloadRetryBehavior:
             return _mock_200_response()
 
         with (
-            patch("hsync_client.transfer.CONFIG", _RETRY_CONFIG),
-            patch("hsync_client.transfer.get", side_effect=_transient_then_success),
-            patch("hsync_client.transfer.compute_sha256", return_value="abc123"),
-            patch("hsync_client.transfer.is_sha256_hex", return_value=True),
-            patch("hsync_client.transfer.replace_with_retry"),
-            patch("hsync_client.transfer._record_synced_base"),
-            patch("hsync_client.transfer.prepare_delta_download", return_value=None),
+            patch("hsync_client.transfer.download.CONFIG", _RETRY_CONFIG),
+            patch("hsync_client.transfer.download.get", side_effect=_transient_then_success),
+            patch("hsync_client.transfer.download.compute_sha256", return_value="abc123"),
+            patch("hsync_client.transfer.download.is_sha256_hex", return_value=True),
+            patch("hsync_client.transfer.download.replace_with_retry"),
+            patch("hsync_client.transfer.download._record_synced_base"),
+            patch("hsync_client.transfer.download.prepare_delta_download", return_value=None),
         ):
             download_file(file)
 
@@ -291,10 +292,10 @@ class TestDownloadRetryBehavior:
             return resp
 
         with (
-            patch("hsync_client.transfer.CONFIG", _RETRY_CONFIG),
-            patch("hsync_client.transfer.get", side_effect=_always_404),
-            patch("hsync_client.transfer._emit_transfer_failed"),
-            patch("hsync_client.transfer.prepare_delta_download", return_value=None),
+            patch("hsync_client.transfer.download.CONFIG", _RETRY_CONFIG),
+            patch("hsync_client.transfer.download.get", side_effect=_always_404),
+            patch("hsync_client.transfer.download._emit_transfer_failed"),
+            patch("hsync_client.transfer.download.prepare_delta_download", return_value=None),
         ):
             download_file(file)
 
@@ -318,13 +319,13 @@ class TestDownloadRetryBehavior:
             return _mock_200_response()
 
         with (
-            patch("hsync_client.transfer.CONFIG", _RETRY_CONFIG),
-            patch("hsync_client.transfer.get", side_effect=_rate_limited_then_success),
-            patch("hsync_client.transfer.compute_sha256", return_value="abc123"),
-            patch("hsync_client.transfer.is_sha256_hex", return_value=True),
-            patch("hsync_client.transfer.replace_with_retry"),
-            patch("hsync_client.transfer._record_synced_base"),
-            patch("hsync_client.transfer.prepare_delta_download", return_value=None),
+            patch("hsync_client.transfer.download.CONFIG", _RETRY_CONFIG),
+            patch("hsync_client.transfer.download.get", side_effect=_rate_limited_then_success),
+            patch("hsync_client.transfer.download.compute_sha256", return_value="abc123"),
+            patch("hsync_client.transfer.download.is_sha256_hex", return_value=True),
+            patch("hsync_client.transfer.download.replace_with_retry"),
+            patch("hsync_client.transfer.download._record_synced_base"),
+            patch("hsync_client.transfer.download.prepare_delta_download", return_value=None),
         ):
             download_file(file)
 
@@ -343,8 +344,8 @@ class TestRetryAfterWait:
         return state
 
     def test_honours_retry_after(self):
-        from hsync_client.exceptions import RateLimitedError
-        from hsync_client.retry import _RetryAfterWait
+        from hsync_client.runtime.errors import RateLimitedError
+        from hsync_client.runtime.retry import _RetryAfterWait
 
         wait = _RetryAfterWait(min_wait=1.0, max_wait=10.0)
         delay = wait(self._state(RateLimitedError("429", retry_after_s=7.0)))
@@ -352,8 +353,8 @@ class TestRetryAfterWait:
         assert delay == 7.0
 
     def test_caps_retry_after_at_max_wait(self):
-        from hsync_client.exceptions import RateLimitedError
-        from hsync_client.retry import _RetryAfterWait
+        from hsync_client.runtime.errors import RateLimitedError
+        from hsync_client.runtime.retry import _RetryAfterWait
 
         wait = _RetryAfterWait(min_wait=1.0, max_wait=10.0)
         delay = wait(self._state(RateLimitedError("429", retry_after_s=60.0)))
@@ -361,7 +362,7 @@ class TestRetryAfterWait:
         assert delay == 10.0
 
     def test_falls_back_to_exponential_without_retry_after(self):
-        from hsync_client.retry import _RetryAfterWait
+        from hsync_client.runtime.retry import _RetryAfterWait
 
         wait = _RetryAfterWait(min_wait=1.0, max_wait=10.0)
         delay = wait(self._state(RequestException("blip")))
@@ -370,8 +371,8 @@ class TestRetryAfterWait:
 
     def test_falls_back_to_exponential_on_non_finite_retry_after(self):
         """A non-finite Retry-After must not become a sleep(nan) ValueError."""
-        from hsync_client.exceptions import RateLimitedError
-        from hsync_client.retry import _RetryAfterWait
+        from hsync_client.runtime.errors import RateLimitedError
+        from hsync_client.runtime.retry import _RetryAfterWait
 
         wait = _RetryAfterWait(min_wait=1.0, max_wait=10.0)
         delay = wait(self._state(RateLimitedError("429", retry_after_s=float("nan"))))

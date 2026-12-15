@@ -15,12 +15,8 @@ from __future__ import annotations
 
 import os
 
-from hsync_client.sync import (
-    _apply_local_raw_mtime,
-    _metadata_only_decision,
-    _raw_local_mtime,
-    _remote_metadata_wins,
-)
+from hsync_client.sync.paths import _apply_local_raw_mtime, _raw_local_mtime, _remote_metadata_wins
+from hsync_client.sync.reconcile import _metadata_only_decision
 
 
 def _touch(tmp_path, mtime: int) -> str:

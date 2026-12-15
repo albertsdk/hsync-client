@@ -1,5 +1,5 @@
 """
-Tests for hsync_client.pinning (P2P Trust-On-First-Use certificate store).
+Tests for hsync_client.trust.pinning (P2P Trust-On-First-Use certificate store).
 """
 
 import json
@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from hsync_common.protocol.pairing import PinDecision
 
-from hsync_client.pinning import (
+from hsync_client.trust.pinning import (
     PIN_FILE_ENV,
     PinStore,
     PinStoreError,

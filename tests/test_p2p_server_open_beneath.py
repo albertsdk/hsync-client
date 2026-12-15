@@ -12,7 +12,7 @@ cleanup error.
 
 import pytest
 
-from hsync_client.p2p_server import _open_regular_beneath
+from hsync_client.p2p.endpoints.core import _open_regular_beneath
 
 
 def test_opens_regular_file_and_yields_readable_stream(tmp_path):

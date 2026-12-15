@@ -4,7 +4,7 @@
 """L1 — outbound event-queue micro-benchmark (async, in-memory socket stub).
 
 Every watcher/realtime event is serialized and pushed through
-:class:`~hsync_client.event_queue.EventQueue`. This benchmark measures the two
+:class:`~hsync_client.sync.event_queue.EventQueue`. This benchmark measures the two
 hot steps of that path without a real WebSocket:
 
 * ``get_backoff_delay`` — the pure retry backoff the queue computes when a send
@@ -45,7 +45,7 @@ from common import (
     print_table,
 )
 
-from hsync_client.event_queue import EventQueue, QueuedEvent
+from hsync_client.sync.event_queue import EventQueue, QueuedEvent
 
 
 class _StubWS:

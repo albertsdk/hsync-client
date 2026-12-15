@@ -5,8 +5,8 @@
 
 Measures wall-clock time-to-output for every fast invocation of ``hsync``
 (``--version``, ``--capabilities-json``, ``--help``, ``--help-symbols``) plus the
-import-only cases (``hsync_client.cli``, ``hsync_client.main_logic`` and the two
-mode stacks ``hsync_client.p2p_handler`` / ``hsync_client.remote_websocket``).
+import-only cases (``hsync_client.cli.app``, ``hsync_client.main_logic`` and the two
+mode stacks ``hsync_client.p2p.handler`` / ``hsync_client.remote.websocket``).
 Each timed sample spawns a fresh process, so the measured region covers
 interpreter/PyInstaller bootloader startup, imports and argument parsing up to
 the process exit. The per-launch cost of a real sync is modelled as
@@ -143,7 +143,7 @@ def _scenarios(
         scenarios += [
             (
                 "source_import_cli",
-                [python, "-c", "import hsync_client.cli"],
+                [python, "-c", "import hsync_client.cli.app"],
                 lambda _out: True,
                 60,
             ),
@@ -155,13 +155,13 @@ def _scenarios(
             ),
             (
                 "source_import_p2p_stack",
-                [python, "-c", "import hsync_client.p2p_handler"],
+                [python, "-c", "import hsync_client.p2p.handler"],
                 lambda _out: True,
                 60,
             ),
             (
                 "source_import_remote_stack",
-                [python, "-c", "import hsync_client.remote_websocket"],
+                [python, "-c", "import hsync_client.remote.websocket"],
                 lambda _out: True,
                 60,
             ),

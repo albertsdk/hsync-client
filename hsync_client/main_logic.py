@@ -20,51 +20,49 @@ from hsync_common.ignore import IgnoreMatcher, set_active_matcher
 from hsync_common.protocol.rest import rest_health_url
 from hsync_common.runtime import runtime_summary
 
-from hsync_client.asyncio_utils import is_event_loop_teardown_error
-from hsync_client.config import (
-    CONFIG,
-    HsyncConfig,
-    load_env_file,
-    set_config,
-    set_debug,
-)
-from hsync_client.config_build import (
-    _build_config,
-    _ResolvedSecrets,
-    _ResolvedTuning,
-)
-from hsync_client.constants import (
-    CONNECTIVITY_RETRY_ATTEMPTS_DEFAULT,
-    CONNECTIVITY_RETRY_MAX_WAIT_DEFAULT,
-    CONNECTIVITY_RETRY_MIN_WAIT_DEFAULT,
-    HSYNC_VERSION,
-)
-from hsync_client.events import UiEventName, emit_event, init_emitter
-from hsync_client.exitcodes import ExitCode, exit_code_for_result
-from hsync_client.logger import flush_logs, setup_logging
-from hsync_client.preview import _run_preview, _run_stdin_wait, _with_stdin_commands
-from hsync_client.run_options import RunOptions
-from hsync_client.runtime_resolvers import (
-    _resolve_autotune,
-    _resolve_endpoints,
-    _resolve_identity,
-    _resolve_secrets,
-)
-from hsync_client.security_warnings import log_active_bypasses
-from hsync_client.server_trust_resolution import (
-    ServerTrustError,
-    _evaluate_server_trust,
-)
-from hsync_client.startup_checks import (
+from hsync_client.cli.exitcodes import ExitCode, exit_code_for_result
+from hsync_client.cli.run_options import RunOptions
+from hsync_client.cli.startup_checks import (
     _check_deletion_risk,
     _check_p2p_keyless_policy,
     _check_p2p_write_policy,
     _fatal_startup,
     _warn_if_p2p_in_container,
 )
-from hsync_client.sync import (
-    log_initial_sync_start,
-    sync,
+from hsync_client.config.build import (
+    _build_config,
+    _ResolvedSecrets,
+    _ResolvedTuning,
+)
+from hsync_client.config.constants import (
+    CONNECTIVITY_RETRY_ATTEMPTS_DEFAULT,
+    CONNECTIVITY_RETRY_MAX_WAIT_DEFAULT,
+    CONNECTIVITY_RETRY_MIN_WAIT_DEFAULT,
+    HSYNC_VERSION,
+)
+from hsync_client.config.model import (
+    CONFIG,
+    HsyncConfig,
+    load_env_file,
+    set_config,
+    set_debug,
+)
+from hsync_client.config.runtime_resolvers import (
+    _resolve_autotune,
+    _resolve_endpoints,
+    _resolve_identity,
+    _resolve_secrets,
+)
+from hsync_client.runtime.asyncio_utils import is_event_loop_teardown_error
+from hsync_client.sync.cycle import sync
+from hsync_client.sync.cycle_state import log_initial_sync_start
+from hsync_client.sync.preview import _run_preview, _run_stdin_wait, _with_stdin_commands
+from hsync_client.telemetry.events import UiEventName, emit_event, init_emitter
+from hsync_client.telemetry.logger import flush_logs, setup_logging
+from hsync_client.trust.security_warnings import log_active_bypasses
+from hsync_client.trust.server_resolution import (
+    ServerTrustError,
+    _evaluate_server_trust,
 )
 from hsync_client.utils import (
     _suppress_insecure_warning,
@@ -89,7 +87,7 @@ def _check_disk_space(local_path: str, min_free_bytes: int, logger: Any) -> None
     if min_free_bytes <= 0:
         return
 
-    from hsync_client.exceptions import InsufficientDiskSpaceError
+    from hsync_client.runtime.errors import InsufficientDiskSpaceError
 
     space = check_free_space(local_path, reserve_bytes=min_free_bytes)
     if space.error is not None:
@@ -108,7 +106,7 @@ def _check_disk_space(local_path: str, min_free_bytes: int, logger: Any) -> None
 def _start_hsyncignore_watcher(bucket_root: str, matcher: "IgnoreMatcher") -> "Any":
     """Start a watcher that reloads *matcher* when ``.hsyncignore`` changes.
 
-    Returns the running :class:`~hsync_client.watcher.WatcherManager` (so the
+    Returns the running :class:`~hsync_client.sync.watcher.WatcherManager` (so the
     caller can stop it on shutdown), or ``None`` if watchdog is unavailable or
     the directory does not exist.
     """
@@ -125,7 +123,7 @@ def _start_hsyncignore_watcher(bucket_root: str, matcher: "IgnoreMatcher") -> "A
                 if Path(ensure_str_path(event.src_path)).name == HSYNCIGNORE_FILENAME:
                     _log.debug(".hsyncignore changed — reloading ignore matcher")
                     matcher.reload()
-                    from hsync_client.p2p_inventory_publisher import refresh_active_inventory
+                    from hsync_client.p2p.inventory_publisher import refresh_active_inventory
 
                     refresh_active_inventory()
 
@@ -138,7 +136,7 @@ def _start_hsyncignore_watcher(bucket_root: str, matcher: "IgnoreMatcher") -> "A
         if not Path(bucket_root).exists():
             return None
 
-        from hsync_client.watcher import WatcherManager
+        from hsync_client.sync.watcher import WatcherManager
 
         # On an inotify-limit failure the watcher degrades to polling (logged
         # with [WATCHER FALLBACK]) instead of leaving the hot-reload off.
@@ -160,7 +158,7 @@ def _safe_config_for_log(config: HsyncConfig, env_file: str | None) -> dict[str,
     """
     from hsync_common.models.folder import default_state_dir, state_db_override
 
-    from hsync_client.identity import default_device_dir, default_locks_dir
+    from hsync_client.runtime.identity import default_device_dir, default_locks_dir
     from hsync_client.utils import redact_headers
 
     safe: dict[str, Any] = {**config}
@@ -343,7 +341,7 @@ def _finish_startup(
     # same local directory — they would race the same folder UUID in
     # state DB and echo each other's watcher events. The
     # flock is held for the whole run (P2P or remote) and is released by the
-    # kernel even on SIGKILL; see hsync_client.identity.InstanceLock.
+    # kernel even on SIGKILL; see hsync_client.runtime.identity.InstanceLock.
     instance_lock = _acquire_instance_lock(local_path, log)
 
     # The folder is ours: this is the explicit "the engine is running" marker.
@@ -395,7 +393,7 @@ def _run_remote_mode(
 
     # Clock offset (ADR-0023): the server is the time authority; failures
     # degrade to offset 0 and never block the run.
-    from hsync_client.timesync import probe_server_clock_offset
+    from hsync_client.net.timesync import probe_server_clock_offset
 
     probe_server_clock_offset(effective_server_url, logger=log)
 
@@ -491,7 +489,7 @@ def run_sync(options: RunOptions) -> None:
     try:
         # P2P Mode: Peer Rendezvous and Master Election
         if config["P2P_MODE"]:
-            from hsync_client.p2p_handler import run_p2p_mode
+            from hsync_client.p2p.handler import run_p2p_mode
 
             _warn_if_p2p_in_container(log)
             sys.exit(run_p2p_mode(config, log))
@@ -512,7 +510,7 @@ def run_sync(options: RunOptions) -> None:
         flush_logs()
         # Compact state DB once at process exit (best-effort): the state
         # stores are no longer writing here, so the VACUUM cannot race a flush.
-        from hsync_client.state_maintenance import vacuum_on_shutdown
+        from hsync_client.state.maintenance import vacuum_on_shutdown
 
         vacuum_on_shutdown()
         instance_lock.release()
@@ -533,7 +531,7 @@ def _acquire_instance_lock(local_path: str, log) -> "Any":
     a refusal it only sees as exit code 1 is indistinguishable from a clean
     stop — the operator would find the reason in the log only.
     """
-    from hsync_client.identity import InstanceLock, InstanceLockError
+    from hsync_client.runtime.identity import InstanceLock, InstanceLockError
 
     try:
         return InstanceLock.acquire(local_path)
@@ -550,7 +548,7 @@ def _acquire_instance_lock(local_path: str, log) -> "Any":
 
 async def _run_with_stdin_commands(log) -> None:
     """Run remote_connect with a background stdin command reader."""
-    from hsync_client.remote_websocket import remote_connect
+    from hsync_client.remote.websocket import remote_connect
 
     await _with_stdin_commands(log, remote_connect())
 

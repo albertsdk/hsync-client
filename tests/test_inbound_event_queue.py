@@ -12,10 +12,10 @@ import asyncio
 import time
 from unittest.mock import patch
 
-from hsync_client.event_dispatch import EventDispatchContext, event_path_keys
-from hsync_client.inbound_queue import InboundEventQueue
+from hsync_client.sync.event_dispatch import EventDispatchContext, event_path_keys
+from hsync_client.sync.inbound_queue import InboundEventQueue
 
-_APPLY = "hsync_client.inbound_queue.apply_inbound_event"
+_APPLY = "hsync_client.sync.inbound_queue.apply_inbound_event"
 
 
 def _file_event(filepath: str, name: str = "added") -> dict:

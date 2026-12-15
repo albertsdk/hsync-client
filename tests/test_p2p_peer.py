@@ -3,9 +3,9 @@
 
 """Tests for Peer data class in P2P module."""
 
-from hsync_client.nat_traversal import TCP_PROTO, CandidateEndpoint
-from hsync_client.p2p_peer_models import LivenessSource, _endpoints_union
-from hsync_client.p2p_peers import Peer, dial_candidates
+from hsync_client.net.nat import TCP_PROTO, CandidateEndpoint
+from hsync_client.p2p.peer_models import LivenessSource, _endpoints_union
+from hsync_client.p2p.peers import Peer, dial_candidates
 
 
 class TestPeer:

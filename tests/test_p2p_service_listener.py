@@ -9,9 +9,9 @@ from unittest.mock import MagicMock
 
 from hsync_common.protocol.handshake import PROTOCOL_VERSION_P2P
 
-from hsync_client.nat_traversal import CandidateEndpoint
-from hsync_client.p2p_mdns_listener import HsyncServiceListener
-from hsync_client.p2p_peers import PeerManager
+from hsync_client.net.nat import CandidateEndpoint
+from hsync_client.p2p.peers import PeerManager
+from hsync_client.p2p.rendezvous.mdns_listener import HsyncServiceListener
 
 _TYPE = "_hsync._tcp.local."
 
@@ -58,7 +58,7 @@ def _listener_with_pm(
 
 def _capture_warnings(monkeypatch) -> list[str]:
     """Collect ``p2p_mdns_listener`` WARNING messages via the module logger."""
-    import hsync_client.p2p_mdns_listener as mod
+    import hsync_client.p2p.rendezvous.mdns_listener as mod
 
     mock_log = MagicMock()
     messages: list[str] = []
@@ -230,7 +230,7 @@ class TestServiceCallbacks:
         listener._peer_manager.is_wss_connected.return_value = False
         listener._peer_manager.remove_peer.side_effect = RuntimeError("boom")
 
-        with patch("hsync_client.p2p_mdns_listener.log") as mock_log:
+        with patch("hsync_client.p2p.rendezvous.mdns_listener.log") as mock_log:
             # Must not raise
             listener.remove_service(MagicMock(), _TYPE, "photos-peer-cid-1." + _TYPE)
 

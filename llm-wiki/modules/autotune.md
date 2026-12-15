@@ -1,6 +1,6 @@
 # autotune — Adaptive tuning of timeout, retry & concurrency
 
-> Source: `hsync_client/autotune.py` · Design: `docs/internal/autotune.md`
+> Source: `hsync_client/net/autotune.py` · Design: `docs/internal/autotune.md`
 
 ## Purpose
 
@@ -21,30 +21,30 @@ policy layer is pure (no I/O) and fully unit-testable.
 
 | Type | Location | Notes |
 | --- | --- | --- |
-| `NetClass` | `hsync_client/autotune.py::NetClass` | `UNKNOWN`, `LAN`, `BROADBAND`, `MOBILE` |
-| `BwClass` | `hsync_client/autotune.py::BwClass` | `UNKNOWN`, `LOW`, `MID`, `GIGABIT`, `TEN_G` |
-| `StorageType` | `hsync_client/autotune.py::StorageType` | `UNKNOWN`, `HDD`, `SSD`, `NVME`; consumed by the adaptive poller's per-tick directory budget (`hsync_client/poller.py::poll_budget_for_storage`) |
-| `QueueProfile` | `hsync_client/autotune.py::QueueProfile` | `MANY_SMALL`, `FEW_LARGE`, `MIXED` |
-| `ProbeResults` | `hsync_client/autotune.py::ProbeResults` | Aggregated probe results (dataclass) |
-| `TuningProfile` | `hsync_client/autotune.py::TuningProfile` | Derived config: `http_timeout`, `retry_min_wait`, `retry_max_wait`, `reconnect_delay`, `concurrency`, `storage_type`, `notes` |
-| `SAFE` | `hsync_client/autotune.py::SAFE` | Fallback profile (all safe defaults, `storage_type=UNKNOWN`) |
+| `NetClass` | `hsync_client/net/autotune.py::NetClass` | `UNKNOWN`, `LAN`, `BROADBAND`, `MOBILE` |
+| `BwClass` | `hsync_client/net/autotune.py::BwClass` | `UNKNOWN`, `LOW`, `MID`, `GIGABIT`, `TEN_G` |
+| `StorageType` | `hsync_client/net/autotune.py::StorageType` | `UNKNOWN`, `HDD`, `SSD`, `NVME`; consumed by the adaptive poller's per-tick directory budget (`hsync_client/sync/poller.py::poll_budget_for_storage`) |
+| `QueueProfile` | `hsync_client/net/autotune.py::QueueProfile` | `MANY_SMALL`, `FEW_LARGE`, `MIXED` |
+| `ProbeResults` | `hsync_client/net/autotune.py::ProbeResults` | Aggregated probe results (dataclass) |
+| `TuningProfile` | `hsync_client/net/autotune.py::TuningProfile` | Derived config: `http_timeout`, `retry_min_wait`, `retry_max_wait`, `reconnect_delay`, `concurrency`, `storage_type`, `notes` |
+| `SAFE` | `hsync_client/net/autotune.py::SAFE` | Fallback profile (all safe defaults, `storage_type=UNKNOWN`) |
 
 ## Probes
 
 | Probe | Function | Returns | Failure mode |
 | --- | --- | --- | --- |
-| RTT | `measure_rtt(host, port)` `hsync_client/autotune.py::measure_rtt` | `float \| None` (ms) | `None` + warning |
-| Network class | `classify_network(rtt_ms)` `hsync_client/autotune.py::classify_network` | `NetClass` | `UNKNOWN` |
-| Bandwidth (passive) | `update_bw_ema(bytes, elapsed)` `hsync_client/autotune.py::update_bw_ema` | updates `_bw_ema` | ignored on `elapsed<=0` |
-| Bandwidth (seed) | `seed_bw_ema(mbps)` `hsync_client/autotune.py::seed_bw_ema` | sets `_bw_ema` (if unset) | ignored on `mbps<=0` or already set |
-| Bandwidth (active) | `measure_bandwidth_active(server_url, size_bytes)` `hsync_client/autotune.py::measure_bandwidth_active` | `float \| None` (Mbps) | `None` + warning. Never called from the startup pass: it runs in the post-connect refresh, after the server trust (pin/CA/`--insecure`) is resolved |
-| Bandwidth class | `classify_bandwidth(mbps, active)` `hsync_client/autotune.py::classify_bandwidth` | `BwClass` | `UNKNOWN` |
-| Storage type | `detect_storage_type(path)` `hsync_client/autotune.py::detect_storage_type` | `StorageType` | `UNKNOWN` (HDD tier), logged at **debug** (a pseudo-filesystem is a normal condition). Platform probes: Linux `_detect_storage_linux` (`hsync_client/autotune.py::_linux_base_device`) resolves `/sys/dev/block/<maj>:<min>` and walks up through pseudo-filesystem mounts (ecryptfs/overlay) to the disk behind them, falling back to the mountinfo **source** for btrfs (`hsync_client/autotune.py::_mountinfo_source`, whose parser is shared from `hsync_common/fs_profile.py::mountinfo_source_from_text`); Windows `_detect_storage_windows` asks the storage stack (volume→physical disk, bus type + seek penalty); macOS `_detect_storage_macos` parses `diskutil info -plist`. Unknown platforms return `UNKNOWN` without probing |
-| Queue profile | `profile_transfer_queue(files)` `hsync_client/autotune.py::profile_transfer_queue` | `QueueProfile` | `MIXED` |
+| RTT | `measure_rtt(host, port)` `hsync_client/net/autotune.py::measure_rtt` | `float \| None` (ms) | `None` + warning |
+| Network class | `classify_network(rtt_ms)` `hsync_client/net/autotune.py::classify_network` | `NetClass` | `UNKNOWN` |
+| Bandwidth (passive) | `update_bw_ema(bytes, elapsed)` `hsync_client/net/autotune.py::update_bw_ema` | updates `_bw_ema` | ignored on `elapsed<=0` |
+| Bandwidth (seed) | `seed_bw_ema(mbps)` `hsync_client/net/autotune.py::seed_bw_ema` | sets `_bw_ema` (if unset) | ignored on `mbps<=0` or already set |
+| Bandwidth (active) | `measure_bandwidth_active(server_url, size_bytes)` `hsync_client/net/autotune.py::measure_bandwidth_active` | `float \| None` (Mbps) | `None` + warning. Never called from the startup pass: it runs in the post-connect refresh, after the server trust (pin/CA/`--insecure`) is resolved |
+| Bandwidth class | `classify_bandwidth(mbps, active)` `hsync_client/net/autotune.py::classify_bandwidth` | `BwClass` | `UNKNOWN` |
+| Storage type | `detect_storage_type(path)` `hsync_client/net/autotune.py::detect_storage_type` | `StorageType` | `UNKNOWN` (HDD tier), logged at **debug** (a pseudo-filesystem is a normal condition). Platform probes: Linux `_detect_storage_linux` (`hsync_client/net/autotune.py::_linux_base_device`) resolves `/sys/dev/block/<maj>:<min>` and walks up through pseudo-filesystem mounts (ecryptfs/overlay) to the disk behind them, falling back to the mountinfo **source** for btrfs (`hsync_client/net/autotune.py::_mountinfo_source`, whose parser is shared from `hsync_common/fs_profile.py::mountinfo_source_from_text`); Windows `_detect_storage_windows` asks the storage stack (volume→physical disk, bus type + seek penalty); macOS `_detect_storage_macos` parses `diskutil info -plist`. Unknown platforms return `UNKNOWN` without probing |
+| Queue profile | `profile_transfer_queue(files)` `hsync_client/net/autotune.py::profile_transfer_queue` | `QueueProfile` | `MIXED` |
 
 ### Module-level state
 
-`_bw_ema` (`hsync_client/autotune.py::_bw_ema`) is a module-level float updated by
+`_bw_ema` (`hsync_client/net/autotune.py::_bw_ema`) is a module-level float updated by
 `update_bw_ema()` after each transfer and seeded by `seed_bw_ema()` from an
 active probe when no passive sample exists yet. Callers must read it via the
 module attribute (`autotune_mod._bw_ema`), not via a value import, to avoid
@@ -54,10 +54,10 @@ stale snapshots.
 
 | Function | Location | Returns |
 | --- | --- | --- |
-| `derive_profile(results)` | `hsync_client/autotune.py::derive_profile` | `TuningProfile` |
-| `derive_timeout(rtt, net, min, max)` | `hsync_client/autotune.py::derive_timeout` | `int` |
-| `derive_retry(rtt, net, rmin, rmax)` | `hsync_client/autotune.py::derive_retry` | `(min, max, reconnect)` |
-| `derive_concurrency(storage, bw, queue, cmin, cmax)` | `hsync_client/autotune.py::derive_concurrency` | `int` |
+| `derive_profile(results)` | `hsync_client/net/autotune.py::derive_profile` | `TuningProfile` |
+| `derive_timeout(rtt, net, min, max)` | `hsync_client/net/autotune.py::derive_timeout` | `int` |
+| `derive_retry(rtt, net, rmin, rmax)` | `hsync_client/net/autotune.py::derive_retry` | `(min, max, reconnect)` |
+| `derive_concurrency(storage, bw, queue, cmin, cmax)` | `hsync_client/net/autotune.py::derive_concurrency` | `int` |
 
 ## Integration points
 
@@ -75,7 +75,7 @@ event (`hsync_client/main_logic.py::run_sync`).
 
 ### LAN post-rendezvous refresh (`p2p_handler._refresh_p2p_network_tuning`)
 
-`hsync_client/p2p_serving.py::_refresh_p2p_network_tuning`, called from `_run_as_slave` (`hsync_client/p2p_handler.py::_run_as_slave`) after
+`hsync_client/p2p/serving.py::_refresh_p2p_network_tuning`, called from `_run_as_slave` (`hsync_client/p2p/handler.py::_run_as_slave`) after
 the master is pinned and `set_config(config)` has run. Measures the real RTT
 toward the elected master and re-derives `HTTP_TIMEOUT`,
 `TRANSFER_RETRY_MIN_WAIT`, `TRANSFER_RETRY_MAX_WAIT` and `RECONNECT_DELAY` via
@@ -90,7 +90,7 @@ Updates are written to both the global `CONFIG` and the local config dict
 
 ### Remote per-connection refresh (`remote_websocket._refresh_network_tuning`)
 
-`hsync_client/remote_websocket.py::_refresh_network_tuning`, called from `remote_connect` (`hsync_client/remote_websocket.py::remote_connect`) at the top of
+`hsync_client/remote/websocket.py::_refresh_network_tuning`, called from `remote_connect` (`hsync_client/remote/websocket.py::remote_connect`) at the top of
 its reconnect loop, **before every `sync()`** — including the first. Re-derives
 `HTTP_TIMEOUT`, `TRANSFER_RETRY_MIN_WAIT`, `TRANSFER_RETRY_MAX_WAIT` and
 `RECONNECT_DELAY` from a fresh `measure_rtt`, so a cold start (the startup
@@ -119,9 +119,9 @@ survives the per-cycle refresh, preserving CLI > env > autotune > default.
 
 ### WS reconnect (`remote_websocket.py`)
 
-`hsync_client/remote_websocket.py::_refresh_network_tuning` — re-evaluates RTT on reconnect to catch
+`hsync_client/remote/websocket.py::_refresh_network_tuning` — re-evaluates RTT on reconnect to catch
 network changes; the reconnect wait itself is the full-jitter exponential
-backoff `_reconnect_delay` (`hsync_client/remote_websocket.py::_reconnect_delay`).
+backoff `_reconnect_delay` (`hsync_client/remote/websocket.py::_reconnect_delay`).
 
 ## Resolver chain
 
@@ -134,11 +134,11 @@ Resolvers in `main_logic.py` (all five return `(value, provenance)`; provenance
 
 | Resolver | Location | Returns |
 | --- | --- | --- |
-| `_get_http_timeout_value` | `hsync_client/config_build.py::_get_http_timeout_value` | `(int, TuningSource)` |
-| `_get_reconnect_delay_value` | `hsync_client/config_build.py::_get_reconnect_delay_value` | `(int, TuningSource)` |
-| `_get_max_concurrent_transfers_value` | `hsync_client/config_build.py::_get_max_concurrent_transfers_value` | `(int, TuningSource)` |
-| `_get_transfer_retry_min_wait_value` | `hsync_client/config_build.py::_get_transfer_retry_min_wait_value` | `(float, TuningSource)` |
-| `_get_transfer_retry_max_wait_value` | `hsync_client/config_build.py::_get_transfer_retry_max_wait_value` | `(float, TuningSource)` |
+| `_get_http_timeout_value` | `hsync_client/config/build.py::_get_http_timeout_value` | `(int, TuningSource)` |
+| `_get_reconnect_delay_value` | `hsync_client/config/build.py::_get_reconnect_delay_value` | `(int, TuningSource)` |
+| `_get_max_concurrent_transfers_value` | `hsync_client/config/build.py::_get_max_concurrent_transfers_value` | `(int, TuningSource)` |
+| `_get_transfer_retry_min_wait_value` | `hsync_client/config/build.py::_get_transfer_retry_min_wait_value` | `(float, TuningSource)` |
+| `_get_transfer_retry_max_wait_value` | `hsync_client/config/build.py::_get_transfer_retry_max_wait_value` | `(float, TuningSource)` |
 
 ## Kill switch
 

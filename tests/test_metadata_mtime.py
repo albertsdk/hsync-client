@@ -6,9 +6,12 @@ used to push the newer mtime to the peer (a plain ``touch``).
 
 from unittest.mock import MagicMock, patch
 
-from hsync_client import sync as sync_mod
-from hsync_client import sync_state as sync_state_mod
-from hsync_client import transfer as transfer_mod
+from hsync_client.state import sync_state as sync_state_mod
+from hsync_client.sync.paths import _apply_local_mtime as sync_mod__apply_local_mtime
+from hsync_client.transfer import upload as transfer_mod
+from hsync_client.transfer.upload import (
+    patch_permissions_remote as transfer_mod_patch_permissions_remote,
+)
 
 
 class TestMtimeDivergence:
@@ -35,13 +38,13 @@ class TestApplyLocalMtime:
         target.write_bytes(b"content")
         new_mtime = 1_700_000_000
 
-        sync_mod._apply_local_mtime(str(target), new_mtime)
+        sync_mod__apply_local_mtime(str(target), new_mtime)
 
         assert int(target.stat().st_mtime) == new_mtime
         assert target.read_bytes() == b"content"
 
     def test_missing_file_is_ignored(self, tmp_path):
-        sync_mod._apply_local_mtime(str(tmp_path / "missing.bin"), 1_700_000_000)
+        sync_mod__apply_local_mtime(str(tmp_path / "missing.bin"), 1_700_000_000)
 
 
 def _config() -> dict:
@@ -64,7 +67,7 @@ class TestPatchPermissionsRemoteMtime:
             patch.object(transfer_mod, "get_ssl_verify", return_value=False),
             patch.object(transfer_mod, "CONFIG", _config()),
         ):
-            ok = transfer_mod.patch_permissions_remote("doc.bin", "644", mtime)
+            ok = transfer_mod_patch_permissions_remote("doc.bin", "644", mtime)
         return ok, mock_patch.call_args.kwargs["params"]
 
     def test_mtime_is_sent_when_positive(self):

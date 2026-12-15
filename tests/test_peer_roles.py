@@ -13,9 +13,9 @@ from __future__ import annotations
 import pytest
 from hsync_common.protocol.handshake import Capability
 
-from hsync_client import peer_roles
-from hsync_client.config import CONFIG
-from hsync_client.peer_roles import (
+from hsync_client.config.model import CONFIG
+from hsync_client.p2p import peer_roles
+from hsync_client.p2p.peer_roles import (
     PEER_ROLES,
     PeerRole,
     fetch_from_peers,
@@ -84,7 +84,7 @@ def test_each_gate_reads_only_its_own_key(monkeypatch):
 
 def test_the_local_capabilities_follow_the_gates(monkeypatch):
     """The advertised set is derived from the same three answers."""
-    from hsync_client.capabilities import local_capabilities
+    from hsync_client.runtime.capabilities import local_capabilities
 
     monkeypatch.setitem(CONFIG, "P2P_SERVE_BLOCKS", False)
     monkeypatch.setitem(CONFIG, "P2P_PUBLISH_INVENTORY", False)

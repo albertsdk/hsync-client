@@ -10,19 +10,19 @@ implements it, plus client-only operational rules.
 | ADR | Client implementation |
 | --- | --------------------- |
 | [0001 server-vs-p2p-modes](https://github.com/albertsdk/hsync-common/blob/main/docs/internal/adr/0001-server-vs-p2p-modes.md) | `run_sync` branch (`hsync_client/main_logic.py::run_sync`); remote stack ([remote-mode.md](modules/remote-mode.md)) vs P2P stack ([p2p-mode.md](modules/p2p-mode.md)) |
-| [0002 p2p-master-election](https://github.com/albertsdk/hsync-common/blob/main/docs/internal/adr/0002-p2p-master-election.md) | `PeerManager._elect_master` (`hsync_client/p2p_peers.py::PeerManager._elect_master`) → calls common `elect_master` |
-| [0003 tombstone-gossip](https://github.com/albertsdk/hsync-common/blob/main/docs/internal/adr/0003-tombstone-gossip.md) | `tombstones.py` per-peer store + `merge_payload`; exchange in `hsync_client/sync.py::sync` |
-| [0004 desktop-subprocess-contract](https://github.com/albertsdk/hsync-common/blob/main/docs/internal/adr/0004-desktop-subprocess-contract.md) | `events.py` (`EventEmitter`), `--capabilities-json` (`hsync_client/cli.py::capabilities_json_callback`) |
-| [0005 protocol-versioning](https://github.com/albertsdk/hsync-common/blob/main/docs/internal/adr/0005-protocol-versioning.md) | WS handshake (`hsync_client/remote_websocket.py::remote_connect`); REST `X-Protocol-Version` (`utils/http.py`) — hard-fail on mismatch |
+| [0002 p2p-master-election](https://github.com/albertsdk/hsync-common/blob/main/docs/internal/adr/0002-p2p-master-election.md) | `PeerManager._elect_master` (`hsync_client/p2p/peers.py::PeerManager._elect_master`) → calls common `elect_master` |
+| [0003 tombstone-gossip](https://github.com/albertsdk/hsync-common/blob/main/docs/internal/adr/0003-tombstone-gossip.md) | `tombstones.py` per-peer store + `merge_payload`; exchange in `hsync_client/sync/cycle.py::sync` |
+| [0004 desktop-subprocess-contract](https://github.com/albertsdk/hsync-common/blob/main/docs/internal/adr/0004-desktop-subprocess-contract.md) | `events.py` (`EventEmitter`), `--capabilities-json` (`hsync_client/cli/app.py::capabilities_json_callback`) |
+| [0005 protocol-versioning](https://github.com/albertsdk/hsync-common/blob/main/docs/internal/adr/0005-protocol-versioning.md) | WS handshake (`hsync_client/remote/websocket.py::remote_connect`); REST `X-Protocol-Version` (`utils/http.py`) — hard-fail on mismatch |
 | [0017 p2p-slave-outbound-event-reliability](https://github.com/albertsdk/hsync-common/blob/main/docs/internal/adr/0017-p2p-slave-outbound-event-reliability.md) | `P2PSlaveFileEventHandler` defer-to-close uploads (`_schedule_create_upload`/`_cancel_create_upload`) + `record_inbound_rename`/`is_inbound_rename_echo` 404 echo cache ([p2p-mode.md](modules/p2p-mode.md)) |
-| [0022 causal-vector-clock-conflict-model](https://github.com/albertsdk/hsync-common/blob/main/docs/internal/adr/0022-causal-vector-clock-conflict-model.md) | `_compare_files` (`hsync_client/sync.py::_compare_files`) resolves via `resolve_three_way` with vclocks; `_save_conflict_copy` (`hsync_client/sync.py::_save_conflict_copy`) on `conflict_download`; upload arbitration mirrored in `arbitration.py` (client) / `hsync_server.arbitration` (server). |
-| [0023 corrected-mtime-tie-break](https://github.com/albertsdk/hsync-common/blob/main/docs/internal/adr/0023-corrected-mtime-tie-break.md) | `timesync.py` (server RTT probe in `main_logic.py`, master local basis via `maybe_refresh_clock_offset`, slave authority probe per cycle, background NTP multi-host probe via `start_ntp_clock_offset_probe`; `HSYNC_NTP_HOSTS` CSV with `host[:port]` entries); `sync_state._corrected_mtime_of`/`upload_version_fields` 3-tuple (`hsync_client/sync_state.py::_corrected_mtime_of`/`hsync_client/sync_state.py::upload_version_fields`) feeds `corrected_mtime` to upload + delta-apply (`hsync_client/sync_state.py::resolve_upload_version_fields`) and to the mirror master arbitration (`hsync_client/arbitration.py::arbitrate_upload`, `hsync_client/p2p_server.py::P2PServer`); `_compare_files` passes corrected mtimes to `resolve_three_way` (`hsync_client/sync.py::_compare_files`). |
+| [0022 causal-vector-clock-conflict-model](https://github.com/albertsdk/hsync-common/blob/main/docs/internal/adr/0022-causal-vector-clock-conflict-model.md) | `_compare_files` (`hsync_client/sync/reconcile.py::_compare_files`) resolves via `resolve_three_way` with vclocks; `_save_conflict_copy` (`hsync_client/sync/update.py::_save_conflict_copy`) on `conflict_download`; upload arbitration mirrored in `arbitration.py` (client) / `hsync_server.arbitration` (server). |
+| [0023 corrected-mtime-tie-break](https://github.com/albertsdk/hsync-common/blob/main/docs/internal/adr/0023-corrected-mtime-tie-break.md) | `timesync.py` (server RTT probe in `main_logic.py`, master local basis via `maybe_refresh_clock_offset`, slave authority probe per cycle, background NTP multi-host probe via `start_ntp_clock_offset_probe`; `HSYNC_NTP_HOSTS` CSV with `host[:port]` entries); `sync_state._corrected_mtime_of`/`upload_version_fields` 3-tuple (`hsync_client/state/sync_state.py::_corrected_mtime_of`/`hsync_client/state/sync_state.py::upload_version_fields`) feeds `corrected_mtime` to upload + delta-apply (`hsync_client/state/sync_state.py::resolve_upload_version_fields`) and to the mirror master arbitration (`hsync_client/sync/arbitration.py::arbitrate_upload`, `hsync_client/p2p/server.py::P2PServer`); `_compare_files` passes corrected mtimes to `resolve_three_way` (`hsync_client/sync/reconcile.py::_compare_files`). |
 | [0025 sqlite-external-state-store](https://github.com/albertsdk/hsync-common/blob/main/docs/internal/adr/0025-sqlite-external-state-store.md) | `state_backend.resolve_bucket_folder`; `sync_state.py` / `tombstones.py` (folder UUID + per-folder DB under the device dir); `HSYNC_STATE_DIR` / `HSYNC_STATE_DB` |
 | [0030 p2p-seeder-capacity-advertisement](https://github.com/albertsdk/hsync-common/blob/main/docs/internal/adr/0030-p2p-seeder-capacity-advertisement.md) | Seeder advertisement (`p2p_websocket.py` `p2p_websocket_client` handshake), master session storage (`p2p_inventory.py` `begin_session(serve_slots=…)`/`session_serve_slots`), candidate echo (`p2p_sources.py` `P2PSourceService`), requester admission + busy-as-scheduling (`p2p_sources.py` `acquire_slot`/`release_slot`, `transfer.py` `_parse_retry_after`), seeder `Retry-After` (`p2p_server.py`) |
 | [0041 serving-side-status-pass-events](https://github.com/albertsdk/hsync-common/blob/main/docs/internal/adr/0041-serving-side-status-pass-events.md) | `MasterSyncStatus.run_now` brackets every classification pass with `comparison_start`/`comparison_end`; `_MasterChannel` dispatches the front-end's `PREVIEW`/`SYNC` to it ([p2p-mode.md](modules/p2p-mode.md)) |
 | [0044 rename-propagates-as-a-move](https://github.com/albertsdk/hsync-common/blob/main/docs/internal/adr/0044-rename-propagates-as-a-move.md) | `split_rename_pairs` + `_apply_local_rename` / `_apply_remote_rename` (`sync.py`), `rename_file_remote`/`wire_relpath` (`transfer.py`), p2p master `_handle_rename` (`p2p_server.py`), `move_base`/`version_info_for_path` (`sync_state.py`), preview pairing (`preview.py`) ([sync-core.md](modules/sync-core.md)) |
-| [0056 sync-trash-causal-restore](https://github.com/albertsdk/hsync-common/blob/main/docs/internal/adr/0056-sync-trash-causal-restore.md) | `hsync_client/trash.py` (`TrashStore.move`/`restore`/`prune`, called from `hsync_client/sync.py::_apply_deletions`), `hsync trash list\|restore\|empty`, `TrashEntry` in `hsync_common/models/trash.py` ([data-models.md](data-models.md#trashpy-sync-trash), [sync-core.md](modules/sync-core.md)) |
-| [0061 applied-sync-plan-events](https://github.com/albertsdk/hsync-common/blob/main/docs/internal/adr/0061-applied-sync-plan-events.md) | `hsync_client/plan_events.py::emit_sync_plan` called by `hsync_client/sync.py::sync` after offline renames and before deletes/transfers; `::emit_file_verdict` is the shared row payload ([sync-core.md](modules/sync-core.md)) |
+| [0056 sync-trash-causal-restore](https://github.com/albertsdk/hsync-common/blob/main/docs/internal/adr/0056-sync-trash-causal-restore.md) | `hsync_client/sync/trash.py` (`TrashStore.move`/`restore`/`prune`, called from `hsync_client/sync/deletions.py::_apply_deletions`), `hsync trash list\|restore\|empty`, `TrashEntry` in `hsync_common/models/trash.py` ([data-models.md](data-models.md#trashpy-sync-trash), [sync-core.md](modules/sync-core.md)) |
+| [0061 applied-sync-plan-events](https://github.com/albertsdk/hsync-common/blob/main/docs/internal/adr/0061-applied-sync-plan-events.md) | `hsync_client/telemetry/plan_events.py::emit_sync_plan` called by `hsync_client/sync/cycle.py::sync` after offline renames and before deletes/transfers; `::emit_file_verdict` is the shared row payload ([sync-core.md](modules/sync-core.md)) |
 | [0062 role-transition-drain](https://github.com/albertsdk/hsync-common/blob/main/docs/internal/adr/0062-role-transition-drain.md) | `MasterSyncStatus.stop(timeout)` reports the drain; `_MasterChannel.retire` and `p2p_handler._retire_master_channel` gate the requester role; `MASTER_STATUS_STOP_TIMEOUT_S` fails closed ([p2p-mode.md](modules/p2p-mode.md)) |
 
 p2p transport/security rationale (TOFU pinning, p2p-key policy, threat model) is
@@ -32,8 +32,8 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
 ## Client-only operational rules
 - **Sync-state reset lives in the client, never in a front-end**: the per-folder
   DB is client-owned and guarded by the per-directory `InstanceLock`
-  (`hsync_client/identity.py::InstanceLock`), so `hsync state reset`
-  (`hsync_client/state_reset.py::reset_folder_state`) acquires the lock and refuses while any
+  (`hsync_client/runtime/identity.py::InstanceLock`), so `hsync state reset`
+  (`hsync_client/state/reset.py::reset_folder_state`) acquires the lock and refuses while any
   hsync process syncs the same folder. A GUI cannot see a concurrent CLI/service
   sync (ADR 0004 forbids importing client internals) and would reset state a live
   process keeps writing. The reset deletes **rows** (`StateDb.reset_folder` in
@@ -43,7 +43,7 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   subcommand appears automatically in `--capabilities-json` (introspected), so
   the desktop gates its button on `supports_subcommand(doc, "state")`.
 - **Rendezvous multi-port dial fallback**: `HSYNC_RENDEZVOUS_SERVER_EXTRA_PORTS`
-  (`hsync_client/config.py::get_rendezvous_server_extra_ports`) adds extra ports for the **same** rendezvous;
+  (`hsync_client/config/model.py::get_rendezvous_server_extra_ports`) adds extra ports for the **same** rendezvous;
   `RendezvousClient._with_connection` (`rdv_client.py`) is the selector; the port
   order lives in `_candidate_ports` and the memo/race in `_dial_transport_ports`
   (fixed transport) / `_dial_auto` (`auto`), which dial the last working port
@@ -54,7 +54,7 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   a real exchange failure and never re-dials (no duplicate frame is sent).
   With `--rendezvous-transport auto` (the default), the client races QUIC/UDP
   (preferred) and TLS/TCP per endpoint with the RFC 8305 stagger
-  (`hsync_client/rdv_client.py::_race`), the first handshake with the right ALPN wins and the
+  (`hsync_client/p2p/rendezvous/rdv_client.py::_race`), the first handshake with the right ALPN wins and the
   loser is closed before any frame; `quic`/`tcp` use one transport only. The
   winner is memoized per endpoint (`RDV_TCP_FALLBACK_TTL_S` expires a TLS/TCP
   winner so QUIC regains priority on a recovered UDP path) and a network change
@@ -74,7 +74,7 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   local role was resolved as MASTER at rendezvous start: with no live peer the
   rendezvous loop exits with `ExitCode.P2P_NO_PEER` (5)
   (`hsync-common/hsync_common/exit_codes.py::ExitCode`, re-exported by
-  `hsync_client/exitcodes.py`) instead of serving as a peer-less master, so a
+  `hsync_client/cli/exitcodes.py`) instead of serving as a peer-less master, so a
   scheduled `--once` run always terminates unless `--rendezvous-timeout 0`
   explicitly waits forever. Rationale: sync
   daemons (Syncthing, Nextcloud/Dropbox clients) never exit on a transient
@@ -120,10 +120,10 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
 
 - **A slow lease round is not a dead node, and the lease is not kept on a
   persistent connection**: the reply budget
-  (`hsync_client/constants.py::RDV_REPLY_TIMEOUT_S`) outlasts the transport's own
+  (`hsync_client/config/constants.py::RDV_REPLY_TIMEOUT_S`) outlasts the transport's own
   loss recovery (the QUIC PTO ladder; the node's 30 s idle reaper is the cap), the
   first failures only log, and a run of them backs off with jitter
-  (`hsync_client/p2p_rendezvous_rdv.py::RdvRendezvous._record_lease_failure`).
+  (`hsync_client/p2p/rendezvous/rdv.py::RdvRendezvous._record_lease_failure`).
   Reusing one connection for the lease was rejected: the node drops idle
   connections after `RDV_IDLE_TIMEOUT` and `rdv/1` has no keep-alive frame for
   lease sessions (only the relay control stream does), so a persistent session
@@ -136,7 +136,7 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   `enqueue=True`, so a message written immediately before `raise SystemExit`
   can be lost (the queue drains after the process/stream teardown marks the
   sink closed). The deletion-risk guard therefore drains the queue first
-  (`hsync_client/logger.py::flush_logs`, as it aborts before the run's own
+  (`hsync_client/telemetry/logger.py::flush_logs`, as it aborts before the run's own
   `finally`) *and* echoes its full diagnostic through the synchronous stderr
   channel, the same channel the CLI uses for other fatal errors. Regression:
   `tests/test_main_logic_deletion_risk.py::TestCheckDeletionRisk` (both abort
@@ -170,17 +170,17 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
 - **Mandatory TLS in p2p mode**: HTTPS/WSS only; no plaintext fallback
   (`ssl_utils.py`). Master identity is a persistent pinned cert.
 - **Write-policy gate**: non-interactive write-capable p2p sync requires a p2p key
-  (`_check_p2p_write_policy`, `hsync_client/startup_checks.py::_check_p2p_write_policy`).
+  (`_check_p2p_write_policy`, `hsync_client/cli/startup_checks.py::_check_p2p_write_policy`).
 - **Mass-deletion guard (§12)**: bulk deletes pause the cycle
-  (`_mass_deletion_blocked`, `hsync_client/sync.py::_mass_deletion_blocked`) unless explicitly allowed.
+  (`_mass_deletion_blocked`, `hsync_client/sync/deletions.py::_mass_deletion_blocked`) unless explicitly allowed.
 - **Per-path serialization (§14)**: all transfers take `utils.path_lock`
   (`hsync_client/utils/paths.py::path_lock`) to avoid concurrent writes to the same file.
 - **Failover via periodic staleness sweep**: a hard-crashed master sends no
   mDNS goodbye and no further announce, so election is also re-run on every
   rendezvous wake and on a slave WebSocket drop
-  (`PeerManager.reconcile_stale_peers`, `hsync_client/p2p_peers.py::PeerManager.reconcile_stale_peers`), which demotes a
+  (`PeerManager.reconcile_stale_peers`, `hsync_client/p2p/peers.py::PeerManager.reconcile_stale_peers`), which demotes a
   peer no source holds any more. Liveness is the union of independent sources,
-  each in its own unit (`hsync_client/p2p_peer_models.py::LivenessSource`): a heartbeat announce
+  each in its own unit (`hsync_client/p2p/peer_models.py::LivenessSource`): a heartbeat announce
   within `HSYNC_PEER_TIMEOUT` (≥ 2× `HSYNC_HEARTBEAT_INTERVAL`, enforced in
   `config.EnvSettings`, so a single missed announce never flaps a live peer), a
   discovery server's **answered samples** within `RENDEZVOUS_MISSED_SAMPLES`, or a
@@ -273,7 +273,7 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   `qemu-aarch64` 7.2.0 crashed (`cc1` SIGSEGV) compiling `Modules/readline`.
 - **PyInstaller × multiprocessing (`freeze_support`)**: `main.main`
   (`hsync_client/main.py::main`) calls `multiprocessing.freeze_support()` before importing the
-  CLI. The loguru sinks use `enqueue=True` (`hsync_client/logger.py::setup_logging`), which makes
+  CLI. The loguru sinks use `enqueue=True` (`hsync_client/telemetry/logger.py::setup_logging`), which makes
   the stdlib start a `multiprocessing` helper (the resource tracker) by
   re-executing `sys.executable` — the frozen `hsync` — with the interpreter flags
   plus `-c 'from multiprocessing.resource_tracker import main; …'`. Without the
@@ -299,7 +299,7 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   refused in `hsync p2p`.
 
 - **rdv/1 lease cadence has its own budget**: the `rdv/1` plan uses
-  `RENDEZVOUS_REFRESH_INTERVAL` (`hsync_client.constants`, default `30`, spec
+  `RENDEZVOUS_REFRESH_INTERVAL` (`hsync_client.config.constants`, default `30`, spec
   `rdv-1.md`: "client refresh every 30 s"; env `HSYNC_RENDEZVOUS_SERVER_REFRESH_INTERVAL`,
   range 1–300) to drive the lease loop's register/refresh/query, distinct from the
   mDNS `HEARTBEAT_INTERVAL` (5 s). `RdvRendezvous.wait_for_rendezvous` is
@@ -319,7 +319,7 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
 - **A rendezvous source failure degrades rendezvous, it never fails the run**: with
   a rendezvous configured, mDNS and the rendezvous channel run side by side
   (ADR-0039). A rendezvous that cannot confirm the node's identity disables **that
-  source** (`hsync_client/p2p_rendezvous_rdv.py::RdvRendezvous._disable_source`,
+  source** (`hsync_client/p2p/rendezvous/rdv.py::RdvRendezvous._disable_source`,
   `source_disabled()`): the lease loop stops, the node is never contacted again
   (not even for the departure frame) and a structured warning
   (`source=WarningSource.rendezvous`, `reason=WarningReason.rendezvous_untrusted`) is
@@ -327,7 +327,7 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   there is no fatal rendezvous error and no `ExitCode.FATAL` path for it
   (ADR-0045). An *unreachable* node is retried at the `rdv/1` cadence with a
   warning (`reason=WarningReason.rendezvous_unreachable`). Readiness
-  (`hsync_client/p2p_rendezvous_hybrid.py::HybridRendezvous.endpoint_published`)
+  (`hsync_client/p2p/rendezvous/hybrid.py::HybridRendezvous.endpoint_published`)
   follows the sources that can still carry traffic, so a disabled source never
   delays mastership. The desktop pre-flight mirrors the rule: an unreachable
   discovery servers produces a warning and the run proceeds on the local network,
@@ -340,7 +340,7 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   records (`Retrying with token`, `Negotiated protocol version`, `ALPN
   negotiated protocol`, `Connection close sent`) are pinned to WARNING in
   `logger.setup_logging` (DEBUG with `--debug`), and
-  `hsync_client/logger.py::InterceptHandler.emit` demotes them to **DEBUG** at the
+  `hsync_client/telemetry/logger.py::InterceptHandler.emit` demotes them to **DEBUG** at the
   bridge so that, under `--debug`, they never read as client `INFO` (only
   `WARNING`/`ERROR` keep their level); `_lease_loop` emits a single INFO summary
   per successful cycle (`Rendezvous <host>:<port>: <action> ok (N peer(s))`).
@@ -363,7 +363,7 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   `{current, updated_at, first_seen, source}` and is managed with
   `hsync trust rendezvous-server {list,show,add,remove,fingerprint}` (`fingerprint` reads a
   node's certificate without trusting it). The prompt is built by
-  `hsync_client/trust_prompt.py` and only prompts on a terminal under policy
+  `hsync_client/trust/prompt.py` and only prompts on a terminal under policy
   `ask`; non-interactive acceptance is expressed with `accept-new` (TOFU).
 
 - **Rendezvous elects the local role at start**: each plan calls
@@ -433,8 +433,8 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   needs node-to-node federation, which the wire protocol does not have.
 - **Inbound mutations are scheduled, never awaited by the receive loop**: every
   accepted remote frame goes to the connection's `InboundEventQueue`
-  (`hsync_client/inbound_queue.py::InboundEventQueue`), which keeps the per-path
-  order (`event_path_keys`, `hsync_client/event_dispatch.py::event_path_keys`, a
+  (`hsync_client/sync/inbound_queue.py::InboundEventQueue`), which keeps the per-path
+  order (`event_path_keys`, `hsync_client/sync/event_dispatch.py::event_path_keys`, a
   rename occupying both its source and destination), runs the mutations under
   `MAX_CONCURRENT_TRANSFERS`, bounds the outstanding backlog
   (`INBOUND_MAX_PENDING_EVENTS_DEFAULT`) and drains before the reconnect's full
@@ -459,7 +459,7 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
 - **Display-only flags are answered before the CLI framework is imported**: the
   Desktop polls ``--version`` and ``--capabilities-json`` at startup, so `main`
   (`hsync_client/main.py::_answer_display_flag`) prints the version or the
-  symbol legend and exits before importing `hsync_client.cli`. Only a leading
+  symbol legend and exits before importing `hsync_client.cli.app`. Only a leading
   flag is intercepted, so Typer keeps owning every other invocation; the import
   surface is pinned by `tests/test_startup_imports.py`.
 - **A version minted for a path is seeded from that path's deletion marker**:
@@ -487,9 +487,9 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   so an install that recorded Windows paths keys the same state as one that
   recorded POSIX paths.
 - **IPv6 on the LAN**: `get_local_addresses`
-  (`hsync_client/net_utils.py::get_local_addresses`, backed by `ifaddr`, now a
+  (`hsync_client/net/utils.py::get_local_addresses`, backed by `ifaddr`, now a
   direct dependency already transitively locked via `zeroconf`) enumerates IPv4
-  and IPv6; the data-plane listener binds dual-stack (`p2p_server.py::_create_listener_socket`,
+  and IPv6; the data-plane listener binds dual-stack (`hsync_client/p2p/endpoints/transport.py::_create_listener_socket`,
   `::` with `dualstack_ipv6=True`, IPv4 fallback) and advertises A+AAAA only for
   the families it actually bound (`_bound_families`, reported through
   `update_server_ready`/`update_endpoint_ready`; the rendezvous re-`register`s when
@@ -521,7 +521,7 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   (`hsync_common/models/time.py::TimeSyncReply`) naming what anchors *their own*
   clock: the server says `server`, a master says `local` (its own clock is the
   basis) or `ntp`/`rendezvous` (with that measurement's root distance and age),
-  or `null` when it has no basis (`p2p_server.py::_handle_time` →
+  or `null` when it has no basis (`hsync_client/p2p/endpoints/aux.py::_AuxEndpointsMixin._handle_time` →
   `timesync.py::serving_time_reply`). A slave measures the round trip and adopts
   the reply with source `MASTER`; a `local` basis is adopted only when the two
   clocks agree within `CORRECTED_MTIME_TIE_BREAK_BOUND_SECONDS`, otherwise the
@@ -533,7 +533,7 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   that stops vouching revokes only its own grant (`ClockOffsetStore.revoke`).
   The probe carries the client's `REQUEST_HEADERS` (the p2p key in Direct mode,
   the API key in server mode): the central server's endpoint is public, but a
-  p2p master authenticates **every** GET (`p2p_server.py::do_GET` →
+  p2p master authenticates **every** GET (`hsync_client/p2p/endpoints/endpoints.py::P2PEndpointMixin.do_GET` →
   `_check_auth`), so an unauthenticated probe is answered 401 and the coarse
   rendezvous anchor is never refined. An operator who needs a specific source
   configures it on the serving node/anchor. `HSYNC_NTP_HOSTS` is an **opt-in**
@@ -564,7 +564,7 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   message names the port to forward); the refusal is logged at WARNING as well,
   because a run without a front-end has no event channel and the port is what the
   operator must forward, while the no-gateway fact stays at debug level
-  (`hsync_client/upnp.py::UpnpMapper.map_port`); a confirmed mapping clears it
+  (`hsync_client/net/upnp.py::UpnpMapper.map_port`); a confirmed mapping clears it
   (`emit_warning_cleared`). While a master advertises
   an external endpoint the lease loop re-checks the mapping every
   `UPNP_VERIFY_INTERVAL_S`
@@ -578,11 +578,11 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   bare `(host, port)` pairs.** `Peer.endpoints`, `PeerSnapshot.endpoints` and
   `Peer.endpoints_by_source` hold `tuple[CandidateEndpoint, ...]`, the same
   dataclass the register frame's `endpoints[]` is built from
-  (`hsync_client/nat_traversal.py::CandidateEndpoint`, `proto`/`host`/`port`).
+  (`hsync_client/net/nat.py::CandidateEndpoint`, `proto`/`host`/`port`).
   The per-source union de-duplicates on `(proto, host, port)`
-  (`hsync_client/p2p_peer_models.py::_endpoints_union`), so the same address over
+  (`hsync_client/p2p/peer_models.py::_endpoints_union`), so the same address over
   two protocols is two dial paths instead of one collision, and
-  `hsync_client/p2p_peers.py::dial_candidates` orders typed candidates and
+  `hsync_client/p2p/peers.py::dial_candidates` orders typed candidates and
   synthesizes a `tcp` candidate for the primary pair when a source knows only
   one address. A `proto`-blind pair model cannot express the direct data plane
   (TCP dial path + UDP/QUIC punch candidate at the same host:port) without
@@ -592,9 +592,9 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
 
 - **A candidate is a dial path, and the direct tier publishes its own `udp`
   candidate.** The client holds one process-wide UDP socket
-  (`hsync_client/p2p_udp.py::P2pUdpSocket`, port `P_udp`) whose public endpoint it
+  (`hsync_client/p2p/transport/udp.py::P2pUdpSocket`, port `P_udp`) whose public endpoint it
   learns from the node with a STUN binding exchange
-  (`hsync_client/stun.py::binding_request` / `parse_xor_mapped_address`,
+  (`hsync_client/net/stun.py::binding_request` / `parse_xor_mapped_address`,
   transaction id verified), and publishes it first in the register list, followed
   by the `tcp` observed and UPnP endpoints and the LAN candidates of both
   protocols. The probe is bounded (`STUN_TIMEOUT_S` × `STUN_RETRIES`) and a silent
@@ -605,7 +605,7 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   nobody can reach — and a network change clears the observation so the next
   publication measures the new router.
 - **The tunnel is a transport-agnostic core, and a transport is only an
-  `open_stream`.** `hsync_client/p2p_tunnel.py` owns everything the data plane
+  `open_stream`.** `hsync_client/p2p/transport/tunnel.py` owns everything the data plane
   needs from a tunnel — the loopback listener (`LoopbackTunnel`), the substream
   framing (`encode_substream`/`read_substream`, kind + stream id + length the
   transport never inspects), the in-band keepalive, the serving-side bridge
@@ -632,8 +632,8 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   rule, two implementations of *policy* only (the node's request-size bound and
   per-source budget, the client's probe budget).
 
-  (`hsync_client/rdv_relay_transport.py`: QUIC/TLS-TCP session, `relay_connect`
-  probe, refusal codes; `hsync_client/rdv_relay.py`: pairing policy, the
+  (`hsync_client/p2p/transport/relay_transport.py`: QUIC/TLS-TCP session, `relay_connect`
+  probe, refusal codes; `hsync_client/p2p/transport/relay.py`: pairing policy, the
   `relay_ping` control stream, trust). A direct data plane over its own punched
   socket therefore plugs into the same loopback endpoint, the same framing and
   the same repair loop instead of duplicating a second multiplexer, and the

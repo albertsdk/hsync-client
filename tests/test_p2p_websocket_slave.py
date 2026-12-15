@@ -17,8 +17,10 @@ from watchdog.events import (
     FileMovedEvent,
 )
 
-from hsync_client.constants import HSYNCKEEP_FILENAME
-from hsync_client.p2p_websocket import P2PSlaveFileEventHandler
+from hsync_client.config.constants import HSYNCKEEP_FILENAME
+from hsync_client.p2p.ws import events as ws
+from hsync_client.p2p.ws import runtime as ws_runtime
+from hsync_client.p2p.ws.handlers import P2PSlaveFileEventHandler
 
 
 class TestMasterProgressEcho:
@@ -31,7 +33,7 @@ class TestMasterProgressEcho:
 
     @pytest.fixture(autouse=True)
     def _clean_registry(self):
-        from hsync_client import progress as progress_mod
+        from hsync_client.telemetry import progress as progress_mod
 
         progress_mod._delivery_paths.clear()
         yield
@@ -39,18 +41,17 @@ class TestMasterProgressEcho:
 
     @pytest.fixture
     def captured(self, monkeypatch):
-        from hsync_client import p2p_websocket as ws
 
         calls: list[tuple[str, dict]] = []
         monkeypatch.setattr(ws, "emit_progress", lambda name, **kw: calls.append((name, kw)))
-        monkeypatch.setattr(ws, "CONFIG", {"LOCAL_BUCKET": "/share"})
+        monkeypatch.setattr(ws_runtime, "CONFIG", {"LOCAL_BUCKET": "/share"})
         return calls
 
     def test_the_frame_becomes_a_local_upload_sample(self, captured):
-        from hsync_client import p2p_websocket as ws
-        from hsync_client import progress as progress_mod
+        from hsync_client.p2p.ws.events import _apply_master_progress as ws__apply_master_progress
+        from hsync_client.telemetry import progress as progress_mod
 
-        handled = ws._apply_master_progress(
+        handled = ws__apply_master_progress(
             {
                 "type": "file_progress",
                 "file": "sub/f.bin",
@@ -77,15 +78,15 @@ class TestMasterProgressEcho:
         assert progress_mod.delivery_progress_active("/share/sub/f.bin") is True
 
     def test_another_frame_is_not_handled(self, captured):
-        from hsync_client import p2p_websocket as ws
+        from hsync_client.p2p.ws.events import _apply_master_progress as ws__apply_master_progress
 
-        assert ws._apply_master_progress({"type": "file_event", "name": "added"}) is False
+        assert ws__apply_master_progress({"type": "file_event", "name": "added"}) is False
         assert captured == []
 
     def test_a_malformed_frame_is_dropped(self, captured):
-        from hsync_client import p2p_websocket as ws
+        from hsync_client.p2p.ws.events import _apply_master_progress as ws__apply_master_progress
 
-        assert ws._apply_master_progress({"type": "file_progress", "file": "a.bin"}) is True
+        assert ws__apply_master_progress({"type": "file_progress", "file": "a.bin"}) is True
         assert captured == []
 
 
@@ -100,7 +101,7 @@ class TestServeProgressEcho:
 
     @pytest.fixture(autouse=True)
     def _clean_registries(self):
-        from hsync_client import progress as progress_mod
+        from hsync_client.telemetry import progress as progress_mod
 
         progress_mod._delivery_paths.clear()
         progress_mod._serving.clear()
@@ -110,19 +111,18 @@ class TestServeProgressEcho:
 
     @pytest.fixture
     def captured(self, monkeypatch):
-        from hsync_client import p2p_websocket as ws
 
         calls: list[tuple[str, dict]] = []
         monkeypatch.setattr(ws, "emit_progress", lambda name, **kw: calls.append((name, kw)))
         return calls
 
     def test_a_served_path_becomes_a_local_upload_sample(self, captured):
-        from hsync_client import p2p_websocket as ws
-        from hsync_client import progress as progress_mod
+        from hsync_client.p2p.ws.events import _apply_slave_progress as ws__apply_slave_progress
+        from hsync_client.telemetry import progress as progress_mod
 
         progress_mod.note_serving("sub/f.bin", "/share/sub/f.bin", "peer-a")
 
-        handled = ws._apply_slave_progress(
+        handled = ws__apply_slave_progress(
             {
                 "type": "file_progress",
                 "file": "sub/f.bin",
@@ -152,10 +152,10 @@ class TestServeProgressEcho:
 
     def test_an_unserved_path_is_ignored(self, captured):
         """A seeder served it, or the frame outlived its serve: drop it."""
-        from hsync_client import p2p_websocket as ws
-        from hsync_client import progress as progress_mod
+        from hsync_client.p2p.ws.events import _apply_slave_progress as ws__apply_slave_progress
+        from hsync_client.telemetry import progress as progress_mod
 
-        handled = ws._apply_slave_progress(
+        handled = ws__apply_slave_progress(
             {
                 "type": "file_progress",
                 "file": "sub/f.bin",
@@ -172,12 +172,12 @@ class TestServeProgressEcho:
 
     def test_another_peers_frame_is_ignored(self, captured):
         """A concurrent serve of the same path by another peer is not driven."""
-        from hsync_client import p2p_websocket as ws
-        from hsync_client import progress as progress_mod
+        from hsync_client.p2p.ws.events import _apply_slave_progress as ws__apply_slave_progress
+        from hsync_client.telemetry import progress as progress_mod
 
         progress_mod.note_serving("sub/f.bin", "/share/sub/f.bin", "peer-a")
 
-        handled = ws._apply_slave_progress(
+        handled = ws__apply_slave_progress(
             {
                 "type": "file_progress",
                 "file": "sub/f.bin",
@@ -193,17 +193,17 @@ class TestServeProgressEcho:
         assert progress_mod.delivery_progress_active("/share/sub/f.bin") is False
 
     def test_a_malformed_frame_is_dropped(self, captured):
-        from hsync_client import p2p_websocket as ws
+        from hsync_client.p2p.ws.events import _apply_slave_progress as ws__apply_slave_progress
 
         assert (
-            ws._apply_slave_progress({"type": "file_progress", "file": "a.bin"}, "peer-a") is True
+            ws__apply_slave_progress({"type": "file_progress", "file": "a.bin"}, "peer-a") is True
         )
         assert captured == []
 
     def test_another_frame_is_not_handled(self, captured):
-        from hsync_client import p2p_websocket as ws
+        from hsync_client.p2p.ws.events import _apply_slave_progress as ws__apply_slave_progress
 
-        assert ws._apply_slave_progress({"type": "file_event", "name": "added"}, "peer-a") is False
+        assert ws__apply_slave_progress({"type": "file_event", "name": "added"}, "peer-a") is False
         assert captured == []
 
 
@@ -232,27 +232,27 @@ class TestSlaveFileEventHandler:
     def test_rel_in_bucket_inside(self, handler):
         """A path inside the bucket is relativized component-aware."""
         config = {"LOCAL_BUCKET": "/data/bucket"}
-        with patch("hsync_client.p2p_websocket.CONFIG", config):
+        with patch("hsync_client.p2p.ws.runtime.CONFIG", config):
             assert handler._rel_in_bucket("/data/bucket/x/y.txt") == "x/y.txt"
 
     def test_rel_in_bucket_root(self, handler):
         """The bucket root itself relativizes to the empty string."""
         config = {"LOCAL_BUCKET": "/data/bucket"}
-        with patch("hsync_client.p2p_websocket.CONFIG", config):
+        with patch("hsync_client.p2p.ws.runtime.CONFIG", config):
             assert handler._rel_in_bucket("/data/bucket") == ""
 
     def test_rel_in_bucket_sibling_prefix_not_stripped(self, handler):
         """A sibling sharing a path prefix must not be stripped into a bogus
         relative path (regression: removeprefix produced ``2/x``)."""
         config = {"LOCAL_BUCKET": "/data/bucket"}
-        with patch("hsync_client.p2p_websocket.CONFIG", config):
+        with patch("hsync_client.p2p.ws.runtime.CONFIG", config):
             with pytest.raises(ValueError):
                 handler._rel_in_bucket("/data/bucket2/x/y.txt")
 
     def test_rel_in_bucket_outside_raises(self, handler):
         """A path outside the bucket raises instead of being sent verbatim."""
         config = {"LOCAL_BUCKET": "/data/bucket"}
-        with patch("hsync_client.p2p_websocket.CONFIG", config):
+        with patch("hsync_client.p2p.ws.runtime.CONFIG", config):
             with pytest.raises(ValueError):
                 handler._rel_in_bucket("/etc/passwd")
 
@@ -266,8 +266,8 @@ class TestSlaveFileEventHandler:
         """
         from unittest.mock import MagicMock
 
-        from hsync_client.constants import HSYNCKEEP_FILENAME
-        from hsync_client.events import UiEventName
+        from hsync_client.config.constants import HSYNCKEEP_FILENAME
+        from hsync_client.telemetry.events import UiEventName
 
         created = tmp_path / "newdir"
         created.mkdir()
@@ -280,10 +280,10 @@ class TestSlaveFileEventHandler:
         response = MagicMock(status_code=201)
 
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch("hsync_client.utils.http_post", return_value=response),
             patch(
-                "hsync_client.p2p_websocket.emit_event",
+                "hsync_client.p2p.ws.handlers.emit_event",
                 lambda name, **kwargs: emitted.append((name, kwargs)),
             ),
         ):
@@ -305,10 +305,10 @@ class TestSlaveFileEventHandler:
         response = MagicMock(status_code=500)
 
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch("hsync_client.utils.http_post", return_value=response),
             patch(
-                "hsync_client.p2p_websocket.emit_event",
+                "hsync_client.p2p.ws.handlers.emit_event",
                 lambda name, **kwargs: emitted.append((name, kwargs)),
             ),
         ):
@@ -437,7 +437,7 @@ class TestSlaveFileEventHandler:
         base timeout) must not be aborted at the 1s base timeout; we cap
         runtime to ~1s by joining a quick stub op but inspect the log to
         confirm the effective timeout was scaled."""
-        from hsync_client.constants import MIN_BANDWIDTH_BPS
+        from hsync_client.config.constants import MIN_BANDWIDTH_BPS
 
         def quick():
             time.sleep(0.05)
@@ -491,7 +491,7 @@ class TestSlaveFileEventHandler:
             "REMOTE_BUCKET": "test-bucket",
         }
 
-        with patch("hsync_client.p2p_websocket.CONFIG", config):
+        with patch("hsync_client.p2p.ws.runtime.CONFIG", config):
             handler.on_created(event)
 
         # Should create sentinel file
@@ -509,7 +509,7 @@ class TestSlaveFileEventHandler:
         }
 
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch.object(handler, "_start_operation") as start,
         ):
             handler.on_created(DirCreatedEvent(str(test_dir)))
@@ -531,9 +531,9 @@ class TestSlaveFileEventHandler:
         }
 
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch.object(handler, "_start_operation") as start,
-            patch("hsync_client.p2p_websocket.emit_event") as emit,
+            patch("hsync_client.p2p.ws.handlers.emit_event") as emit,
         ):
             handler.on_created(DirCreatedEvent(str(test_dir)))
 
@@ -553,7 +553,7 @@ class TestSlaveFileEventHandler:
             "SYNC_DIRECTION": "download-only",
         }
 
-        with patch("hsync_client.p2p_websocket.CONFIG", config):
+        with patch("hsync_client.p2p.ws.runtime.CONFIG", config):
             handler.on_deleted(event)
 
         # Should not start any operation
@@ -571,7 +571,7 @@ class TestSlaveFileEventHandler:
             "DELETION_POLICY": "keep",
         }
 
-        with patch("hsync_client.p2p_websocket.CONFIG", config):
+        with patch("hsync_client.p2p.ws.runtime.CONFIG", config):
             handler.on_deleted(event)
 
         # Should not start any operation
@@ -593,7 +593,7 @@ class TestSlaveFileEventHandler:
         handler._inventory_observer = observer
         config = {"LOCAL_BUCKET": str(bucket), "SYNC_DIRECTION": "bidirectional"}
 
-        with patch("hsync_client.p2p_websocket.CONFIG", config):
+        with patch("hsync_client.p2p.ws.runtime.CONFIG", config):
             handler.on_deleted(FileDeletedEvent(str(marker)))
 
         assert handler._pending_deletes == []
@@ -615,7 +615,7 @@ class TestSlaveFileEventHandler:
         }
 
         try:
-            with patch("hsync_client.p2p_websocket.CONFIG", config):
+            with patch("hsync_client.p2p.ws.runtime.CONFIG", config):
                 handler.on_created(FileCreatedEvent(str(track)))
         finally:
             handler.cancel_all_create_timers()
@@ -637,7 +637,7 @@ class TestSlaveFileEventHandler:
             "SYNC_DIRECTION": "download-only",
         }
 
-        with patch("hsync_client.p2p_websocket.CONFIG", config):
+        with patch("hsync_client.p2p.ws.runtime.CONFIG", config):
             handler.on_moved(event)
 
         # Should not start any operation
@@ -673,7 +673,7 @@ class TestSlaveFileEventHandler:
         from hsync_common.models.file import File
 
         file_obj = File("/test/file.txt")
-        with patch("hsync_client.transfer.upload_file") as mock_up:
+        with patch("hsync_client.transfer.upload.upload_file") as mock_up:
             handler._upload_to_master(file_obj)
             mock_up.assert_called_once_with(
                 file_obj,
@@ -695,8 +695,8 @@ class TestSlaveFileEventHandler:
 
         file_obj = File("/test/file.txt")
         with (
-            patch("hsync_client.transfer.upload_file"),
-            patch("hsync_client.p2p_websocket.log") as mock_log,
+            patch("hsync_client.transfer.upload.upload_file"),
+            patch("hsync_client.p2p.ws.handlers.log") as mock_log,
         ):
             handler._upload_to_master(file_obj)
             mock_log.info.assert_not_called()
@@ -707,7 +707,7 @@ class TestSlaveFileEventHandler:
         from hsync_common.models.file import File
 
         file_obj = File("/test/file.txt")
-        with patch("hsync_client.transfer.upload_file") as mock_up:
+        with patch("hsync_client.transfer.upload.upload_file") as mock_up:
             handler._upload_to_master(file_obj, from_closed=True)
             mock_up.assert_called_once_with(
                 file_obj,
@@ -722,7 +722,7 @@ class TestSlaveFileEventHandler:
         from hsync_common.models.file import File
 
         file_obj = File("/test/file.txt")
-        with patch("hsync_client.transfer.upload_file", side_effect=Exception("fail")):
+        with patch("hsync_client.transfer.upload.upload_file", side_effect=Exception("fail")):
             handler._upload_to_master(file_obj)  # should not raise
 
     def test_delete_on_master_success(self, handler):
@@ -733,7 +733,7 @@ class TestSlaveFileEventHandler:
             "REQUEST_HEADERS": {"X-Key": "val"},
         }
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch("hsync_client.utils.http_delete") as mock_del,
         ):
             mock_del.return_value = MagicMock(status_code=200)
@@ -744,7 +744,7 @@ class TestSlaveFileEventHandler:
         """A transient 5xx is retried; a persistent one is reported, not dropped."""
         config = {"LOCAL_BUCKET": "/bucket", "REMOTE_BUCKET": "remote"}
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch("hsync_client.utils.http_delete") as mock_del,
             patch("time.sleep"),
         ):
@@ -756,7 +756,7 @@ class TestSlaveFileEventHandler:
         """Regression: one 500 must not abandon the user's deletion."""
         config = {"LOCAL_BUCKET": "/bucket", "REMOTE_BUCKET": "remote"}
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch("hsync_client.utils.http_delete") as mock_del,
             patch("time.sleep"),
         ):
@@ -768,7 +768,7 @@ class TestSlaveFileEventHandler:
         """A 4xx is not transient: retrying it would only add latency."""
         config = {"LOCAL_BUCKET": "/bucket", "REMOTE_BUCKET": "remote"}
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch("hsync_client.utils.http_delete") as mock_del,
             patch("time.sleep"),
         ):
@@ -780,7 +780,7 @@ class TestSlaveFileEventHandler:
         """Test _delete_on_master logs error on exception."""
         config = {"LOCAL_BUCKET": "/bucket", "REMOTE_BUCKET": "remote"}
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch("hsync_client.utils.http_delete", side_effect=Exception("net err")),
         ):
             handler._delete_on_master("/bucket/file.txt")  # no raise
@@ -793,7 +793,7 @@ class TestSlaveFileEventHandler:
             "REQUEST_HEADERS": {"X-Key": "val"},
         }
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch("hsync_client.utils.http_patch") as mock_patch,
         ):
             mock_patch.return_value = MagicMock(status_code=200)
@@ -804,7 +804,7 @@ class TestSlaveFileEventHandler:
         """Test _rename_on_master logs warning on bad status."""
         config = {"LOCAL_BUCKET": "/bucket", "REMOTE_BUCKET": "remote"}
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch("hsync_client.utils.http_patch") as mock_patch,
         ):
             mock_patch.return_value = MagicMock(status_code=500)
@@ -815,12 +815,12 @@ class TestSlaveFileEventHandler:
         be degrading from WARNING to DEBUG (no warning logged)."""
         config = {"LOCAL_BUCKET": "/bucket", "REMOTE_BUCKET": "remote"}
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch("hsync_client.utils.http_patch") as mock_patch,
         ):
             mock_patch.return_value = MagicMock(status_code=404)
             handler.record_inbound_rename("/bucket/old.txt", "/bucket/new.txt")
-            with patch("hsync_client.p2p_websocket.log") as mock_log:
+            with patch("hsync_client.p2p.ws.handlers.log") as mock_log:
                 handler._rename_on_master("/bucket/old.txt", "/bucket/new.txt")
             # No warning call for this path
             assert not mock_log.warning.called
@@ -831,11 +831,11 @@ class TestSlaveFileEventHandler:
         must remain a WARNING."""
         config = {"LOCAL_BUCKET": "/bucket", "REMOTE_BUCKET": "remote"}
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch("hsync_client.utils.http_patch") as mock_patch,
         ):
             mock_patch.return_value = MagicMock(status_code=404)
-            with patch("hsync_client.p2p_websocket.log") as mock_log:
+            with patch("hsync_client.p2p.ws.handlers.log") as mock_log:
                 handler._rename_on_master("/bucket/old.txt", "/bucket/new.txt")
             assert mock_log.warning.called
             assert not mock_log.debug.called
@@ -844,7 +844,7 @@ class TestSlaveFileEventHandler:
         """Test _rename_on_master logs error on exception."""
         config = {"LOCAL_BUCKET": "/bucket", "REMOTE_BUCKET": "remote"}
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch("hsync_client.utils.http_patch", side_effect=Exception("fail")),
         ):
             handler._rename_on_master("/bucket/a", "/bucket/b")  # no raise
@@ -855,7 +855,7 @@ class TestSlaveFileEventHandler:
         cache.mkdir()
         event = DirCreatedEvent(str(cache))
         config = {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "bidirectional"}
-        with patch("hsync_client.p2p_websocket.CONFIG", config):
+        with patch("hsync_client.p2p.ws.runtime.CONFIG", config):
             handler.on_created(event)
         # No sentinel should be created in hidden dir
         assert not (cache / ".hsynckeep").exists()
@@ -869,9 +869,9 @@ class TestSlaveFileEventHandler:
         event = FileCreatedEvent(str(link))
         config = {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "bidirectional"}
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
-            patch("hsync_client.p2p_websocket.File") as F,
-            patch("hsync_client.transfer.upload_symlink") as mock_upload_symlink,
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
+            patch("hsync_client.p2p.ws.handlers.File") as F,
+            patch("hsync_client.transfer.symlink.upload_symlink") as mock_upload_symlink,
             patch.object(handler, "_upload_to_master"),
         ):
             F.get.return_value = MagicMock()
@@ -900,7 +900,7 @@ class TestSlaveFileEventHandler:
             event = FileCreatedEvent(str(link))
             config = {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "bidirectional"}
             with (
-                patch("hsync_client.p2p_websocket.CONFIG", config),
+                patch("hsync_client.p2p.ws.runtime.CONFIG", config),
                 patch.object(handler, "_handle_file_upload") as mock_upload,
             ):
                 handler.on_created(event)
@@ -922,7 +922,7 @@ class TestSlaveFileEventHandler:
         event = FileCreatedEvent(str(link))
         config = {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "bidirectional"}
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch.object(handler, "_handle_file_upload") as mock_upload,
             patch.object(handler, "_start_operation") as mock_start,
         ):
@@ -933,7 +933,7 @@ class TestSlaveFileEventHandler:
             # (imported locally inside on_created).
             mock_start.assert_called_once()
             start_kwargs = mock_start.call_args.kwargs
-            from hsync_client.transfer import upload_symlink
+            from hsync_client.transfer.symlink import upload_symlink
 
             assert start_kwargs.get("target") is upload_symlink
 
@@ -962,7 +962,7 @@ class TestSlaveFileEventHandler:
         """A slave-local content-identical touch is pushed."""
         from hsync_common.models.file import File
 
-        from hsync_client import sync_state
+        from hsync_client.state import sync_state
 
         p = tmp_path / "f.txt"
         p.write_bytes(b"content")
@@ -973,7 +973,7 @@ class TestSlaveFileEventHandler:
         seen: list[str] = []
         monkeypatch.setattr(handler, "_propagate_metadata_change", seen.append)
 
-        with patch("hsync_client.p2p_websocket.SUPPORTS_ON_CLOSED", True):
+        with patch("hsync_client.p2p.ws.handlers.SUPPORTS_ON_CLOSED", True):
             handler.on_modified(FileModifiedEvent(str(p)))
 
         assert seen == [str(p)]
@@ -988,7 +988,7 @@ class TestSlaveFileEventHandler:
         from hsync_common.models.file import File
         from watchdog.events import FileAttribEvent
 
-        from hsync_client import sync_state
+        from hsync_client.state import sync_state
 
         p = tmp_path / "f.txt"
         p.write_bytes(b"content")
@@ -999,7 +999,7 @@ class TestSlaveFileEventHandler:
         seen: list[str] = []
         monkeypatch.setattr(handler, "_propagate_metadata_change", seen.append)
 
-        with patch("hsync_client.p2p_websocket.SUPPORTS_ON_CLOSED", True):
+        with patch("hsync_client.p2p.ws.handlers.SUPPORTS_ON_CLOSED", True):
             handler.dispatch(FileAttribEvent(str(p)))
 
         assert seen == [str(p)]
@@ -1008,7 +1008,7 @@ class TestSlaveFileEventHandler:
         """A touch on content the peers do not hold yet is not a metadata change."""
         from hsync_common.models.file import File
 
-        from hsync_client import sync_state
+        from hsync_client.state import sync_state
 
         p = tmp_path / "f.txt"
         p.write_bytes(b"content")
@@ -1042,7 +1042,7 @@ class TestSlaveFileEventHandler:
         """A burst of slave-local touches logs and pushes once per fold window."""
         from hsync_common.models.file import File
 
-        from hsync_client import sync_state
+        from hsync_client.state import sync_state
 
         p = tmp_path / "f.txt"
         p.write_bytes(b"content")
@@ -1051,7 +1051,7 @@ class TestSlaveFileEventHandler:
         seen: list[str] = []
         monkeypatch.setattr(handler, "_propagate_metadata_change", seen.append)
 
-        with patch("hsync_client.p2p_websocket.SUPPORTS_ON_CLOSED", True):
+        with patch("hsync_client.p2p.ws.handlers.SUPPORTS_ON_CLOSED", True):
             for _ in range(3):
                 handler._last_mode[str(p)] = p.stat().st_mode & 0o7777
                 handler._last_mtime[str(p)] = 1  # stale: every event classifies as mtime
@@ -1064,8 +1064,8 @@ class TestSlaveFileEventHandler:
     ):
         from hsync_common.models.file import File
 
-        from hsync_client import file_event_handler as feh
-        from hsync_client import sync_state
+        from hsync_client.state import sync_state
+        from hsync_client.sync import file_event_handler as feh
 
         p = tmp_path / "f.txt"
         p.write_bytes(b"content")
@@ -1075,7 +1075,7 @@ class TestSlaveFileEventHandler:
         monkeypatch.setattr(handler, "_propagate_metadata_change", seen.append)
         monkeypatch.setattr(feh, "TOUCH_FOLD_WINDOW", 0)
 
-        with patch("hsync_client.p2p_websocket.SUPPORTS_ON_CLOSED", True):
+        with patch("hsync_client.p2p.ws.handlers.SUPPORTS_ON_CLOSED", True):
             for _ in range(2):
                 handler._last_mode[str(p)] = p.stat().st_mode & 0o7777
                 handler._last_mtime[str(p)] = 1
@@ -1100,7 +1100,7 @@ class TestSlaveFileEventHandler:
         event.is_directory = True
 
         config = {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "bidirectional"}
-        with patch("hsync_client.p2p_websocket.CONFIG", config):
+        with patch("hsync_client.p2p.ws.runtime.CONFIG", config):
             with patch.object(handler, "_propagate_dir_permission_change") as mock_prop:
                 handler.on_modified(event)
 
@@ -1115,8 +1115,8 @@ class TestSlaveFileEventHandler:
 
         config = {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "bidirectional"}
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
-            patch("hsync_client.p2p_websocket.is_hidden_dir", return_value=False),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
+            patch("hsync_client.p2p.ws.handlers.is_hidden_dir", return_value=False),
             patch.object(handler, "_propagate_dir_permission_change") as mock_prop,
         ):
             handler.on_modified(event)
@@ -1144,9 +1144,9 @@ class TestSlaveFileEventHandler:
         event = FileModifiedEvent(str(f))
         config = {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "bidirectional"}
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
-            patch("hsync_client.p2p_websocket.SUPPORTS_ON_CLOSED", False),
-            patch("hsync_client.p2p_websocket.File") as F,
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
+            patch("hsync_client.p2p.ws.handlers.SUPPORTS_ON_CLOSED", False),
+            patch("hsync_client.p2p.ws.handlers.File") as F,
             patch.object(handler, "_upload_to_master"),
         ):
             F.get.return_value = MagicMock()
@@ -1155,14 +1155,14 @@ class TestSlaveFileEventHandler:
     def test_on_closed_not_supported(self, handler, tmp_path):
         """Test on_closed returns immediately when not supported."""
         event = FileModifiedEvent(str(tmp_path / "f.txt"))
-        with patch("hsync_client.p2p_websocket.SUPPORTS_ON_CLOSED", False):
+        with patch("hsync_client.p2p.ws.handlers.SUPPORTS_ON_CLOSED", False):
             handler.on_closed(event)
         assert len(handler._pending_ops) == 0
 
     def test_on_closed_temp_file_ignored(self, handler, tmp_path):
         """Test on_closed ignores temp files."""
         event = FileModifiedEvent(str(tmp_path / "f.part"))
-        with patch("hsync_client.p2p_websocket.SUPPORTS_ON_CLOSED", True):
+        with patch("hsync_client.p2p.ws.handlers.SUPPORTS_ON_CLOSED", True):
             handler.on_closed(event)
         assert len(handler._pending_ops) == 0
 
@@ -1171,7 +1171,7 @@ class TestSlaveFileEventHandler:
         p = str(tmp_path / "f.txt")
         handler.mark_receiving(p)
         event = FileModifiedEvent(p)
-        with patch("hsync_client.p2p_websocket.SUPPORTS_ON_CLOSED", True):
+        with patch("hsync_client.p2p.ws.handlers.SUPPORTS_ON_CLOSED", True):
             handler.on_closed(event)
         assert len(handler._pending_ops) == 0
 
@@ -1180,14 +1180,14 @@ class TestSlaveFileEventHandler:
         event = MagicMock()
         event.is_directory = True
         event.src_path = str(tmp_path / "dir")
-        with patch("hsync_client.p2p_websocket.SUPPORTS_ON_CLOSED", True):
+        with patch("hsync_client.p2p.ws.handlers.SUPPORTS_ON_CLOSED", True):
             handler.on_closed(event)
         assert len(handler._pending_ops) == 0
 
     def test_on_closed_os_cache_file_ignored(self, handler, tmp_path):
         """Test on_closed ignores OS cache files."""
         event = FileModifiedEvent(str(tmp_path / "Thumbs.db"))
-        with patch("hsync_client.p2p_websocket.SUPPORTS_ON_CLOSED", True):
+        with patch("hsync_client.p2p.ws.handlers.SUPPORTS_ON_CLOSED", True):
             handler.on_closed(event)
         assert len(handler._pending_ops) == 0
 
@@ -1198,9 +1198,9 @@ class TestSlaveFileEventHandler:
         event = FileModifiedEvent(str(f))
         config = {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "bidirectional"}
         with (
-            patch("hsync_client.p2p_websocket.SUPPORTS_ON_CLOSED", True),
-            patch("hsync_client.p2p_websocket.CONFIG", config),
-            patch("hsync_client.p2p_websocket.File") as F,
+            patch("hsync_client.p2p.ws.handlers.SUPPORTS_ON_CLOSED", True),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
+            patch("hsync_client.p2p.ws.handlers.File") as F,
             patch.object(handler, "_upload_to_master"),
         ):
             F.get.return_value = MagicMock()
@@ -1210,14 +1210,14 @@ class TestSlaveFileEventHandler:
     def test_handle_file_upload_download_only(self, handler, tmp_path):
         """Test _handle_file_upload skips in download-only mode."""
         config = {"SYNC_DIRECTION": "download-only"}
-        with patch("hsync_client.p2p_websocket.CONFIG", config):
+        with patch("hsync_client.p2p.ws.runtime.CONFIG", config):
             handler._handle_file_upload(str(tmp_path / "f.txt"))
         assert len(handler._pending_ops) == 0
 
     def test_handle_file_upload_not_exists(self, handler, tmp_path):
         """Test _handle_file_upload skips non-existent file."""
         config = {"SYNC_DIRECTION": "bidirectional"}
-        with patch("hsync_client.p2p_websocket.CONFIG", config):
+        with patch("hsync_client.p2p.ws.runtime.CONFIG", config):
             handler._handle_file_upload(str(tmp_path / "gone.txt"))
         assert len(handler._pending_ops) == 0
 
@@ -1227,8 +1227,8 @@ class TestSlaveFileEventHandler:
         f.write_text("x")
         config = {"SYNC_DIRECTION": "bidirectional"}
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
-            patch("hsync_client.p2p_websocket.File") as F,
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
+            patch("hsync_client.p2p.ws.handlers.File") as F,
         ):
             F.get.return_value = None
             handler._handle_file_upload(str(f))
@@ -1240,8 +1240,8 @@ class TestSlaveFileEventHandler:
         f.write_text("x")
         config = {"SYNC_DIRECTION": "bidirectional"}
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
-            patch("hsync_client.p2p_websocket.File") as F,
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
+            patch("hsync_client.p2p.ws.handlers.File") as F,
             patch.object(handler, "_upload_to_master"),
         ):
             F.get.return_value = MagicMock()
@@ -1264,7 +1264,7 @@ class TestSlaveFileEventHandler:
         sentinel.write_text("")
         config = {"SYNC_DIRECTION": "bidirectional"}
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch.object(handler, "_upload_to_master") as mock_upload,
         ):
             handler._handle_file_upload(str(sentinel))
@@ -1280,9 +1280,9 @@ class TestSlaveFileEventHandler:
             "DELETION_POLICY": "propagate",
         }
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch.object(handler, "_delete_on_master"),
-            patch("hsync_client.p2p_websocket.threading.Timer"),
+            patch("hsync_client.p2p.ws.handlers.threading.Timer"),
         ):
             handler.on_deleted(event)
             # Deletes are coalesced: _delete_on_master fires on flush.
@@ -1308,10 +1308,10 @@ class TestSlaveFileEventHandler:
         event = FileDeletedEvent(str(live))
 
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch.object(handler, "_delete_on_master") as mock_delete,
-            patch("hsync_client.p2p_websocket.threading.Timer"),
-            patch("hsync_client.tombstones.clear_deletion") as mock_clear,
+            patch("hsync_client.p2p.ws.handlers.threading.Timer"),
+            patch("hsync_client.state.tombstones.clear_deletion") as mock_clear,
         ):
             live.unlink()
             handler.on_deleted(event)
@@ -1326,7 +1326,7 @@ class TestSlaveFileEventHandler:
         """Test on_deleted ignores temp files."""
         event = FileDeletedEvent(str(tmp_path / "file.part"))
         config = {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "bidirectional"}
-        with patch("hsync_client.p2p_websocket.CONFIG", config):
+        with patch("hsync_client.p2p.ws.runtime.CONFIG", config):
             handler.on_deleted(event)
         assert len(handler._pending_ops) == 0
 
@@ -1334,7 +1334,7 @@ class TestSlaveFileEventHandler:
         """Test on_deleted ignores OS cache directories."""
         event = DirDeletedEvent(str(tmp_path / ".DS_Store"))
         config = {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "bidirectional"}
-        with patch("hsync_client.p2p_websocket.CONFIG", config):
+        with patch("hsync_client.p2p.ws.runtime.CONFIG", config):
             handler.on_deleted(event)
         assert len(handler._pending_ops) == 0
 
@@ -1342,7 +1342,7 @@ class TestSlaveFileEventHandler:
         """Test on_deleted ignores OS cache files."""
         event = FileDeletedEvent(str(tmp_path / "Thumbs.db"))
         config = {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "bidirectional"}
-        with patch("hsync_client.p2p_websocket.CONFIG", config):
+        with patch("hsync_client.p2p.ws.runtime.CONFIG", config):
             handler.on_deleted(event)
         assert len(handler._pending_ops) == 0
 
@@ -1382,7 +1382,7 @@ class TestSlaveFileEventHandler:
         """Test on_moved ignores temp source files."""
         event = FileMovedEvent(str(tmp_path / "f.part"), str(tmp_path / "f.txt"))
         config = {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "bidirectional"}
-        with patch("hsync_client.p2p_websocket.CONFIG", config):
+        with patch("hsync_client.p2p.ws.runtime.CONFIG", config):
             handler.on_moved(event)
         assert len(handler._pending_ops) == 0
 
@@ -1390,7 +1390,7 @@ class TestSlaveFileEventHandler:
         """Test on_moved ignores temp destination files."""
         event = FileMovedEvent(str(tmp_path / "f.txt"), str(tmp_path / "f.part"))
         config = {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "bidirectional"}
-        with patch("hsync_client.p2p_websocket.CONFIG", config):
+        with patch("hsync_client.p2p.ws.runtime.CONFIG", config):
             handler.on_moved(event)
         assert len(handler._pending_ops) == 0
 
@@ -1400,7 +1400,7 @@ class TestSlaveFileEventHandler:
         handler.mark_receiving(src)
         event = FileMovedEvent(src, str(tmp_path / "b.txt"))
         config = {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "bidirectional"}
-        with patch("hsync_client.p2p_websocket.CONFIG", config):
+        with patch("hsync_client.p2p.ws.runtime.CONFIG", config):
             handler.on_moved(event)
         assert len(handler._pending_ops) == 0
 
@@ -1408,7 +1408,7 @@ class TestSlaveFileEventHandler:
         """Test on_moved both OS cache skipped."""
         event = FileMovedEvent(str(tmp_path / ".DS_Store"), str(tmp_path / "Thumbs.db"))
         config = {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "bidirectional"}
-        with patch("hsync_client.p2p_websocket.CONFIG", config):
+        with patch("hsync_client.p2p.ws.runtime.CONFIG", config):
             handler.on_moved(event)
         assert len(handler._pending_ops) == 0
 
@@ -1419,8 +1419,8 @@ class TestSlaveFileEventHandler:
         event = FileMovedEvent(str(tmp_path / "Thumbs.db"), str(f))
         config = {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "bidirectional"}
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
-            patch("hsync_client.p2p_websocket.File") as F,
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
+            patch("hsync_client.p2p.ws.handlers.File") as F,
             patch.object(handler, "_upload_to_master"),
         ):
             F.get.return_value = MagicMock()
@@ -1436,7 +1436,7 @@ class TestSlaveFileEventHandler:
             "DELETION_POLICY": "propagate",
         }
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch.object(handler, "_delete_on_master"),
         ):
             handler.on_moved(event)
@@ -1450,7 +1450,7 @@ class TestSlaveFileEventHandler:
             "SYNC_DIRECTION": "bidirectional",
             "DELETION_POLICY": "keep",
         }
-        with patch("hsync_client.p2p_websocket.CONFIG", config):
+        with patch("hsync_client.p2p.ws.runtime.CONFIG", config):
             handler.on_moved(event)
         assert len(handler._pending_ops) == 0
 
@@ -1459,7 +1459,7 @@ class TestSlaveFileEventHandler:
         event = FileMovedEvent(str(tmp_path / "a.txt"), str(tmp_path / "b.txt"))
         config = {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "bidirectional"}
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch.object(handler, "_rename_on_master"),
         ):
             handler.on_moved(event)
@@ -1477,7 +1477,7 @@ class TestSlaveFileEventHandler:
         event = FileMovedEvent(src, dst)
         config = {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "bidirectional"}
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch.object(handler, "_rename_on_master") as mock_ren,
         ):
             handler.on_moved(event)
@@ -1490,7 +1490,7 @@ class TestSlaveFileEventHandler:
             str(tmp_path / "ABC-123" / ".hsynckeep"),
         )
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch.object(handler, "_rename_on_master") as mock_ren2,
         ):
             handler.on_moved(event2)
@@ -1512,7 +1512,7 @@ class TestSlaveFileEventHandler:
         # Simulate the watchdog sequence: directory rename first (records the
         # outbound dir pair and sends one PATCH), then the child events.
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch.object(handler, "_rename_on_master"),
         ):
             handler.on_moved(DirMovedEvent(str(base), str(dst)))
@@ -1521,7 +1521,7 @@ class TestSlaveFileEventHandler:
 
         # Child events are redundant: no new PATCH should be scheduled.
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch.object(handler, "_rename_on_master") as mock_ren_child,
         ):
             handler.on_moved(FileMovedEvent(sentinel_src, sentinel_dst))
@@ -1534,11 +1534,11 @@ class TestSlaveFileEventHandler:
         config = {"LOCAL_BUCKET": "/bucket", "REMOTE_BUCKET": "remote"}
         handler._record_outbound_dir_rename("/bucket/ABC-123", "/bucket/ABC-123-X")
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch("hsync_client.utils.http_patch") as mock_patch,
         ):
             mock_patch.return_value = MagicMock(status_code=404)
-            with patch("hsync_client.p2p_websocket.log") as mock_log:
+            with patch("hsync_client.p2p.ws.handlers.log") as mock_log:
                 handler._rename_on_master(
                     "/bucket/ABC-123/.hsynckeep", "/bucket/ABC-123-X/.hsynckeep"
                 )
@@ -1573,7 +1573,7 @@ class TestSlaveFileEventHandler:
         event = FileCreatedEvent(str(f))
         config = {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "bidirectional"}
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch.object(handler, "_handle_file_upload") as mock_upload,
         ):
             handler.on_created(event)
@@ -1592,10 +1592,10 @@ class TestSlaveFileEventHandler:
         event_closed = FileCreatedEvent(str(f))
         config = {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "bidirectional"}
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
-            patch("hsync_client.p2p_websocket.File") as F,
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
+            patch("hsync_client.p2p.ws.handlers.File") as F,
             patch.object(handler, "_upload_to_master"),
-            patch("hsync_client.p2p_websocket.SUPPORTS_ON_CLOSED", True),
+            patch("hsync_client.p2p.ws.handlers.SUPPORTS_ON_CLOSED", True),
         ):
             F.get.return_value = MagicMock()
             handler.on_created(event_created)
@@ -1614,9 +1614,9 @@ class TestSlaveFileEventHandler:
         event = FileCreatedEvent(str(f))
         config = {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "bidirectional"}
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
-            patch("hsync_client.p2p_websocket.CREATE_UPLOAD_DEFER_S", 0.0),
-            patch("hsync_client.p2p_websocket.File") as F,
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
+            patch("hsync_client.p2p.ws.handlers.CREATE_UPLOAD_DEFER_S", 0.0),
+            patch("hsync_client.p2p.ws.handlers.File") as F,
             patch.object(handler, "_upload_to_master") as mock_up,
         ):
             F.get.return_value = MagicMock()
@@ -1640,7 +1640,7 @@ class TestSlaveFileEventHandler:
             "DELETION_POLICY": "propagate",
         }
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch.object(handler, "_delete_on_master"),
         ):
             handler.on_created(FileCreatedEvent(str(f)))
@@ -1656,7 +1656,7 @@ class TestSlaveFileEventHandler:
         b = tmp_path / "b.txt"
         config = {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "bidirectional"}
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch.object(handler, "_rename_on_master"),
         ):
             handler.on_created(FileCreatedEvent(str(a)))
@@ -1672,7 +1672,7 @@ class TestSlaveFileEventHandler:
         event = FileCreatedEvent(str(f))
         config = {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "bidirectional"}
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch.object(handler, "_handle_file_upload") as mock_upload,
         ):
             handler.on_created(event)
@@ -1687,7 +1687,7 @@ class TestSlaveFileEventHandler:
             "CID": "slave-abc",
         }
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch("hsync_client.utils.http_delete") as mock_del,
         ):
             mock_del.return_value = MagicMock(status_code=200)
@@ -1704,7 +1704,7 @@ class TestSlaveFileEventHandler:
             "CID": "slave-xyz",
         }
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch("hsync_client.utils.http_patch") as mock_patch,
         ):
             mock_patch.return_value = MagicMock(status_code=200)
@@ -1731,7 +1731,7 @@ class TestSlaveFileEventHandler:
             "DELETION_POLICY": "propagate",
         }
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch.object(handler, "_delete_on_master") as mock_delete,
         ):
             handler.on_deleted(event)
@@ -1750,7 +1750,7 @@ class TestSlaveFileEventHandler:
             "DELETION_POLICY": "propagate",
         }
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch.object(handler, "_delete_on_master") as mock_delete,
         ):
             handler.on_deleted(event)
@@ -1772,9 +1772,9 @@ class TestSlaveFileEventHandler:
             "DELETION_POLICY": "propagate",
         }
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch.object(handler, "_delete_on_master") as mock_delete,
-            patch("hsync_client.p2p_websocket.threading.Timer"),
+            patch("hsync_client.p2p.ws.handlers.threading.Timer"),
         ):
             handler.on_deleted(event)
             handler._flush_pending_deletes()
@@ -1798,7 +1798,7 @@ class TestSlaveFileEventHandler:
             "DELETION_POLICY": "propagate",
         }
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch.object(handler, "_delete_on_master") as mock_delete,
         ):
             handler.on_deleted(event)
@@ -1823,9 +1823,9 @@ class TestSlaveFileEventHandler:
             "DELETION_POLICY": "propagate",
         }
         with (
-            patch("hsync_client.p2p_websocket.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch.object(handler, "_delete_on_master"),
-            patch("hsync_client.p2p_websocket.threading.Timer"),
+            patch("hsync_client.p2p.ws.handlers.threading.Timer"),
         ):
             handler.on_deleted(event)
             handler.on_deleted(event)

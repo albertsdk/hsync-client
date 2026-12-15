@@ -9,7 +9,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
-from hsync_client.upload_scheduler import PerPathUploadScheduler
+from hsync_client.transfer.upload_scheduler import PerPathUploadScheduler
 
 
 @dataclass(slots=True)

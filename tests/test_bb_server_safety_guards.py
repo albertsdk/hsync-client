@@ -193,7 +193,7 @@ class TestInstanceLock:
     """Two live clients must never sync the same local directory.
 
     The second run on an already-locked directory refuses to start with a
-    clear, actionable error (see ``hsync_client.identity.InstanceLock``).
+    clear, actionable error (see ``hsync_client.runtime.identity.InstanceLock``).
     """
 
     def test_second_process_on_same_directory_refused(

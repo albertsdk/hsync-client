@@ -37,7 +37,7 @@ def _restore_config_after_test() -> Generator[None]:
     """
     import copy
 
-    from hsync_client import config as cfg_mod
+    from hsync_client.config import model as cfg_mod
 
     saved_config = copy.deepcopy(dict(cfg_mod.CONFIG))
     saved_debug = cfg_mod.DEBUG
@@ -51,11 +51,11 @@ def _restore_config_after_test() -> Generator[None]:
 def _reset_p2p_link_activity():
     """Give every test a fresh serving-master link stamp (test isolation).
 
-    ``hsync_client.p2p_link`` holds the data-plane evidence process-wide: a test
+    ``hsync_client.p2p.link`` holds the data-plane evidence process-wide: a test
     that runs a serving server must not leave a "connected" verdict behind for
     the next test's link-status assertions.
     """
-    from hsync_client import p2p_link
+    from hsync_client.p2p import link as p2p_link
 
     p2p_link.reset_master_datapath_activity()
     yield
@@ -90,8 +90,10 @@ def _reset_realtime_pools():
     run during test B — reading test B's patched CONFIG — and slow tests would
     see workers still busy from earlier tests.
     """
-    from hsync_client import p2p_websocket, remote_websocket
-    from hsync_client import sync as sync_mod
+
+    from hsync_client.p2p.ws import runtime as p2p_websocket
+    from hsync_client.remote import websocket as remote_websocket
+    from hsync_client.sync import transfers as sync_mod
 
     yield
 
@@ -114,7 +116,7 @@ def _reset_warning_channel():
     warning one test raised would otherwise stay standing for the next one, and
     the retraction it publishes would look like a real transition.
     """
-    from hsync_client import events
+    from hsync_client.telemetry import events
 
     events.reset_warning_dedup()
     yield
@@ -174,7 +176,7 @@ def _scrub_hsync_env(monkeypatch: pytest.MonkeyPatch) -> None:
 def _isolate_device_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
     """Keep every test away from the developer's real device identity and locks.
 
-    The persistent device identity (``hsync_client.identity``) and the
+    The persistent device identity (``hsync_client.runtime.identity``) and the
     per-directory instance lock default to OS state/runtime directories;
     without isolation, in-process runs (CliRunner) would read/write the real
     ``~/.local/state/hsync`` and ``$XDG_RUNTIME_DIR/hsync``. Point both at a
@@ -194,7 +196,7 @@ def _isolate_device_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Ge
     monkeypatch.setenv("HSYNC_DEVICE_DIR", str(isolation_root / "hsync_device"))
     monkeypatch.setenv("HSYNC_LOCKS_DIR", str(isolation_root / "hsync_locks"))
     monkeypatch.setenv("HSYNC_STATE_DIR", str(isolation_root / "hsync_state"))
-    from hsync_client.identity import InstanceLock, reset_device_identity_cache
+    from hsync_client.runtime.identity import InstanceLock, reset_device_identity_cache
 
     reset_device_identity_cache()
     yield
@@ -206,15 +208,15 @@ def _isolate_device_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Ge
 def reset_sync_state_stores() -> None:
     """Reset the global sync-state store cache before each test.
 
-    ``hsync_client.sync_state._registry`` is the module-level per-folder store
+    ``hsync_client.state.sync_state._registry`` is the module-level per-folder store
     cache.  Tests that patch ``CONFIG`` to a temp dir populate entries that
     survive into later, unrelated tests that also import ``sync_state``.
     Clearing it here gives every test a clean slate.
     """
     from hsync_common.models.sqlstore import reset_state_db_cache
 
-    from hsync_client import sync_state, tombstones
-    from hsync_client.state_backend import reset_bucket_folder_cache
+    from hsync_client.state import sync_state, tombstones
+    from hsync_client.state.backend import reset_bucket_folder_cache
 
     sync_state._registry.clear()
     tombstones._registry.clear()
@@ -231,7 +233,7 @@ def mock_inventory_store(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     real store — so a real ``P2PInventoryStore`` would leak its SQLite
     connection into whichever later test triggers a GC pass.
     """
-    from hsync_client.p2p_inventory import P2PInventoryStore
+    from hsync_client.p2p.inventory import P2PInventoryStore
 
     store = MagicMock()
     monkeypatch.setattr(P2PInventoryStore, "for_bucket", lambda *_args, **_kwargs: store)
@@ -262,7 +264,7 @@ def _stub_p2p_ntp_probe(request: pytest.FixtureRequest, monkeypatch: pytest.Monk
     if getattr(request.module, "__name__", "").endswith("test_timesync"):
         return
     monkeypatch.setattr(
-        "hsync_client.timesync.start_ntp_clock_offset_probe",
+        "hsync_client.net.timesync.start_ntp_clock_offset_probe",
         lambda logger=None: None,
     )
 

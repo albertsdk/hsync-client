@@ -8,8 +8,8 @@ from unittest.mock import MagicMock, patch
 from hsync_common.models.file import File
 from requests import RequestException
 
-from hsync_client.events import UiEventName
-from hsync_client.transfer import upload_file
+from hsync_client.telemetry.events import UiEventName
+from hsync_client.transfer.upload import upload_file
 
 _BASE_CONFIG = {
     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
@@ -28,7 +28,7 @@ class TestUploadFile:
         """File with no filepath returns without uploading."""
         file = File(filepath="", sha256sum="abc123", size=100)
 
-        with patch("hsync_client.transfer.post") as mock_post:
+        with patch("hsync_client.transfer.upload.post") as mock_post:
             upload_file(file, check_size=False)
             mock_post.assert_not_called()
 
@@ -51,7 +51,7 @@ class TestUploadFile:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -60,8 +60,8 @@ class TestUploadFile:
                     "CID": "test-client",
                 },
             ),
-            patch("hsync_client.transfer.post", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload.post", return_value=mock_response),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
         ):
             upload_file(file, check_size=False)
 
@@ -77,7 +77,7 @@ class TestUploadFile:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -86,8 +86,8 @@ class TestUploadFile:
                     "CID": "test-client",
                 },
             ),
-            patch("hsync_client.transfer.post", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload.post", return_value=mock_response),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
         ):
             upload_file(file, check_size=False)
 
@@ -103,7 +103,7 @@ class TestUploadFile:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -112,8 +112,8 @@ class TestUploadFile:
                     "CID": "test-client",
                 },
             ),
-            patch("hsync_client.transfer.post", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload.post", return_value=mock_response),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
         ):
             upload_file(file, check_size=False)
 
@@ -129,7 +129,7 @@ class TestUploadFile:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -138,8 +138,8 @@ class TestUploadFile:
                     "CID": "test-client",
                 },
             ),
-            patch("hsync_client.transfer.post", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload.post", return_value=mock_response),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
         ):
             upload_file(file, check_size=False)
 
@@ -155,7 +155,7 @@ class TestUploadFile:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -166,8 +166,8 @@ class TestUploadFile:
                     "TRANSFER_RETRY_ATTEMPTS": 1,
                 },
             ),
-            patch("hsync_client.transfer.post", return_value=mock_response),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload.post", return_value=mock_response),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
         ):
             upload_file(file, check_size=False)
 
@@ -177,7 +177,7 @@ class TestUploadFile:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -186,7 +186,7 @@ class TestUploadFile:
                     "CID": "test-client",
                 },
             ),
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
         ):
             upload_file(file, check_size=False)  # Should not raise
 
@@ -199,7 +199,7 @@ class TestUploadFile:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {
                     "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
                     "REMOTE_BUCKET": "test",
@@ -210,8 +210,8 @@ class TestUploadFile:
                     "TRANSFER_RETRY_ATTEMPTS": 1,
                 },
             ),
-            patch("hsync_client.transfer.post") as mock_post,
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload.post") as mock_post,
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
         ):
             mock_post.side_effect = RequestException("Connection error")
             upload_file(file, check_size=False)
@@ -234,7 +234,7 @@ class TestUploadRetry:
 
         with (
             patch(
-                "hsync_client.transfer.CONFIG",
+                "hsync_client.transfer.upload.CONFIG",
                 {
                     **_BASE_CONFIG,
                     "LOCAL_BUCKET": str(tmp_path),
@@ -243,10 +243,10 @@ class TestUploadRetry:
                     "TRANSFER_RETRY_MAX_WAIT": 0,
                 },
             ),
-            patch("hsync_client.transfer._get_upload_status", return_value=("new", 0)),
-            patch("hsync_client.transfer.post", return_value=mock_response) as mock_post,
-            patch("hsync_client.transfer.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer.emit_event") as mock_emit,
+            patch("hsync_client.transfer.upload._get_upload_status", return_value=("new", 0)),
+            patch("hsync_client.transfer.upload.post", return_value=mock_response) as mock_post,
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.common.emit_event") as mock_emit,
         ):
             upload_file(file, check_size=False)
             # Exhausted all attempts before giving up.
@@ -287,8 +287,8 @@ class TestUploadFileSymlinkSafety:
             file = File(filepath=str(link))
 
             with (
-                patch("hsync_client.transfer.CONFIG", self._config(tmp_path)),
-                patch("hsync_client.transfer.post") as mock_post,
+                patch("hsync_client.transfer.upload.CONFIG", self._config(tmp_path)),
+                patch("hsync_client.transfer.upload.post") as mock_post,
             ):
                 upload_file(file, check_size=False)
                 mock_post.assert_not_called()
@@ -308,8 +308,8 @@ class TestUploadFileSymlinkSafety:
             file = File(filepath=str(link))
 
             with (
-                patch("hsync_client.transfer.CONFIG", self._config(tmp_path)),
-                patch("hsync_client.transfer.post") as mock_post,
+                patch("hsync_client.transfer.upload.CONFIG", self._config(tmp_path)),
+                patch("hsync_client.transfer.upload.post") as mock_post,
             ):
                 upload_file(file, check_size=False)
                 mock_post.assert_not_called()
@@ -327,11 +327,11 @@ class TestUploadFileSymlinkSafety:
             file = File(filepath=str(link))
 
             with (
-                patch("hsync_client.transfer.CONFIG", self._config(tmp_path)),
-                patch("hsync_client.transfer.emit_event") as mock_emit,
+                patch("hsync_client.transfer.upload.CONFIG", self._config(tmp_path)),
+                patch("hsync_client.transfer.upload.emit_event") as mock_emit,
             ):
                 upload_file(file, check_size=False)
-            from hsync_client.events import UiEventName
+            from hsync_client.telemetry.events import UiEventName
 
             names = [c.args[0] for c in mock_emit.call_args_list]
             assert UiEventName.security_rejected in names
@@ -351,9 +351,9 @@ class TestUploadFileSymlinkSafety:
         mock_response.status_code = 201
 
         with (
-            patch("hsync_client.transfer.CONFIG", self._config(tmp_path)),
-            patch("hsync_client.transfer._get_upload_status", return_value=("new", 0)),
-            patch("hsync_client.transfer.post", return_value=mock_response) as mock_post,
+            patch("hsync_client.transfer.upload.CONFIG", self._config(tmp_path)),
+            patch("hsync_client.transfer.upload._get_upload_status", return_value=("new", 0)),
+            patch("hsync_client.transfer.upload.post", return_value=mock_response) as mock_post,
         ):
             upload_file(file, check_size=False)
             mock_post.assert_called_once()

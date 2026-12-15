@@ -10,7 +10,8 @@ import threading
 import urllib.request
 from unittest.mock import patch
 
-from hsync_client.p2p_server import P2P_SERVER_MAX_THREADS, P2PServer
+from hsync_client.p2p.endpoints.core import P2P_SERVER_MAX_THREADS
+from hsync_client.p2p.server import P2PServer
 
 
 def test_start_uses_bounded_executor():
@@ -41,7 +42,7 @@ def test_concurrent_requests_are_served():
         statuses: list[int] = []
 
         def worker() -> None:
-            with patch("hsync_client.p2p_server.CONFIG", {"P2P_KEY": None}):
+            with patch("hsync_client.p2p.endpoints.core.CONFIG", {"P2P_KEY": None}):
                 with urllib.request.urlopen(
                     f"http://127.0.0.1:{port}/api/v1/health", timeout=10
                 ) as resp:

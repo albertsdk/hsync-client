@@ -25,9 +25,10 @@ from hsync_common.models.file import File
 from hsync_common.models.tombstone import tombstone_key
 from hsync_common.protocol.events import UiEventName
 
-from hsync_client import sync_state, tombstones
-from hsync_client.state_backend import reset_bucket_folder_cache, resolve_bucket_folder
-from hsync_client.sync import sync
+from hsync_client.state import sync_state, tombstones
+from hsync_client.state.backend import reset_bucket_folder_cache, resolve_bucket_folder
+from hsync_client.sync.cycle import sync
+from tests.sync_owner import patch_sync
 
 _CID = "PeerL1234567890ABCDEF"
 
@@ -42,7 +43,7 @@ def _track(bucket: Path, name: str, cfg: dict[str, Any]) -> None:
     path.write_bytes(b"content")
     info = File.get(str(path))
     assert info is not None
-    with patch("hsync_client.state_backend.CONFIG", cfg):
+    with patch("hsync_client.state.backend.CONFIG", cfg):
         sync_state.record_base(str(path), info.sha256sum or "ab" * 32)
     path.unlink()
 
@@ -68,24 +69,24 @@ def _run_sync(cfg: dict[str, Any], *, events: list[tuple[str, dict]]) -> tuple[A
 
     async def _run() -> Any:
         with (
-            patch("hsync_client.sync.CONFIG", cfg),
-            patch("hsync_client.state_backend.CONFIG", cfg),
-            patch("hsync_client.sync.get_files_remote", return_value=[]),
-            patch("hsync_client.sync.get_tombstones_remote", return_value={}),
-            patch("hsync_client.sync.push_tombstones_remote"),
-            patch("hsync_client.sync.get_dirs_remote", return_value=None),
-            patch("hsync_client.sync.emit_folder_size"),
-            patch("hsync_client.sync._cycle_preflight"),
-            patch("hsync_client.sync._cleanup_partial_files"),
-            patch("hsync_client.sync.ensure_hsynckeep_files"),
-            patch("hsync_client.sync.emit_warning"),
-            patch("hsync_client.sync.emit_warning_cleared"),
-            patch(
-                "hsync_client.sync.emit_event",
+            patch_sync("CONFIG", cfg),
+            patch("hsync_client.state.backend.CONFIG", cfg),
+            patch_sync("get_files_remote", return_value=[]),
+            patch_sync("get_tombstones_remote", return_value={}),
+            patch_sync("push_tombstones_remote"),
+            patch_sync("get_dirs_remote", return_value=None),
+            patch_sync("emit_folder_size"),
+            patch_sync("_cycle_preflight"),
+            patch_sync("_cleanup_partial_files"),
+            patch_sync("ensure_hsynckeep_files"),
+            patch_sync("emit_warning"),
+            patch_sync("emit_warning_cleared"),
+            patch_sync(
+                "emit_event",
                 side_effect=lambda name, **kw: events.append((name, kw)),
             ),
-            patch("hsync_client.tombstones.record_deletions_by_key", record),
-            patch("hsync_client.tombstones.flush"),
+            patch("hsync_client.state.tombstones.record_deletions_by_key", record),
+            patch("hsync_client.state.tombstones.flush"),
         ):
             return await sync()
 
@@ -114,7 +115,7 @@ class TestUnavailableFolder:
         events: list[tuple[str, dict]] = []
         # Resolve once first: the process memoizes that resolution, so the cycle
         # must re-read the marker on disk instead of trusting the cache.
-        with patch("hsync_client.state_backend.CONFIG", cfg):
+        with patch("hsync_client.state.backend.CONFIG", cfg):
             assert resolve_bucket_folder(str(bucket)) is not None
         (bucket / HSYNCFOLDER_FILENAME).unlink()
 
@@ -124,7 +125,7 @@ class TestUnavailableFolder:
         assert result.completed is False
         assert not (bucket / HSYNCFOLDER_FILENAME).exists(), "no re-anchoring into an empty mount"
         record.assert_not_called()
-        with patch("hsync_client.state_backend.CONFIG", cfg):
+        with patch("hsync_client.state.backend.CONFIG", cfg):
             assert list(sync_state.iter_merge_bases()), "merge bases survive"
         _cleanup()
 
@@ -147,7 +148,7 @@ class TestOutgoingDeletionGuard:
         record.assert_not_called()
         paused = [payload for name, payload in events if name == UiEventName.sync_paused]
         assert paused and paused[0]["side"] == "remote"
-        with patch("hsync_client.state_backend.CONFIG", cfg):
+        with patch("hsync_client.state.backend.CONFIG", cfg):
             assert list(sync_state.iter_merge_bases()), (
                 "the bases stay, so the next cycle re-evaluates"
             )
@@ -162,7 +163,7 @@ class TestOutgoingDeletionGuard:
         (bucket / "keep.txt").write_bytes(b"keep")
         info = File.get(str(bucket / "keep.txt"))
         assert info is not None
-        with patch("hsync_client.state_backend.CONFIG", cfg):
+        with patch("hsync_client.state.backend.CONFIG", cfg):
             sync_state.record_base(str(bucket / "keep.txt"), info.sha256sum or "ab" * 32)
 
         events: list[tuple[str, dict]] = []
@@ -208,7 +209,7 @@ def test_the_fixture_tracks_the_key_the_scan_reports(tmp_path):
     bucket.mkdir()
     cfg = _cfg(bucket)
     _track(bucket, "a.txt", cfg)
-    with patch("hsync_client.state_backend.CONFIG", cfg):
+    with patch("hsync_client.state.backend.CONFIG", cfg):
         keys = {key for key, _hash, _clock in sync_state.iter_merge_bases()}
     assert keys == {tombstone_key("a.txt")}
     _cleanup()

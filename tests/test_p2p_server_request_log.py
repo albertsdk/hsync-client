@@ -18,7 +18,7 @@ from unittest.mock import patch
 
 from aiohttp import HttpVersion
 
-from hsync_client.p2p_server import _AiohttpTransport
+from hsync_client.p2p.endpoints.transport import _AiohttpTransport
 
 
 def _build_transport(path: str) -> _AiohttpTransport:
@@ -39,7 +39,7 @@ def test_send_response_logs_the_request_line_with_its_query_string():
     )
     transport = _build_transport(query)
 
-    with patch("hsync_client.p2p_server.log") as mock_log:
+    with patch("hsync_client.p2p.endpoints.endpoints.log") as mock_log:
         transport.send_response(200)
 
     mock_log.debug.assert_called_once_with(f'192.168.1.102 - "GET {query} HTTP/1.1" 200 -')
@@ -48,7 +48,7 @@ def test_send_response_logs_the_request_line_with_its_query_string():
 def test_send_response_normalizes_an_http_status_to_its_code():
     transport = _build_transport("/api/v1/health")
 
-    with patch("hsync_client.p2p_server.log") as mock_log:
+    with patch("hsync_client.p2p.endpoints.endpoints.log") as mock_log:
         transport.send_response(HTTPStatus.OK)
 
     mock_log.debug.assert_called_once_with('192.168.1.102 - "GET /api/v1/health HTTP/1.1" 200 -')

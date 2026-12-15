@@ -2,7 +2,7 @@
 # Copyright (c) 2025 Alberto Basso
 
 """
-Tests for the structured UI-event emitter (hsync_client.events).
+Tests for the structured UI-event emitter (hsync_client.telemetry.events).
 
 These verify the JSON-Lines channel contract: events serialize to one valid,
 schema-versioned line per emit, the emitter is a no-op when no fd is attached,
@@ -20,8 +20,8 @@ from hsync_common.protocol.events import (
     parse_event_line,
 )
 
-from hsync_client import events
-from hsync_client.events import (
+from hsync_client.telemetry import events
+from hsync_client.telemetry.events import (
     EventEmitter,
     begin_activity,
     emit_event,

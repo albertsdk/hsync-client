@@ -23,7 +23,9 @@ from hsync_common.constants import HSYNCKEEP_FILENAME
 from hsync_common.models.file import File
 from hsync_common.models.tombstone import tombstone_key
 
-from hsync_client import master_maintenance, sync_state, tombstones
+from hsync_client.p2p import master_maintenance
+from hsync_client.state import sync_state, tombstones
+from tests.sync_owner import patch_sync
 
 REPEAT_TIMEOUT_S = 5.0
 
@@ -74,7 +76,7 @@ class TestLocalReconcileRepairsTheShare:
         keep.write_bytes(b"keep")
         keep_obj = File.get(str(keep))
         assert keep_obj is not None
-        with patch("hsync_client.state_backend.CONFIG", cfg):
+        with patch("hsync_client.state.backend.CONFIG", cfg):
             sync_state.record_base(str(path), file_obj.sha256sum or "", vclock={local: 1})
             sync_state.record_base(str(keep), keep_obj.sha256sum or "", vclock={local: 1})
             sync_state.flush()
@@ -83,8 +85,8 @@ class TestLocalReconcileRepairsTheShare:
         path.unlink()  # no watcher running: the disk is the only witness
 
         with (
-            patch("hsync_client.sync.CONFIG", cfg),
-            patch("hsync_client.state_backend.CONFIG", cfg),
+            patch_sync("CONFIG", cfg),
+            patch("hsync_client.state.backend.CONFIG", cfg),
         ):
             master_maintenance.local_reconcile()
 
@@ -111,8 +113,8 @@ class TestLocalReconcileRepairsTheShare:
         cfg = _config(tmp_path, _cid("L"))
 
         with (
-            patch("hsync_client.sync.CONFIG", cfg),
-            patch("hsync_client.state_backend.CONFIG", cfg),
+            patch_sync("CONFIG", cfg),
+            patch("hsync_client.state.backend.CONFIG", cfg),
         ):
             master_maintenance.local_reconcile()
 
@@ -126,8 +128,8 @@ class TestLocalReconcileRepairsTheShare:
         cfg = _config(tmp_path, _cid("L"))
 
         with (
-            patch("hsync_client.sync.CONFIG", cfg),
-            patch("hsync_client.state_backend.CONFIG", cfg),
+            patch_sync("CONFIG", cfg),
+            patch("hsync_client.state.backend.CONFIG", cfg),
         ):
             master_maintenance.local_reconcile()
 
@@ -145,8 +147,8 @@ class TestLocalReconcileRepairsTheShare:
         cfg = _config(tmp_path, _cid("L"))
 
         with (
-            patch("hsync_client.sync.CONFIG", cfg),
-            patch("hsync_client.state_backend.CONFIG", cfg),
+            patch_sync("CONFIG", cfg),
+            patch("hsync_client.state.backend.CONFIG", cfg),
         ):
             register_inflight_partial(str(live))
             try:
@@ -166,7 +168,7 @@ class TestMaintenanceThreadLifecycle:
         """The first pass is immediate: a stale marker has no other repairer."""
         calls: list[float] = []
         with patch(
-            "hsync_client.master_maintenance.local_reconcile",
+            "hsync_client.p2p.master_maintenance.local_reconcile",
             side_effect=lambda: calls.append(time.monotonic()),
         ):
             master_maintenance.start_master_maintenance(interval=0.05)
@@ -175,7 +177,7 @@ class TestMaintenanceThreadLifecycle:
     def test_stop_ends_the_pass(self):
         calls: list[float] = []
         with patch(
-            "hsync_client.master_maintenance.local_reconcile",
+            "hsync_client.p2p.master_maintenance.local_reconcile",
             side_effect=lambda: calls.append(time.monotonic()),
         ):
             master_maintenance.start_master_maintenance(interval=0.05)
@@ -187,7 +189,7 @@ class TestMaintenanceThreadLifecycle:
         assert len(calls) == settled
 
     def test_starting_twice_keeps_one_pass(self):
-        with patch("hsync_client.master_maintenance.local_reconcile"):
+        with patch("hsync_client.p2p.master_maintenance.local_reconcile"):
             master_maintenance.start_master_maintenance(interval=10)
             first = master_maintenance._thread
             master_maintenance.start_master_maintenance(interval=10)
@@ -202,7 +204,7 @@ class TestMaintenanceThreadLifecycle:
             calls.append(1)
             raise RuntimeError("walk failed")
 
-        with patch("hsync_client.master_maintenance.local_reconcile", side_effect=_fail):
+        with patch("hsync_client.p2p.master_maintenance.local_reconcile", side_effect=_fail):
             master_maintenance.start_master_maintenance(interval=0.02)
             assert _wait_for(lambda: len(calls) >= 3)
 
@@ -215,8 +217,8 @@ class TestMaintenanceThreadLifecycle:
 
         master_maintenance.stop_master_maintenance()
         with (
-            patch("hsync_client.master_maintenance.CONFIG", {"RESYNC": 0}),
-            patch("hsync_client.master_maintenance.local_reconcile", side_effect=_count),
+            patch("hsync_client.p2p.master_maintenance.CONFIG", {"RESYNC": 0}),
+            patch("hsync_client.p2p.master_maintenance.local_reconcile", side_effect=_count),
         ):
             master_maintenance.start_master_maintenance()
             assert _wait_for(lambda: calls == [1])
@@ -237,9 +239,9 @@ class TestRoleWiring:
     """The pass belongs to the serving stint."""
 
     def test_the_role_teardown_stops_the_pass(self):
-        from hsync_client.p2p_serving import _stop_p2p_serving
+        from hsync_client.p2p.serving import _stop_p2p_serving
 
-        with patch("hsync_client.p2p_serving.stop_master_maintenance") as stop:
+        with patch("hsync_client.p2p.serving.stop_master_maintenance") as stop:
             _stop_p2p_serving(None, None)
 
         stop.assert_called_once_with()
