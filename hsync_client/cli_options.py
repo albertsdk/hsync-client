@@ -321,6 +321,7 @@ def _build_run_options(values: Mapping[str, Any], **overrides: Any) -> RunOption
             never_master=overrides.get("never_master", False),
             temporary_host=overrides.get("temporary_host", False),
             temporary_creator_cid=overrides.get("temporary_creator_cid"),
+            temporary_rendezvous=overrides.get("temporary_rendezvous", False),
             p2p_trust=overrides.get("p2p_trust"),
             p2p_allow_unauthenticated=overrides.get("p2p_allow_unauthenticated", False),
             p2p_allow_unauthenticated_writes=overrides.get(
@@ -1260,9 +1261,21 @@ TemporaryHostOpt = Annotated[
             "direction; peer-mesh block serving, peer fetching, delta transfer "
             "and symlinks are off; delete/rename/permission propagation is "
             "disabled in every direction, including Exchange; discovery is "
-            "mDNS-only. The Desktop supplies the invite and ephemeral state. "
-            "Incompatible with --never-master, --once, rendezvous options, "
-            "--no-mdns and --no-publish-inventory."
+            "mDNS-only unless --temporary-rendezvous is set. The Desktop supplies "
+            "the invite and ephemeral state. Incompatible with --never-master, "
+            "--once, --no-mdns and --no-publish-inventory."
+        ),
+        rich_help_panel="P2P Mode",
+    ),
+]
+TemporaryRendezvousOpt = Annotated[
+    bool,
+    typer.Option(
+        "--temporary-rendezvous",
+        help=(
+            "Discover a temporary session through the --rendezvous-server "
+            "endpoints instead of local mDNS, so the creator and participant "
+            "reach each other across networks."
         ),
         rich_help_panel="P2P Mode",
     ),
@@ -1274,7 +1287,8 @@ TemporaryCreatorCidOpt = Annotated[
         help=(
             "Join a temporary session: only the given creator CID may coordinate "
             "this run (implies --never-master, waits for the creator, uses the "
-            "same mDNS-only and no-delete/rename/permission temporary policy)."
+            "same discovery and no-delete/rename/permission temporary policy; "
+            "cross-network discovery needs --temporary-rendezvous)."
         ),
         metavar="CID",
         show_default=False,

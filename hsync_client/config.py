@@ -619,7 +619,14 @@ def get_rendezvous_server_endpoints() -> tuple[HostPort, ...]:
     ``hsync_common.endpoint.parse_endpoint_list`` SSOT and the channel default
     port applied, so ``a`` and ``a:443`` are one destination. An empty result
     means the mDNS-only plan.
+
+    A temporary session is mDNS-only unless it opted in with
+    ``--temporary-rendezvous`` (``TEMPORARY_RENDEZVOUS``): this is the single
+    rendezvous entry point, so the invariant lives here and no run can pick up a
+    configured server by accident.
     """
+    if CONFIG.get("TEMPORARY_ACTIVE") and not CONFIG.get("TEMPORARY_RENDEZVOUS"):
+        return ()
     endpoints = parse_endpoint_list(
         get_env_settings().rendezvous_server_endpoints,
         strict=True,
@@ -1078,6 +1085,8 @@ class HsyncConfig(TypedDict):
     TEMPORARY_ACTIVE: bool
     TEMPORARY_HOST: bool
     TEMPORARY_CREATOR_CID: str | None
+    # Temporary session may use rendezvous discovery (opt-in per run)
+    TEMPORARY_RENDEZVOUS: bool
     # The single CID allowed to win the P2P master election for this run
     P2P_ELIGIBLE_MASTER_CID: str | None
     # P2P master trust policy (ADR-0040; default ask)

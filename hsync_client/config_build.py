@@ -363,6 +363,7 @@ def _build_config(
         "TEMPORARY_ACTIVE": temporary_mode,
         "TEMPORARY_HOST": temporary_host,
         "TEMPORARY_CREATOR_CID": temporary_creator_cid,
+        "TEMPORARY_RENDEZVOUS": p2p.temporary_rendezvous,
         "P2P_ELIGIBLE_MASTER_CID": eligible_master_cid,
         "P2P_TRUST": resolve_self_signed_policy(p2p.p2p_trust, env_default=get_p2p_trust()),
         "P2P_SERVE_BLOCKS": (

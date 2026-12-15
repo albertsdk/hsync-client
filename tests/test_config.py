@@ -10,6 +10,7 @@ import tempfile
 import pytest
 
 from hsync_client.config import (
+    CONFIG,
     EnvSettings,
     get_api_key,
     get_env_settings,
@@ -494,5 +495,46 @@ class TestP2PGroup:
         get_env_settings.cache_clear()
         try:
             assert get_p2p_group() is None
+        finally:
+            get_env_settings.cache_clear()
+
+
+class TestTemporaryRendezvousInvariant:
+    """A temporary run is mDNS-only unless the desktop opted in per session."""
+
+    def test_temporary_run_without_opt_in_ignores_the_env(self, monkeypatch):
+        from hsync_client.config import get_rendezvous_server_endpoints
+
+        monkeypatch.setenv("HSYNC_RENDEZVOUS_SERVER_ENDPOINTS", "rdv.example.net")
+        get_env_settings.cache_clear()
+        try:
+            monkeypatch.setitem(CONFIG, "TEMPORARY_ACTIVE", True)
+            monkeypatch.setitem(CONFIG, "TEMPORARY_RENDEZVOUS", False)
+            assert get_rendezvous_server_endpoints() == ()
+        finally:
+            get_env_settings.cache_clear()
+
+    def test_temporary_run_with_opt_in_uses_the_env(self, monkeypatch):
+        from hsync_client.config import get_rendezvous_server_endpoints
+
+        monkeypatch.setenv("HSYNC_RENDEZVOUS_SERVER_ENDPOINTS", "rdv.example.net")
+        get_env_settings.cache_clear()
+        try:
+            monkeypatch.setitem(CONFIG, "TEMPORARY_ACTIVE", True)
+            monkeypatch.setitem(CONFIG, "TEMPORARY_RENDEZVOUS", True)
+            endpoints = get_rendezvous_server_endpoints()
+            assert [ep.host for ep in endpoints] == ["rdv.example.net"]
+        finally:
+            get_env_settings.cache_clear()
+
+    def test_normal_run_is_unaffected(self, monkeypatch):
+        from hsync_client.config import get_rendezvous_server_endpoints
+
+        monkeypatch.setenv("HSYNC_RENDEZVOUS_SERVER_ENDPOINTS", "rdv.example.net")
+        get_env_settings.cache_clear()
+        try:
+            monkeypatch.setitem(CONFIG, "TEMPORARY_ACTIVE", False)
+            monkeypatch.setitem(CONFIG, "TEMPORARY_RENDEZVOUS", False)
+            assert len(get_rendezvous_server_endpoints()) == 1
         finally:
             get_env_settings.cache_clear()

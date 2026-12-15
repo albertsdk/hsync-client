@@ -1286,7 +1286,7 @@ detect which buckets exist.
 
 ## Temporary sharing (desktop opt-in)
 
-Two session-only CLI flags configure an ephemeral share started by the Desktop:
+Three session-only CLI flags configure an ephemeral share started by the Desktop:
 
 - `--temporary-host` (`hsync_client/cli.py::p2p`): this run is the creator and the
   only eligible coordinator. The host's `--sync-direction` is the creator's
@@ -1298,12 +1298,24 @@ Two session-only CLI flags configure an ephemeral share started by the Desktop:
 
 `--sync-direction` only selects the transfer direction. The no-destructive
 policy below is a property of the temporary session and applies in every
-direction, including Exchange. Both flags force mDNS-only discovery for that
-session; normal P2P rendezvous and mDNS are unchanged.
+direction, including Exchange.
+
+Discovery is local mDNS. `--temporary-rendezvous` (both roles) switches the
+session to the `--rendezvous-server` endpoints, so a creator and a participant
+on different networks meet through the rendezvous data plane; the rendezvous
+server is required with that flag. The gate lives in the single getter:
+`hsync_client/config.py::get_rendezvous_server_endpoints` returns an empty tuple
+unless the run is `TEMPORARY_ACTIVE` **and** `TEMPORARY_RENDEZVOUS`, so a
+temporary session without the flag never reads a configured server. Rendezvous
+TLS trust and transport options then apply as in normal P2P mode; a participant
+is a slave (`--never-master`), so it only subscribes and needs no local data
+port. The rendezvous pin lives in the ephemeral `HSYNC_STATE_DIR`, so it is
+per session, while the creator's peer pin is the invite fingerprint under
+`--p2p-trust strict`.
 
 `hsync_client/config_build.py::_build_config` sets `TEMPORARY_ACTIVE`,
-`TEMPORARY_HOST`, `TEMPORARY_CREATOR_CID` and `P2P_ELIGIBLE_MASTER_CID` (the host's
-own CID, or the joiner's creator), forces mesh/delta off
+`TEMPORARY_HOST`, `TEMPORARY_CREATOR_CID`, `TEMPORARY_RENDEZVOUS` and
+`P2P_ELIGIBLE_MASTER_CID` (the host's own CID, or the joiner's creator), forces mesh/delta off
 (`P2P_SERVE_BLOCKS`, `P2P_FETCH_FROM_PEERS`, `DELTA_ENABLED`) and overrides
 `P2P_NEVER_MASTER` for the host. `hsync_client/p2p_peers.py::PeerManager` filters
 election candidates to the eligible CID while keeping every peer in presence and

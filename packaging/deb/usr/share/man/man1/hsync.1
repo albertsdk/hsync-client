@@ -487,24 +487,32 @@ For this temporary session only, in every direction including Exchange:
 .B \-\-sync\-direction
 selects the transfer direction; peer-mesh block serving, peer fetching, delta
 transfer and symlink operations are off; delete, rename and permission-only
-propagation are disabled. Discovery is mDNS-only for this session; normal P2P
-still supports rendezvous servers and mDNS. Intended to be
-started by the Desktop, which supplies the invite and the ephemeral state
-directory. Incompatible with
+propagation are disabled. Discovery is local mDNS, or the
+.B \-\-rendezvous\-server
+endpoints with
+.BR \-\-temporary\-rendezvous .
+The Desktop supplies the invite and the ephemeral state directory. Incompatible with
 .B \-\-never\-master,
 .B \-\-once,
-rendezvous\-server options, disabled mDNS and disabled inventory publication.
+disabled mDNS and disabled inventory publication.
 .TP
 .BI \-\-temporary\-creator\-cid\fP= CID
-Join a temporary share as a participant: only the given creator CID is eligible
-to coordinate the run. Implies
+Join a temporary share as a participant: only the given creator CID coordinates
+the run. Implies
 .B \-\-never\-master
 and rejects
 .BR \-\-prefer\-master ;
 it waits for the creator instead of promoting another device. It uses the same
-temporary policy: mDNS-only discovery and no delete, rename or permission-only
+temporary policy and no delete, rename or permission-only
 propagation in any direction. Mutually exclusive with
 .BR \-\-temporary\-host .
+.TP
+.B \-\-temporary\-rendezvous
+Discover a temporary session through the
+.B \-\-rendezvous\-server
+endpoints instead of local mDNS, so the creator and participant reach each other
+across networks. The rendezvous\-server TLS trust and transport options apply as
+in normal P2P mode.
 .TP
 .BI \-\-p2p\-trust\fP= POLICY
 Trust policy for the elected p2p master. One of:

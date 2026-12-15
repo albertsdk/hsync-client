@@ -102,6 +102,8 @@ class P2POptions:
     # two are mutually exclusive and are opt-in; a normal P2P run leaves both off.
     temporary_host: bool = False
     temporary_creator_cid: str | None = None
+    # Let a temporary session use rendezvous discovery (cross-network).
+    temporary_rendezvous: bool = False
     p2p_allow_unauthenticated: bool = False
     p2p_allow_unauthenticated_writes: bool = False
     peer_role: str | None = None

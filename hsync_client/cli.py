@@ -95,6 +95,7 @@ from hsync_client.cli_options import (
     SyncDirectionOpt,
     TemporaryCreatorCidOpt,
     TemporaryHostOpt,
+    TemporaryRendezvousOpt,
     TrashDirOpt,
     TrashMaxSizeOpt,
     TrashOpt,
@@ -300,6 +301,7 @@ def p2p(  # noqa: C901
     never_master: NeverMasterOpt = False,
     temporary_host: TemporaryHostOpt = False,
     temporary_creator_cid: TemporaryCreatorCidOpt = None,
+    temporary_rendezvous: TemporaryRendezvousOpt = False,
     p2p_trust: P2PTrustOpt = None,
     allow_unauthenticated_writes: AllowUnauthenticatedWritesOpt = False,
     allow_unauthenticated_p2p: AllowUnauthenticatedP2POpt = False,
@@ -483,16 +485,21 @@ def p2p(  # noqa: C901
                 "temporary sharing is continuous: --once is incompatible with "
                 "--temporary-host/--temporary-creator-cid."
             )
-        if rendezvous_endpoints or rendezvous_server_fingerprint or rendezvous_server_tofu:
+        if not temporary_rendezvous and (
+            rendezvous_endpoints or rendezvous_server_fingerprint or rendezvous_server_tofu
+        ):
             raise typer.BadParameter(
-                "temporary sharing is discovered over mDNS only; rendezvous-server "
-                "options are incompatible with --temporary-host/"
-                "--temporary-creator-cid."
+                "temporary sharing is discovered over mDNS only unless "
+                "--temporary-rendezvous is set; rendezvous-server options are "
+                "incompatible with --temporary-host/--temporary-creator-cid."
             )
-        if rendezvous_transport is not None or rendezvous_server_trust is not None:
+        if not temporary_rendezvous and (
+            rendezvous_transport is not None or rendezvous_server_trust is not None
+        ):
             raise typer.BadParameter(
-                "temporary sharing is discovered over mDNS only; rendezvous transport "
-                "and trust options are incompatible with --temporary-host/"
+                "temporary sharing is discovered over mDNS only unless "
+                "--temporary-rendezvous is set; rendezvous transport and trust "
+                "options are incompatible with --temporary-host/"
                 "--temporary-creator-cid."
             )
         if not effective_mdns or no_mdns:
@@ -580,6 +587,7 @@ def p2p(  # noqa: C901
             never_master=never_master,
             temporary_host=temporary_host,
             temporary_creator_cid=temporary_creator_cid,
+            temporary_rendezvous=temporary_rendezvous,
             p2p_trust=p2p_trust,
             peer_role=peer_role,
             serve_blocks=not no_serve_peer_blocks,

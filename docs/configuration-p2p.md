@@ -23,8 +23,9 @@ p2p configuration for peer-to-peer synchronization without a central server.
 | *(data relay)* | No client option: when no advertised candidate is reachable (both peers behind carrier-grade NAT) the client relays the data plane through the rendezvous automatically, if the node's relay is enabled (the default; `--no-relay` disables it) | — (last resort; see [Sync across networks](p2p-rendezvous.md#behind-carrier-grade-nat-mobile-hotspot-guest-network)) |
 | `--prefer-master` | Prefer this device as the master | `false` (CLI only) |
 | `--never-master` | Prevent this device from ever becoming master | `false` |
-| `--temporary-host` | Run as the creator of a temporary share: one eligible coordinator, mDNS-only discovery, no mesh/delta/symlinks, and no delete/rename/permission propagation in any direction (including Exchange); `--sync-direction` selects only the transfer direction; the Desktop supplies the folder and ephemeral state | `false` |
-| `--temporary-creator-cid` | Join a temporary share as a participant: only this creator CID may coordinate the run; implies `--never-master`, waits for the creator, and uses the same mDNS-only/no-destructive temporary policy | — |
+| `--temporary-host` | Run as the creator of a temporary share: one eligible coordinator, no mesh/delta/symlinks, and no delete/rename/permission propagation in any direction (including Exchange); `--sync-direction` selects only the transfer direction; discovery is local mDNS (or the rendezvous servers given with `--temporary-rendezvous`); the Desktop supplies the folder and ephemeral state | `false` |
+| `--temporary-creator-cid` | Join a temporary share as a participant: only this creator CID may coordinate the run; implies `--never-master`, waits for the creator, and uses the same no-destructive temporary policy | — |
+| `--temporary-rendezvous` | Discovery for a temporary session is local mDNS; with this flag the session instead uses the `--rendezvous-server` endpoints, so the creator and participant reach each other across networks | `false` |
 | `--p2p-trust` | P2P master trust policy: `auto` (stored pin, else pin the first sighting), `ask` (confirm an unknown master on a terminal, fail closed without one), `accept-new` (pin the first sighting silently) or `strict` (require an explicit pin) | `ask` |
 | `--peer-role` | Peer-mesh role preset: `full` (serve, fetch, publish), `leech` (fetch only), `seed` (serve and publish, never fetch), `off` (none) | `full` |
 | `--no-serve-peer-blocks` | Do not serve file blocks to peers for this run; overrides an enabled environment setting | `false` |
@@ -57,9 +58,10 @@ bucket** or a **private node**, so it has to match the operator's `bucket=<key>`
 entry.
 
 The `p2p` subcommand and `--prefer-master` have no environment-variable equivalents.
-The two temporary-sharing flags are session-only and also have no environment
-variable: they are meant for the Desktop's ephemeral share, which generates the
-passphrase and an isolated `HSYNC_STATE_DIR`, and are mutually exclusive.
+The temporary-sharing flags are session-only and also have no environment
+variable: they are meant for the Desktop's ephemeral share, the one place that sets the
+passphrase and an isolated `HSYNC_STATE_DIR`. `--temporary-host` and
+`--temporary-creator-cid` are mutually exclusive.
 
 ## Master Election Controls
 
@@ -80,12 +82,15 @@ Peer seeders are selected through that master and receive their own persistent
 
 ## Temporary sessions
 
-The two temporary flags are session-only (no environment equivalent) and are
-mutually exclusive. A temporary session has a fixed coordinator and is
-**mDNS-only**: normal P2P still supports rendezvous servers and mDNS, but
-`--rendezvous-server*`, `--no-mdns`, `--once` and `--no-publish-inventory` are
-rejected with these flags. `--sync-direction` only selects the transfer
-direction; the temporary policy is independent of it.
+The temporary flags are session-only (no environment equivalent);
+`--temporary-host` and `--temporary-creator-cid` are mutually exclusive. A
+temporary session has a fixed coordinator and is **mDNS-only** unless
+`--temporary-rendezvous` is given, in which case the creator and participant meet
+through the `--rendezvous-server` endpoints (normal P2P still supports rendezvous
+servers and mDNS). Without the opt-in, `--rendezvous-server*` options are
+rejected with these flags, and `--no-mdns`, `--once` and `--no-publish-inventory`
+are always rejected. `--sync-direction` only selects the transfer direction;
+the temporary policy is independent of it.
 
 | Direction | Participant behavior | Temporary serving policy |
 | --- | --- | --- |
@@ -136,7 +141,7 @@ Both must be explicit: a TTY or `--allow-deletions` never grants them.
 | `HSYNC_P2P_ALLOW_UNAUTHENTICATED_WRITES` | Dangerously allow p2p filesystem mutations with no shared key | `false` |
 | `HSYNC_P2P_ALLOW_UNAUTHENTICATED` | Explicitly acknowledge running p2p without a shared key (peers unauthenticated, reads open) | `false` |
 | `HSYNC_P2P_LISTEN_PORT` | p2p master port (`1`–`65535`); unset keeps CLI auto (`0`) | — |
-| `HSYNC_RENDEZVOUS_SERVER_ENDPOINTS` | Ordered, comma-separated rendezvous-server endpoints for cross-network rendezvous (`host`, `host:port`, `[IPv6]`, `[IPv6]:port`; QUIC/UDP or TLS/TCP, no scheme). The client leases **and queries every reachable entry** and merges the peers. Unset = mDNS-only | — |
+| `HSYNC_RENDEZVOUS_SERVER_ENDPOINTS` | Ordered, comma-separated rendezvous-server endpoints for cross-network rendezvous (`host`, `host:port`, `[IPv6]`, `[IPv6]:port`; QUIC/UDP or TLS/TCP, no scheme). The client leases **and queries every reachable entry** and merges the peers. Unset = mDNS-only. A temporary session reads it only with `--temporary-rendezvous` | — |
 | `HSYNC_RENDEZVOUS_SERVER_EXTRA_PORTS` | Extra ports tried on **each** endpoint for **both** transports, comma-separated and ordered (dial fallback); e.g. `53` so a client whose **egress firewall** blocks port 443 on one transport can still reach the same node on 53. Tried after the endpoint's own/default port | — |
 | `HSYNC_RENDEZVOUS_SERVER_FINGERPRINTS` | Pins **per endpoint**: `ENDPOINT=FINGERPRINT[|FINGERPRINT]`, comma-separated (`sha256:<hex>` or bare hex; `|` separates the rotation window). A pin must name a configured endpoint; a bare fingerprint is accepted only with one endpoint. With several servers each keeps its own identity | — |
 | `HSYNC_RENDEZVOUS_SERVER_TOFU` | Trust a discovery server's certificate on first use (`1` = on) | `false` |

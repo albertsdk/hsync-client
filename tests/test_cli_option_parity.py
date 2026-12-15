@@ -96,6 +96,7 @@ P2P_ONLY_OPTIONS = frozenset(
         "p2p_quic",
         "temporary_host",
         "temporary_creator_cid",
+        "temporary_rendezvous",
     }
 )
 

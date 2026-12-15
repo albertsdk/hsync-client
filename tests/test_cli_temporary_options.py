@@ -7,12 +7,20 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+import pytest
 from typer.testing import CliRunner
 
 from hsync_client.cli import app
 
 runner = CliRunner()
 _CREATOR = "TestClientA1234567890"
+
+
+@pytest.fixture(autouse=True)
+def _no_inherited_rendezvous(monkeypatch):
+    """A developer shell may export env endpoints; temporary runs read them."""
+    monkeypatch.delenv("HSYNC_RENDEZVOUS_SERVER_ENDPOINTS", raising=False)
+    monkeypatch.delenv("HSYNC_RENDEZVOUS_SERVER_TRUST", raising=False)
 
 
 def _p2p(*extra: str):
@@ -51,6 +59,30 @@ class TestTemporaryHost:
         mock_run_sync.assert_not_called()
 
     @patch("hsync_client.main_logic.run_sync")
+    def test_host_rejects_rendezvous_trust_without_opt_in(self, mock_run_sync):
+        result = _p2p("--temporary-host", "--rendezvous-server-trust", "auto")
+        assert result.exit_code != 0
+        assert "--temporary-rendezvous" in result.output
+        mock_run_sync.assert_not_called()
+
+    @patch("hsync_client.main_logic.run_sync")
+    def test_host_accepts_rendezvous_with_opt_in(self, mock_run_sync):
+        result = _p2p(
+            "--temporary-host",
+            "--temporary-rendezvous",
+            "--rendezvous-server",
+            "rdv.example.net",
+            "--rendezvous-server-trust",
+            "auto",
+            "--sync-direction",
+            "download-only",
+        )
+        assert result.exit_code == 0, result.output
+        options = mock_run_sync.call_args.args[0]
+        assert options.p2p.temporary_rendezvous is True
+        assert options.endpoints.rendezvous_server_endpoints
+
+    @patch("hsync_client.main_logic.run_sync")
     def test_host_rejects_disabled_inventory(self, mock_run_sync):
         result = _p2p("--temporary-host", "--no-publish-inventory")
         assert result.exit_code != 0
@@ -81,6 +113,29 @@ class TestTemporaryJoiner:
         assert result.exit_code != 0
         assert "--prefer-master" in result.output
         mock_run_sync.assert_not_called()
+
+    @patch("hsync_client.main_logic.run_sync")
+    def test_joiner_defaults_to_mdns_only(self, mock_run_sync):
+        result = _p2p("--temporary-creator-cid", _CREATOR, "--sync-direction", "upload-only")
+        assert result.exit_code == 0, result.output
+        options = mock_run_sync.call_args.args[0]
+        assert options.p2p.temporary_rendezvous is False
+
+    @patch("hsync_client.main_logic.run_sync")
+    def test_joiner_accepts_rendezvous_with_opt_in(self, mock_run_sync):
+        result = _p2p(
+            "--temporary-creator-cid",
+            _CREATOR,
+            "--temporary-rendezvous",
+            "--rendezvous-server",
+            "rdv.example.net",
+            "--sync-direction",
+            "upload-only",
+        )
+        assert result.exit_code == 0, result.output
+        options = mock_run_sync.call_args.args[0]
+        assert options.p2p.temporary_rendezvous is True
+        assert options.endpoints.rendezvous_server_endpoints
 
     @patch("hsync_client.main_logic.run_sync")
     def test_host_and_joiner_are_mutually_exclusive(self, mock_run_sync):
