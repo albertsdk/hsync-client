@@ -18,11 +18,11 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from hsync_common.stun import is_binding_request
+from hsync_common.stun import is_binding_request, parse_binding_response
 from loguru import logger as log
 
 from hsync_client.net.nat import TCP_PROTO, UDP_PROTO, CandidateEndpoint
-from hsync_client.net.stun import binding_request, parse_xor_mapped_address
+from hsync_client.net.stun import binding_request
 from hsync_client.net.tls import load_or_create_master_cert
 from hsync_client.p2p.transport import master_connect as p2p_master_connect
 from hsync_client.p2p.transport.direct import DirectAcceptor, DirectDialer, DirectTunnel
@@ -170,7 +170,7 @@ async def test_the_data_socket_answers_stun_for_a_would_be_puncher(tmp_path, mon
         transport.sendto(request.payload, ("127.0.0.1", published))
         answer = await asyncio.wait_for(received.get(), timeout=10.0)
 
-        mapped = parse_xor_mapped_address(answer, request.transaction_id)
+        mapped = parse_binding_response(answer, request.transaction_id)
         assert mapped is not None
         assert (mapped.host, mapped.port) == ("127.0.0.1", probe_port)
     finally:

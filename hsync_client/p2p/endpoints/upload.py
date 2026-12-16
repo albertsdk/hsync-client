@@ -36,7 +36,7 @@ from hsync_common.protocol.transfer_progress import (
     build_p2p_file_progress,
 )
 from hsync_common.transfer_paths import transfer_sidecar
-from hsync_common.upload_status import probe_resumable_upload
+from hsync_common.upload_status import parse_upload_byte_count, probe_resumable_upload
 from loguru import logger as log
 
 from hsync_client.config.constants import ActionLabel
@@ -136,6 +136,8 @@ class _UploadContext:
     # Kept apart from ``tmp_path``, which the resume answers clear to keep the
     # artifact: the registration must not outlive the writer either way.
     registered_partial: str | None = None
+    # The declared total size (``0`` = undeclared), validated with the form.
+    declared_size: int = 0
 
 
 def _path_lock_for(dest_path: str) -> threading.Lock:
@@ -302,7 +304,7 @@ class _UploadEndpointsMixin(_UploadEndpointBase):
         # The wire path is always "/"-separated (the frame's own contract); the
         # destination path is native.
         rel = rel_dest.replace("\\", "/")
-        total = max(0, declared_size)
+        total = declared_size
         transfer_id = form_fields.get("transfer_id") or None
         try:
             build_p2p_file_progress(file=rel, transferred=0, total=total, transfer_id=transfer_id)
@@ -331,6 +333,8 @@ class _UploadEndpointsMixin(_UploadEndpointBase):
         local_bucket: str,
     ) -> Callable[[bytes], Any]:
         """Validate the upload form and open the write path for the file part."""
+        offset_val = parse_upload_byte_count(form_fields.get("offset"), "offset")
+        ctx.declared_size = parse_upload_byte_count(form_fields.get("size"), "size")
         path = form_fields.get("path", "")
         is_compressed_local = form_fields.get("compressed", "false").lower() == "true"
 
@@ -384,10 +388,6 @@ class _UploadEndpointsMixin(_UploadEndpointBase):
         # .part file whose size must match the declared offset.
         # Compressed uploads are not resumable (the resumable path
         # never decompresses, mirroring the central server).
-        try:
-            offset_val = int(form_fields.get("offset", "0") or "0")
-        except (TypeError, ValueError):
-            offset_val = 0
         if temporary_receive_only:
             offset_val = 0
         is_resumable = offset_val > 0
@@ -419,10 +419,7 @@ class _UploadEndpointsMixin(_UploadEndpointBase):
         # content. The shared inbound_size_cap policy applies
         # min(declared, MAX_INBOUND_SIZE), with MAX_INBOUND_SIZE as the
         # only bound when no size is declared at all.
-        try:
-            declared_size = int(form_fields.get("size", ""))
-        except (TypeError, ValueError):
-            declared_size = -1
+        declared_size = ctx.declared_size
         cap = inbound_size_cap(
             declared_size if declared_size > 0 else None,
             core.CONFIG.get("MAX_INBOUND_SIZE", 0),
@@ -450,7 +447,7 @@ class _UploadEndpointsMixin(_UploadEndpointBase):
             if resync
             else progress_reporter(
                 dest_path_local,
-                max(0, declared_size),
+                declared_size,
                 "download",
                 echo=self._upload_progress_echo(form_fields, rel_dest, declared_size),
                 peer_cid=form_fields.get("cid", ""),
@@ -502,19 +499,14 @@ class _UploadEndpointsMixin(_UploadEndpointBase):
         ctx.out_file = None
         ctx.raw_file = None
 
-    def _maybe_partial_upload_response(
-        self, ctx: _UploadContext, form_fields: dict[str, str]
-    ) -> bool:
+    def _maybe_partial_upload_response(self, ctx: _UploadContext) -> bool:
         """Answer 202 with the new offset when the declared size is not reached."""
         tmp_path = ctx.tmp_path
         assert tmp_path is not None
         # Resumable upload: check if the file is complete. If the
         # declared size has not been reached, keep the .part file and
         # return 202 so the client can resume from the new offset.
-        try:
-            declared_size = int(form_fields.get("size", "0") or "0")
-        except (TypeError, ValueError):
-            declared_size = 0
+        declared_size = ctx.declared_size
         if declared_size > 0:
             written_bytes = Path(tmp_path).stat().st_size
             if written_bytes < declared_size:
@@ -544,7 +536,7 @@ class _UploadEndpointsMixin(_UploadEndpointBase):
                 return True
         return False
 
-    def _send_resync_response(self, ctx: _UploadContext, form_fields: dict[str, str]) -> None:
+    def _send_resync_response(self, ctx: _UploadContext) -> None:
         """Answer 202 with the .part's true offset after a preflight divergence.
 
         The .part this master holds has a different size than the offset the
@@ -553,10 +545,7 @@ class _UploadEndpointsMixin(_UploadEndpointBase):
         ``upload-status`` and resumes from (or restarts at) the reported
         offset.
         """
-        try:
-            declared_size = int(form_fields.get("size", "0") or "0")
-        except (TypeError, ValueError):
-            declared_size = 0
+        declared_size = ctx.declared_size
         offset = max(0, ctx.resync or 0)
         self._send_json_response(
             core.HTTP_ACCEPTED,
@@ -978,10 +967,10 @@ class _UploadEndpointsMixin(_UploadEndpointBase):
             self._close_upload_stream(ctx)
 
             if ctx.resync is not None:
-                self._send_resync_response(ctx, form_fields)
+                self._send_resync_response(ctx)
                 return
 
-            if self._maybe_partial_upload_response(ctx, form_fields):
+            if self._maybe_partial_upload_response(ctx):
                 return
 
             self._finalize_upload(ctx, form_fields)

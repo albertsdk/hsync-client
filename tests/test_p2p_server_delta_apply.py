@@ -156,3 +156,18 @@ def test_a_missing_literal_is_400(server):
     response = _apply(port, "file.bin", _metadata(base, _new()), None)
 
     assert response.status_code == 400
+
+
+@pytest.mark.parametrize("field", ["new_size", "payload_size"])
+def test_a_boolean_size_is_400(server, field):
+    """Regression: a JSON boolean is not a size (the REST server refuses it too)."""
+    port, root = server
+    base = _base()
+    (root / "file.bin").write_bytes(base)
+    metadata = _metadata(base, b"x", payload_size=1, ops=_data_op(1))
+    metadata[field] = True
+
+    response = _apply(port, "file.bin", metadata, b"x")
+
+    assert response.status_code == 400, response.text
+    assert (root / "file.bin").read_bytes() == base

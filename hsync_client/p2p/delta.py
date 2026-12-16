@@ -46,24 +46,25 @@ from hsync_common.constants import (
 )
 from hsync_common.delta import (
     MISMATCH_HASH,
+    DeltaDownloadRefusal,
     DeltaTokenStore,
     ReconstructionMismatch,
     TokenStoreFull,
-    changed_block_ratio,
     compute_signatures,
-    is_delta_worthwhile,
-    match_file_to_bounded_literal,
     optimal_block_size,
+    plan_delta_download,
     reconstruct_and_verify,
 )
-from hsync_common.hashing import compute_sha256, is_sha256_hex
+from hsync_common.hashing import compute_sha256
 from hsync_common.ignore import should_skip
 from hsync_common.models.delta import (
     BlockSignature,
-    DeltaOp,
+    DeltaApplyInstructions,
+    DeltaMetadataField,
+    InvalidDeltaMetadata,
     delta_download_payload,
     delta_signatures_payload,
-    parse_op_payload,
+    parse_delta_apply_instructions,
     sanitize_signature_list,
     validate_op_bounds,
 )
@@ -387,36 +388,11 @@ def handle_delta_signatures_post(handler: _DeltaHandler) -> None:
     literal_path = os.path.join(_get_payload_dir(), f"delta_literals_{uuid.uuid4().hex}.bin")
 
     with _delta_compute_sem:
-        ops, literal_size, capped = match_file_to_bounded_literal(
-            filepath,
-            sigs,
-            block_size,
-            literal_path,
-            limit=DELTA_MAX_LITERAL_SIZE,
-        )
-
-    if capped:
-        os.remove(literal_path)
-        handler._send_json_response(
-            _HTTP_OK, {"delta": False, "reason": "literal_payload_too_large"}
-        )
+        plan = plan_delta_download(filepath, sigs, block_size, literal_path)
+    if isinstance(plan, DeltaDownloadRefusal):
+        handler._send_json_response(_HTTP_OK, plan.payload())
         return
-
-    base_size = max((s.offset + s.length for s in sigs), default=0)
-    ratio = changed_block_ratio(ops, base_size, block_size)
-    if not is_delta_worthwhile(ops, base_size, literal_size, block_size):
-        # Only the change-ratio branch can trigger here: the literal cap is
-        # enforced by the bounded sink while the match runs.
-        os.remove(literal_path)
-        handler._send_json_response(
-            _HTTP_OK,
-            {
-                "delta": False,
-                "reason": "too_many_changed_blocks",
-                "changed_percentage": round(ratio, 4),
-            },
-        )
-        return
+    ops, literal_size = plan.ops, plan.literal_size
 
     payload_path, compressed = _compress_delta_payload(filepath, literal_path, literal_size)
 
@@ -449,12 +425,19 @@ def handle_delta_signatures_post(handler: _DeltaHandler) -> None:
     )
 
 
-def _parse_delta_apply_meta(form_fields: dict, handler) -> tuple[dict, list[DeltaOp]] | None:
-    """Parse and validate the delta metadata; None when a response was already sent.
+# 400 wording per invalid group; the Android master (P2PDelta.kt) answers alike.
+_DELTA_META_ERRORS: dict[DeltaMetadataField, str] = {
+    "sha256": "Invalid metadata fields",
+    "new_size": "Invalid metadata fields",
+    "payload_size": "Invalid payload_size in delta metadata",
+    "ops": "Invalid ops",
+}
 
-    Returns ``(meta, ops)`` so the caller reuses the parsed op list instead of
-    re-running ``parse_op_payload``.
-    """
+
+def _parse_delta_apply_meta(
+    form_fields: dict, handler
+) -> tuple[dict, DeltaApplyInstructions] | None:
+    """Parse and validate the delta metadata; None when a response was already sent."""
     try:
         meta = json.loads(form_fields.get("metadata", ""))
     except ValueError:
@@ -463,27 +446,12 @@ def _parse_delta_apply_meta(form_fields: dict, handler) -> tuple[dict, list[Delt
     if not isinstance(meta, dict):
         handler._send_error_response(_HTTP_BAD_REQUEST, "Invalid metadata")
         return None
-    # The literal's declared size is part of the contract: the reporter used it
-    # while streaming and the sender reports progress on the same scale.
-    if delta_metadata_payload_size(meta) is None:
-        handler._send_error_response(_HTTP_BAD_REQUEST, "Invalid payload_size in delta metadata")
+    try:
+        instructions = parse_delta_apply_instructions(meta)
+    except InvalidDeltaMetadata as exc:
+        handler._send_error_response(_HTTP_BAD_REQUEST, _DELTA_META_ERRORS[exc.field])
         return None
-    base_sha256 = meta.get("base_sha256")
-    new_sha256 = meta.get("new_sha256")
-    new_size = meta.get("new_size")
-    if (
-        not is_sha256_hex(base_sha256)
-        or not is_sha256_hex(new_sha256)
-        or not isinstance(new_size, int)
-        or new_size < 0
-    ):
-        handler._send_error_response(_HTTP_BAD_REQUEST, "Invalid metadata fields")
-        return None
-    ops = parse_op_payload(meta.get("ops"))
-    if ops is None:
-        handler._send_error_response(_HTTP_BAD_REQUEST, "Invalid ops")
-        return None
-    return meta, ops
+    return meta, instructions
 
 
 def _validate_delta_ops(filepath: str, literal_file: str, ops, new_size: int, handler) -> bool:
@@ -635,11 +603,11 @@ def _handle_delta_apply_impl(handler: _DeltaHandler, form_fields: dict, literal_
     parsed = _parse_delta_apply_meta(form_fields, handler)
     if parsed is None:
         return
-    meta, ops = parsed
-    base_sha256 = meta.get("base_sha256")
-    new_sha256 = meta.get("new_sha256")
-    new_size = meta.get("new_size")
-    assert isinstance(new_size, int)  # validated by _parse_delta_apply_meta
+    meta, instructions = parsed
+    ops = instructions.ops
+    base_sha256 = instructions.base_sha256
+    new_sha256 = instructions.new_sha256
+    new_size = instructions.new_size
 
     # Race check: the master's base must still be what the slave saw.
     current_base = _file_sha256(filepath)

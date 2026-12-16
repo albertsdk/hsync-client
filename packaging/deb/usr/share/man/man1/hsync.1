@@ -1,7 +1,7 @@
 .\" Man page for HSYNC - file synchronization client
 .\" =====================================================================
 
-.TH HSYNC 1 "2026-12-12" "hsync 1.2.3" "User Commands"
+.TH HSYNC 1 "2026-12-17" "hsync 1.2.3" "User Commands"
 .
 .\" ---------------------------------------------------------------------
 .SH NAME
@@ -131,6 +131,8 @@ Skip SSL/TLS certificate verification (not recommended).
 .TP
 .BR \-\-ca\-cert =\fIFILE\fP
 Path to a custom CA certificate file for self-signed server certificates.
+It replaces the system CA store for both the API requests and the event
+WebSocket.
 .TP
 .BR \-\-server\-fingerprint =\fIFINGERPRINT\fP
 Pin the sync\-server certificate fingerprint

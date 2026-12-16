@@ -13,6 +13,7 @@ mirroring the central hsync-server's behavior:
 - Concurrent uploads of the same path are serialized per destination
 """
 
+import hashlib
 import time
 from pathlib import Path
 from unittest.mock import patch
@@ -390,6 +391,35 @@ class TestLANResumableUpload:
             }
             resp = requests.post(self._upload_url(port), files=files, data=data, timeout=5)
             assert resp.status_code == 400
+
+    @pytest.mark.parametrize(("field", "value"), [("offset", "abc"), ("size", "-1")])
+    def test_a_malformed_byte_count_is_400(self, server, tmp_path, config, field, value):
+        """A malformed offset/size is refused, never read as a fresh or uncapped upload."""
+        import requests
+
+        _, port = server
+        content = b"payload"
+        data = {
+            "cid": "test_cid_12345678901",
+            "path": "",
+            "size": str(len(content)),
+            "sha256sum": hashlib.sha256(content).hexdigest(),
+            "offset": "0",
+            field: value,
+        }
+
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", config):
+            resp = requests.post(
+                self._upload_url(port),
+                files={"file": ("bad.bin", content)},
+                data=data,
+                timeout=5,
+            )
+
+        assert resp.status_code == 400, resp.text
+        assert f"invalid '{field}' field" in resp.text
+        assert not (tmp_path / "bad.bin").exists()
+        assert not list(tmp_path.glob("bad.bin*"))
 
     def test_offset_mismatch_returns_202_with_the_true_offset(self, server, tmp_path, config):
         """A diverged .part is answered with its true offset (resync).

@@ -37,6 +37,7 @@ from hsync_common.constants import RDV_TRANSPORT_DEFAULT
 from hsync_common.endpoint import format_authority, is_valid_endpoint_host
 from hsync_common.protocol.rendezvous import RdvPeer, derive_bucket_token
 from hsync_common.protocol.tls_trust import TrustPolicy
+from hsync_common.stun import MappedAddress
 from loguru import logger as log
 
 from hsync_client.config.constants import (
@@ -60,7 +61,7 @@ from hsync_client.config.constants import (
     ActionLabel,
 )
 from hsync_client.net.nat import TCP_PROTO, UDP_PROTO, CandidateEndpoint, candidate_endpoints
-from hsync_client.net.stun import ObservedAddress, observed_address
+from hsync_client.net.stun import observed_address
 from hsync_client.net.timesync import record_rendezvous_clock_offset
 from hsync_client.net.upnp import UpnpFailure, UpnpMapper
 from hsync_client.net.utils import get_local_ip
@@ -336,7 +337,6 @@ class RdvRendezvous(RendezvousPlanState):
         # network is a new chance to be seen.
         self._burst_left = 0
         self._burst_gate = 0.0
-        self._upnp_enabled = upnp_enabled
         # The advertised capacity is the serving verdict itself: a node that
         # serves no blocks advertises 0 so peers never queue on it.
         self._capacity = capacity if serve_blocks else 0
@@ -352,7 +352,6 @@ class RdvRendezvous(RendezvousPlanState):
             prompt=prompt,
             transport=rendezvous_transport,
         )
-        self._upnp_factory = upnp_factory
         # One mapping per process, not per source: the multi-source plan passes a
         # shared holder, a single-source plan owns the one it creates here.
         self._shared_upnp = shared_upnp
@@ -374,7 +373,7 @@ class RdvRendezvous(RendezvousPlanState):
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
 
-        self._observed: ObservedAddress | None = None
+        self._observed: MappedAddress | None = None
         self._endpoint_ready = False
         self._published_endpoints = False
         # Address carried by the last endpoint register. Only a full register

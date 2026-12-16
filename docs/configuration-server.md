@@ -11,7 +11,7 @@ Server-mode configuration for connecting to a central HSYNC Server.
 |---|---|---|
 | `--server-url` | Sync-server URL: a full `https://…[/path]` URL or a bare `HOST[:PORT]` (HTTPS implied, default port `9753`); required in server mode unless `HSYNC_SERVER_URL` is set | `HSYNC_SERVER_URL` |
 | `-b, --bucket` | Bucket name | (required; CLI only) |
-| `--ca-cert` | Path to CA certificate for self-signed server certs | — |
+| `--ca-cert` | Path to CA certificate for self-signed server certs; it replaces the system CA store for both the API requests and the event WebSocket | — |
 | `--server-trust` | TLS trust policy: `auto`, `chain` (default), `ask`, `accept-new`, `strict`, `none` | `chain` |
 | `--server-fingerprint` | Pin the server certificate fingerprint (`sha256:<hex>` or bare hex; repeat up to two for a rotation window) | — |
 | `--server-tofu` | Trust the server certificate on first use (TOFU) | `false` |

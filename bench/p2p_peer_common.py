@@ -492,7 +492,7 @@ class P2PRequesterEnv:
         os.environ[key] = value
 
     def _reset_caches(self) -> None:
-        sync_state._stores.clear()
+        sync_state._registry.clear()
         reset_bucket_folder_cache()
         clear_http_sessions()
 

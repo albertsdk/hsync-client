@@ -27,9 +27,10 @@ from hsync_common.protocol.rendezvous import (
     validate_rdv_frame,
 )
 from hsync_common.protocol.tls_trust import TrustPolicy
+from hsync_common.stun import MappedAddress
 
 from hsync_client.config.constants import RDV_REPLY_TIMEOUT_S
-from hsync_client.net.stun import ObservedAddress, observed_address
+from hsync_client.net.stun import observed_address
 from hsync_client.p2p.rendezvous.rdv_client import (
     RendezvousClient,
     RendezvousFingerprintMismatch,
@@ -989,7 +990,7 @@ class TestStunEcho:
     def test_observed_address(self):
         ack = validate_rdv_ack(ACK)
         assert ack is not None
-        assert observed_address(ack) == ObservedAddress(host="198.51.100.7", port=54321)
+        assert observed_address(ack) == MappedAddress(host="198.51.100.7", port=54321)
 
     def test_malformed_ack_is_rejected_by_the_mirror(self):
         bad = {**ACK, "observed_endpoint": {"proto": "udp", "ip": "198.51.100.7"}}

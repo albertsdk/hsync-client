@@ -59,7 +59,11 @@ never trusts it) and `probe_server_trust` (verified handshake returning
 `CONFIG["SERVER_CERT_FINGERPRINT"]`; `utils.get_ssl_verify` returns `False` when
 it is set and `utils.get_http_session` mounts the same `FingerprintHTTPAdapter`;
 the WSS event stream pins the live connection via
-`remote_websocket._verify_server_wss_fingerprint`. A refusal logs the SSH-style
+`remote_websocket._verify_server_wss_fingerprint`. Its TLS context
+(`hsync_client/remote/websocket.py::_server_wss_ssl_context`) follows the same policy as
+the HTTPS session: pin context, else `--insecure` (`hsync-common/hsync_common/tls_context.py::unverified_ssl_context`),
+else `hsync-common/hsync_common/tls_context.py::verified_ssl_context`, with `--ca-cert` as
+the only anchor. A refusal logs the SSH-style
 `trust_messages.server_*` guidance and emits
 `pairing_needed`/`fingerprint_changed` (`scope="server"`).
 

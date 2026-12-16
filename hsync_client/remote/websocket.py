@@ -9,6 +9,7 @@ for real-time synchronization with the server.
 """
 
 import asyncio
+import ssl
 import sys
 from asyncio import (
     AbstractEventLoop,
@@ -26,7 +27,6 @@ from contextlib import suppress
 from functools import partial
 from json import JSONDecodeError, dumps, loads
 from random import uniform
-from ssl import Purpose, create_default_context
 from typing import Any, NoReturn, cast
 from urllib.parse import urlsplit
 
@@ -39,7 +39,7 @@ from hsync_common.protocol.handshake import (
     decode_capabilities,
 )
 from hsync_common.text import safe_json_for_log
-from hsync_common.tls_context import disable_certificate_verification
+from hsync_common.tls_context import unverified_ssl_context, verified_ssl_context
 from loguru import logger as log
 from websockets import ConnectionClosed, connect
 
@@ -141,6 +141,25 @@ def _verify_server_wss_fingerprint(websocket: Any, expected_fingerprint: str) ->
     return False
 
 
+def _server_wss_ssl_context(api_base: str, expected_fingerprint: Any) -> ssl.SSLContext | None:
+    """The event channel's TLS context: same trust policy as the REST requests.
+
+    With a pinned fingerprint (ADR-0036) the chain is not validated: trust is the
+    pin, verified on the live connection by :func:`_verify_server_wss_fingerprint`.
+    Otherwise ``--insecure`` disables verification and ``CA_CERT`` replaces the
+    system bundle as the only anchor, as it does for the HTTPS session.
+    """
+    if not api_base.startswith("wss"):
+        return None
+    if expected_fingerprint:
+        from hsync_client.net.tls import create_fingerprint_ssl_context
+
+        return create_fingerprint_ssl_context(str(expected_fingerprint))
+    if CONFIG["NO_VERIFY_SSL"]:
+        return unverified_ssl_context()
+    return verified_ssl_context(CONFIG.get("CA_CERT"))
+
+
 def _refuse_event_channel(reason: str) -> NoReturn:
     """Report an unusable event channel and end the attempt.
 
@@ -172,24 +191,8 @@ async def remote_events() -> None:
     bucket = CONFIG["REMOTE_BUCKET"]
     uri = f"{api_base}/{bucket}/events/{cid}"
 
-    # Configure SSL context for secure WebSocket connections. With a pinned
-    # server fingerprint (ADR-0036) the chain is not validated here: trust is the
-    # pin, verified on the live connection below.
-    ssl_context = None
     expected_fingerprint = CONFIG.get("SERVER_CERT_FINGERPRINT")
-    if str(api_base).startswith("wss"):
-        if expected_fingerprint:
-            from hsync_client.net.tls import create_fingerprint_ssl_context
-
-            ssl_context = create_fingerprint_ssl_context(str(expected_fingerprint))
-        else:
-            ssl_context = create_default_context(Purpose.SERVER_AUTH)
-            if CONFIG["NO_VERIFY_SSL"]:
-                # Disable SSL verification (insecure mode)
-                ssl_context = disable_certificate_verification(ssl_context)
-            elif CONFIG.get("CA_CERT"):
-                # Load custom CA certificate for self-signed server certs
-                ssl_context.load_verify_locations(cafile=CONFIG["CA_CERT"])
+    ssl_context = _server_wss_ssl_context(str(api_base), expected_fingerprint)
 
     # Connect to WebSocket endpoint with heartbeat. ``max_size`` is set
     # explicitly (events carry file metadata, never bulk content) instead of

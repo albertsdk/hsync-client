@@ -224,8 +224,12 @@ class TestSignaturesPostValidation:
         client_base.write_bytes(base)
         sigs = _sigs_for(str(client_base))
 
-        monkeypatch.setattr(ld, "is_delta_worthwhile", lambda *a, **k: False)
-        monkeypatch.setattr(ld, "DELTA_MAX_LITERAL_SIZE", 1)
+        from hsync_common.delta import literals, plan
+
+        def tiny_cap(*args, **kwargs):
+            return literals.match_file_to_bounded_literal(*args, limit=1, **kwargs)
+
+        monkeypatch.setattr(plan, "match_file_to_bounded_literal", tiny_cap)
         handler = _post_handler({"path": "big.bin", "block_size": BLOCK, "signatures": sigs})
         ld.handle_delta_signatures_post(handler)
         status, body = handler.sent[0]

@@ -24,6 +24,7 @@ from hsync_common.endpoint import (
 )
 from hsync_common.path_validation import is_valid_bucket_name
 from hsync_common.protocol.pairing import (
+    SYNC_DIRECTIONS,
     FingerprintPins,
     parse_pin_map,
 )
@@ -62,7 +63,6 @@ from hsync_client.config.constants import (
     SERVER_DEFAULT_PORT,
     STABILITY_DELAY_MAX,
     STABILITY_DELAY_MIN,
-    SYNC_DIRECTIONS,
 )
 from hsync_client.p2p.peer_roles import PeerRole
 

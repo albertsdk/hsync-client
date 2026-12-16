@@ -16,9 +16,9 @@ from typing import Literal
 from hsync_common.format import format_bytes
 from hsync_common.models.file import clear_sha256_cache
 from hsync_common.models.sync_action import SyncAction, SyncActionName
-from hsync_common.protocol.pairing import p2p_write_requires_key
+from hsync_common.protocol.pairing import SYNC_DIRECTIONS, p2p_write_requires_key
 
-from hsync_client.config.constants import SYNC_DIRECTIONS, ActionLabel
+from hsync_client.config.constants import ActionLabel
 from hsync_client.config.model import CONFIG, deletions_are_kept
 from hsync_client.p2p.inventory import InventoryObserver
 from hsync_client.p2p.sources import P2PSourceResolver

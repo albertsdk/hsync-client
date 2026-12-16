@@ -117,7 +117,7 @@ def main() -> None:
                 "SYNC_DIRECTION": "bidirectional",
             }
         )
-        sync_state._stores.clear()
+        sync_state._registry.clear()
         reset_bucket_folder_cache()
 
         def op_scan() -> None:

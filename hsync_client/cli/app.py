@@ -23,11 +23,10 @@ import typer.main
 from hsync_common.endpoint import (
     format_authority,
 )
-from hsync_common.path_validation import is_valid_group_name
 from hsync_common.protocol.pairing import (
     parse_fingerprint,
 )
-from hsync_common.protocol.tls_trust import TrustPolicy, resolve_self_signed_policy
+from hsync_common.protocol.tls_trust import TrustPolicy
 from hsync_common.runtime import ColorMode
 from hsync_common.time_utils import format_local_minutes
 
@@ -103,13 +102,20 @@ from hsync_client.cli.options import (
     TrashStoreDirOpt,
     UpnpOpt,
     VerboseOpt,
-    _build_rendezvous_server_pins,
     _build_rendezvous_servers,
     _build_run_options,
     _build_server_url,
     _load_env_file_or_exit,
     _parse_host_port,
     _validate_shared_options,
+)
+from hsync_client.cli.p2p_validation import (
+    normalize_group,
+    validate_mdns_request,
+    validate_p2p_trust,
+    validate_rendezvous_trust,
+    validate_role_flags,
+    validate_temporary_share,
 )
 from hsync_client.config.constants import (
     HSYNC_VERSION,
@@ -290,7 +296,7 @@ def main(
 
 
 @app.command()
-def p2p(  # noqa: C901
+def p2p(
     bucket: BucketOpt,
     rendezvous_server: RendezvousArg = None,
     http_timeout: HttpTimeoutOpt = None,
@@ -394,174 +400,50 @@ def p2p(  # noqa: C901
         parsed_min_free_disk_space,
     ) = _validate_shared_options(locals())
 
-    # P2P-only validation
-    if peer_rendezvous_timeout is not None and peer_rendezvous_timeout < 0:
-        raise typer.BadParameter(
-            "Peer rendezvous timeout must be 0 or greater (0 = wait indefinitely)."
-        )
+    never_master = validate_role_flags(
+        peer_rendezvous_timeout=peer_rendezvous_timeout,
+        sync_direction=sync_direction,
+        prefer_master=prefer_master,
+        never_master=never_master,
+        temporary_host=temporary_host,
+        temporary_creator_cid=temporary_creator_cid,
+    )
 
-    # --prefer-master is incompatible with directional sync (upload/download-only)
-    if prefer_master and sync_direction != "bidirectional":
-        raise typer.BadParameter(
-            f"--prefer-master is incompatible with --sync-direction={sync_direction}. "
-            f"The P2P master always operates in bidirectional mode."
-        )
-
-    # --prefer-master and --never-master are mutually exclusive (contradictory)
-    if prefer_master and never_master:
-        raise typer.BadParameter(
-            "--prefer-master and --never-master are mutually exclusive: a client "
-            "cannot both prefer the master role and be forbidden from it."
-        )
-
-    # Temporary sharing: the creator hosts, a joiner follows exactly one creator.
-    if temporary_host and temporary_creator_cid is not None:
-        raise typer.BadParameter(
-            "--temporary-host and --temporary-creator-cid are mutually exclusive: "
-            "a run is either the creator or a participant of a temporary share."
-        )
-    if temporary_creator_cid is not None:
-        from hsync_common.ids import is_valid_cid
-
-        if not is_valid_cid(temporary_creator_cid):
-            raise typer.BadParameter(
-                "invalid --temporary-creator-cid value: expected the creator's "
-                "device identifier from the invite."
-            )
-        if prefer_master:
-            raise typer.BadParameter(
-                "--temporary-creator-cid is incompatible with --prefer-master: a "
-                "participant never coordinates a temporary share."
-            )
-        # A participant that could win an election would become a second
-        # coordinator; the invite names the only eligible one.
-        never_master = True
-    if temporary_host and never_master:
-        raise typer.BadParameter(
-            "--temporary-host is incompatible with --never-master: the creator is "
-            "the only eligible coordinator of its temporary share."
-        )
-
-    # Resolve the rendezvous-server endpoints from the CLI option, then the env
-    # (loaded here so an --env-file value is visible before run_sync loads it
-    # again later). One grammar on both surfaces.
+    # Loaded here so an --env-file value is visible to the endpoint and mDNS
+    # resolution below (run_sync loads it again later).
     _load_env_file_or_exit(env_file)
 
     rendezvous_endpoints = _build_rendezvous_servers(rendezvous_server, use_env=True)
-    if map_data_port:
-        effective_map_data_port = True
-    else:
-        from hsync_client.config.model import get_map_data_port
+    from hsync_client.config.model import get_map_data_port, get_mdns_enabled, get_p2p_quic
 
-        effective_map_data_port = get_map_data_port()
-    if p2p_quic is None:
-        from hsync_client.config.model import get_p2p_quic
-
-        effective_p2p_quic = get_p2p_quic()
-    else:
-        effective_p2p_quic = p2p_quic
-
-    # --no-mdns removes local-network discovery, so at least one discovery server
-    # must remain to find peers: the flag is a per-command request, so a missing
-    # server is a usage error. The HSYNC_MDNS env is a *persistent* setting, so a
-    # misconfigured value there falls back to mDNS at the plan level
-    # (``build_rendezvous_plan``) instead of breaking a daemon that starts on boot.
-    from hsync_client.config.model import get_mdns_enabled
-
+    effective_map_data_port = map_data_port or get_map_data_port()
+    effective_p2p_quic = get_p2p_quic() if p2p_quic is None else p2p_quic
     effective_mdns = (not no_mdns) and get_mdns_enabled()
-    if no_mdns and not rendezvous_endpoints:
-        raise typer.BadParameter(
-            "--no-mdns requires at least one --rendezvous-server endpoint: without "
-            "a discovery server there would be no way to find peers."
+    validate_mdns_request(no_mdns=no_mdns, rendezvous_endpoints=rendezvous_endpoints)
+
+    if temporary_host or temporary_creator_cid is not None:
+        validate_temporary_share(
+            once=once,
+            temporary_rendezvous=temporary_rendezvous,
+            rendezvous_endpoints=rendezvous_endpoints,
+            rendezvous_server_fingerprint=rendezvous_server_fingerprint,
+            rendezvous_server_tofu=rendezvous_server_tofu,
+            rendezvous_transport=rendezvous_transport,
+            rendezvous_server_trust=rendezvous_server_trust,
+            effective_mdns=effective_mdns,
+            no_publish_inventory=no_publish_inventory,
         )
 
-    # A temporary share is a LAN-only, mDNS-discovered, continuously running
-    # session: a discovery server, a one-shot run or a disabled inventory would
-    # contradict the fixed-host contract the desktop advertises in its invite.
-    temporary_mode = temporary_host or temporary_creator_cid is not None
-    if temporary_mode:
-        if once:
-            raise typer.BadParameter(
-                "temporary sharing is continuous: --once is incompatible with "
-                "--temporary-host/--temporary-creator-cid."
-            )
-        if not temporary_rendezvous and (
-            rendezvous_endpoints or rendezvous_server_fingerprint or rendezvous_server_tofu
-        ):
-            raise typer.BadParameter(
-                "temporary sharing is discovered over mDNS only unless "
-                "--temporary-rendezvous is set; rendezvous-server options are "
-                "incompatible with --temporary-host/--temporary-creator-cid."
-            )
-        if not temporary_rendezvous and (
-            rendezvous_transport is not None or rendezvous_server_trust is not None
-        ):
-            raise typer.BadParameter(
-                "temporary sharing is discovered over mDNS only unless "
-                "--temporary-rendezvous is set; rendezvous transport and trust "
-                "options are incompatible with --temporary-host/"
-                "--temporary-creator-cid."
-            )
-        if not effective_mdns or no_mdns:
-            raise typer.BadParameter(
-                "temporary sharing requires mDNS discovery; --no-mdns (or "
-                "HSYNC_MDNS=0) cannot be used with --temporary-host/"
-                "--temporary-creator-cid."
-            )
-        if no_publish_inventory:
-            raise typer.BadParameter(
-                "temporary sharing requires inventory publication for its completion "
-                "detection; --no-publish-inventory is incompatible with it."
-            )
-
-    # Rendezvous-server TLS trust (ADR-0034): --ca-cert is a server-mode knob, not
-    # a rendezvous-channel knob, so refuse it rather than silently ignore it.
-    if ca_cert:
-        raise typer.BadParameter(
-            "--ca-cert is not used for the rendezvous-server channel; pin the server "
-            "with --rendezvous-server-fingerprint (or use --rendezvous-server-tofu) instead."
-        )
-
-    # Pins are per endpoint (``ENDPOINT=FINGERPRINT[|FINGERPRINT]``, repeatable;
-    # a bare fingerprint is the unambiguous single-endpoint shorthand). The map
-    # is bound to the configured endpoints here, so a pin for a server the client
-    # never dials is a usage error rather than a silently ignored value.
-    pins = _build_rendezvous_server_pins(rendezvous_server_fingerprint, rendezvous_endpoints)
-
-    if insecure and (pins or rendezvous_server_tofu):
-        raise typer.BadParameter(
-            "--insecure is mutually exclusive with "
-            "--rendezvous-server-fingerprint/--rendezvous-server-tofu."
-        )
-
-    if (pins or rendezvous_server_tofu) and not rendezvous_endpoints:
-        raise typer.BadParameter(
-            "--rendezvous-server-fingerprint/--rendezvous-server-tofu require at least "
-            "one --rendezvous-server endpoint."
-        )
-
-    if rendezvous_transport is not None:
-        from hsync_common.constants import RDV_TRANSPORTS
-
-        if rendezvous_transport not in RDV_TRANSPORTS:
-            allowed = ", ".join(RDV_TRANSPORTS)
-            raise typer.BadParameter(
-                f"invalid --rendezvous-transport value: {rendezvous_transport!r}; "
-                f"use one of: {allowed}"
-            )
-
-    if p2p_trust is not None:
-        try:
-            resolve_self_signed_policy(p2p_trust)
-        except ValueError as exc:
-            raise typer.BadParameter(f"invalid --p2p-trust value: {exc}") from exc
-
-    if p2p_group is not None and not is_valid_group_name(p2p_group.strip()):
-        raise typer.BadParameter(
-            "invalid --group value: use letters, digits, '.', '_' and '-', "
-            "starting with a letter or digit"
-        )
-    p2p_group = p2p_group.strip() if p2p_group else p2p_group
+    pins = validate_rendezvous_trust(
+        ca_cert=ca_cert,
+        insecure=insecure,
+        rendezvous_endpoints=rendezvous_endpoints,
+        rendezvous_server_fingerprint=rendezvous_server_fingerprint,
+        rendezvous_server_tofu=rendezvous_server_tofu,
+        rendezvous_transport=rendezvous_transport,
+    )
+    validate_p2p_trust(p2p_trust)
+    p2p_group = normalize_group(p2p_group)
 
     from hsync_client.main_logic import run_sync
 

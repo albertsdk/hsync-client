@@ -203,12 +203,18 @@ false.
   limits, max-wait timeout, peer-download caps) live in `hsync-common/hsync_common/defaults.py`;
   `hsync_client.config.constants` re-exports them under its own names, and the desktop
   reads the same values and bounds, so the GUI cannot drift from the engine.
-- Range and bucket validation is inline in `cli.py` (Typer) — e.g.
-  `resync`/`reconnect_delay` bounds raise `typer.BadParameter` from
+- Range and bucket validation raises `typer.BadParameter` — e.g.
+  `resync`/`reconnect_delay` bounds from
   `_validate_shared_options` (`hsync_client/cli/options.py::_validate_shared_options`); bucket naming
-  via `_validate_bucket` (`hsync_client/cli/options.py::_validate_bucket`); p2p-only checks (rendezvous timeout,
-  `--prefer-master` exclusivity) live in the `p2p` subcommand. There is no
-  separate validators module.
+  via `_validate_bucket` (`hsync_client/cli/options.py::_validate_bucket`). The p2p-only checks are
+  pure functions in `hsync_client/cli/p2p_validation.py`, called in order by the `p2p` subcommand:
+  role/election flags (`hsync_client/cli/p2p_validation.py::validate_role_flags`, which returns the
+  effective `never_master` — forced for a temporary-share participant), `--no-mdns`
+  (`hsync_client/cli/p2p_validation.py::validate_mdns_request`), temporary-share constraints
+  (`hsync_client/cli/p2p_validation.py::validate_temporary_share`), rendezvous-server trust and
+  transport (`hsync_client/cli/p2p_validation.py::validate_rendezvous_trust`, which returns the
+  per-endpoint pin map), `--p2p-trust` (`hsync_client/cli/p2p_validation.py::validate_p2p_trust`)
+  and `--group` (`hsync_client/cli/p2p_validation.py::normalize_group`).
 - Docs drift guard: `tests/test_docs_option_parity.py` walks every command
   (including the `trust`/`state` groups) and fails when a visible option is
   missing from the man page or from `docs/*.md`, and when a man-page option

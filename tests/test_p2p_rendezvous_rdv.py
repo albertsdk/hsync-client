@@ -20,6 +20,7 @@ from hsync_common.protocol.rendezvous import (
     validate_rdv_frame,
     validate_rdv_response,
 )
+from hsync_common.stun import MappedAddress
 
 from hsync_client.config.constants import (
     RDV_FAILURE_BACKOFF_BASE_S,
@@ -33,7 +34,6 @@ from hsync_client.config.constants import (
     UPNP_VERIFY_INTERVAL_S,
 )
 from hsync_client.net.nat import CandidateEndpoint
-from hsync_client.net.stun import ObservedAddress
 from hsync_client.net.upnp import UpnpFailure
 from hsync_client.net.utils import LocalAddresses
 from hsync_client.p2p.peers import Peer, PeerManager
@@ -284,7 +284,7 @@ class TestLease:
         assert frame["endpoints"] == []
         assert frame["capacity"] == 0
         assert validate_rdv_frame(frame) is not None
-        assert plan._observed == ObservedAddress(host="203.0.113.9", port=51000)
+        assert plan._observed == MappedAddress(host="203.0.113.9", port=51000)
 
     def test_withdrawn_master_candidacy_is_advertised(self):
         plan, _ = make_plan(prefer_master=True)
@@ -1498,7 +1498,7 @@ class TestUdpCandidatePublication:
     """The direct tier's udp candidate is published from the socket's STUN view."""
 
     def test_the_public_udp_candidate_is_published_first(self):
-        fake_udp = FakeUdpSocket(port=51820, external=ObservedAddress("203.0.113.9", 51820))
+        fake_udp = FakeUdpSocket(port=51820, external=MappedAddress("203.0.113.9", 51820))
         plan, _ = make_plan(fake_udp=fake_udp)
         plan.update_endpoint_ready(True)
 
@@ -1536,7 +1536,7 @@ class TestUdpCandidatePublication:
 
     def test_the_kill_switch_publishes_no_udp_candidate(self):
         """``--no-p2p-quic``: no probe, no udp candidate, the other tiers intact."""
-        fake_udp = FakeUdpSocket(port=51820, external=ObservedAddress("203.0.113.9", 51820))
+        fake_udp = FakeUdpSocket(port=51820, external=MappedAddress("203.0.113.9", 51820))
         plan, _ = make_plan(fake_udp=fake_udp, udp_enabled=False)
         plan.update_endpoint_ready(True)
 
@@ -1548,7 +1548,7 @@ class TestUdpCandidatePublication:
         assert validate_rdv_frame(frame) is not None
 
     def test_a_network_change_forgets_the_udp_observation(self, monkeypatch):
-        fake_udp = FakeUdpSocket(port=51820, external=ObservedAddress("203.0.113.9", 51820))
+        fake_udp = FakeUdpSocket(port=51820, external=MappedAddress("203.0.113.9", 51820))
         plan, _ = make_plan(fake_udp=fake_udp)
         monkeypatch.setattr("hsync_client.p2p.rendezvous.rdv.get_local_ip", lambda: "10.0.0.5")
         monkeypatch.setattr(
@@ -1711,7 +1711,7 @@ class TestAdvertisedEndpointsOverride:
     def test_unset_keeps_the_derived_candidates(self, monkeypatch):
         monkeypatch.delenv(_TEST_ADVERTISED_ENDPOINTS_ENV, raising=False)
         plan, _ = make_plan()
-        plan._observed = ObservedAddress(host="203.0.113.9", port=51000)
+        plan._observed = MappedAddress(host="203.0.113.9", port=51000)
         assert plan._endpoint_wire(["192.0.2.10"]) == [
             {"proto": "tcp", "host": "203.0.113.9", "port": 8443},
             {"proto": "tcp", "host": "192.0.2.10", "port": 8443},
@@ -1721,7 +1721,7 @@ class TestAdvertisedEndpointsOverride:
     def test_override_replaces_the_derived_candidates(self, monkeypatch):
         monkeypatch.setenv(_TEST_ADVERTISED_ENDPOINTS_ENV, "198.51.100.7:8443,198.51.100.8:8443")
         plan, _ = make_plan()
-        plan._observed = ObservedAddress(host="203.0.113.9", port=51000)
+        plan._observed = MappedAddress(host="203.0.113.9", port=51000)
         assert plan._endpoint_wire(["192.0.2.10"]) == [
             {"proto": "tcp", "host": "198.51.100.7", "port": 8443},
             {"proto": "tcp", "host": "198.51.100.8", "port": 8443},

@@ -158,6 +158,21 @@ def _get_single_file_metadata(file_path: str) -> dict | None:
     return None
 
 
+def _cached_file_metadata(file_path: str) -> dict | None:
+    """The metadata of a regular file whose digest the cache already holds.
+
+    ``None`` sends the path to :func:`_get_single_file_metadata`, which owns the
+    symlink re-check, the hashing and the retries. A warm entry costs only the
+    ``lstat`` + ``stat`` that function would have spent on it, and answering it
+    on the calling thread spares a pool task: under the GIL, eight workers
+    contending over stat-sized tasks are several times slower than one thread.
+    """
+    if os.path.islink(file_path):
+        return None
+    hit = File.get_cached(file_path)
+    return hit.to_dict() if hit is not None else None
+
+
 def _get_optimal_workers(file_count: int) -> int:
     """
     Calculate optimal number of worker threads for parallel file processing.
@@ -290,19 +305,27 @@ def get_files_local() -> list[dict]:
     if not regular_paths and not symlink_entries:
         return []
 
-    # Determine optimal number of workers based on file count and CPU cores
-    max_workers = _get_optimal_workers(len(regular_paths))
-    log.debug(f"Using {max_workers} workers for {len(regular_paths)} files")
-
     file_list = list(symlink_entries)
+    # Unchanged files are answered from the digest cache inline; only the ones
+    # that need reading (new, changed, or no longer plain files) go to the pool.
+    to_read: list[str] = []
+    for file_path in regular_paths:
+        entry = _cached_file_metadata(file_path)
+        if entry is None:
+            to_read.append(file_path)
+        else:
+            file_list.append(entry)
 
     with _unreadable_lock:
         unreadable_before = _unreadable_total
 
-    if regular_paths:
+    if to_read:
+        # Determine optimal number of workers based on file count and CPU cores
+        max_workers = _get_optimal_workers(len(to_read))
+        log.debug(f"Using {max_workers} workers for {len(to_read)} files")
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
             # Submit all file metadata fetches in parallel
-            futures = [executor.submit(_get_single_file_metadata, fp) for fp in regular_paths]
+            futures = [executor.submit(_get_single_file_metadata, fp) for fp in to_read]
 
             # Collect results as they complete: as_completed avoids head-of-line
             # blocking on the first submitted (and potentially slowest) hash and

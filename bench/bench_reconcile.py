@@ -79,7 +79,7 @@ def _run_bulk(results: list[BenchResult], cid_a: str) -> None:
         os.makedirs(state_dir, exist_ok=True)
         os.environ["HSYNC_STATE_DIR"] = state_dir
         set_config({"LOCAL_BUCKET": bucket, "CID": cid_a, "SYNC_DIRECTION": "bidirectional"})
-        sync_state._stores.clear()
+        sync_state._registry.clear()
         reset_bucket_folder_cache()
 
         n_files = 100

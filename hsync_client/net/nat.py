@@ -18,8 +18,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from hsync_common.stun import MappedAddress
+
 from hsync_client.config.constants import MAX_ADVERTISED_ENDPOINTS
-from hsync_client.net.stun import ObservedAddress
 
 __all__ = ["TCP_PROTO", "UDP_PROTO", "CandidateEndpoint", "candidate_endpoints"]
 
@@ -47,10 +48,10 @@ def candidate_endpoints(
     *,
     local_ips: Sequence[str],
     listen_port: int,
-    observed: ObservedAddress | None = None,
+    observed: MappedAddress | None = None,
     external_port: int | None = None,
     udp_port: int | None = None,
-    udp_observed: ObservedAddress | None = None,
+    udp_observed: MappedAddress | None = None,
 ) -> list[CandidateEndpoint]:
     """Ordered, de-duplicated dialable endpoints for the register frame.
 

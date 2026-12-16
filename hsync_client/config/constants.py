@@ -61,20 +61,8 @@ HEADER_PROTOCOL_VERSION: Final[Literal["X-Protocol-Version"]] = _HEADER_PROTOCOL
 # Sync Direction
 # =============================================================================
 
-# The sync-direction vocabulary lives in hsync_common.protocol.pairing (the wire
-# SSOT); importing it here keeps the client's CLI/preview validators from
-# drifting from the canonical set.
-from hsync_common.protocol.pairing import (
-    SYNC_DIRECTION_BIDIRECTIONAL,
-    SYNC_DIRECTION_DOWNLOAD_ONLY,
-    SYNC_DIRECTION_UPLOAD_ONLY,
-)
-
-SYNC_DIRECTIONS: tuple[str, ...] = (
-    SYNC_DIRECTION_BIDIRECTIONAL,
-    SYNC_DIRECTION_UPLOAD_ONLY,
-    SYNC_DIRECTION_DOWNLOAD_ONLY,
-)
+# The sync-direction vocabulary (``SYNC_DIRECTIONS``) is the wire SSOT in
+# hsync_common.protocol.pairing; validators import it from there.
 
 # CLI/GUI default direction (shared with the desktop via hsync_common.defaults).
 SYNC_DIRECTION_DEFAULT = _defaults.SYNC_DIRECTION_DEFAULT
@@ -447,13 +435,6 @@ P2P_PEER_READ_CAP_MAX = _defaults.P2P_PEER_READ_CAP_MAX
 P2P_PEER_SOURCES_MAX_DEFAULT = _defaults.P2P_PEER_SOURCES_MAX_DEFAULT
 P2P_PEER_SOURCES_MAX_MIN = _defaults.P2P_PEER_SOURCES_MAX_MIN
 P2P_PEER_SOURCES_MAX_MAX = _defaults.P2P_PEER_SOURCES_MAX_MAX
-
-# Wire-supplied mtimes/ctimes may not exceed now + this skew: a peer asserting
-# far-future timestamps would win every mtime-based conflict resolution on
-# every other peer (conflict engineering). SSOT:
-# ``hsync_common.constants.CORRECTED_MTIME_MAX_FUTURE_SKEW``. Consumers:
-# hsync_client.p2p.server, hsync_client.p2p.delta.
-MTIME_MAX_FUTURE_SKEW_SECONDS = CORRECTED_MTIME_MAX_FUTURE_SKEW
 
 # Per-worker memory budget for the parallel local-file scan/hash pool
 # (``sync._get_optimal_workers`` → ``get_files_local``). Each worker runs

@@ -23,15 +23,11 @@ import socket
 import threading
 import time
 
+from hsync_common.stun import MappedAddress, parse_binding_response
 from loguru import logger as log
 
 from hsync_client.config.constants import STUN_RETRIES, STUN_TIMEOUT_S
-from hsync_client.net.stun import (
-    BindingRequest,
-    ObservedAddress,
-    binding_request,
-    parse_xor_mapped_address,
-)
+from hsync_client.net.stun import BindingRequest, binding_request
 
 __all__ = ["P2pUdpSocket"]
 
@@ -48,7 +44,7 @@ class P2pUdpSocket:
         self._sock: socket.socket | None = None
         self._family: int | None = None
         self._port: int | None = None
-        self._external: ObservedAddress | None = None
+        self._external: MappedAddress | None = None
         # Set while a consumer (the direct QUIC endpoint) owns the socket: the
         # published port stays valid — the owner serves it — so the manager must
         # not bind another socket underneath it.
@@ -62,7 +58,7 @@ class P2pUdpSocket:
         return self._port
 
     @property
-    def external(self) -> ObservedAddress | None:
+    def external(self) -> MappedAddress | None:
         """The last public endpoint the node reported, if any."""
         return self._external
 
@@ -71,7 +67,7 @@ class P2pUdpSocket:
         with self._lock:
             return self._open_locked()
 
-    def observe(self, host: str, port: int) -> ObservedAddress | None:
+    def observe(self, host: str, port: int) -> MappedAddress | None:
         """Learn (once) the public endpoint of this socket from *host*:*port*.
 
         The state lock is held across the blocking probe on purpose: the probe
@@ -178,7 +174,7 @@ class P2pUdpSocket:
             return None
         return sock
 
-    def _stun(self, sock: socket.socket, host: str, port: int) -> ObservedAddress | None:
+    def _stun(self, sock: socket.socket, host: str, port: int) -> MappedAddress | None:
         target = self._target(host, port)
         if target is None:
             return None
@@ -212,7 +208,7 @@ class P2pUdpSocket:
             return None  # a v4-only socket cannot reach a v6 node
         return address, target_port
 
-    def _await_answer(self, sock: socket.socket, request: BindingRequest) -> ObservedAddress | None:
+    def _await_answer(self, sock: socket.socket, request: BindingRequest) -> MappedAddress | None:
         """Read until the transaction's answer arrives or the deadline passes."""
         deadline = time.monotonic() + self._timeout_s
         while True:
@@ -229,6 +225,6 @@ class P2pUdpSocket:
                 return None
             finally:
                 sock.settimeout(None)
-            answer = parse_xor_mapped_address(data, request.transaction_id)
+            answer = parse_binding_response(data, request.transaction_id)
             if answer is not None:
                 return answer

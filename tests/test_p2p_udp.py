@@ -16,7 +16,8 @@ import struct
 import threading
 from ipaddress import IPv4Address
 
-from hsync_client.net.stun import ObservedAddress
+from hsync_common.stun import MappedAddress
+
 from hsync_client.p2p.transport.udp import P2pUdpSocket
 
 MAGIC = 0x2112A442
@@ -73,7 +74,7 @@ def test_observe_learns_the_sockets_own_public_endpoint():
     udp = P2pUdpSocket(timeout_s=5.0, retries=1)
     try:
         observed = udp.observe("127.0.0.1", node.port)
-        assert observed == ObservedAddress(host="127.0.0.1", port=udp.port)
+        assert observed == MappedAddress(host="127.0.0.1", port=udp.port)
     finally:
         udp.close()
         node.close()

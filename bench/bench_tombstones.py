@@ -67,7 +67,7 @@ def main() -> None:
         os.makedirs(state_dir, exist_ok=True)
         os.environ["HSYNC_STATE_DIR"] = state_dir
         set_config({"LOCAL_BUCKET": bucket, "CID": cid_a})
-        tombstones._stores.clear()
+        tombstones._registry.clear()
         reset_bucket_folder_cache()
 
         abs_path = str(Path(bucket) / "dir" / "file.txt")

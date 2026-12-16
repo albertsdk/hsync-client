@@ -757,11 +757,17 @@ class PeerManager:
         sources: tuple[LivenessSource, ...],
         live_cids: frozenset[str],
     ) -> bool:
-        """Aliveness predicate evaluated against a caller-provided snapshot.
+        """Return whether *peer* is alive by any source of evidence, at *now*.
 
-        Identical to :meth:`_is_peer_alive`; the clock, the source list and the
-        connected/relay set are passed in so a whole-peer scan computes them
-        once instead of once per peer.
+        A peer is alive while at least one source holds it: a heartbeat inside
+        its window, a sample that drew it within the last ``window`` **answered**
+        samples of that discovery server while the server itself is still
+        answering (its ``lease``), or a live data-plane channel (WebSocket, relay
+        tunnel). Only evidence can expire a peer — a source with no information
+        about it never counts against it — but evidence that can no longer be
+        refreshed does not hold one either. The clock, the source list and the
+        connected/relay set are passed in so a whole-peer scan computes them once
+        instead of once per peer.
         """
         for source in sources:
             stamp = peer.evidence.get(source.name)
@@ -775,28 +781,6 @@ class PeerManager:
             elif now - stamp < source.window:
                 return True
         return peer.cid in live_cids
-
-    def _is_peer_alive(self, peer: Peer) -> bool:
-        """Return whether *peer* is alive by any source of evidence.
-
-        A peer is alive while at least one source holds it: a heartbeat inside
-        its window, a sample that drew it within the last ``window`` **answered**
-        samples of that discovery server while the server itself is still
-        answering (its ``lease``), or a live data-plane channel (WebSocket, relay
-        tunnel). Only evidence can expire a peer — a source with no information
-        about it never counts against it — but evidence that can no longer be
-        refreshed does not hold one either.
-
-        Callers hold ``_lock`` (``_sources`` is only ever replaced under it), so
-        this reads a snapshot instead of taking the lock again: ``Lock`` is not
-        reentrant and the sweep already holds it.
-        """
-        return self._is_peer_alive_at(
-            peer,
-            time.monotonic(),
-            tuple(self._sources.values()),
-            self._live_cids_snapshot(),
-        )
 
     def _liveness_detail(self, peer: Peer, now: float) -> str:
         """Why *peer* expired, source by source (forensics for a churn)."""

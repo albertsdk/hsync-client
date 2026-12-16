@@ -594,7 +594,8 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   candidate.** The client holds one process-wide UDP socket
   (`hsync_client/p2p/transport/udp.py::P2pUdpSocket`, port `P_udp`) whose public endpoint it
   learns from the node with a STUN binding exchange
-  (`hsync_client/net/stun.py::binding_request` / `parse_xor_mapped_address`,
+  (`hsync_client/net/stun.py::binding_request` /
+  `hsync-common/hsync_common/stun.py::parse_binding_response`,
   transaction id verified), and publishes it first in the register list, followed
   by the `tcp` observed and UPnP endpoints and the LAN candidates of both
   protocols. The probe is bounded (`STUN_TIMEOUT_S` × `STUN_RETRIES`) and a silent
