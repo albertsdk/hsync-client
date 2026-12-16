@@ -75,7 +75,7 @@ if TYPE_CHECKING:
 
 else:  # pragma: no cover - runtime shim, never instantiated on its own
     _HTTPTransportBase = object
-from hsync_client.p2p.endpoints.aux import _AuxEndpointsMixin
+from hsync_client.p2p.endpoints.auxiliary import _AuxEndpointsMixin
 from hsync_client.p2p.endpoints.core import (
     P2PServerMode,
     _first,

@@ -80,7 +80,7 @@ diagnosis. A host with no SNTP answer takes a second-resolution reference from t
 rendezvous `ack` echo (`hsync_client/net/timesync.py::record_rendezvous_clock_offset`,
 ADR-0055), which is TLS-pinned and traverses the same path as the lease.
 
-**The master is the group's clock basis.** `hsync_client/p2p/endpoints/aux.py::_AuxEndpointsMixin._handle_time`
+**The master is the group's clock basis.** `hsync_client/p2p/endpoints/auxiliary.py::_AuxEndpointsMixin._handle_time`
 serves `timesync.serving_time_reply()` (`GET /api/v1/time`), which names what
 anchors *this node's* clock (`local`/`ntp`/`rendezvous`) with the measurement's
 root distance and age, or `null` when it holds none — never a reference it

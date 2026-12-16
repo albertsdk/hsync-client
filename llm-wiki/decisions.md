@@ -521,7 +521,7 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   (`hsync_common/models/time.py::TimeSyncReply`) naming what anchors *their own*
   clock: the server says `server`, a master says `local` (its own clock is the
   basis) or `ntp`/`rendezvous` (with that measurement's root distance and age),
-  or `null` when it has no basis (`hsync_client/p2p/endpoints/aux.py::_AuxEndpointsMixin._handle_time` →
+  or `null` when it has no basis (`hsync_client/p2p/endpoints/auxiliary.py::_AuxEndpointsMixin._handle_time` →
   `timesync.py::serving_time_reply`). A slave measures the round trip and adopts
   the reply with source `MASTER`; a `local` basis is adopted only when the two
   clocks agree within `CORRECTED_MTIME_TIE_BREAK_BOUND_SECONDS`, otherwise the
