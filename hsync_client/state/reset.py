@@ -25,7 +25,7 @@ from hsync_common.models.folder import (
     read_folder_marker,
     state_db_override,
 )
-from hsync_common.models.sqlstore import get_state_db, reset_state_db_cache
+from hsync_common.models.sqlstore import SQLITE_SIDECAR_SUFFIXES, close_state_db, get_state_db
 from hsync_common.protocol.cli_report import ResetReport
 from hsync_common.time_utils import quarantine_timestamp
 
@@ -83,13 +83,15 @@ def resolve_state_db(folder: Path) -> tuple[str, Path] | None:
 
 def _quarantine(db_path: Path) -> Path:
     """Move an unreadable DB (and its WAL sidecars) aside; return the new path."""
+    # Closed first: Windows refuses to move an open file, and an open WAL
+    # connection would later checkpoint into and clean up the moved set.
+    close_state_db(db_path)
     stamp = quarantine_timestamp()
     target = db_path.with_name(f"{db_path.name}.corrupt-{stamp}")
-    for suffix in ("", "-wal", "-shm", "-journal"):
+    for suffix in ("", *SQLITE_SIDECAR_SUFFIXES):
         source = Path(f"{db_path}{suffix}")
         if source.exists():
             os.replace(source, Path(f"{target}{suffix}"))
-    reset_state_db_cache()
     return target
 
 

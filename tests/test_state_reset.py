@@ -287,6 +287,38 @@ class TestResetFolderState:
         assert not db_path.exists()
         assert quarantine_path.name.startswith(db_path.name + ".corrupt-")
 
+    def test_quarantine_closes_the_open_connection_before_moving_files(self, tmp_path, monkeypatch):
+        # Windows cannot move an open file, and an open WAL connection would
+        # checkpoint into and clean up the moved set after the fact.
+        folder = tmp_path / "bucket"
+        _write_marker(folder)
+        db_path = _db_path()
+        opened = get_state_db(db_path)
+        opened.ensure_folder(FOLDER_ID)
+
+        def _corrupt(self, folder_id):
+            raise sqlite3.DatabaseError("database disk image is malformed")
+
+        open_at_move: list[bool] = []
+        real_replace = os.replace
+
+        def _replace(source, target):
+            try:
+                opened.conn.execute("SELECT 1")
+                open_at_move.append(True)
+            except sqlite3.ProgrammingError:
+                open_at_move.append(False)
+            real_replace(source, target)
+
+        monkeypatch.setattr(StateDb, "reset_folder", _corrupt)
+        monkeypatch.setattr("hsync_client.state.reset.os.replace", _replace)
+
+        report = reset_folder_state(folder, quarantine=True)
+
+        assert open_at_move and not any(open_at_move)
+        assert Path(report.quarantined).exists()
+        assert not db_path.exists()
+
 
 class TestStateResetCli:
     def _run(self, *args: str):
