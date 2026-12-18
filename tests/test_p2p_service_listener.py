@@ -342,3 +342,35 @@ class TestDiscoveryReannounce:
             self._zc(_make_info(_full_props())), _TYPE, "peer.photos._hsync._tcp.local."
         )
         assert pm._peers.get("peer-cid-1") is not None
+
+
+class TestRosterAdmission:
+    """Only a member of this share joins the serving node's group roster.
+
+    Regression: every other share announcing on the LAN (one fresh CID per
+    run of the black-box suite) was added as "discovered", so the desktop's
+    connected/known counter grew without bound.
+    """
+
+    def _roster_cids(self, info) -> set[str]:
+        from hsync_client.p2p.presence import GroupPresenceCoordinator, clear_active, set_active
+
+        coordinator = GroupPresenceCoordinator(self_cid="local-cid", role="master")
+        set_active(coordinator)
+        try:
+            listener, _pm = _listener_with_pm(group="team-a")
+            listener._register_peer_from_info(info)
+            return {device.cid for device in coordinator.snapshot().devices}
+        finally:
+            clear_active(coordinator)
+
+    def test_a_member_is_discovered(self):
+        assert self._roster_cids(_make_info(_full_props())) == {"local-cid", "peer-cid-1"}
+
+    def test_another_bucket_stays_out(self):
+        info = _make_info(_full_props({b"bucket": b"lan-bb-ff0efbc5ba"}))
+        assert self._roster_cids(info) == {"local-cid"}
+
+    def test_another_group_stays_out(self):
+        info = _make_info(_full_props({b"group": b"team-b"}))
+        assert self._roster_cids(info) == {"local-cid"}

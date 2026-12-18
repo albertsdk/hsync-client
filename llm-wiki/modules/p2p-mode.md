@@ -333,7 +333,7 @@ inventory store exists for every master (it is the classification input), even
 when the master serves no blocks.
 
 The verdict honours the master's own `SYNC_DIRECTION`
-(`hsync_client/p2p/master_status.py::_blocked_state`): a transfer the direction
+(`hsync_client/sync/empty_dirs.py::direction_verdict`): a transfer the direction
 refuses becomes a diagnostic state instead of pending work — a peer-only item
 under `upload-only` is `to_download_blocked`, a local-only item under
 `download-only` is `to_upload_blocked`. These are never planned or transferred;
@@ -418,7 +418,9 @@ The pass also classifies **empty directories**
 (`hsync_client/sync/empty_dirs.py::empty_dir_states`, shared with the preview): they travel as
 their internal `.hsynckeep` sentinel, which carries no content to compare and
 stays out of the per-file rows and the per-device backlog, so their own verdict
-is emitted as a `dir_status` row under the directory’s path. The marker only
+is emitted as a `dir_status` row under the directory’s path, mapped through the
+same `direction_verdict` as the files (an upload-only master reports a peer-only
+directory as `to_download_blocked`, never as pending work). The marker only
 *suggests* emptiness: one is created whenever a directory is momentarily empty
 (a copy materialises the directory before its files, a peer creates it before
 downloading into it), so the rule reports a directory only when it is empty on
@@ -511,7 +513,9 @@ both sources run against one `PeerManager` (built once via
 
 The **serving master is the single source of truth for group presence**
 (`hsync_client/p2p/presence.py::GroupPresenceCoordinator`). It records discovery
-hints, WebSocket admission/close (including `publishes_index`) and admitted HTTPS
+hints — only for a peer `hsync_client/p2p/peers.py::PeerManager.add_peer` admitted as
+a member of this share (same bucket and group, not this node), so another share
+announcing on the LAN never grows the roster — WebSocket admission/close (including `publishes_index`) and admitted HTTPS
 bootstrap sessions (never arbitrary authenticated data-plane requests), and
 derives a `GroupPresence` snapshot with independent connection/activity/inventory
 axes. An HTTPS bootstrap lease keeps a socket-less newcomer online, an active

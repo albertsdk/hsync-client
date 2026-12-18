@@ -46,7 +46,7 @@ from hsync_common.models.sentinel import is_sentinel_file
 from hsync_client.config.constants import RESYNC_DEFAULT
 from hsync_client.config.model import CONFIG
 from hsync_client.state.sync_state import synced_at_for_relpath
-from hsync_client.sync.empty_dirs import empty_dir_states
+from hsync_client.sync.empty_dirs import direction_verdict, empty_dir_states
 from hsync_client.sync.folder_size import _bucket_key, emit_folder_size
 from hsync_client.sync.listings import get_files_local
 from hsync_client.telemetry.events import UiEventName, emit_event
@@ -130,15 +130,6 @@ def classify(
     )
 
 
-def _blocked_state(state: str, direction: str) -> str:
-    """Map a union verdict to the diagnostic state the direction refuses, if any."""
-    if state == "to_download" and direction == "upload-only":
-        return "to_download_blocked"
-    if state == "to_upload" and direction == "download-only":
-        return "to_upload_blocked"
-    return state
-
-
 def _classify_entries(
     held: Mapping[tuple[str, str], int],
     local: Iterable[LocalIdentity],
@@ -153,7 +144,7 @@ def _classify_entries(
         local_paths.add(identity[0])
         coverage = -1 if holders is None else holders.get(identity, 0)
         state = "synced" if identity in held else "to_upload"
-        states.append((_blocked_state(state, direction), path, size, coverage))
+        states.append((direction_verdict(state, direction), path, size, coverage))
 
     remote_like: list[dict] = []
     remote_only: dict[str, tuple[tuple[str, str], int]] = {}
@@ -167,7 +158,7 @@ def _classify_entries(
         coverage = -1 if holders is None else holders.get(identity, 0)
         states.append(
             (
-                _blocked_state("to_download", direction),
+                direction_verdict("to_download", direction),
                 os.path.join(bucket_dir, path),
                 size,
                 coverage,
@@ -465,7 +456,9 @@ class MasterSyncStatus:
         # their own state is reported under the directory path. The rule skips
         # every directory that holds content on either side, so a marker a peer
         # left behind in a populated directory produces no verdict.
-        for state, directory in empty_dir_states(comparison.held, local_files, bucket_dir):
+        for state, directory in empty_dir_states(
+            comparison.held, local_files, bucket_dir, direction
+        ):
             emit_event(
                 UiEventName.dir_status,
                 comparison_id=self._active_comparison_id,

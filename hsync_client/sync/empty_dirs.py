@@ -17,8 +17,14 @@ sides; a directory that holds anything else is described by its entries, and
 reporting it here is what made a fully synchronised folder read "To sync" on
 every ancestor. The bucket root has no row either.
 
+A one-way device reports the verdict its direction refuses as diagnostic
+(:func:`direction_verdict`), for a directory exactly as for a file: an
+upload-only master never pulls a directory only the peers hold, so reporting it
+``to_download`` left the folder "to sync" for good.
+
 Consumers: ``hsync_client.sync.preview`` (the front-end's own comparison) and
-``hsync_client.p2p.master_status`` (the serving-role pass).
+``hsync_client.p2p.master_status`` (the serving-role pass, which also maps its
+file verdicts through :func:`direction_verdict`).
 """
 
 from __future__ import annotations
@@ -30,7 +36,21 @@ from hsync_common.models.sentinel import dir_has_syncable_entry, is_sentinel_fil
 
 from hsync_client.sync.folder_size import _bucket_key
 
-__all__ = ["empty_dir_states", "file_identities"]
+__all__ = ["direction_verdict", "empty_dir_states", "file_identities"]
+
+
+def direction_verdict(state: str, direction: str) -> str:
+    """Map a verdict to the diagnostic state *direction* refuses, if any.
+
+    A peer-only item under ``upload-only`` is ``to_download_blocked``, a
+    local-only item under ``download-only`` is ``to_upload_blocked``: never
+    planned, never pending.
+    """
+    if state == "to_download" and direction == "upload-only":
+        return "to_download_blocked"
+    if state == "to_upload" and direction == "download-only":
+        return "to_upload_blocked"
+    return state
 
 
 def _dir_of(key: str) -> str | None:
@@ -116,6 +136,7 @@ def empty_dir_states(
     held: Mapping[tuple[str, str], int],
     local_files: Iterable[dict],
     bucket_dir: str,
+    direction: str = "bidirectional",
 ) -> list[tuple[str, str]]:
     """``(state, bucket-relative dir)`` for every empty directory of the share.
 
@@ -125,7 +146,8 @@ def empty_dir_states(
     either side is skipped. ``synced`` when the peers hold the sentinel identity,
     ``to_upload`` when nobody does, ``to_download`` for a sentinel only the peers
     hold. A directory is reported under its own path (no sentinel, no trailing
-    slash); the bucket root has no row.
+    slash); the bucket root has no row. ``direction`` is this device's
+    ``SYNC_DIRECTION`` (see :func:`direction_verdict`).
     """
     local_files = list(local_files)
     content = _dirs_with_content(local_files, bucket_dir) | _dirs_with_content_in(held)
@@ -139,7 +161,8 @@ def empty_dir_states(
             continue
         local_dirs.add(directory)
         identity = (key, str(entry.get("sha256sum") or ""))
-        states.append(("synced" if identity in held else "to_upload", directory))
+        state = "synced" if identity in held else "to_upload"
+        states.append((direction_verdict(state, direction), directory))
     for key, _sha in held:
         if not is_sentinel_file(key):
             continue
@@ -148,5 +171,5 @@ def empty_dir_states(
             continue
         if _dir_is_populated(bucket_dir, directory, content):
             continue
-        states.append(("to_download", directory))
+        states.append((direction_verdict("to_download", direction), directory))
     return states

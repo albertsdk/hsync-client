@@ -362,7 +362,8 @@ def _run_preview(log) -> bool:
         # peer left behind in a populated directory is not read as emptiness.
         bucket_dir = str(CONFIG.get("LOCAL_BUCKET") or "")
         held = file_identities(remote_files, bucket_dir)
-        for dir_state, directory in empty_dir_states(held, local_files, bucket_dir):
+        direction = str(CONFIG.get("SYNC_DIRECTION", "bidirectional"))
+        for dir_state, directory in empty_dir_states(held, local_files, bucket_dir, direction):
             emit_event(
                 UiEventName.dir_status,
                 path=directory,

@@ -52,6 +52,30 @@ class TestEmptyDirStates:
             ("synced", "empty")
         ]
 
+    def test_an_upload_only_device_does_not_wait_for_a_peer_only_dir(self):
+        """Regression: a directory the upload-only master never pulls stayed "to sync"."""
+        held = _held(_peer("empty/.hsynckeep"))
+
+        assert empty_dir_states(held, [], BUCKET, "upload-only") == [
+            ("to_download_blocked", "empty")
+        ]
+
+    def test_a_download_only_device_does_not_wait_for_a_local_only_dir(self):
+        local = [_local("empty/.hsynckeep")]
+
+        assert empty_dir_states({}, local, BUCKET, "download-only") == [
+            ("to_upload_blocked", "empty")
+        ]
+
+    def test_the_direction_it_applies_stays_pending(self):
+        held = _held(_peer("down/.hsynckeep"))
+        local = [_local("up/.hsynckeep")]
+
+        assert sorted(empty_dir_states(held, local, BUCKET, "upload-only")) == [
+            ("to_download_blocked", "down"),
+            ("to_upload", "up"),
+        ]
+
     def test_a_peer_only_marker_is_to_download(self):
         assert empty_dir_states(_held(_peer("empty/.hsynckeep")), [], BUCKET) == [
             ("to_download", "empty")

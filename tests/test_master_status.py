@@ -770,6 +770,22 @@ class TestEmptyDirectoryStates:
         dirs = [payload for name, payload in recorder.events if name == "dir_status"]
         assert [(row["path"], row["state"]) for row in dirs] == [("empty", "to_download")]
 
+    def test_an_upload_only_master_reports_a_peer_only_directory_as_not_applied(
+        self, tmp_path, recorder, monkeypatch
+    ):
+        """Regression: the upload-only master never pulls it, so it stayed "to sync"."""
+        monkeypatch.setitem(CONFIG, "LOCAL_BUCKET", str(tmp_path))
+        monkeypatch.setitem(CONFIG, "SYNC_DIRECTION", "upload-only")
+        store = _store(tmp_path, [{"path": "empty/.hsynckeep", "sha256": DIGEST_A, "size": 0}])
+        status = self._status(store, [])
+
+        status.run_now()
+
+        status.stop()
+        store.close()
+        dirs = [payload for name, payload in recorder.events if name == "dir_status"]
+        assert [(row["path"], row["state"]) for row in dirs] == [("empty", "to_download_blocked")]
+
     def test_a_local_only_empty_directory(self, tmp_path, recorder, monkeypatch):
         monkeypatch.setitem(CONFIG, "LOCAL_BUCKET", str(tmp_path))
         sentinel = str(tmp_path / "empty" / ".hsynckeep")

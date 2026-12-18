@@ -208,8 +208,9 @@ An empty directory is synchronised as its internal `.hsynckeep` sentinel, which
 stays out of the plan (never user content). The directory itself is user
 content, so `hsync_client/sync/empty_dirs.py::empty_dir_states` derives its own verdict from the
 sentinel identity the peer’s listing holds and it is emitted through the
-`UiEventName.dir_status` event (`state` `synced` / `to_upload` / `to_download`,
-`path` the directory): it is what settles the folder row of a directory that is
+`UiEventName.dir_status` event (`state` `synced` / `to_upload` / `to_download`, or
+the `_blocked` variant this device's direction refuses,
+`hsync_client/sync/empty_dirs.py::direction_verdict`; `path` the directory): it is what settles the folder row of a directory that is
 in sync on every device, which no transfer ever names. The marker only *suggests*
 emptiness — a copy creates the directory before its files — so the verdict is
 emitted only for a directory that is empty on both sides, from the listings and

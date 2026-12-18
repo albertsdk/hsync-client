@@ -244,11 +244,14 @@ class HsyncServiceListener(ServiceListener):
                 endpoints=endpoints,
             )
             self._cancel_pending_goodbye(cid)
-            self._peer_manager.add_peer(peer, source=HEARTBEAT_SOURCE)
+            member = self._peer_manager.add_peer(peer, source=HEARTBEAT_SOURCE)
             from hsync_client.p2p.presence import get_active
 
             coordinator = get_active()
-            if coordinator is not None and coordinator.role == "master":
+            if member and coordinator is not None and coordinator.role == "master":
+                # Only a member of this share joins the roster: every other
+                # share announcing on the LAN would otherwise grow its
+                # denominator, one fresh CID per announcement.
                 coordinator.note_discovered(cid, label=getattr(peer, "label", None))
             return cid != self._peer_manager.local_cid
 

@@ -358,8 +358,12 @@ class PeerManager:
         """
         return self._group == peer_group
 
-    def add_peer(self, peer: Peer, source: str = HEARTBEAT_SOURCE) -> None:
+    def add_peer(self, peer: Peer, source: str = HEARTBEAT_SOURCE) -> bool:
         """Add or update a peer *source* has just observed.
+
+        Returns whether *peer* is a member of this share (same bucket and group,
+        not this node): a discovery source must feed nothing else, such as the
+        group roster, with a peer this method refused.
 
         The stamp the source writes is its own (a clock reading for the
         heartbeat, the current sample generation for a discovery server), so a
@@ -367,13 +371,13 @@ class PeerManager:
         """
         if peer.bucket != self._bucket:
             log.debug(f"Ignoring peer {peer.cid} - different bucket: {peer.bucket}")
-            return
+            return False
 
         if not self._is_group_compatible(peer.group):
             log.debug(
                 f"Ignoring peer {peer.cid} - different group: {peer.group} (local: {self._group})"
             )
-            return
+            return False
 
         if peer.cid == self._local_cid:
             # A peer presenting our own CID is either our own mDNS record
@@ -385,7 +389,7 @@ class PeerManager:
                 self._report_duplicate_identity(peer)
             else:
                 log.debug("Ignoring self from peer rendezvous")
-            return
+            return False
 
         with self._lock:
             existing = self._peers.get(peer.cid)
@@ -493,6 +497,7 @@ class PeerManager:
                     self._elect_master()
             if rendezvous_changed or stale_peer:
                 self._signal_change()
+        return True
 
     def _is_foreign_duplicate(self, peer: Peer) -> bool:
         """Return True when *peer* presents our CID but is a different host.
