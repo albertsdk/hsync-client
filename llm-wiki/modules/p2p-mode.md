@@ -47,9 +47,9 @@ configured `HybridRendezvous` runs **both** over one shared `PeerManager`:
 | `Peer` | `hsync_client/p2p/peer_models.py::Peer` | a discovered peer (cid, endpoint, cert_fp, sync_direction); a **slotted** dataclass (one instance per peer, so no per-instance `__dict__`) |
 | `PeerSnapshot` | `hsync_client/p2p/peer_models.py::PeerSnapshot` | immutable projection for the handler |
 | `get_free_port` / `HSYNC_P2P_LISTEN_PORT` | `hsync_client/p2p/peers.py::get_free_port` / `hsync_client/p2p/peers.py::HSYNC_P2P_LISTEN_PORT` | bind an ephemeral serving port |
-| `MdnsRendezvous` | `hsync_client/p2p/rendezvous/mdns.py::MdnsRendezvous` | mDNS/Zeroconf plan (browse + advertise); always active. Advertises A and AAAA records for the active interfaces whose families the data-plane listener bound (`get_local_addresses`; IPv4 until `update_server_ready`/`update_endpoint_ready` report the dual-stack bind), so a multi-homed node is discoverable on any of its networks and an IPv6-only LAN works through ULA/global addresses |
+| `MdnsRendezvous` | `hsync_client/p2p/rendezvous/mdns.py::MdnsRendezvous` | mDNS/Zeroconf plan (browse + advertise); always active. Advertises A and AAAA records for the active interfaces whose families the data-plane listener bound (`get_local_addresses`; IPv4 until `update_server_ready`/`update_endpoint_ready` report the dual-stack bind), so a multi-homed node is discoverable on any of its networks and an IPv6-only LAN works through ULA/global addresses. `stop` and `_rebuild_mdns` cancel the `ServiceBrowser` before closing its `Zeroconf`, and rebuild creates the new browser under `_record_lock`, so a queued callback never queries a closed instance |
 | `HybridRendezvous` | `hsync_client/p2p/rendezvous/hybrid.py::HybridRendezvous` | runs mDNS + rendezvous over one shared `PeerManager` when a rendezvous is configured; with `CONFIG["MDNS_ENABLED"]` off, `build_rendezvous_plan` returns the rendezvous-only plan instead (exclude the local network: `--no-mdns` / `HSYNC_MDNS`) |
-| `HsyncServiceListener` | `hsync_client/p2p/rendezvous/mdns_listener.py::HsyncServiceListener` | Zeroconf callbacks (add/update/remove; parses the protocol and capability TXT values). Promotes a discovered peer's same-subnet address to its primary one (`dial_candidates`) and, when the peer advertises several interfaces, keeps them all in `Peer.endpoints` so the dial probe picks the reachable one |
+| `HsyncServiceListener` | `hsync_client/p2p/rendezvous/mdns_listener.py::HsyncServiceListener` | Zeroconf callbacks (add/update/remove; parses the protocol and capability TXT values). Promotes a discovered peer's same-subnet address to its primary one (`dial_candidates`) and, when the peer advertises several interfaces, keeps them all in `Peer.endpoints` so the dial probe picks the reachable one. A callback that reaches a stopped `Zeroconf` (`NotRunningException`) is dropped at DEBUG |
 | `NetworkChangeMonitor` | `hsync_client/net/watch.py::NetworkChangeMonitor` | host address/link changes shared by both plans: the mDNS rebuild and the rendezvous endpoint republish (see [net-watch.md](net-watch.md)) |
 | `_NetworkCloseWaker` | `hsync_client/p2p/ws/client.py::_NetworkCloseWaker` | closes the slave WSS the moment `NetworkChangeMonitor` reports a change, so `_run_as_slave` re-enters the rendezvous loop and reconnects on the fresh interface instead of blackholing on the old one until the keepalive ping times out |
 | `_ws_liveness_timeouts` | `hsync_client/p2p/ws/runtime.py::_ws_liveness_timeouts` | `open_timeout`/`ping_interval`/`ping_timeout` for the slave WSS, derived from the autotune network class (`CONFIG["P2P_NET_CLASS"]`, set by `p2p_handler._refresh_p2p_network_tuning`): a high-RTT mobile path gets a longer, more tolerant set |
@@ -270,7 +270,10 @@ Rendezvous recovers on its own when the host loses and regains connectivity
   `MdnsRendezvous._on_network_change` calls
   `hsync_client/p2p/rendezvous/mdns.py::MdnsRendezvous._rebuild_mdns`, which retires the
   previous `Zeroconf`, creates a fresh instance, re-registers the record on the
-  current addresses and recreates the `ServiceBrowser`. The record carries A/AAAA
+  current addresses and recreates the `ServiceBrowser`. The previous browser is
+  cancelled before its `Zeroconf` closes, and the new browser is created under
+  the record lock after the `_running` check, so a concurrent `stop` never
+  leaves a browser querying a closed instance. The record carries A/AAAA
   records for the bound-family interfaces (`_local_ips`, sampled by
   `get_local_addresses`; the recovered source address heads the list) so a peer on
   any of the node's

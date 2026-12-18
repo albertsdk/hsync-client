@@ -610,6 +610,7 @@ class MdnsRendezvous(RendezvousPlanState):
                 return
             previous_ip = self._local_ip
             previous_zc = self._zeroconf
+            previous_browser = self._browser
             previous_info = self._service_info
             merged = _merged_local_addresses(local_ip)
             self._local_addresses = merged
@@ -621,6 +622,11 @@ class MdnsRendezvous(RendezvousPlanState):
 
         # The teardown is slow (unregister broadcasts a goodbye), so it runs
         # outside the record lock: the heartbeat thread must not stall behind it.
+        if previous_browser is not None:
+            try:
+                previous_browser.cancel()
+            except Exception as exc:
+                log.debug(f"mDNS browser cancel during the rebuild failed: {exc}")
         if previous_zc is not None:
             if previous_info is not None:
                 try:
@@ -648,17 +654,22 @@ class MdnsRendezvous(RendezvousPlanState):
                 # owns the new instance: never start a browser on a closed one.
                 return
             peer_manager = self._peer_manager
-        if peer_manager is not None:
-            self._browser = ServiceBrowser(
-                zc,
-                HSYNC_SERVICE_TYPE,
-                HsyncServiceListener(
-                    peer_manager,
-                    local_ips=lambda: self._local_ips,
-                    on_new_peer=self._announce_for_new_peer,
-                ),
-            )
-            peer_manager.set_local_addresses(self._local_ips)
+            if peer_manager is not None:
+                # Creating the browser under the record lock closes the window
+                # between the ``_running`` check and the constructor: a
+                # concurrent stop() either lets the browser exist (and then
+                # cancels it) or has already frozen the lifecycle, never closing
+                # the instance this constructor needs.
+                self._browser = ServiceBrowser(
+                    zc,
+                    HSYNC_SERVICE_TYPE,
+                    HsyncServiceListener(
+                        peer_manager,
+                        local_ips=lambda: self._local_ips,
+                        on_new_peer=self._announce_for_new_peer,
+                    ),
+                )
+                peer_manager.set_local_addresses(self._local_ips)
         log.info(f"mDNS discovery rebuilt after a network change: {previous_ip} -> {local_ip}")
 
     def stop(self) -> None:
@@ -689,19 +700,34 @@ class MdnsRendezvous(RendezvousPlanState):
                 self._refresh_timer.cancel()
                 self._refresh_timer = None
 
-        # Unregister our service. The record lock excludes any in-flight
-        # publication (heartbeat/refresh) so the unregister never races an
-        # ``update_service``; a queued refresh that resumes afterwards sees
-        # ``_running = False`` and bails out.
+        # Freeze the lifecycle and take ownership of the live resources in one
+        # critical section: after ``_running = False`` no rebuild can create a
+        # browser, and clearing the references keeps every other path off the
+        # instance we are about to close. The teardown itself runs outside the
+        # lock: cancelling the browser joins its thread, and unregistering
+        # broadcasts a goodbye, so neither may stall a concurrent publisher.
         with self._record_lock:
             self._running = False
-            if self._zeroconf and self._service_info:
-                self._zeroconf.unregister_service(self._service_info)
-                log.debug("Service unregistered")
+            browser = self._browser
+            zc = self._zeroconf
+            service_info = self._service_info
+            self._browser = None
+            self._zeroconf = None
 
-            # Close zeroconf
-            if self._zeroconf:
-                self._zeroconf.close()
+        # Cancel the browser before closing its Zeroconf: a queued callback
+        # (e.g. update_service) must finish against a live instance, and the
+        # join guarantees no callback can run after this point.
+        if browser is not None:
+            try:
+                browser.cancel()
+            except Exception as exc:
+                log.debug(f"mDNS browser cancel during stop failed: {exc}")
+
+        if zc is not None:
+            if service_info is not None:
+                zc.unregister_service(service_info)
+                log.debug("Service unregistered")
+            zc.close()
 
         log.info("P2P mode stopped")
 

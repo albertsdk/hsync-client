@@ -15,7 +15,7 @@ from collections.abc import Callable, Mapping
 
 from hsync_common.protocol.handshake import PROTOCOL_VERSION_P2P
 from loguru import logger as log
-from zeroconf import ServiceInfo, ServiceListener, Zeroconf
+from zeroconf import NotRunningException, ServiceInfo, ServiceListener, Zeroconf
 
 from hsync_client.net.nat import TCP_PROTO, CandidateEndpoint
 from hsync_client.net.utils import get_local_addresses
@@ -274,15 +274,28 @@ class HsyncServiceListener(ServiceListener):
         except Exception:
             log.debug("mDNS re-announce on discovery failed", exc_info=True)
 
+    def _service_info(self, zc: Zeroconf, type_: str, name: str) -> ServiceInfo | None:
+        """Query a service record, ignoring a callback on a stopped instance.
+
+        A queued browse callback can reach the listener while ``stop()`` or a
+        network-change rebuild is closing the shared ``Zeroconf``; the record
+        can no longer be requested, so the event is dropped.
+        """
+        try:
+            return zc.get_service_info(type_, name)
+        except NotRunningException:
+            log.debug("Ignoring mDNS service callback after Zeroconf stopped")
+            return None
+
     def add_service(self, zc: Zeroconf, type_: str, name: str) -> None:
         """Called when a new service is discovered."""
-        info = zc.get_service_info(type_, name)
+        info = self._service_info(zc, type_, name)
         if info and self._register_peer_from_info(info):
             self._notify_new_peer()
 
     def update_service(self, zc: Zeroconf, type_: str, name: str) -> None:
         """Called when a service is updated."""
-        info = zc.get_service_info(type_, name)
+        info = self._service_info(zc, type_, name)
         if info:
             self._register_peer_from_info(info)
 
