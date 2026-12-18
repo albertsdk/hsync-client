@@ -1832,3 +1832,29 @@ class TestMasterClaimGate:
         plan, _ = make_plan()
         plan._started_at = time.monotonic() - (MASTER_CLAIM_SETTLE_S + 1.0)
         assert plan.discovery_settled() is True
+
+
+class TestPublishedSignatureMatchesTheFrame:
+    """The published candidate signature describes the frame the node received.
+
+    Regression: the signature was re-derived after the acknowledgement, so a
+    candidate list that changed during the register round trip was recorded as
+    already published and never sent (the direct-tier black-box test waited
+    for a republish that could not come).
+    """
+
+    def test_a_change_during_the_round_trip_is_republished(self, monkeypatch):
+        monkeypatch.setenv(_TEST_ADVERTISED_ENDPOINTS_ENV, "tcp:198.51.100.7:8443")
+
+        class ChangingClient(FakeClient):
+            def register(self, frame):
+                monkeypatch.setenv(_TEST_ADVERTISED_ENDPOINTS_ENV, "udp:192.0.2.10:51820")
+                return super().register(frame)
+
+        plan, _ = make_plan(client_factory=ChangingClient)
+        plan.update_endpoint_ready(True)
+        plan._publish_endpoint()
+
+        _kind, frame = plan._client.calls[-1]
+        assert frame["endpoints"] == [{"proto": "tcp", "host": "198.51.100.7", "port": 8443}]
+        assert plan._republish_stale_endpoint() is True

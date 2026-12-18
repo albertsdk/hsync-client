@@ -1135,6 +1135,14 @@ class RdvRendezvous(RendezvousPlanState):
         local_ips = self._filtered_local_addresses()
         local_ip = local_ips[0] if local_ips else get_local_ip()
         endpoints = self._endpoint_wire(local_ips) if publish_endpoint else []
+        # The stale-endpoint signature is sampled with the frame, not after the
+        # acknowledgement: a candidate change during the round trip must still
+        # read as unpublished, or it is never sent.
+        endpoints_sig = (
+            _wire_signature(self._endpoint_wire(local_ips, include_observed=False))
+            if publish_endpoint
+            else None
+        )
         sent_at = time.time()
         # Bind once: mypy cannot narrow two separate ``getattr`` calls, so the
         # ``epoch`` below would read as ``Any | None`` and reject ``.epoch``.
@@ -1169,11 +1177,7 @@ class RdvRendezvous(RendezvousPlanState):
             self._observed = observed_address(ack)
             self._published_endpoints = publish_endpoint
             self._published_local_ip = local_ip if publish_endpoint else None
-            self._published_endpoints_sig = (
-                _wire_signature(self._endpoint_wire(local_ips, include_observed=False))
-                if publish_endpoint
-                else None
-            )
+            self._published_endpoints_sig = endpoints_sig
             self._sent_advert_generation = generation
             log.debug(
                 "Rendezvous register ok: observed "

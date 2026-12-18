@@ -287,7 +287,9 @@ Rendezvous recovers on its own when the host loses and regains connectivity
   `hsync_client/p2p/rendezvous/rdv.py::RdvRendezvous._republish_stale_endpoint`, which
   compares the sampled address with `_published_local_ip` (recorded by the last
   endpoint register) and the *local* candidate list with
-  `_published_endpoints_sig` (a new/removed interface, or the test file seam) and,
+  `_published_endpoints_sig` (a new/removed interface, or the test file seam;
+  sampled with the frame `_register` sends, so a change during the round trip
+  still reads as unpublished) and,
   on a difference, clears `_published_endpoints`, drops the UPnP
   mapping/`_external_port` from the previous network (address change only) and
   forces a full register with the fresh candidates. The observed
