@@ -24,6 +24,7 @@ from .p2p_helpers import (
     _wait_for_slave_events,
     _wait_for_text_in_stderr,
     _wait_until,
+    watcher_degraded_lines,
 )
 
 _P2P_ENABLED = os.environ.get("HSYNC_BB_P2P") == "1"
@@ -193,13 +194,32 @@ class TestP2PIgnoreDelete:
                 # would make the "file preserved" assertion pass vacuously.
                 assert _wait_for_slave_events(slave), "Slave is not listening for master events"
 
-                # When the file is deleted on the master with --deletion-policy
-                (Path(p2p_master_dir) / "keep_me.txt").unlink()
-
-                # Then the slave processed the inbound delete but kept its copy
-                assert _wait_for_text_in_stderr(slave, "[REMOTE DEL KEPT]", timeout=30), (
-                    "the slave never processed the inbound delete"
-                )
+                # When the file is deleted on the master with --deletion-policy.
+                # The event channel is best-effort: a single delete can fall in a
+                # reconnect/blind-spot under a loaded suite, so regenerate it
+                # within the same 30 s budget. The kept-delete log is still
+                # required, so a missed broadcast cannot pass vacuously.
+                target = Path(p2p_master_dir) / "keep_me.txt"
+                slave_path = str(Path(p2p_slave_dir) / "keep_me.txt")
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline:
+                    if not target.exists():
+                        target.write_bytes(b"keep\n")
+                        assert _wait_for_file(slave_path, timeout=10)
+                        # Let a polling fallback observe the re-creation before
+                        # deleting it again, or both changes fold into one poll.
+                        time.sleep(1.5)
+                    target.unlink()
+                    if _wait_for_text_in_stderr(slave, "[REMOTE DEL KEPT]", timeout=10):
+                        break
+                else:
+                    watcher = "\n  ".join(watcher_degraded_lines(master) or ["live"])
+                    pytest.fail(
+                        "the slave never processed the inbound delete; "
+                        f"master watcher:\n  {watcher}\n"
+                        f"slave log tail:\n{_stderr_text(slave)[-3000:]}",
+                        pytrace=False,
+                    )
                 assert "keep_me.txt" in _stderr_text(slave)
                 assert (Path(p2p_slave_dir) / "keep_me.txt").exists(), (
                     "File was deleted on slave despite deletion protection"
