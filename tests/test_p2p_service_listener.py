@@ -8,6 +8,7 @@ from __future__ import annotations
 from unittest.mock import MagicMock
 
 from hsync_common.protocol.handshake import PROTOCOL_VERSION_P2P
+from zeroconf import NotRunningException
 
 from hsync_client.net.nat import CandidateEndpoint
 from hsync_client.p2p.peers import PeerManager
@@ -204,6 +205,17 @@ class TestServiceCallbacks:
         zc.get_service_info.return_value = None
         listener.update_service(zc, _TYPE, "photos-peer-cid-1." + _TYPE)
         assert pm._peers == {}
+
+    def test_stopped_zeroconf_is_ignored(self):
+        """A browse callback arriving after Zeroconf closed must not raise."""
+        for callback in ("add_service", "update_service"):
+            listener, pm = _listener_with_pm(group="team-a")
+            zc = MagicMock()
+            zc.get_service_info.side_effect = NotRunningException()
+
+            getattr(listener, callback)(zc, _TYPE, "photos-peer-cid-1." + _TYPE)
+
+            assert pm._peers == {}
 
     def test_remove_service_removes_peer(self):
         listener, pm = _listener_with_pm(group="team-a")
