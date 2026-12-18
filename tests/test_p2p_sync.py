@@ -308,6 +308,32 @@ class TestStartStop:
         zc.close.assert_called_once()
         assert lan._running is False
 
+    def test_stop_cancels_the_browser_before_closing_zeroconf(self):
+        """Stop drains the browse thread while Zeroconf is still alive.
+
+        Regression: closing Zeroconf first let a queued ``update_service``
+        callback call ``get_service_info`` on a stopped instance and raise
+        ``NotRunningException`` in the browser thread.
+        """
+        from hsync_client.p2p.rendezvous.mdns import MdnsRendezvous
+
+        events: list[str] = []
+        zc = MagicMock()
+        zc.unregister_service.side_effect = lambda *_args: events.append("unregister")
+        zc.close.side_effect = lambda: events.append("close")
+        browser = MagicMock()
+        browser.cancel.side_effect = lambda: events.append("cancel")
+        lan = MdnsRendezvous(cid="test123", bucket="photos")
+        with (
+            patch("hsync_client.p2p.rendezvous.mdns.Zeroconf", return_value=zc),
+            patch("hsync_client.p2p.rendezvous.mdns.ServiceBrowser", return_value=browser),
+        ):
+            lan.start(register_service=True)
+            lan.stop()
+        assert events == ["cancel", "unregister", "close"]
+        assert lan._browser is None
+        assert lan._zeroconf is None
+
 
 class TestRegisterService:
     """Tests for the mDNS TXT record built by _register_service."""
@@ -719,6 +745,9 @@ class TestNetworkChangeRecovery:
                 instances[0].unregister_service.assert_called_once()
                 instances[0].close.assert_called_once()
                 assert browser_cls.call_count == 2
+                # The old browser is cancelled as part of the rebuild, before
+                # the new stack starts; only its queued callbacks drain.
+                browser_cls.return_value.cancel.assert_called_once()
                 info = instances[1].register_service.call_args.args[0]
                 # The recovered address heads the record (every other live
                 # interface is advertised alongside it).
@@ -729,6 +758,52 @@ class TestNetworkChangeRecovery:
                 # Every announced interface is registered as self, not only the
                 # primary: our own record is accepted whichever it lists first.
                 assert "10.9.8.7" in lan.peer_manager._local_addresses
+            finally:
+                lan.stop()
+
+    def test_rebuild_cancels_the_previous_browser_before_closing_its_zeroconf(self):
+        """The retired browser must drain before the retired Zeroconf closes."""
+        from hsync_client.net.watch import NetworkSignature
+        from hsync_client.p2p.rendezvous.mdns import MdnsRendezvous
+
+        monitor = _FakeNetworkMonitor()
+        events: list[tuple[str, object]] = []
+        instances: list[MagicMock] = []
+        browsers: list[MagicMock] = []
+
+        def make_zeroconf() -> MagicMock:
+            zc = MagicMock()
+            zc.close.side_effect = lambda zc=zc: events.append(("close", zc))
+            instances.append(zc)
+            return zc
+
+        def make_browser(*_args, **_kwargs) -> MagicMock:
+            browser = MagicMock()
+            browser.cancel.side_effect = lambda browser=browser: events.append(("cancel", browser))
+            browsers.append(browser)
+            return browser
+
+        with ExitStack() as stack:
+            stack.enter_context(
+                patch("hsync_client.p2p.rendezvous.mdns.Zeroconf", side_effect=make_zeroconf)
+            )
+            stack.enter_context(
+                patch("hsync_client.p2p.rendezvous.mdns.ServiceBrowser", side_effect=make_browser)
+            )
+            stack.enter_context(
+                patch("hsync_client.p2p.rendezvous.mdns.get_network_monitor", return_value=monitor)
+            )
+            lan = MdnsRendezvous(cid="test123", bucket="photos")
+            lan.start(register_service=True)
+            try:
+                events.clear()
+
+                monitor.fire(NetworkSignature(source_ip="10.9.8.7", online=True))
+
+                assert len(browsers) == 2
+                assert ("cancel", browsers[0]) in events
+                assert ("close", instances[0]) in events
+                assert events.index(("cancel", browsers[0])) < events.index(("close", instances[0]))
             finally:
                 lan.stop()
 
