@@ -37,6 +37,7 @@ from hsync_common.models.file import File
 from hsync_common.models.symlink import Symlink
 from hsync_common.path_validation import (
     is_safe_symlink_target,
+    links_stay_confined,
     resolve_within,
     validate_remote_relpath,
     wire_relpaths,
@@ -575,6 +576,12 @@ async def _rename_path(
                 log.warning(
                     f"{_tag('RENAME')} Destination already exists, leaving the "
                     f'overwrite to the reconcile: "{dst_path}"'
+                )
+                return
+            if not links_stay_confined(Path(src_path), Path(dst_path), CONFIG["LOCAL_BUCKET"]):
+                log.warning(
+                    f"{_tag('SECURITY')} Refused rename: a link inside would resolve "
+                    f'outside the bucket: "{src_path}" -> "{dst_path}"'
                 )
                 return
             log.info(f'{_tag("RENAME")} "{src_path}" -> "{dst_path}"{cid_suffix(origin_cid)}')

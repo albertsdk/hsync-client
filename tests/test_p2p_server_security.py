@@ -141,6 +141,24 @@ class TestLANRequestHandlerRenameSecurity:
             # Should be bad request
             assert response.status_code == 400
 
+    def test_rename_rebasing_a_link_outside_is_refused(self, server, tmp_path):
+        """Regression: moving ``d/e`` (holding ``g -> ../../f``) to ``e2`` escapes."""
+        import os
+
+        import requests
+
+        srv, port = server
+        (tmp_path / "d" / "e").mkdir(parents=True)
+        os.symlink("../../f", tmp_path / "d" / "e" / "g")
+
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
+            url = f"http://localhost:{port}/api/v1/buckets/test/files"
+            response = requests.patch(url, params={"src": "d/e", "dst": "e2"}, timeout=5)
+
+        assert response.status_code == 400
+        assert (tmp_path / "d" / "e").is_dir()
+        assert not (tmp_path / "e2").exists()
+
 
 class TestLANUploadAbsoluteCap:
     """MAX_INBOUND_SIZE caps P2P uploads on top of the peer-declared size."""

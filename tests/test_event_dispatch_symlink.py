@@ -180,3 +180,21 @@ class TestApplyInboundSymlinkEvent:
         assert Path(link_path).is_symlink()
         assert os.stat(link_path, follow_symlinks=False).st_ino == inode_before
         assert marks == []
+
+
+class TestApplyInboundRenameLinkConfinement:
+    """An inbound directory rename must not rebase a contained link outside."""
+
+    async def test_rename_rebasing_a_link_outside_is_refused(self, tmp_path):
+        import os
+
+        bucket = tmp_path / "bucket"
+        (bucket / "d" / "e").mkdir(parents=True)
+        os.symlink("../../f", bucket / "d" / "e" / "g")
+        event = {"name": "renamed", "src": {"path": "d/e"}, "dst": {"path": "e2"}}
+
+        with patch_sync("CONFIG", {"LOCAL_BUCKET": str(bucket)}):
+            await apply_inbound_event(event, EventDispatchContext())
+
+        assert (bucket / "d" / "e").is_dir()
+        assert not (bucket / "e2").exists()

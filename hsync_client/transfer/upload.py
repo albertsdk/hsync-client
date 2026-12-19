@@ -848,8 +848,11 @@ def _handle_upload_response(file: File, response, t0: float) -> None:
             # signal, not a substitute).
             _emit_transfer_failed("upload", file.filepath, "authentication failed")
         case 403:
-            log.error(f'Access denied uploading "{file.filepath}"')
-            _emit_transfer_failed("upload", file.filepath, "access denied")
+            # The server names the refusal (e.g. a storage or bucket quota): show
+            # it, since "access denied" alone sends the user to the wrong fix.
+            reason = _server_error_message(response) or "access denied"
+            log.error(f'Access denied uploading "{file.filepath}": {escape_loguru_markup(reason)}')
+            _emit_transfer_failed("upload", file.filepath, reason)
         case 409:
             _handle_upload_conflict_response(file, response)
         case 429:
@@ -875,6 +878,16 @@ def _handle_upload_response(file: File, response, t0: float) -> None:
             raise PermanentUploadError(
                 f'Upload rejected (HTTP {code}) for "{file.filepath}": {body}'
             )
+
+
+def _server_error_message(response: Any) -> str:
+    """The ``message`` of a server error envelope, or ``""`` when absent."""
+    try:
+        body = response.json()
+    except ValueError:
+        return ""
+    message = body.get("message") if isinstance(body, dict) else None
+    return message[:200] if isinstance(message, str) else ""
 
 
 def _post_streaming_body(uri: str, headers: dict[str, str], body: Any) -> Any:

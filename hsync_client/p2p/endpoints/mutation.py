@@ -26,7 +26,7 @@ from hsync_common.hashing import (
 from hsync_common.listing import file_entry
 from hsync_common.models.file import File
 from hsync_common.models.sentinel import prune_empty_ancestors
-from hsync_common.path_validation import resolve_within
+from hsync_common.path_validation import links_stay_confined, resolve_within
 from hsync_common.symlink_fs import SymlinkResult, materialize_symlink
 from hsync_common.time_utils import utc_now_epoch
 from loguru import logger as log
@@ -277,6 +277,13 @@ class _MutationEndpointsMixin(_MutationEndpointBase):
             # A concurrently created destination is a conflict, never an
             # overwrite: the slave falls back to the ordinary upload path.
             self._send_error_response(core.HTTP_CONFLICT, "Destination already exists")
+            return None
+        if not links_stay_confined(src, Path(dst_path), local_bucket):
+            log.warning(
+                f"{ActionLabel.SECURITY} Refused move {src_rel!r} -> {dst_rel!r}: a link inside "
+                "would resolve outside the bucket"
+            )
+            self._send_error_response(core.HTTP_BAD_REQUEST, "Invalid path")
             return None
         return src_path, dst_path
 
