@@ -236,7 +236,8 @@ class TestRoleTransitionBarrier:
     """An undrained status pass must stop the transition, not race the preview."""
 
     def test_a_failed_drain_refuses_to_enter_the_requester_role(self, monkeypatch):
-        from hsync_client.cli.exitcodes import ExitCode
+        from hsync_common.exit_codes import ExitCode
+
         from hsync_client.p2p import handler as p2p_handler
 
         state = SimpleNamespace(

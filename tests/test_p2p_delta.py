@@ -284,7 +284,7 @@ class TestSignaturesPostValidation:
         data_handler = _FakeHandler()
         ld.handle_delta_data(data_handler, "bucket1", token)
         assert data_handler.response_status == 200
-        from hsync_client.transfer.compression import CONTENT_ENCODING_ZSTD
+        from hsync_common.compression import CONTENT_ENCODING_ZSTD
 
         assert data_handler.response_headers.get("Content-Encoding") == CONTENT_ENCODING_ZSTD
         payload = (

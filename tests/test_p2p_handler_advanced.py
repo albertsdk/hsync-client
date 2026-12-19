@@ -545,7 +545,8 @@ class TestRunLanModeOuterLoopMasterPath:
         serve, so `--once` exits with the documented no-peer code instead of
         serving forever.
         """
-        from hsync_client.cli.exitcodes import ExitCode
+        from hsync_common.exit_codes import ExitCode
+
         from hsync_client.p2p import handler as p2p_handler
 
         config = _make_p2p_config(tmp_path, PEER_RENDEZVOUS_TIMEOUT=10, ONE_SHOT=True)
@@ -677,7 +678,8 @@ class TestRunLanModeRendezvousTimeout:
         ``wait_for_rendezvous``, which ended the whole p2p run with
         ``ExitCode.FATAL`` even when the local network had peers to sync with.
         """
-        from hsync_client.cli.exitcodes import ExitCode
+        from hsync_common.exit_codes import ExitCode
+
         from hsync_client.p2p.handler import run_p2p_mode
 
         config = _make_p2p_config(tmp_path, PEER_RENDEZVOUS_TIMEOUT=0, ONE_SHOT=True)

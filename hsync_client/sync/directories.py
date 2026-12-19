@@ -12,6 +12,7 @@ from hsync_common.path_validation import (
     validate_remote_relpath,
 )
 from hsync_common.permissions import (
+    get_permissions,
     sanitize_remote_permissions,
 )
 from loguru import logger as log
@@ -23,10 +24,7 @@ from hsync_client.config.constants import (
 from hsync_client.config.model import deletions_are_kept
 from hsync_client.sync import paths
 from hsync_client.sync.paths import _directory_permissions_diverge, _in_subdir_rel
-from hsync_client.utils import (
-    get_permissions,
-    set_permissions_on_dir,
-)
+from hsync_client.utils import set_permissions_on_dir
 from hsync_client.utils.http import remote_post
 from hsync_client.utils.paths import absolute_path_length_ok
 

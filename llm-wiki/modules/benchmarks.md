@@ -65,7 +65,7 @@ requester (`download_file`, `P2PSourceResolver`, telemetry) and the peer seeder.
 | `derive_concurrency(ssd,mid)` | `autotune.derive_concurrency` (`hsync_client/net/autotune.py::derive_concurrency`) |
 | `derive_profile` | `autotune.derive_profile` (`hsync_client/net/autotune.py::derive_profile`) |
 | `profile_queue(many_small\|few_large\|mixed)` | `autotune.profile_transfer_queue` (`hsync_client/net/autotune.py::profile_transfer_queue`) |
-| `http_to_ws(http\|https)` | `utils.http_to_ws` (`hsync_client/utils/http.py::http_to_ws`) |
+| `http_to_ws(http\|https)` | `hsync-common/hsync_common/protocol/rest.py::http_to_ws` |
 | `redact_headers(auth\|plain)` | `utils.redact_headers` (`hsync_client/utils/http.py::redact_headers`) — log-secret masking gate |
 | `request_headers` | `utils.request_headers` (`hsync_client/utils/http.py::request_headers`) |
 | `inbound_size_cap(declared\|capped\|unknown)` | `utils.inbound_size_cap` (`hsync_client/utils/paths.py::inbound_size_cap`) — decompression-bomb bound |
@@ -89,7 +89,7 @@ requester (`download_file`, `P2PSourceResolver`, telemetry) and the peer seeder.
 | `mint_50(memory)` / `mint_50_then_flush` | offline-deletion mint loop end-to-end (`record_deletion_by_key(persist=False)` × 50 + one `flush`) |
 | `merge_payload(dominant)` | `tombstones.merge_payload` (`hsync_client/state/tombstones.py::merge_payload`) — causal merge + persist |
 | `arbitrate_upload(first\|dominant\|superseded\|conflict)` | `arbitration.arbitrate_upload` (`hsync_client/sync/arbitration.py::arbitrate_upload`) — client store/cid binding over `resolve_three_way` |
-| `conflicted_copy_name` | `hsync-common/hsync_common/arbitration.py::conflicted_copy_name` — ADR-0021 loser-path builder (re-exported by `hsync_client/sync/arbitration.py`) |
+| `conflicted_copy_name` | `hsync-common/hsync_common/models/arbitration.py::conflicted_copy_name` — ADR-0021 loser-path builder |
 | `compare_files(in_sync\|download\|upload\|conflict_*)` | `sync._compare_files` (`hsync_client/sync/reconcile.py::_compare_files`) — per-file causal decision over `resolve_three_way` |
 | `tombstone_clock_dominates(dom\|sub\|invalid)` | `sync._tombstone_clock_dominates` (`hsync_client/sync/paths.py::_tombstone_clock_dominates`) — deletion proof via `compare_vclocks` |
 | `tombstone_deletes_local(delete\|keep)` | `sync._tombstone_deletes_local` (`hsync_client/sync/paths.py::_tombstone_deletes_local`) |
@@ -186,7 +186,7 @@ producing false positives. A scenario present in `before` but missing from
   `resolve_three_way` cost dominates, the outcome (accept/supersede/conflict)
   adds nothing measurable.
 * **Client hot-path micro-opts (`ed050a3`, `bench_result.txt` 2026-09-23)** —
-  `conflicted_copy_name` parses the path once (`hsync-common/hsync_common/arbitration.py::conflicted_copy_name`)
+  `conflicted_copy_name` parses the path once (`hsync-common/hsync_common/models/arbitration.py::conflicted_copy_name`)
   (~0.0052→0.0028 ms, **~1.9x**); autotune drops the per-call constants import
   and hoists the storage base-concurrency dict (`derive_profile` ~0.0023→0.0019 ms,
   `derive_concurrency(ssd,mid)` ~0.0005→0.0003 ms); `get_sync_actions` reuses the

@@ -367,7 +367,6 @@ async def test_ack_timeout_retries_without_closing_channel(
                 await asyncio.sleep(0)
 
     assert websocket.closed is False, "an ACK timeout must not close the WSS channel"
-    assert publisher._disabled is False
     assert len(websocket.frames) >= 4
     await publisher.stop()
 

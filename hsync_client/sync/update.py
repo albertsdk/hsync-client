@@ -103,9 +103,8 @@ def _save_conflict_copy(file: File) -> str | None:
 
     if not src_path.exists():
         return None
+    from hsync_common.models.arbitration import conflicted_copy_name
     from hsync_common.time_utils import conflict_timestamp
-
-    from hsync_client.sync.arbitration import conflicted_copy_name
 
     ts = conflict_timestamp()
     conflict_path = conflicted_copy_name(str(src_path), paths.CONFIG.get("CID", ""), ts)

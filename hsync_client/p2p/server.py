@@ -101,7 +101,6 @@ class P2PServer:
         self._use_https = use_https
         self._cert_file = cert_file
         self._key_file = key_file
-        self._cid_guard = cid_guard
         # Receiver-side progress echo: the master publishes the bytes it stored
         # for a peer's upload on that peer's WebSocket session, so the sender's
         # row shows the delivery instead of its own transport counter. Wired by
@@ -112,26 +111,17 @@ class P2PServer:
         # ``cid_guard=None`` in its context, but the shared registry must survive
         # so a later master role still enforces duplicate-identity checks.
         self._registry = cid_guard
-        self._inventory_store = inventory_store
-        self._source_service = source_service
-        if peer_read_cap < 1:
-            raise ValueError("peer_read_cap must be at least 1")
-        self._peer_read_cap = peer_read_cap
-        self._bucket = bucket or str(core.CONFIG.get("REMOTE_BUCKET", ""))
         self._websocket_server = websocket_server
-        self._peer_read_slots = (
-            threading.BoundedSemaphore(peer_read_cap) if mode is P2PServerMode.seeder else None
-        )
         # The serving context is swapped as a single object, so a request always
         # reads one coherent role (mode + its bucket/guard/service/semaphore).
-        self._serving_context: _ServingContext | None = _ServingContext(
-            mode=mode,
-            bucket=self._bucket,
-            peer_read_slots=self._peer_read_slots,
-            cid_guard=self._cid_guard,
-            source_service=self._source_service,
-            inventory_store=self._inventory_store,
-            progress_echo=self._progress_echo,
+        self._serving_context: _ServingContext | None = None
+        self._install_role(
+            mode,
+            bucket=bucket or str(core.CONFIG.get("REMOTE_BUCKET", "")),
+            cid_guard=cid_guard,
+            source_service=source_service,
+            inventory_store=inventory_store,
+            peer_read_cap=peer_read_cap,
         )
         self._loop: asyncio.AbstractEventLoop | None = None
         self._runner: web.AppRunner | None = None
@@ -241,13 +231,36 @@ class P2PServer:
         reads either the old role or the new one — never a torn mix (ADR-0027).
         The seeder rebuilds its own bounded read semaphore; the master has none.
         """
+        self._install_role(
+            mode,
+            bucket=bucket,
+            cid_guard=cid_guard,
+            source_service=source_service,
+            inventory_store=inventory_store,
+            peer_read_cap=peer_read_cap,
+        )
+        # A role that serves events re-opens the control plane's push gate
+        # (symmetric with stop_serving): the hub may have been left gated by an
+        # earlier yield on this same reused listener.
+        if mode is P2PServerMode.master and self._websocket_server is not None:
+            self._websocket_server.set_publishing(True)
+
+    def _install_role(
+        self,
+        mode: P2PServerMode,
+        *,
+        bucket: str,
+        cid_guard: SlaveCidRegistry | None,
+        source_service: P2PSourceService | None,
+        inventory_store: P2PInventoryStore | None,
+        peer_read_cap: int,
+    ) -> None:
         if peer_read_cap < 1:
             raise ValueError("peer_read_cap must be at least 1")
         self._bucket = bucket
         self._cid_guard = cid_guard
         self._source_service = source_service
         self._inventory_store = inventory_store
-        self._peer_read_cap = peer_read_cap
         self._peer_read_slots = (
             threading.BoundedSemaphore(peer_read_cap) if mode is P2PServerMode.seeder else None
         )
@@ -260,11 +273,6 @@ class P2PServer:
             inventory_store=inventory_store,
             progress_echo=self._progress_echo,
         )
-        # A role that serves events re-opens the control plane's push gate
-        # (symmetric with stop_serving): the hub may have been left gated by an
-        # earlier yield on this same reused listener.
-        if mode is P2PServerMode.master and self._websocket_server is not None:
-            self._websocket_server.set_publishing(True)
 
     def stop_serving(self, close_code: int = WSCloseCode.OK) -> Future[None] | None:
         """Retire the serving role without touching the listening socket.

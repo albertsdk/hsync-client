@@ -78,11 +78,6 @@ def _is_capabilities_json(output: str) -> bool:
     return isinstance(doc, dict) and "schema_version" in doc
 
 
-def _platform_tag() -> str:
-    """Platform tag matching ``compile.sh`` (SSOT: ``hsync_common.runtime``)."""
-    return platform_tag()
-
-
 def _clean_env() -> dict[str, str]:
     """Environment for the spawned processes: no ``HSYNC_*``, deterministic color."""
     env = {key: value for key, value in os.environ.items() if not key.startswith("HSYNC_")}
@@ -101,7 +96,7 @@ def _console_script(python: str) -> str | None:
 
 def _default_binary() -> str | None:
     """Return the packaged ``dist/<os>-<arch>/hsync`` if present."""
-    candidate = _PROJECT_ROOT / "dist" / _platform_tag() / "hsync"
+    candidate = _PROJECT_ROOT / "dist" / platform_tag() / "hsync"
     if candidate.is_file() and os.access(candidate, os.X_OK):
         return str(candidate)
     return None

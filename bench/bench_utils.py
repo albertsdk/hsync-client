@@ -35,12 +35,12 @@ from common import (
     measure,
     print_table,
 )
+from hsync_common.protocol.rest import http_to_ws
 
 from hsync_client.config.model import set_config
 from hsync_client.utils import (
     ensure_str_path,
     http_connect_timeout,
-    http_to_ws,
     inbound_size_cap,
     is_same_paths,
     normalize_bucket_relpath,

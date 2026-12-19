@@ -26,7 +26,7 @@ def test_master_roster_attributes_data_plane_and_inventory_states():
 
     coordinator.note_session("C", True, publishes_index=True)
     assert coordinator.expected_publishers() == {"C"}
-    coordinator.note_inventory("C", published=True)
+    coordinator.note_inventory_batch(["C"], ["C"])
     c = next(device for device in coordinator.snapshot().devices if device.cid == "C")
     assert c.inventory is InventoryState.PUBLISHED
 
@@ -83,7 +83,7 @@ def test_concurrent_serves_keep_a_peer_transferring_until_the_last_ends():
 def test_zero_backlog_makes_a_published_device_up_to_date():
     coordinator = GroupPresenceCoordinator(self_cid="A", role="master")
     coordinator.note_session("C", True, publishes_index=True)
-    coordinator.note_inventory("C", published=True)
+    coordinator.note_inventory_batch(["C"], ["C"])
     coordinator.note_backlog("C", Backlog(pending_here=0, pending_there=0, held=7))
 
     assert coordinator.snapshot().up_to_date_count == 1
@@ -95,7 +95,7 @@ def test_zero_backlog_makes_a_published_device_up_to_date():
 def test_clear_backlog_drops_a_stale_up_to_date_verdict():
     coordinator = GroupPresenceCoordinator(self_cid="A", role="master")
     coordinator.note_session("C", True, publishes_index=True)
-    coordinator.note_inventory("C", published=True)
+    coordinator.note_inventory_batch(["C"], ["C"])
     coordinator.note_backlog("C", Backlog(pending_here=0, pending_there=0, held=4))
     assert coordinator.snapshot().up_to_date_count == 1
 
@@ -181,7 +181,7 @@ def test_a_new_bootstrap_session_cannot_reuse_a_published_inventory():
     coordinator = GroupPresenceCoordinator(self_cid="A", role="master")
     now = time.monotonic()
     coordinator.note_data_activity("C", publishes_index=True)
-    coordinator.note_inventory("C", published=True)
+    coordinator.note_inventory_batch(["C"], ["C"])
     coordinator.prune(now=now + HTTPS_LEASE_S + 1.0)
 
     coordinator.note_data_activity("C", publishes_index=True)

@@ -16,10 +16,10 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from hsync_common.endpoint import format_authority
+from hsync_common.exit_codes import ExitCode, exit_code_for_result
 from hsync_common.protocol.p2p import P2P_WS_CLOSE_GOING_AWAY
-from hsync_common.protocol.rest import rest_buckets_url
+from hsync_common.protocol.rest import http_to_ws, rest_buckets_url
 
-from hsync_client.cli.exitcodes import ExitCode, exit_code_for_result
 from hsync_client.config.constants import (
     HEARTBEAT_INTERVAL,
     MASTER_CLAIM_SETTLE_S,
@@ -89,7 +89,6 @@ from hsync_client.telemetry.events import (
     note_condition_standing,
     set_link_status,
 )
-from hsync_client.utils import http_to_ws
 from hsync_client.utils.http import (
     get_http_session,
     get_ssl_verify,

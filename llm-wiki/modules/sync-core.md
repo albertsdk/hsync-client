@@ -672,7 +672,7 @@ transient, not a permanent 4xx: both the master download and the upload raise it
 A 5xx becomes `ServerBusyError` (`hsync_client/runtime/errors.py::ServerBusyError`,
 the base of `RateLimitedError`) when it carries a usable `Retry-After`, otherwise a
 plain `ServerError` (`hsync_client/transfer/download.py::server_error`; the header is
-parsed by `hsync_client/transfer/download.py::_parse_retry_after`). The wait is
+parsed by `hsync_client/utils/http.py::parse_retry_after`). The wait is
 `retry._RetryAfterWait` (`hsync_client/runtime/retry.py::_RetryAfterWait`): the
 server's `Retry-After` when present, floored at `min_wait` and capped at `max_wait`.
 The stop is `retry._StopAfterFailures` (`hsync_client/runtime/retry.py::_StopAfterFailures`):

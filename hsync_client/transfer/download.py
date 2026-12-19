@@ -4,7 +4,6 @@
 
 import hashlib
 import hmac
-import math
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -15,6 +14,10 @@ from time import sleep as time_sleep
 from typing import Any, cast
 
 import zstandard as zstd
+from hsync_common.compression import (
+    CONTENT_ENCODING_ZSTD,
+    decompress_stream,
+)
 from hsync_common.constants import (
     HEADER_CHECKSUM_SHA256,
     HEADER_UNCOMPRESSED_SIZE,
@@ -76,10 +79,6 @@ from hsync_client.transfer.common import (
     apply_remote_metadata,
     nothing_to_do,
 )
-from hsync_client.transfer.compression import (
-    CONTENT_ENCODING_ZSTD,
-    decompress_stream,
-)
 from hsync_client.transfer.delta import (
     DeltaTransferError,
     download_file_delta,
@@ -102,6 +101,7 @@ from hsync_client.utils import (
     open_partial_no_follow as _open_partial_no_follow,
 )
 from hsync_client.utils.fs_ops import clear_read_only, replace_with_retry
+from hsync_client.utils.http import parse_retry_after
 from hsync_client.utils.paths import local_path_length_ok
 
 # =============================================================================
@@ -127,27 +127,6 @@ def _local_dest_path(file: File) -> str | None:
 _CONTENT_RANGE_RE = re.compile(r"bytes ([0-9]+)-([0-9]+)/([0-9]+)\Z")
 
 
-def _parse_retry_after(value: str | None) -> float | None:
-    """Parse a ``Retry-After`` delay in seconds, or ``None`` when unusable.
-
-    Only the delay-seconds form is honoured (HTTP-date is not used by the P2P
-    seeder); unparseable, negative or non-finite values fall back to the local
-    default so a malformed header can never stall the requester. ``nan`` must be
-    rejected here: it parses as a float and survives every ``< 0`` comparison, so
-    a later ``sleep()`` on it raises ``ValueError`` instead of the transfer being
-    retried.
-    """
-    if not value or not isinstance(value, str):
-        return None
-    try:
-        seconds = float(value.strip())
-    except ValueError:
-        return None
-    if not math.isfinite(seconds) or seconds < 0:
-        return None
-    return seconds
-
-
 def server_error(message: str, retry_after_header: str | None) -> ServerError:
     """The retryable error for a 5xx: a deferral when it names a ``Retry-After``.
 
@@ -155,7 +134,7 @@ def server_error(message: str, retry_after_header: str | None) -> ServerError:
     ``Retry-After``; that refusal must not spend the file's attempt budget
     (``ServerBusyError``). A 5xx without one is a genuine server failure.
     """
-    retry_after_s = _parse_retry_after(retry_after_header)
+    retry_after_s = parse_retry_after(retry_after_header)
     if retry_after_s is None:
         return ServerError(message)
     return ServerBusyError(message, retry_after_s=retry_after_s)
@@ -607,7 +586,7 @@ def _has_download_space(file: File, full_save_path: str, resume_offset: int) -> 
 
 def _raise_source_status_failure(status: int, response) -> None:
     """Map a non-200/206 status from a peer source to a deferrable failure."""
-    retry_after_s = _parse_retry_after(response.headers.get("Retry-After"))
+    retry_after_s = parse_retry_after(response.headers.get("Retry-After"))
     response.close()
     if status in (400, 401, 403):
         kind = PeerFailureKind.unauthorized
@@ -669,7 +648,7 @@ def _accept_download_response(
         # Transient: the server is rate-limiting (Retry-After names its window).
         # Raising makes the retry policy wait and re-attempt the file instead of
         # silently skipping it until the next cycle/RESYNC.
-        retry_after_s = _parse_retry_after(response.headers.get("Retry-After"))
+        retry_after_s = parse_retry_after(response.headers.get("Retry-After"))
         response.close()
         raise RateLimitedError(
             f'Server rate-limited downloading "{file.filepath}"',

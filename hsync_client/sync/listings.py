@@ -4,13 +4,13 @@
 
 import os
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from errno import EACCES, EBUSY, EIO, ENOENT
 from os import walk
 from pathlib import Path
 
-from hsync_common.listing import iter_bucket_entries as _iter_bucket_entries
+from hsync_common.listing import iter_bucket_entries
 from hsync_common.models.file import (
     File,
 )
@@ -232,21 +232,6 @@ def _get_optimal_workers(file_count: int) -> int:
     # For large file counts, use more parallelism but cap at 8
     # to avoid overwhelming the system with too many threads
     return min(8, file_count, resource_cap)
-
-
-def iter_bucket_entries(bucket: str) -> Iterator[tuple[str, Symlink | None]]:
-    """Yield ``(abs_path, symlink_or_none)`` for every syncable bucket entry.
-
-    Thin wrapper over the shared ``hsync_common.listing.iter_bucket_entries``,
-    which owns the walk, the hidden/ignored filters and the symlink-confinement
-    check (a link whose target escapes the bucket is skipped, never
-    dereferenced). Shared with the P2P master's listing and the central server so
-    the three surfaces cannot drift on the security filter.
-
-    Safe symlinks yield their :class:`Symlink`; regular files and unreadable
-    symlinks yield ``None``.
-    """
-    yield from _iter_bucket_entries(bucket)
 
 
 def get_files_local() -> list[dict]:

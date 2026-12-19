@@ -306,10 +306,6 @@ class PruneReport:
     dry_run: bool = False
 
 
-def _sha256_of(path: Path) -> str:
-    return compute_sha256(str(path))
-
-
 class TrashStore:
     """One folder's view of the device-local trash (ADR-0056).
 
@@ -402,7 +398,7 @@ class TrashStore:
             return MoveResult(reason="not-a-regular-file")
         try:
             info = source.stat()
-            digest = _sha256_of(source)
+            digest = compute_sha256(str(source))
         except OSError as exc:
             return MoveResult(reason=f"unreadable: {exc}")
 
@@ -551,7 +547,10 @@ class TrashStore:
             return self._refusal(item, "payload-missing")
         try:
             size = item.payload.stat().st_size
-            intact = size == item.entry["size"] and _sha256_of(item.payload) == item.entry["sha256"]
+            intact = (
+                size == item.entry["size"]
+                and compute_sha256(str(item.payload)) == item.entry["sha256"]
+            )
         except OSError as exc:
             return self._refusal(item, "failed", str(exc))
         if not intact:

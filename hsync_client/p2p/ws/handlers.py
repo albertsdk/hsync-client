@@ -829,12 +829,12 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
 
     def _call_master_once(self, http_fn, suffix: str, params: dict[str, str]):
         """One master call; a transient refusal is raised for the retry policy."""
-        from hsync_client.transfer.download import _parse_retry_after
+        from hsync_client.utils.http import parse_retry_after
 
         response = self._call_master(http_fn, suffix, params)
         code = response.status_code
         if code >= 500 or code == 429:
-            raise _MasterRefusal(response, _parse_retry_after(response.headers.get("Retry-After")))
+            raise _MasterRefusal(response, parse_retry_after(response.headers.get("Retry-After")))
         return response
 
     def _create_dir_on_master(self, dir_path: str) -> None:

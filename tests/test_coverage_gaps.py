@@ -5,7 +5,7 @@ Covers edge-case branches in:
 - pinning.py: PinStore load/save/check_and_record edge cases
 - sync_state.py: empty relpath, empty base_hash, retain, flush
 - tombstones.py: empty relpath, merge_payload, get_payload
-- utils.py: bandwidth parsing, path_lock, safe_rmdir, ensure_str_path, get_cid
+- utils.py: bandwidth parsing, path_lock, safe_rmdir, ensure_str_path, mint_cid
 - events.py: OSError on fdopen, serialization error
 """
 
@@ -13,6 +13,7 @@ import threading
 from unittest.mock import patch
 
 import pytest
+from hsync_common.ids import mint_cid
 from hsync_common.path_validation import is_valid_filename
 
 from hsync_client.config.model import CONFIG
@@ -26,7 +27,6 @@ from hsync_client.telemetry.events import EventEmitter, emit_event, init_emitter
 from hsync_client.trust.pinning import PinStore, PinStoreError, default_pin_store_path
 from hsync_client.utils import (
     ensure_str_path,
-    get_cid,
     get_throttle_delay,
     is_same_paths,
     is_valid_logfile,
@@ -241,7 +241,7 @@ class TestTombstonesCoverageGaps:
 
 
 class TestUtilsCoverageGaps:
-    """Cover bandwidth parsing, path_lock, safe_rmdir, ensure_str_path, get_cid."""
+    """Cover bandwidth parsing, path_lock, safe_rmdir, ensure_str_path, mint_cid."""
 
     def test_parse_bandwidth_none(self):
         assert parse_bandwidth(None) is None
@@ -363,12 +363,12 @@ class TestUtilsCoverageGaps:
     def test_ensure_str_path_str(self):
         assert ensure_str_path("/tmp/test") == "/tmp/test"
 
-    def test_get_cid_default_length(self):
-        cid = get_cid()
+    def test_mint_cid_default_length(self):
+        cid = mint_cid()
         assert len(cid) == 21
 
-    def test_get_cid_custom_length(self):
-        cid = get_cid(10)
+    def test_mint_cid_custom_length(self):
+        cid = mint_cid(10)
         assert len(cid) == 10
 
     def test_is_valid_filename_empty(self):

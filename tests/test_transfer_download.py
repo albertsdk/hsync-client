@@ -19,10 +19,10 @@ from hsync_client.p2p.sources import P2PPeerSource, PeerFailureKind
 from hsync_client.runtime.errors import PermanentDownloadError, RemoteVersionChangedError
 from hsync_client.telemetry.events import UiEventName
 from hsync_client.transfer.download import (
-    _parse_retry_after,
     _prepare_download_target,
     download_file,
 )
+from hsync_client.utils.http import parse_retry_after
 from tests.sync_owner import patch_sync
 
 
@@ -1429,7 +1429,7 @@ class TestRetryAfterParsing:
         ],
     )
     def test_only_a_non_negative_delay_seconds_is_accepted(self, header, expected):
-        assert _parse_retry_after(header) == expected
+        assert parse_retry_after(header) == expected
 
 
 class TestFullLengthNames:

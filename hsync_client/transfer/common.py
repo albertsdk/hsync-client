@@ -11,6 +11,10 @@ from time import sleep as time_sleep
 from time import time as wall_time
 from typing import Any
 
+from hsync_common.compression import (
+    compress_file_to_file,
+    compression_level,
+)
 from hsync_common.constants import (
     CONTENT_TYPE_OCTET_STREAM,
 )
@@ -33,10 +37,6 @@ from hsync_client.telemetry.events import (
 )
 from hsync_client.telemetry.progress import (
     current_transfer_id,
-)
-from hsync_client.transfer.compression import (
-    compress_file_to_file,
-    compression_level,
 )
 from hsync_client.utils import (
     get_throttle_delay,

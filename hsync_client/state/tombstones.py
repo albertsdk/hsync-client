@@ -245,5 +245,5 @@ def destination_mutation_since(
         abs_path,
         existed_at_start,
         marker_snapshot,
-        lambda path: deletion_marker_snapshot(path),
+        deletion_marker_snapshot,
     )

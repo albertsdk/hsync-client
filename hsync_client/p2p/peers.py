@@ -176,11 +176,9 @@ class PeerManager:
         # host). ``_is_foreign_duplicate`` treats a peer presenting our CID from
         # any of them as our own record looped back; a single announced address
         # would misfire when the record lists the interfaces in another order.
-        announced = list(dict.fromkeys(local_addresses or ()))
-        if local_address and local_address not in announced:
-            announced.insert(0, local_address)
-        self._local_addresses = set(announced)
-        self._local_address = announced[0] if announced else None
+        self._local_addresses = set(local_addresses or ())
+        if local_address:
+            self._local_addresses.add(local_address)
         self._peer_timeout = peer_timeout
         self._peers: dict[str, Peer] = {}
         # CID -> monotonic deadline of a peer that announced its departure
@@ -300,10 +298,8 @@ class PeerManager:
         leaving the old ones in place would report our own record as a cloned
         device identity.
         """
-        ordered = list(dict.fromkeys(addresses))
         with self._lock:
-            self._local_addresses = set(ordered)
-            self._local_address = ordered[0] if ordered else None
+            self._local_addresses = set(addresses)
 
     def set_master_candidacy(self, eligible: bool) -> None:
         """Include or exclude the local node from the master election.

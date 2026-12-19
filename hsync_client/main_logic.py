@@ -15,12 +15,12 @@ from typing import Any
 
 from hsync_common.disk import check_free_space
 from hsync_common.endpoint import HostPort, url_host_port
+from hsync_common.exit_codes import ExitCode, exit_code_for_result
 from hsync_common.format import format_bytes
 from hsync_common.ignore import IgnoreMatcher, set_active_matcher
 from hsync_common.protocol.rest import rest_health_url
 from hsync_common.runtime import runtime_summary
 
-from hsync_client.cli.exitcodes import ExitCode, exit_code_for_result
 from hsync_client.cli.run_options import RunOptions
 from hsync_client.cli.startup_checks import (
     _check_deletion_risk,

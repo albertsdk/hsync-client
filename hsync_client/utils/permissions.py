@@ -4,23 +4,9 @@
 """File/directory permission helpers (remote-value sanitization applied)."""
 
 from hsync_common.permissions import apply_remote_permissions
-from hsync_common.permissions import get_permissions as _read_permissions
 from loguru import logger as log
 
 from hsync_client.config.constants import ActionLabel
-
-
-def get_permissions(obj_path: str) -> str:
-    """
-    Get file permissions as a canonical octal string.
-
-    Args:
-        obj_path: Path to the file or directory.
-
-    Returns:
-        Octal permission string like '644'.
-    """
-    return _read_permissions(obj_path)
 
 
 def set_permissions(file_path: str, permissions: str) -> None:

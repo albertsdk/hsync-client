@@ -14,6 +14,9 @@ from typing import Any, cast
 from uuid import uuid4
 
 from hsync_common.clock import parse_incoming_corrected_mtime
+from hsync_common.compression import (
+    should_compress,
+)
 from hsync_common.constants import (
     CHUNK_SIZE_SMALL,
 )
@@ -79,15 +82,12 @@ from hsync_client.transfer.common import (
     _transfer_retry_params,
     is_file_stable,
 )
-from hsync_client.transfer.compression import (
-    should_compress,
-)
 from hsync_client.transfer.delta import (
     DeltaTransferError,
     prepare_delta_upload,
     upload_file_delta,
 )
-from hsync_client.transfer.download import _parse_retry_after, server_error
+from hsync_client.transfer.download import server_error
 from hsync_client.utils import (
     get_ssl_verify,
     path_lock,
@@ -104,6 +104,7 @@ from hsync_client.utils import (
 from hsync_client.utils import (
     upload_timeout as _upload_timeout,
 )
+from hsync_client.utils.http import parse_retry_after
 
 # Upload streaming chunk size (multipart bodies, plain and compressed spool).
 # Derived from the shared small tier so the client and the master never drift on
@@ -861,7 +862,7 @@ def _handle_upload_response(file: File, response, t0: float) -> None:
             # instead of dropping the file until the next cycle/RESYNC.
             raise RateLimitedError(
                 f'Server rate-limited uploading "{file.filepath}"',
-                retry_after_s=_parse_retry_after(response.headers.get("Retry-After")),
+                retry_after_s=parse_retry_after(response.headers.get("Retry-After")),
             )
         case code if code >= 500:
             # Transient server-side failure: raise so the wrapper backs off.

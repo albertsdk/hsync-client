@@ -38,6 +38,13 @@ from typing import Protocol
 
 import zstandard as zstd
 from hsync_common.clock import clamp_incoming_raw_mtime
+from hsync_common.compression import (
+    CONTENT_ENCODING_ZSTD,
+    compress_file_to_file,
+    compression_level,
+    decompress_stream,
+    should_compress,
+)
 from hsync_common.constants import (
     CONTENT_TYPE_OCTET_STREAM,
     DELTA_MAX_LITERAL_SIZE,
@@ -80,13 +87,6 @@ from hsync_client.telemetry.progress import (
     emit_failed_transfer,
     progress_reporter,
     transfer_attempt,
-)
-from hsync_client.transfer.compression import (
-    CONTENT_ENCODING_ZSTD,
-    compress_file_to_file,
-    compression_level,
-    decompress_stream,
-    should_compress,
 )
 from hsync_client.utils.fs_ops import replace_with_retry
 from hsync_client.utils.paths import (

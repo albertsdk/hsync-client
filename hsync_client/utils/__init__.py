@@ -4,7 +4,7 @@
 """Utility functions for HSYNC Client, split by responsibility.
 
 Submodules:
-    cid         — client ID generation (``get_cid``) and CID log suffix
+    cid         — CID log suffix
     http        — fingerprint-pinned HTTP sessions, request wrappers, TLS hints
     paths       — path helpers, per-path locks, in-flight partial registry
     permissions — file/directory permission setters (remote-value sanitization)
@@ -25,7 +25,7 @@ from hsync_client.utils import (  # submodules, for ``utils.<name>`` access
     resources,
     throttle,
 )
-from hsync_client.utils.cid import cid_suffix, get_cid
+from hsync_client.utils.cid import cid_suffix
 from hsync_client.utils.http import (
     _CONFIG_FINGERPRINT,
     _PLAINTEXT_TLS_SIGNATURES,
@@ -41,7 +41,6 @@ from hsync_client.utils.http import (
     http_get,
     http_patch,
     http_post,
-    http_to_ws,
     redact_headers,
     remote_get,
     remote_post,
@@ -70,12 +69,10 @@ from hsync_client.utils.paths import (
 )
 from hsync_client.utils.permissions import (
     _apply_permissions,
-    get_permissions,
     set_permissions,
     set_permissions_on_dir,
 )
 from hsync_client.utils.ready import (
-    _atomic_write_text,
     _remove_ready_file,
     _write_ready_file,
 )
@@ -103,7 +100,6 @@ __all__ = [
     "throttle",
     # cid
     "cid_suffix",
-    "get_cid",
     # http
     "_CONFIG_FINGERPRINT",
     "_PLAINTEXT_TLS_SIGNATURES",
@@ -121,7 +117,6 @@ __all__ = [
     "http_post",
     "remote_get",
     "remote_post",
-    "http_to_ws",
     "redact_headers",
     "request_headers",
     "upload_timeout",
@@ -146,11 +141,9 @@ __all__ = [
     "unregister_inflight_partial",
     # permissions
     "_apply_permissions",
-    "get_permissions",
     "set_permissions",
     "set_permissions_on_dir",
     # ready
-    "_atomic_write_text",
     "_remove_ready_file",
     "_write_ready_file",
     # resources

@@ -233,9 +233,10 @@ class _AuxEndpointsMixin(_AuxEndpointBase):
             self._send_error_response(core.HTTP_NOT_FOUND, "Bucket not found")
             return
 
+        from hsync_common.listing import iter_bucket_entries
+
         from hsync_client.state.sync_state import flush as _flush_state
         from hsync_client.state.sync_state import note_local_edit_and_version
-        from hsync_client.sync.listings import iter_bucket_entries
 
         self_recorded = False
         self._begin_chunked_json()

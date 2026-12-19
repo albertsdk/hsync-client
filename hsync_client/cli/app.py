@@ -970,7 +970,8 @@ def state_reset(
     # Lazy imports keep the CLI fast paths free of the state/engine modules.
     import sqlite3
 
-    from hsync_client.cli.exitcodes import ExitCode
+    from hsync_common.exit_codes import ExitCode
+
     from hsync_client.runtime.identity import InstanceLockError
     from hsync_client.state.reset import reset_folder_state
     from hsync_client.telemetry.logger import setup_logging
@@ -1062,9 +1063,9 @@ def _trash_store(folder: str, trash_dir: str | None):
     """
     from pathlib import Path
 
+    from hsync_common.exit_codes import ExitCode
     from hsync_common.models.trash import trash_root_inside_folder
 
-    from hsync_client.cli.exitcodes import ExitCode
     from hsync_client.sync.trash import TrashStore
 
     settings = _trash_settings(trash_dir)
@@ -1088,7 +1089,7 @@ def _require_folder(folder: str):
     """
     from pathlib import Path
 
-    from hsync_client.cli.exitcodes import ExitCode
+    from hsync_common.exit_codes import ExitCode
 
     target = Path(folder).expanduser()
     if not target.is_dir():
@@ -1180,7 +1181,8 @@ def trash_add(
     the local copy while the peers keep theirs, and the next cycle would download
     it back (``hsync_client/config/model.py::deletions_are_kept``).
     """
-    from hsync_client.cli.exitcodes import ExitCode
+    from hsync_common.exit_codes import ExitCode
+
     from hsync_client.config.model import get_deletion_policy
 
     target_folder = _require_folder(folder)
@@ -1319,7 +1321,7 @@ def trash_restore(
     restored, no-entry, destination-exists, download-only, payload-missing,
     payload-corrupt or failed, and the exit code stays non-zero on a refusal.
     """
-    from hsync_client.cli.exitcodes import ExitCode
+    from hsync_common.exit_codes import ExitCode
 
     target = _require_folder(folder)
     targets = (relpath is not None, all_entries, prefix is not None)

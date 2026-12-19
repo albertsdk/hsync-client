@@ -13,13 +13,14 @@ from __future__ import annotations
 from typing import Any
 
 from hsync_common.endpoint import HostPort, server_fallback_url, url_host_port
+from hsync_common.ids import mint_cid
 from hsync_common.protocol.rdv_tokens import (
     WeakGroupPassphrase,
     derive_group_key,
     validate_group_key,
     validate_group_passphrase,
 )
-from hsync_common.protocol.rest import rest_health_url
+from hsync_common.protocol.rest import http_to_ws, rest_health_url
 
 from hsync_client.cli.run_options import RunOptions
 from hsync_client.cli.startup_checks import _fatal_startup
@@ -52,7 +53,6 @@ from hsync_client.config.model import (
 )
 from hsync_client.telemetry.events import UiEventName, emit_event
 from hsync_client.telemetry.logger import set_client_id
-from hsync_client.utils import get_cid, http_to_ws
 
 _SERVER_PORT_PROBE_TIMEOUT_S = 3.0
 
@@ -158,7 +158,7 @@ def _resolve_identity(options: RunOptions, log) -> str:
         set_client_id(cid)
         log.info(f"Device ID: {cid}")
     else:
-        cid = get_cid()
+        cid = mint_cid()
         set_client_id(cid)
         log.info(f"Session CID: {cid}")
     emit_event(UiEventName.session, cid=cid)

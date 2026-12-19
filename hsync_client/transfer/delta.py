@@ -36,6 +36,13 @@ from typing import cast
 from uuid import uuid4
 
 import zstandard as zstd
+from hsync_common.compression import (
+    CONTENT_ENCODING_ZSTD,
+    compress_file_to_file,
+    compression_level,
+    decompress_stream,
+    should_compress,
+)
 from hsync_common.constants import (
     CHUNK_SIZE_SMALL,
     PARTIAL_DELTA_LIT_SUFFIX,
@@ -72,13 +79,6 @@ from hsync_client.runtime.errors import ServerError
 from hsync_client.state.sync_state import get_base_hash, resolve_upload_version_fields
 from hsync_client.telemetry.progress import ProgressReporter, progress_reporter
 from hsync_client.transfer.common import apply_remote_metadata
-from hsync_client.transfer.compression import (
-    CONTENT_ENCODING_ZSTD,
-    compress_file_to_file,
-    compression_level,
-    decompress_stream,
-    should_compress,
-)
 from hsync_client.utils import (
     get_ssl_verify,
     inbound_size_cap,
