@@ -23,6 +23,7 @@ from hsync_common.protocol.rendezvous import (
     RdvRelayConnect,
     RdvRelayListen,
     RdvRelayPing,
+    advertisement_mac,
 )
 
 
@@ -66,6 +67,7 @@ def build_register_frame(
     inbound: bool = False,
     epoch: int = 0,
     sync_direction: str = "bidirectional",
+    adv_key: bytes | None = None,
 ) -> RdvRegister:
     """Build a ``register`` frame (validated against the mirror before send).
 
@@ -74,6 +76,9 @@ def build_register_frame(
     relays verbatim in its ``query`` peers (the same values the mDNS TXT record
     carries), so a rendezvous-discovered peer ranks in the master election
     exactly like a LAN-discovered one.
+
+    With ``adv_key`` (the group key) the frame carries ``adv_mac``, computed
+    from the frame's own fields so the MAC cannot disagree with what is sent.
     """
     frame = RdvRegister(
         protocol_version=PROTOCOL_VERSION_RDV,
@@ -92,6 +97,20 @@ def build_register_frame(
         sync_direction=sync_direction,
     )
     _apply_optional(frame, group=group, bucket_token=bucket_token, connected=connected)
+    if adv_key is not None:
+        frame["adv_mac"] = advertisement_mac(
+            adv_key,
+            cid=cid,
+            bucket=bucket,
+            group=group,
+            cert_fp=cert_fp,
+            server_ready=server_ready,
+            prefer_master=prefer_master,
+            never_master=never_master,
+            inbound=inbound,
+            epoch=epoch,
+            sync_direction=sync_direction,
+        )
     return frame
 
 

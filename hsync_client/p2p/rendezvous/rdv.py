@@ -35,7 +35,11 @@ from typing import Any
 
 from hsync_common.constants import RDV_TRANSPORT_DEFAULT
 from hsync_common.endpoint import format_authority, is_valid_endpoint_host
-from hsync_common.protocol.rendezvous import RdvPeer, derive_bucket_token
+from hsync_common.protocol.rendezvous import (
+    RdvPeer,
+    derive_bucket_token,
+    verify_advertisement_mac,
+)
 from hsync_common.protocol.tls_trust import TrustPolicy
 from hsync_common.stun import MappedAddress
 from loguru import logger as log
@@ -366,6 +370,9 @@ class RdvRendezvous(RendezvousPlanState):
         # candidate and never probes, leaving the TCP and relay tiers only.
         self._udp_enabled = udp_enabled
         self._token = derive_bucket_token(p2p_key.encode("utf-8"), bucket) if p2p_key else None
+        # The group key also signs this node's election advertisement and
+        # verifies every relayed peer's (``adv_mac``).
+        self._adv_key = p2p_key.encode("utf-8") if p2p_key else None
 
         self._peer_manager: PeerManager | None = None
         self._running = False
@@ -1164,6 +1171,7 @@ class RdvRendezvous(RendezvousPlanState):
                 inbound=self._inbound,
                 epoch=peer_manager.epoch if peer_manager is not None else 0,
                 sync_direction=self._sync_direction,
+                adv_key=self._adv_key,
             )
         )
         received_at = time.time()
@@ -1483,6 +1491,19 @@ class RdvRendezvous(RendezvousPlanState):
             tcp_candidates[0].port,
             self._advertised_local_addresses(),
         )[0]
+        if self._advertisement_verified(wire):
+            server_ready = wire["server_ready"]
+            prefer_master = wire["prefer_master"]
+            never_master = wire["never_master"]
+            inbound = wire["inbound"]
+            epoch = int(wire.get("epoch") or 0)
+        else:
+            # Anyone who knows the bucket name can register on an open bucket:
+            # an unauthenticated claim must not win (or poison the term of) the
+            # election, so the peer stays visible but is never a candidate.
+            server_ready = prefer_master = inbound = False
+            never_master = True
+            epoch = 0
         return Peer(
             cid=wire["cid"],
             bucket=wire["bucket"],
@@ -1493,15 +1514,43 @@ class RdvRendezvous(RendezvousPlanState):
             use_https=True,
             cert_fingerprint=wire.get("cert_fp"),
             serves_blocks=False,
-            server_ready=wire["server_ready"],
-            epoch=int(wire.get("epoch") or 0),
+            server_ready=server_ready,
+            epoch=epoch,
             connected=int(wire.get("connected") or 0),
-            prefer_master=wire["prefer_master"],
-            never_master=wire["never_master"],
-            inbound=wire["inbound"],
+            prefer_master=prefer_master,
+            never_master=never_master,
+            inbound=inbound,
             sync_direction=wire["sync_direction"],
             endpoints=candidates,
         )
+
+    def _advertisement_verified(self, wire: RdvPeer) -> bool:
+        """Whether a relayed peer's election advertisement may be trusted.
+
+        Without a group key there is nothing to verify against, so the claim is
+        taken as relayed (the pre-existing trust-on-discovery model). With one,
+        only an ``adv_mac`` made with the same key admits it.
+        """
+        key = self._adv_key
+        if key is None:
+            return True
+        verified = verify_advertisement_mac(
+            key,
+            wire.get("adv_mac"),
+            cid=wire["cid"],
+            bucket=wire["bucket"],
+            group=wire.get("group"),
+            cert_fp=wire["cert_fp"],
+            server_ready=wire["server_ready"],
+            prefer_master=wire["prefer_master"],
+            never_master=wire["never_master"],
+            inbound=wire["inbound"],
+            epoch=int(wire.get("epoch") or 0),
+            sync_direction=wire["sync_direction"],
+        )
+        if not verified:
+            log.debug(f"Rendezvous peer {wire['cid']}: unverified election advertisement")
+        return verified
 
     def _endpoint_wire(
         self, local_ips: Sequence[str], *, include_observed: bool = True

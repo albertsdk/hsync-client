@@ -1178,7 +1178,17 @@ unsent generation and re-`register`s (`_republish_advert`) until the node
 acknowledged the new value, so a promotion/yield is visible immediately and a
 failed re-register retries instead of stranding a stale role. `refresh` never
 carries or mutates the advertisement (a change requires a new `register`, like
-`capacity`/`endpoints`). A **uniform refusal** (`{error: "token_required"|
+`capacity`/`endpoints`). With a group key (`HSYNC_P2P_KEY`/passphrase-derived
+key), `build_register_frame(adv_key=...)` signs the advertisement with `adv_mac`
+(`hsync-common/hsync_common/protocol/rdv_tokens.py::advertisement_mac`,
+ADR-0066 in `hsync-common`), and `RdvRendezvous._advertisement_verified` checks
+every relayed peer: an absent or invalid MAC keeps the peer visible but
+non-electable (`server_ready`/`prefer_master`/`inbound` false, `never_master`
+true, `epoch` 0), so a forged `register` on an open bucket cannot take the
+master role. Keyless runs honour the advertisement unverified. The leadership
+term opened by `PeerManager._next_term_locked` is clamped to
+`hsync-common/hsync_common/protocol/p2p.py::EPOCH_MAX`, so a peer advertising
+the bound cannot push the local term off the wire domain. A **uniform refusal** (`{error: "token_required"|
 "rate_limited"|"overloaded"}` in a `response`) is a legitimate `rdv/1` answer to
 `register`/`refresh`: `RendezvousClient` raises `RendezvousRefused` for it (a
 `response` without a valid `error` stays a `RendezvousProtocolError`), and the

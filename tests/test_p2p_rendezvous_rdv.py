@@ -17,8 +17,10 @@ from collections.abc import Callable
 
 import pytest
 from hsync_common.protocol.rendezvous import (
+    advertisement_mac,
     validate_rdv_frame,
     validate_rdv_response,
+    verify_advertisement_mac,
 )
 from hsync_common.stun import MappedAddress
 
@@ -54,6 +56,8 @@ OTHER = "B2c3D4e5F6g7H8i9J0k1L"
 # The relayed peer that advertises only a udp candidate: the direct tier's target.
 UDP_ONLY = "C3d4E5f6G7h8I9j0K1l2M"
 FP = "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899"
+# The group key every plan built by ``make_plan`` holds.
+P2P_KEY = "0123456789abcdef0123456789abcdef"
 ACK = {
     "protocol_version": "rdv/1",
     "type": "ack",
@@ -64,13 +68,23 @@ ACK = {
 
 
 def relayed_peer(
-    cid, *, ip, port, proto="tcp", capacity=0, reachable=True, endpoints=None, **advert
+    cid,
+    *,
+    ip,
+    port,
+    proto="tcp",
+    capacity=0,
+    reachable=True,
+    endpoints=None,
+    signed=True,
+    **advert,
 ):
     """A relayed ``peers[]`` entry: every field the rendezvous always echoes.
 
     The election advertisement keys are required on the wire (the node always
     relays them); ``advert`` overrides the defaults for a test. ``endpoints``
-    replaces the default single-element candidate list.
+    replaces the default single-element candidate list. ``signed`` adds the
+    ``adv_mac`` a group member holding :data:`P2P_KEY` publishes.
     """
     if endpoints is None:
         endpoints = [{"proto": proto, "host": ip, "port": port}]
@@ -91,6 +105,25 @@ def relayed_peer(
         "sync_direction": "bidirectional",
     }
     peer.update(advert)
+    if signed:
+        peer["adv_mac"] = advertisement_mac(
+            P2P_KEY.encode("utf-8"),
+            **{
+                key: peer.get(key)
+                for key in (
+                    "cid",
+                    "bucket",
+                    "group",
+                    "cert_fp",
+                    "server_ready",
+                    "prefer_master",
+                    "never_master",
+                    "inbound",
+                    "epoch",
+                    "sync_direction",
+                )
+            },
+        )
     return peer
 
 
@@ -263,7 +296,7 @@ def make_plan(**overrides):
         "port": 8443,
         "group": "home",
         "cert_fingerprint": FP,
-        "p2p_key": "0123456789abcdef0123456789abcdef",
+        "p2p_key": P2P_KEY,
         "serve_blocks": True,
         "capacity": 7,
         "client_factory": FakeClient,
@@ -1858,3 +1891,82 @@ class TestPublishedSignatureMatchesTheFrame:
         _kind, frame = plan._client.calls[-1]
         assert frame["endpoints"] == [{"proto": "tcp", "host": "198.51.100.7", "port": 8443}]
         assert plan._republish_stale_endpoint() is True
+
+
+class TestAdvertisementMac:
+    """``adv_mac``: a key holder trusts only election claims made with its key."""
+
+    _FORGED = {"server_ready": True, "prefer_master": True, "inbound": True, "epoch": 2**53}
+
+    def test_register_carries_a_mac_over_the_sent_advertisement(self):
+        plan, _ = make_plan(prefer_master=True, sync_direction="upload-only")
+        plan._register(publish_endpoint=False)
+        _, frame = plan._client.calls[-1]
+        assert validate_rdv_frame(frame) is not None
+        fields = {
+            key: frame.get(key)
+            for key in (
+                "cid",
+                "bucket",
+                "group",
+                "cert_fp",
+                "server_ready",
+                "prefer_master",
+                "never_master",
+                "inbound",
+                "epoch",
+                "sync_direction",
+            )
+        }
+        assert verify_advertisement_mac(P2P_KEY.encode("utf-8"), frame["adv_mac"], **fields)
+
+    def test_a_keyless_register_carries_no_mac(self):
+        plan, _ = make_plan(p2p_key=None)
+        plan._register(publish_endpoint=False)
+        _, frame = plan._client.calls[-1]
+        assert "adv_mac" not in frame
+
+    @pytest.mark.parametrize("mac", [None, "0" * 64])
+    def test_an_unverified_claim_is_never_an_election_candidate(self, mac):
+        plan, _ = make_plan()
+        wire = relayed_peer(OTHER, ip="203.0.113.10", port=8443, signed=False, **self._FORGED)
+        if mac is not None:
+            wire["adv_mac"] = mac
+        peer = plan._peer_from_wire(wire)
+        assert peer is not None  # still a visible peer (presence, seeding)
+        assert (peer.server_ready, peer.prefer_master, peer.inbound) == (False, False, False)
+        assert peer.never_master is True
+        assert peer.epoch == 0
+
+    def test_a_claim_edited_after_signing_is_refused(self):
+        plan, _ = make_plan()
+        wire = relayed_peer(OTHER, ip="203.0.113.10", port=8443, epoch=4)
+        wire["epoch"] = 2**53  # replayed MAC, inflated term
+        assert plan._peer_from_wire(wire).epoch == 0
+
+    def test_a_signed_claim_is_kept(self):
+        plan, _ = make_plan()
+        peer = plan._peer_from_wire(
+            relayed_peer(OTHER, ip="203.0.113.10", port=8443, **self._FORGED)
+        )
+        assert (peer.server_ready, peer.epoch, peer.never_master) == (True, 2**53, False)
+
+    def test_without_a_key_the_relayed_claim_is_taken_as_is(self):
+        plan, _ = make_plan(p2p_key=None)
+        wire = relayed_peer(OTHER, ip="203.0.113.10", port=8443, signed=False, **self._FORGED)
+        peer = plan._peer_from_wire(wire)
+        assert (peer.server_ready, peer.epoch) == (True, 2**53)
+
+    def test_a_forged_register_cannot_unseat_the_serving_master(self):
+        """Regression: one unsigned register won every node's election."""
+        plan, _ = make_plan()
+        manager = PeerManager(local_cid=CID, bucket="shared", group="home")
+        plan._peer_manager = manager
+        manager.set_local_server_ready(True)
+        assert manager.is_master() is True
+        forged = plan._peer_from_wire(
+            relayed_peer(OTHER, ip="203.0.113.10", port=8443, signed=False, **self._FORGED)
+        )
+        manager.add_peer(forged)
+        assert manager.is_master() is True
+        assert manager.get_master_cid() == CID

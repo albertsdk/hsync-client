@@ -25,6 +25,7 @@ from collections.abc import Callable, Iterable, Sequence
 from typing import Literal
 
 from hsync_common.protocol.p2p import (
+    EPOCH_MAX,
     SYNC_DIRECTION_BIDIRECTIONAL,
     ElectionCandidate,
     election_sort_key,
@@ -255,8 +256,13 @@ class PeerManager:
         return self.epoch
 
     def _next_term_locked(self) -> int:
-        """Next leadership term: one above every term seen (lock held)."""
-        return max([self._epoch, *(peer.epoch for peer in self._peers.values())]) + 1
+        """Next leadership term: one above every term seen (lock held).
+
+        Clamped at :data:`EPOCH_MAX`: a term past it would be refused by every
+        validator, so this node could no longer advertise itself at all.
+        """
+        seen = max([self._epoch, *(peer.epoch for peer in self._peers.values())])
+        return min(seen + 1, EPOCH_MAX)
 
     @property
     def epoch(self) -> int:
