@@ -1504,6 +1504,10 @@ class RdvRendezvous(RendezvousPlanState):
             server_ready = prefer_master = inbound = False
             never_master = True
             epoch = 0
+            # A udp candidate is only ever a punch target, and the serving master
+            # bursts at every one it knows: an unverified one would turn this node
+            # into a reflector toward any address a stranger registers.
+            candidates = tuple(c for c in candidates if c.proto != UDP_PROTO)
         return Peer(
             cid=wire["cid"],
             bucket=wire["bucket"],

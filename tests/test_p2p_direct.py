@@ -398,6 +398,33 @@ def test_the_serving_role_punches_every_udp_candidate_of_known_peers(monkeypatch
     assert len(acceptor.punched) == 2
 
 
+def test_a_forged_peer_list_cannot_multiply_the_punches_toward_one_target(monkeypatch):
+    """Regression: every peer claiming the same udp target got its own burst."""
+    acceptor = _RecordingAcceptor()
+    monkeypatch.setattr(p2p_master_connect, "_active_direct_acceptor", acceptor)
+    monkeypatch.setattr(p2p_master_connect, "_last_punch_pass", 0.0)
+    victim = CandidateEndpoint(UDP_PROTO, "192.0.2.50", 53)
+    manager = _PeerManagerStub([_PeerStub((victim,)) for _ in range(50)])
+
+    p2p_master_connect._punch_known_peers(manager, log)
+
+    assert acceptor.punched == [("192.0.2.50", 53)]
+
+
+def test_one_punch_pass_is_bounded_in_distinct_targets(monkeypatch):
+    """Regression: a pass burst at every candidate of every known peer, unbounded."""
+    acceptor = _RecordingAcceptor()
+    monkeypatch.setattr(p2p_master_connect, "_active_direct_acceptor", acceptor)
+    monkeypatch.setattr(p2p_master_connect, "_last_punch_pass", 0.0)
+    manager = _PeerManagerStub(
+        [_PeerStub((CandidateEndpoint(UDP_PROTO, "192.0.2.50", 1000 + n),)) for n in range(200)]
+    )
+
+    p2p_master_connect._punch_known_peers(manager, log)
+
+    assert len(acceptor.punched) == p2p_master_connect._PUNCH_MAX_TARGETS
+
+
 def test_the_punch_pass_is_a_noop_without_an_active_listener(monkeypatch):
     """No direct listener means no filter to open: the pass must not touch the peers."""
     acceptor = _RecordingAcceptor()

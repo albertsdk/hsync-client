@@ -1938,6 +1938,21 @@ class TestAdvertisementMac:
         assert peer.never_master is True
         assert peer.epoch == 0
 
+    def test_an_unverified_peer_offers_no_udp_punch_target(self):
+        """Regression: a stranger's udp candidates became the master's punch targets."""
+        plan, _ = make_plan()
+        endpoints = [
+            {"proto": "tcp", "host": "203.0.113.10", "port": 8443},
+            {"proto": "udp", "host": "192.0.2.50", "port": 53},
+        ]
+        wire = relayed_peer(OTHER, ip="203.0.113.10", port=8443, endpoints=endpoints, signed=False)
+        peer = plan._peer_from_wire(wire)
+        assert [c.proto for c in peer.endpoints] == ["tcp"]
+        signed = plan._peer_from_wire(
+            relayed_peer(OTHER, ip="203.0.113.10", port=8443, endpoints=endpoints)
+        )
+        assert [c.proto for c in signed.endpoints] == ["tcp", "udp"]
+
     def test_a_claim_edited_after_signing_is_refused(self):
         plan, _ = make_plan()
         wire = relayed_peer(OTHER, ip="203.0.113.10", port=8443, epoch=4)
