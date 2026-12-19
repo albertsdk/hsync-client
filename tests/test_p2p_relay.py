@@ -155,6 +155,18 @@ class _Plan:
         return self._dialer
 
 
+class _KeylessClient:
+    """The relay's view of a keyless ``RendezvousClient``: no token to attach."""
+
+    timeout = 5.0
+
+    def bucket_token(self, _bucket: str) -> None:
+        return None
+
+    def note_token_required(self) -> bool:
+        return False
+
+
 def test_a_lan_only_plan_never_relays() -> None:
     """The mDNS plan has no rendezvous point, so the fallback stays a no-op."""
     plan = object.__new__(RendezvousPlanState)
@@ -348,7 +360,7 @@ def test_a_refused_tunnel_retracts_nothing(monkeypatch) -> None:
 
 def test_a_relay_dialer_reports_no_refusal_before_an_attempt() -> None:
     """The refusal is empty until the node answers, so no false hint is raised."""
-    dialer = RelayDialer(object(), cid=_Master.cid, bucket="b", target_cid="peer")
+    dialer = RelayDialer(_KeylessClient(), cid=_Master.cid, bucket="b", target_cid="peer")
     assert dialer.refusal is None
 
 
@@ -422,7 +434,7 @@ async def test_the_relay_acceptor_stops_when_its_control_stream_dies(monkeypatch
     monkeypatch.setattr(
         "hsync_client.p2p.transport.relay_transport._quic_session", _fake_quic_session
     )
-    client = type("_Client", (), {"timeout": 5.0})()
+    client = _KeylessClient()
 
     acceptor = RelayAcceptor(client, cid="A1b2C3d4E5f6G7h8I9j0K", bucket="b", local_port=9000)
     # ``_thread_main`` normally sets this before ``_run``; we drive ``_run``
@@ -536,7 +548,7 @@ def test_a_dropped_session_is_re_paired_on_the_same_endpoint(monkeypatch) -> Non
     monkeypatch.setattr(relay_mod, "RELAY_KEEPALIVE_INTERVAL", 0.0)
 
     async def scenario() -> tuple[tuple[str, int] | None, tuple[str, int] | None, bool]:
-        client = type("_Client", (), {"timeout": 5.0})()
+        client = _KeylessClient()
         dialer = RelayDialer(
             client, cid=_Master.cid, bucket="b", target_cid="Zz9Yy8Xx7Ww6Vv5Uu4Tt3"
         )
@@ -613,7 +625,7 @@ def test_the_dialer_keepalive_keeps_the_tunnel_alive(monkeypatch) -> None:
     """
     import hsync_client.p2p.transport.relay as relay_mod
 
-    dialer = RelayDialer(object(), cid=_Master.cid, bucket="b", target_cid="peer")
+    dialer = RelayDialer(_KeylessClient(), cid=_Master.cid, bucket="b", target_cid="peer")
     writer = _FakeWriter()
     monkeypatch.setattr(relay_mod, "RELAY_KEEPALIVE_INTERVAL", 0.0)
 
@@ -820,7 +832,9 @@ def test_a_closed_relay_stream_is_not_reopened_by_a_late_data_frame() -> None:
         port = master.sockets[0].getsockname()[1]
         queue: asyncio.Queue = asyncio.Queue()
         quic = _FakeQuic(_FrameReader(queue), _FakeWriter())
-        acceptor = RelayAcceptor(object(), cid="A1b2C3d4E5f6G7h8I9j0K", bucket="b", local_port=port)
+        acceptor = RelayAcceptor(
+            _KeylessClient(), cid="A1b2C3d4E5f6G7h8I9j0K", bucket="b", local_port=port
+        )
         for frame in (
             encode_substream(SUBSTREAM_DATA, 0, b"hello"),
             encode_substream(SUBSTREAM_CLOSE, 0),
@@ -867,7 +881,7 @@ def test_a_stream_whose_local_open_fails_is_closed_back() -> None:
     session_writer = _FakeWriter()
     quic = _FakeQuic(_FrameReader(queue), session_writer)
     acceptor = RelayAcceptor(
-        object(), cid="A1b2C3d4E5f6G7h8I9j0K", bucket="b", local_port=dead_port
+        _KeylessClient(), cid="A1b2C3d4E5f6G7h8I9j0K", bucket="b", local_port=dead_port
     )
     queue.put_nowait(encode_substream(SUBSTREAM_DATA, 3, b"x"))
     queue.put_nowait(b"")

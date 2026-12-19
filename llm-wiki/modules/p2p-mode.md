@@ -1312,12 +1312,21 @@ identity), `HSYNC_RENDEZVOUS_SERVER_TOFU`, `HSYNC_MAP_DATA_PORT`,
 
 Token authentication: a **protected bucket** or a **private node** gates
 `register`/`refresh`/`query` (and `leave` in private mode) on a `bucket_token`
-the client derives from the **p2p group key** — `derive_bucket_token(P2P_KEY,
-REMOTE_BUCKET)` (SSOT `hsync_common.protocol.rendezvous`), fed from
-`config["P2P_KEY"]` (`main_logic.py`; a `HSYNC_P2P_PASSPHRASE` is derived to the
-key first, a raw `HSYNC_P2P_KEY` is used as-is; hidden `--p2p-passphrase-fd` /
-`--p2p-key-fd` pipes for a parent) into `hsync_client/p2p/rendezvous/base.py::build_rendezvous_plan` → `RdvRendezvous`
-(`hsync_client/p2p/rendezvous/rdv.py::RdvRendezvous`), so a token exists only when a key is set. The
+the client derives from the **p2p group key** and the node's verified certificate —
+`derive_bucket_token(P2P_KEY, REMOTE_BUCKET, node_fp)` (SSOT
+`hsync_common.protocol.rendezvous`). The key comes from `config["P2P_KEY"]`
+(`main_logic.py`; a `HSYNC_P2P_PASSPHRASE` is derived to the key first, a raw
+`HSYNC_P2P_KEY` is used as-is; hidden `--p2p-passphrase-fd` / `--p2p-key-fd`
+pipes for a parent) via `hsync_client/p2p/rendezvous/base.py::build_rendezvous_plan` → `RdvRendezvous`
+(`hsync_client/p2p/rendezvous/rdv.py::RdvRendezvous`), which hands it to the
+per-node `hsync_client/p2p/rendezvous/rdv_client.py::RendezvousClient` as
+`group_key`; the plan's frames never carry a token. The client attaches one only
+on demand: `RendezvousClient.verify_peer_der` records the fingerprint of the
+certificate it verified, the first keyed `token_required` refusal flips
+`RendezvousClient.note_token_required` (the exchange is retried once with the
+token), and from then on `RendezvousClient.bucket_token` adds it to every frame
+sent to that node, the relay frames of `hsync_client/p2p/transport/relay.py`
+included. An open node never sees a token, and a token is valid on one node only. The
 same key is the p2p data-plane credential (`Authorization: Bearer`): one key per
 client, which authenticates to any protected bucket whose group key equals it.
 Refusals stay uniform (`token_required` → `rate_limited`), so the client cannot

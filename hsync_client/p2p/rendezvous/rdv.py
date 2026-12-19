@@ -37,7 +37,6 @@ from hsync_common.constants import RDV_TRANSPORT_DEFAULT
 from hsync_common.endpoint import format_authority, is_valid_endpoint_host
 from hsync_common.protocol.rendezvous import (
     RdvPeer,
-    derive_bucket_token,
     verify_advertisement_mac,
 )
 from hsync_common.protocol.tls_trust import TrustPolicy
@@ -355,6 +354,7 @@ class RdvRendezvous(RendezvousPlanState):
             policy=policy,
             prompt=prompt,
             transport=rendezvous_transport,
+            group_key=p2p_key.encode("utf-8") if p2p_key else None,
         )
         # One mapping per process, not per source: the multi-source plan passes a
         # shared holder, a single-source plan owns the one it creates here.
@@ -369,7 +369,6 @@ class RdvRendezvous(RendezvousPlanState):
         # The direct (UDP/QUIC) data plane's kill-switch: off publishes no udp
         # candidate and never probes, leaving the TCP and relay tiers only.
         self._udp_enabled = udp_enabled
-        self._token = derive_bucket_token(p2p_key.encode("utf-8"), bucket) if p2p_key else None
         # The group key also signs this node's election advertisement and
         # verifies every relayed peer's (``adv_mac``).
         self._adv_key = p2p_key.encode("utf-8") if p2p_key else None
@@ -607,7 +606,6 @@ class RdvRendezvous(RendezvousPlanState):
             bucket=self._bucket,
             target_cid=target_cid,
             group=self._group,
-            bucket_token=self._token,
         )
 
     def direct_tunnel(
@@ -649,7 +647,6 @@ class RdvRendezvous(RendezvousPlanState):
             bucket=self._bucket,
             local_port=local_port,
             group=self._group,
-            bucket_token=self._token,
         )
 
     def endpoint_published(self) -> bool:
@@ -1161,7 +1158,6 @@ class RdvRendezvous(RendezvousPlanState):
                 cert_fp=cert_fp,
                 version=_client_version(),
                 group=self._group,
-                bucket_token=self._token,
                 capacity=self._capacity if publish_endpoint else 0,
                 endpoints=endpoints,
                 connected=self._current_connected() if self._server_ready else None,
@@ -1344,7 +1340,6 @@ class RdvRendezvous(RendezvousPlanState):
                 cid=self._cid,
                 bucket=self._bucket,
                 group=self._group,
-                bucket_token=self._token,
                 connected=self._current_connected() if self._server_ready else None,
             )
         )
@@ -1363,9 +1358,7 @@ class RdvRendezvous(RendezvousPlanState):
             # Inside a node-imposed backoff, or inside the start-up jitter: skip
             # this tick rather than spend a query token.
             return
-        response = self._client.query(
-            build_query_frame(bucket=self._bucket, group=self._group, bucket_token=self._token)
-        )
+        response = self._client.query(build_query_frame(bucket=self._bucket, group=self._group))
         if response is None:
             return
         if response.get("error"):
@@ -1603,9 +1596,7 @@ class RdvRendezvous(RendezvousPlanState):
         because it would replace a clean stop with a crash traceback.
         """
         try:
-            self._client.leave(
-                build_leave_frame(cid=self._cid, bucket=self._bucket, bucket_token=self._token)
-            )
+            self._client.leave(build_leave_frame(cid=self._cid, bucket=self._bucket))
         except Exception as exc:  # shutdown must never raise
             log.debug(f"Rendezvous leave failed (best-effort): {exc}")
 

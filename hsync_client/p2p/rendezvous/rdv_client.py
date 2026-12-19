@@ -47,6 +47,7 @@ from hsync_common.protocol.rendezvous import (
     RdvRefresh,
     RdvRegister,
     RdvResponse,
+    derive_bucket_token,
     validate_rdv_ack,
     validate_rdv_frame,
     validate_rdv_response,
@@ -315,6 +316,15 @@ class RendezvousClient:
     # that restored UDP. ``None`` = no memo (run the full race). Excluded from
     # eq/repr.
     _memo: tuple[str, int, float] | None = field(default=None, compare=False, repr=False)
+    # The group key (``HSYNC_P2P_KEY`` bytes) bucket tokens are derived from, or
+    # ``None`` for a keyless run. A token is bound to the node's certificate, so
+    # it is derived per connection from the fingerprint that connection verified
+    # (``_node_fp``), and it is only sent once this node has answered
+    # ``token_required`` (``_gated``): a node that does not gate the bucket never
+    # receives anything derived from the key. Holders are mutated in place.
+    group_key: bytes | None = field(default=None, repr=False)
+    _node_fp: list[str] = field(default_factory=list, compare=False, repr=False)
+    _gated: list[bool] = field(default_factory=lambda: [False], compare=False, repr=False)
 
     def _candidate_ports(self) -> tuple[int, ...]:
         """Ordered ports to dial: the last working port first, then the rest."""
@@ -733,6 +743,35 @@ class RendezvousClient:
 
         return await self._with_connection(_read)
 
+    def bucket_token(self, bucket: str, *, peer_cert_der: bytes | None = None) -> str | None:
+        """The token to attach for ``bucket``, bound to the node's certificate.
+
+        ``peer_cert_der`` is the certificate of the connection the frame goes on;
+        without it the one last verified is used. ``None`` without a group key,
+        before the node asked for a token, or when no certificate is known (the
+        node then refuses a gated bucket).
+        """
+        if self.group_key is None or not self._gated[0]:
+            return None
+        if peer_cert_der is not None:
+            node_fp = fingerprint_from_der(peer_cert_der)
+        elif self._node_fp:
+            node_fp = self._node_fp[0]
+        else:
+            return None
+        return derive_bucket_token(self.group_key, bucket, node_fp)
+
+    def note_token_required(self) -> bool:
+        """Record a ``token_required`` refusal; ``True`` when a retry may now succeed.
+
+        Only the first refusal of a keyed client switches tokens on: a keyless
+        client, or one that already sent its token, has nothing more to offer.
+        """
+        if self.group_key is None or self._gated[0]:
+            return False
+        self._gated[0] = True
+        return True
+
     def _ack_exchange(self, frame: RdvRegister | RdvRefresh) -> RdvAck | None:
         raw = self._exchange(frame, expect="ack", refusal=True)
         if raw is None:
@@ -765,15 +804,24 @@ class RendezvousClient:
             raise RendezvousProtocolError(
                 f"refusing to send an invalid {frame.get('type')!r} frame"
             )
-        payload = compact_json_bytes(validated)
+        tokened = self._gated[0]
         try:
-            raw = _run_on_fresh_loop(self._exchange_async(payload, expect=expect))
+            raw = _run_on_fresh_loop(self._exchange_async(validated, expect=expect))
         except RendezvousError:
             raise
         except OSError as exc:
             # ConnectionError/TimeoutError/ssl.SSLError are all OSError subclasses;
             # aioquic's ConnectionError often carries no text, hence _unreachable.
             raise _unreachable(self.host, self.port, exc) from exc
+        if (
+            not tokened
+            and raw is not None
+            and raw.get("type") == "response"
+            and raw.get("error") == "token_required"
+            and self.note_token_required()
+        ):
+            # The node gates this bucket: answer it again, now with the token.
+            return self._exchange(frame, expect=expect, refusal=refusal)
         return self._check_reply(raw, expect=expect, refusal=refusal)
 
     @staticmethod
@@ -798,10 +846,14 @@ class RendezvousClient:
             return refusal_frame
         return raw
 
-    async def _exchange_async(self, payload: bytes, *, expect: str | None) -> dict | None:
+    async def _exchange_async(self, frame: Mapping[str, Any], *, expect: str | None) -> dict | None:
         async def _run(dial: _Dial) -> dict | None:
+            # The token is derived only now: it is bound to the certificate this
+            # connection verified, which is unknown before the dial.
+            token = self.bucket_token(str(frame["bucket"]), peer_cert_der=dial.peer_cert_der)
+            sealed = frame if token is None else {**frame, "bucket_token": token}
             writer = dial.writer
-            writer.write(payload + b"\n")
+            writer.write(compact_json_bytes(sealed) + b"\n")
             await writer.drain()
             if expect is None:
                 # e.g. ``leave``: the spec defines no response frame, so the
@@ -852,6 +904,15 @@ class RendezvousClient:
         self.verify_peer_der(cert_der)
 
     def verify_peer_der(self, peer_cert_der: bytes | None) -> None:
+        """Verify the node's certificate pre-write and remember its fingerprint.
+
+        The remembered fingerprint is what :meth:`bucket_token` binds a token to,
+        so a token only ever names a node this client accepted.
+        """
+        self._check_trust(peer_cert_der)
+        self._node_fp[:] = [] if peer_cert_der is None else [fingerprint_from_der(peer_cert_der)]
+
+    def _check_trust(self, peer_cert_der: bytes | None) -> None:
         """Apply the trust policy against the peer fingerprint, pre-write.
 
         Runs after the handshake and before any frame, so a refusal closes the

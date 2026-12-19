@@ -39,7 +39,7 @@ must replace with cryptography or accept losing.
 | 1 | A record per `(cid, bucket, group)`: `endpoints[]`, `cert_fp`, `version`, `capacity`, `connected`, `server_ready`, `prefer_master`, `never_master`, `sync_direction` | `hsync_common/protocol/rendezvous.py::RdvRegister`, `::RdvPeer` |
 | 2 | Random-sample query (`limit` 1–50), TTL 60 s, client refresh 30 s | `hsync-rendezvous/protocol-spec/rdv-1.md`; `hsync_client/p2p/rendezvous/rdv.py::RdvRendezvous` |
 | 3 | Echo of the observed public address (`ack.observed_endpoint`) — the STUN-equivalent answer | `hsync_client/net/stun.py::observed_address`, `hsync_client/net/nat.py::candidate_endpoints` |
-| 4 | Bucket authentication: `HMAC-SHA256(key, "rdv/1" \|\| bucket)[:32]` | `hsync_common/protocol/rendezvous.py::derive_bucket_token` |
+| 4 | Bucket authentication: node-bound `HMAC-SHA256(key, "rdv/1-token" \|\| node_fp \|\| bucket)`, sent only on request | `hsync_common/protocol/rdv_tokens.py::derive_bucket_token` |
 | 5 | Record ownership / anti-hijack (only the source that registered a record may replace or renew it) | `hsync-rendezvous` daemon only (`routing.py`) |
 | 6 | Transport encryption **and node identity** via certificate pinning / TOFU | `hsync_client/trust/rendezvous.py::RendezvousTrustStore`, `hsync_client/p2p/rendezvous/rdv_client.py::RendezvousClient`, ADR-0034 / ADR-0035 |
 | 7 | A **no-log, RAM-only** operator, with `--private` authenticating every frame | `hsync-rendezvous` invariants |

@@ -154,8 +154,9 @@ RESPONSE = {
 
 
 class FakeClient:
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, group_key=None, **kwargs):
         self.calls: list[tuple[str, dict]] = []
+        self.group_key = group_key
 
     def register(self, frame):
         self.calls.append(("register", frame))
@@ -365,15 +366,18 @@ class TestLease:
         assert "endpoints" not in frame
         assert frame["connected"] == 3
 
-    def test_token_derived_from_key(self):
+    def test_the_group_key_goes_to_the_client_never_a_precomputed_token(self):
+        """The token is node-bound, so only the connection layer can derive it."""
         plan, _ = make_plan()
         plan._register(publish_endpoint=False)
-        assert plan._client.calls[-1][1]["bucket_token"] is not None
+        assert "bucket_token" not in plan._client.calls[-1][1]
+        assert plan._client.group_key == P2P_KEY.encode("utf-8")
 
-    def test_no_token_without_key(self):
+    def test_no_group_key_without_a_key(self):
         plan, _ = make_plan(p2p_key=None)
         plan._register(publish_endpoint=False)
         assert "bucket_token" not in plan._client.calls[-1][1]
+        assert plan._client.group_key is None
 
 
 class TestEndpointPublication:
