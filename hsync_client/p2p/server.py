@@ -12,8 +12,9 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
-from aiohttp import web
+from aiohttp import WSCloseCode, web
 from hsync_common.net import normalize_peer_ip
+from hsync_common.protocol.p2p import P2P_ADMISSION_RETRY_AFTER_S
 from hsync_common.ratelimit import TokenBucketLimiter
 from loguru import logger as log
 
@@ -51,6 +52,8 @@ from hsync_client.p2p.endpoints.transport import (
     _P2PSite,
     _per_ip_inflight_cap,
 )
+
+_ADMISSION_RETRY_HEADERS = {"Retry-After": str(P2P_ADMISSION_RETRY_AFTER_S)}
 
 
 class P2PServer:
@@ -263,7 +266,7 @@ class P2PServer:
         if mode is P2PServerMode.master and self._websocket_server is not None:
             self._websocket_server.set_publishing(True)
 
-    def stop_serving(self) -> Future[None] | None:
+    def stop_serving(self, close_code: int = WSCloseCode.OK) -> Future[None] | None:
         """Retire the serving role without touching the listening socket.
 
         The listener stays bound but stops serving: the control plane's publish
@@ -273,7 +276,8 @@ class P2PServer:
         context, so a request either sees the old role or gets refused, never a
         mix. Roles are installed with :meth:`configure_role`; this only retires
         one. Returns the client-close completion future so a caller can wait for
-        the consumers to be gone before releasing shared state.
+        the consumers to be gone before releasing shared state. ``close_code`` is
+        the WebSocket close the clients receive.
         """
         close_future: Future[None] | None = None
         if self._websocket_server is not None:
@@ -282,7 +286,7 @@ class P2PServer:
             self._websocket_server.set_publishing(False)
         self._serving_context = None
         if self._websocket_server is not None:
-            close_future = self._websocket_server.close_clients()
+            close_future = self._websocket_server.close_clients(close_code)
         return close_future
 
     def _context(self) -> _ServingContext | None:
@@ -495,14 +499,18 @@ class P2PServer:
             self._rate_limited_total += 1
             if self._rate_limited_total == 1 or self._rate_limited_total % 100 == 0:
                 log.warning(f"P2P request rate limited ({self._rate_limited_total}) for {bucket}")
-            raise web.HTTPTooManyRequests(text="P2P request rate exceeded")
+            raise web.HTTPTooManyRequests(
+                text="P2P request rate exceeded", headers=_ADMISSION_RETRY_HEADERS
+            )
         inflight = self._ip_inflight.get(bucket, 0)
         # Fair-share the dispatch pool across active peers: as more distinct IPs
         # are active the per-peer cap shrinks toward an equal split, never below
         # the floor. A lone peer may still take P2P_MAX_INFLIGHT_PER_IP.
         per_ip_cap = _per_ip_inflight_cap(len(self._ip_inflight))
         if inflight >= per_ip_cap:
-            raise web.HTTPServiceUnavailable(text="P2P peer request limit reached")
+            raise web.HTTPServiceUnavailable(
+                text="P2P peer request limit reached", headers=_ADMISSION_RETRY_HEADERS
+            )
         self._ip_inflight[bucket] = inflight + 1
         try:
             loop = asyncio.get_running_loop()

@@ -4,7 +4,7 @@
 
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import suppress
-from os import close, remove, stat_result
+from os import close, remove, stat_result, utime
 from pathlib import Path
 from tempfile import mkstemp
 from time import sleep as time_sleep
@@ -40,7 +40,22 @@ from hsync_client.transfer.compression import (
 )
 from hsync_client.utils import (
     get_throttle_delay,
+    set_permissions,
 )
+
+
+def apply_remote_metadata(file: File, part_path: str) -> None:
+    """Apply the listing's mtime and mode to a verified ``.part`` before its commit.
+
+    Applied before the rename so the file enters the watched tree with its final
+    metadata in one event: a ``chmod`` after the rename raises a separate
+    ``IN_ATTRIB`` that a slave's watcher can classify as a local edit and upload
+    back to the master.
+    """
+    if file.mtime is not None:
+        utime(part_path, (file.mtime, file.mtime))
+    if file.permissions:
+        set_permissions(part_path, file.permissions)
 
 
 def _transfer_retry_params(config: Mapping[str, Any]) -> tuple[int, float, float]:

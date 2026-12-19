@@ -487,8 +487,8 @@ class TestLANSyncIntegration:
             def authorize(self, source):
                 return True
 
-            def acquire_slot(self, source, **kwargs):
-                return True
+            def acquire_slot(self, sources, **kwargs):
+                return sources[0]
 
             def release_slot(self, source):
                 return None

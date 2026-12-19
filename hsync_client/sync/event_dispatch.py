@@ -54,7 +54,13 @@ from hsync_client.sync.trash import delete_local_file, delete_local_tree, store_
 from hsync_client.sync.update import update_dir, update_file
 from hsync_client.telemetry.events import UiEventName, emit_event
 from hsync_client.transfer.download import download_file
-from hsync_client.utils import cid_suffix, path_lock, path_present, safe_rmdir_if_empty
+from hsync_client.utils import (
+    cid_suffix,
+    make_dirs_recorded,
+    path_lock,
+    path_present,
+    safe_rmdir_if_empty,
+)
 from hsync_client.utils.fs_ops import (
     remove_with_retry,
     replace_with_retry,
@@ -144,6 +150,10 @@ class EventDispatchContext:
             lands after the apply returned, so without this record the applying
             peer would announce the peer's own directory back to it as a local
             create (and, for a stale event, ratify a resurrection).
+        record_inbound_dir_mode: Optional callback invoked with the confined
+            absolute path of every directory an inbound event created or
+            re-moded, while the echo mark still holds, so the node's chmod
+            detection takes the applied mode as its baseline.
         recover_on_missing_rename_src: If ``True`` and a rename's source
             does not exist locally, the destination is materialised
             (downloaded or resynced) instead of being silently dropped.
@@ -161,6 +171,7 @@ class EventDispatchContext:
     record_inbound_rename: Callable[[str, str], None] | None = None
     record_inbound_delete: Callable[[str], None] | None = None
     record_inbound_dir: Callable[[str], None] | None = None
+    record_inbound_dir_mode: Callable[[str], None] | None = None
     recover_on_missing_rename_src: bool = False
     dir_dedup: _DirDedup | None = field(default_factory=lambda: _DirDedup())
     inventory_observer: InventoryObserver = NOOP_INVENTORY_OBSERVER
@@ -401,6 +412,11 @@ async def _apply_add_or_modify(
             result = await asyncio.to_thread(
                 update_dir, src, create=event_name == EventName.added.value
             )
+            if result is not None and abs_local and ctx.record_inbound_dir_mode:
+                # Inside the echo mark: the IN_ATTRIB the apply fired is read
+                # after the unmark, and must find the applied mode as its
+                # baseline instead of propagating it back as a local chmod.
+                ctx.record_inbound_dir_mode(abs_local)
         finally:
             if target:
                 _unmark(ctx, target)
@@ -530,7 +546,7 @@ def _ensure_parent_dir(path: str) -> None:
     """Create the parent directory of *path* if it does not exist."""
     parent = str(Path(path).parent)
     if parent and not Path(parent).exists():
-        Path(parent).mkdir(parents=True, exist_ok=True)
+        make_dirs_recorded(parent)
 
 
 def _same_local_entry(a: str, b: str) -> bool:

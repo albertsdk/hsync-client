@@ -25,7 +25,9 @@ import pytest
 class TestP2PWebsocketClientReadiness:
     """The [READY] line marks "watcher active + event channel established"."""
 
-    def _make_socket(self, greeting: str, *, yield_rounds: int = 0, messages=()):
+    def _make_socket(
+        self, greeting: str, *, yield_rounds: int = 0, messages=(), close_code: int | None = None
+    ):
         """Build a minimal WebSocket double serving the greeting plus messages.
 
         After the handshake, the queued messages are served one per iteration
@@ -38,6 +40,7 @@ class TestP2PWebsocketClientReadiness:
             def __init__(self):
                 self.sent: list[str] = []
                 self._frames = [greeting, *messages]
+                self.close_code = close_code
 
             async def recv(self) -> str:
                 return greeting
@@ -112,6 +115,41 @@ class TestP2PWebsocketClientReadiness:
         ]
         assert len(ready_msgs) == 1, f"expected one [READY] line, got {ready_msgs!r}"
         assert f"watching '{tmp_path}'" in ready_msgs[0]
+
+    @pytest.mark.parametrize(("close_code", "left"), [(1001, True), (1000, False)])
+    @pytest.mark.asyncio
+    async def test_reports_a_master_going_away(self, tmp_path, close_code, left):
+        """Only the Going Away close tells the caller the master shut down."""
+        from hsync_client.p2p.ws import client as ws
+
+        socket = self._make_socket(json.dumps({"type": "hello"}), close_code=close_code)
+        with self._client_patches(tmp_path, MagicMock(), socket):
+            assert await ws.p2p_websocket_client("master.local", 9000) is left
+
+    @pytest.mark.asyncio
+    async def test_a_lost_link_is_a_warning_not_an_error(self, tmp_path):
+        """A master that dies sends no close frame: the drop is expected, not an
+        error, and the failover path takes over."""
+        from websockets.exceptions import ConnectionClosedError
+
+        from hsync_client.p2p.ws import client as ws
+
+        socket = self._make_socket(json.dumps({"type": "hello"}))
+
+        async def _lost(_self):
+            raise ConnectionClosedError(None, None)
+
+        type(socket).__anext__ = _lost
+        mock_log = MagicMock()
+        with self._client_patches(tmp_path, mock_log, socket):
+            assert await ws.p2p_websocket_client("master.local", 9000) is False
+
+        assert any(
+            "Connection to the master lost" in str(c) for c in mock_log.warning.call_args_list
+        )
+        assert not any(
+            "WebSocket connection error" in str(c) for c in mock_log.error.call_args_list
+        )
 
     @pytest.mark.asyncio
     async def test_no_ready_when_auth_required_but_no_key(self, tmp_path):

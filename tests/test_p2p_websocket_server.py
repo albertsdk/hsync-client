@@ -486,3 +486,41 @@ class TestSlaveCidRegistry:
         current = registry.websocket_for(SLAVE_CID)
         assert registry.release(SLAVE_CID, current) is True
         assert registry.consume_suspicion(SLAVE_CID) is False
+
+
+class TestCloseCodes:
+    """A process shutdown tells slaves the master is leaving; a role change does not."""
+
+    @staticmethod
+    def _server_with_client(loop) -> tuple[P2PWebSocketServer, AsyncMock]:
+        server = P2PWebSocketServer(port=9999)
+        server._loop = loop
+        server._running = True
+        client = AsyncMock()
+        server._clients.add(client)
+        return server, client
+
+    @pytest.mark.parametrize("code", [1000, 1001])
+    @pytest.mark.asyncio
+    async def test_close_clients_sends_the_requested_code(self, code):
+        server, client = self._server_with_client(asyncio.get_running_loop())
+        server.close_clients(code)
+        for _ in range(5):
+            await asyncio.sleep(0)
+        client.close.assert_awaited_once_with(code=code)
+
+    def test_only_the_shutdown_path_announces_the_departure(self):
+        from unittest.mock import MagicMock
+
+        from hsync_common.protocol.p2p import P2P_WS_CLOSE_GOING_AWAY
+
+        from hsync_client.p2p.serving import _stop_p2p_serving
+
+        http = MagicMock()
+        http.stop_serving.return_value = None
+        _stop_p2p_serving(None, http)
+        http.stop_serving.assert_called_once_with(1000)
+
+        http.reset_mock()
+        _stop_p2p_serving(None, http, close_code=P2P_WS_CLOSE_GOING_AWAY)
+        http.stop_serving.assert_called_once_with(P2P_WS_CLOSE_GOING_AWAY)

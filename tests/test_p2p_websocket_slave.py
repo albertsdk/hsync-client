@@ -17,7 +17,7 @@ from watchdog.events import (
     FileMovedEvent,
 )
 
-from hsync_client.config.constants import HSYNCKEEP_FILENAME
+from hsync_client.config.constants import HSYNCKEEP_FILENAME, MASTER_MUTATION_RETRY_ATTEMPTS
 from hsync_client.p2p.ws import events as ws
 from hsync_client.p2p.ws import runtime as ws_runtime
 from hsync_client.p2p.ws.handlers import P2PSlaveFileEventHandler
@@ -301,12 +301,17 @@ class TestSlaveFileEventHandler:
         created = tmp_path / "newdir"
         created.mkdir()
         emitted: list[tuple[object, dict]] = []
-        config = {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "bidirectional"}
+        config = {
+            "LOCAL_BUCKET": str(tmp_path),
+            "REMOTE_BUCKET": "test",
+            "SYNC_DIRECTION": "bidirectional",
+        }
         response = MagicMock(status_code=500)
 
         with (
             patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch("hsync_client.utils.http_post", return_value=response),
+            patch("time.sleep"),
             patch(
                 "hsync_client.p2p.ws.handlers.emit_event",
                 lambda name, **kwargs: emitted.append((name, kwargs)),
@@ -315,6 +320,35 @@ class TestSlaveFileEventHandler:
             handler._create_dir_on_master(str(created))
 
         assert emitted == []
+        assert not (created / HSYNCKEEP_FILENAME).exists()
+
+    def test_create_dir_on_master_retries_a_load_shedding_refusal(self, handler, tmp_path):
+        """Regression: a 503 from the master's per-peer cap dropped the create,
+        so the master later made the folder implicitly with its own mode."""
+        created = tmp_path / "newdir"
+        created.mkdir()
+        config = {
+            "LOCAL_BUCKET": str(tmp_path),
+            "REMOTE_BUCKET": "test",
+            "SYNC_DIRECTION": "bidirectional",
+        }
+        with (
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
+            patch("hsync_client.utils.http_post") as post,
+            patch("time.sleep") as sleep,
+        ):
+            post.side_effect = [
+                MagicMock(status_code=503),
+                MagicMock(status_code=429),
+                MagicMock(status_code=201),
+            ]
+            created.chmod(0o755)
+            handler._create_dir_on_master(str(created))
+
+        assert post.call_count == 3
+        assert all(c.kwargs["params"]["permissions"] == "755" for c in post.call_args_list)
+        assert sleep.call_count == 2
+        assert (created / HSYNCKEEP_FILENAME).exists()
 
     def test_mark_receiving(self, handler):
         """Test marking a file as receiving."""
@@ -491,12 +525,16 @@ class TestSlaveFileEventHandler:
             "REMOTE_BUCKET": "test-bucket",
         }
 
-        with patch("hsync_client.p2p.ws.runtime.CONFIG", config):
+        with (
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
+            patch.object(handler, "_start_operation") as start,
+        ):
             handler.on_created(event)
 
         # Should create sentinel file
         sentinel = test_dir / ".hsynckeep"
         assert sentinel.exists()
+        start.assert_called_once()
 
     def test_on_created_announces_a_genuine_directory(self, handler, tmp_path):
         """A directory the user created here is propagated to the master."""
@@ -516,6 +554,107 @@ class TestSlaveFileEventHandler:
 
         start.assert_called_once()
         assert start.call_args.kwargs["target"] == handler._create_dir_on_master
+
+    def test_a_new_directory_carries_its_mode_and_a_later_chmod_propagates(self, handler, tmp_path):
+        """Regression: the create sent no mode and recorded no baseline, so the
+        first chmod was taken as a first observation and the mode never left."""
+        test_dir = tmp_path / "private"
+        test_dir.mkdir(mode=0o750)
+        test_dir.chmod(0o750)
+        config = {
+            "LOCAL_BUCKET": str(tmp_path),
+            "SYNC_DIRECTION": "bidirectional",
+            "REMOTE_BUCKET": "test-bucket",
+        }
+        with (
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
+            patch.object(handler, "_start_operation") as start,
+        ):
+            handler.on_created(DirCreatedEvent(str(test_dir)))
+            push = {"target": handler._create_dir_on_master, "args": (str(test_dir),)}
+            assert start.call_args.kwargs == push
+
+            test_dir.chmod(0o700)
+            handler._propagate_dir_permission_change(str(test_dir))
+            assert start.call_count == 2
+            assert start.call_args.kwargs == push
+
+    def test_the_mode_pushed_is_the_one_at_send_time(self, handler, tmp_path):
+        """Regression: ``mkdir`` + ``chmod`` queued two pushes carrying their
+        event-time modes; run in parallel, the stale one reached the master last
+        and its mode won on every peer."""
+        test_dir = tmp_path / "report"
+        test_dir.mkdir()
+        test_dir.chmod(0o775)
+        config = {
+            "LOCAL_BUCKET": str(tmp_path),
+            "SYNC_DIRECTION": "bidirectional",
+            "REMOTE_BUCKET": "test-bucket",
+        }
+        with (
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
+            patch.object(handler, "_start_operation") as start,
+            patch("hsync_client.utils.http_post", return_value=MagicMock(status_code=201)) as post,
+            patch.object(handler, "_publish_sentinel"),
+        ):
+            handler.on_created(DirCreatedEvent(str(test_dir)))  # queued while 775
+            test_dir.chmod(0o755)  # the chmod lands before the push runs
+            queued = start.call_args.kwargs
+            queued["target"](*queued["args"])
+
+        assert post.call_args.kwargs["params"]["permissions"] == "755"
+
+    def test_a_download_parent_is_not_announced_and_keeps_a_baseline(self, handler, tmp_path):
+        """Regression: the parent a download created was announced with its
+        umask mode, which the master then applied over the folder's real one."""
+        from hsync_client.utils import make_dirs_recorded
+
+        parent = tmp_path / "album"
+        make_dirs_recorded(str(parent))
+        config = {
+            "LOCAL_BUCKET": str(tmp_path),
+            "SYNC_DIRECTION": "bidirectional",
+            "REMOTE_BUCKET": "test-bucket",
+        }
+        with (
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
+            patch.object(handler, "_start_operation") as start,
+        ):
+            handler.on_created(DirCreatedEvent(str(parent)))
+            start.assert_not_called()
+
+            parent.chmod(0o700)  # a genuine local chmod afterwards
+            handler._propagate_dir_permission_change(str(parent))
+            start.assert_called_once_with(target=handler._create_dir_on_master, args=(str(parent),))
+
+    def test_an_inbound_mode_is_the_baseline_not_a_local_chmod(self, handler, tmp_path):
+        """Regression: the IN_ATTRIB of an inbound mode apply was propagated
+        back to the master as a local chmod."""
+        test_dir = tmp_path / "shared"
+        test_dir.mkdir()
+        test_dir.chmod(0o755)
+        config = {
+            "LOCAL_BUCKET": str(tmp_path),
+            "SYNC_DIRECTION": "bidirectional",
+            "REMOTE_BUCKET": "test-bucket",
+        }
+        with (
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
+            patch.object(handler, "_start_operation") as start,
+        ):
+            handler.on_created(DirCreatedEvent(str(test_dir)))
+            start.reset_mock()
+
+            test_dir.chmod(0o775)  # applied on behalf of the master
+            handler.record_inbound_dir_mode(str(test_dir))
+            handler._propagate_dir_permission_change(str(test_dir))
+            start.assert_not_called()
+
+            test_dir.chmod(0o700)  # a genuine local chmod afterwards
+            handler._propagate_dir_permission_change(str(test_dir))
+            start.assert_called_once_with(
+                target=handler._create_dir_on_master, args=(str(test_dir),)
+            )
 
     def test_on_created_does_not_announce_an_applied_directory(self, handler, tmp_path):
         """Regression: a directory materialised by an inbound event is the
@@ -750,7 +889,7 @@ class TestSlaveFileEventHandler:
         ):
             mock_del.return_value = MagicMock(status_code=500)
             handler._delete_on_master("/bucket/file.txt")  # no raise
-            assert mock_del.call_count == 3
+            assert mock_del.call_count == MASTER_MUTATION_RETRY_ATTEMPTS
 
     def test_delete_on_master_retries_then_succeeds(self, handler):
         """Regression: one 500 must not abandon the user's deletion."""
@@ -806,9 +945,41 @@ class TestSlaveFileEventHandler:
         with (
             patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch("hsync_client.utils.http_patch") as mock_patch,
+            patch("time.sleep"),
         ):
             mock_patch.return_value = MagicMock(status_code=500)
             handler._rename_on_master("/bucket/old.txt", "/bucket/new.txt")
+            assert mock_patch.call_count == MASTER_MUTATION_RETRY_ATTEMPTS
+
+    def test_a_shedding_master_does_not_exhaust_the_structural_retry(self, handler, tmp_path):
+        """Refusals naming a ``Retry-After`` are deferrals, not failed attempts."""
+        created = tmp_path / "newdir"
+        created.mkdir()
+        config = {"LOCAL_BUCKET": str(tmp_path), "REMOTE_BUCKET": "test"}
+        shed = MagicMock(status_code=503, headers={"Retry-After": "1"})
+        refusals = MASTER_MUTATION_RETRY_ATTEMPTS + 2
+        with (
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
+            patch("hsync_client.utils.http_post") as post,
+            patch("time.sleep"),
+        ):
+            post.side_effect = [shed] * refusals + [MagicMock(status_code=201)]
+            handler._create_dir_on_master(str(created))
+
+        assert post.call_count == refusals + 1
+        assert (created / HSYNCKEEP_FILENAME).exists()
+
+    def test_rename_on_master_retries_then_succeeds(self, handler):
+        """A transient refusal must not abandon the user's rename."""
+        config = {"LOCAL_BUCKET": "/bucket", "REMOTE_BUCKET": "remote"}
+        with (
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
+            patch("hsync_client.utils.http_patch") as mock_patch,
+            patch("time.sleep"),
+        ):
+            mock_patch.side_effect = [MagicMock(status_code=503), MagicMock(status_code=204)]
+            handler._rename_on_master("/bucket/old.txt", "/bucket/new.txt")
+            assert mock_patch.call_count == 2
 
     def test_rename_on_master_404_echo_degraded(self, handler):
         """A 404 matching a recent inbound rename is a benign echo and must
@@ -1378,6 +1549,22 @@ class TestSlaveFileEventHandler:
         assert created.src_path == dst
         assert created.is_directory is False
 
+    def test_on_moved_into_tree_uploads_empty_file(self, handler, tmp_path):
+        """An empty file moved in gets no close-write, so it must still be uploaded.
+
+        Regression: the create path skipped empty files (left to on_closed), so an
+        empty move-in stayed on the slave until the periodic resync.
+        """
+        dst = tmp_path / "empty-in.txt"
+        dst.write_text("")
+        config = {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "bidirectional"}
+        with (
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
+            patch.object(handler, "_schedule_create_upload") as schedule,
+        ):
+            handler.on_moved(FileMovedEvent("", str(dst)))
+        schedule.assert_called_once_with(str(dst))
+
     def test_on_moved_temp_src_ignored(self, handler, tmp_path):
         """Test on_moved ignores temp source files."""
         event = FileMovedEvent(str(tmp_path / "f.part"), str(tmp_path / "f.txt"))
@@ -1664,9 +1851,13 @@ class TestSlaveFileEventHandler:
             handler.on_moved(FileMovedEvent(str(a), str(b)))
             assert str(a) not in handler._pending_create_timers
 
-    def test_on_created_empty_file_no_immediate_upload(self, handler, tmp_path):
-        """An empty regular file at on_created is left to on_closed /
-        on_modified to avoid uploading partially-written files."""
+    def test_on_created_empty_file_is_deferred_like_any_file(self, handler, tmp_path):
+        """An empty file gets the deferred upload, never an immediate one.
+
+        Regression: empty files were left to on_closed, but a file already in a
+        directory when its watch is added only gets watchdog's simulated
+        IN_CREATE, so it stayed unsynced until the periodic resync.
+        """
         f = tmp_path / "empty.txt"
         f.write_text("")
         event = FileCreatedEvent(str(f))
@@ -1674,9 +1865,11 @@ class TestSlaveFileEventHandler:
         with (
             patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch.object(handler, "_handle_file_upload") as mock_upload,
+            patch.object(handler, "_schedule_create_upload") as schedule,
         ):
             handler.on_created(event)
             mock_upload.assert_not_called()
+            schedule.assert_called_once_with(str(f))
 
     def test_delete_on_master_sends_own_cid(self, handler):
         """_delete_on_master must propagate our CID so the master can

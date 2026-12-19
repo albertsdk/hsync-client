@@ -22,7 +22,7 @@ from hsync_common.protocol.handshake import (
     build_p2p_hello,
     decode_capabilities,
 )
-from hsync_common.protocol.p2p import p2p_ws_events_path
+from hsync_common.protocol.p2p import P2P_WS_CLOSE_GOING_AWAY, p2p_ws_events_path
 from hsync_common.text import compact_json_str
 from loguru import logger as log
 
@@ -391,11 +391,13 @@ async def p2p_websocket_client(
     inventory_publisher: P2PInventoryPublisher | None = None,
     source_resolver: P2PSourceResolver | None = None,
     endpoint_guard: Any = None,
-) -> None:
+) -> bool:
     """
     Connect to the P2P master's WebSocket server and handle events.
 
     This function runs until the connection is closed or an error occurs.
+    Returns whether the master closed the session with
+    ``P2P_WS_CLOSE_GOING_AWAY`` (its process is shutting down).
     Also starts a local file watcher to upload changes to the master
     (bidirectional sync).
 
@@ -499,6 +501,7 @@ async def p2p_websocket_client(
     # Tracks whether the slave→master link was established, so the teardown can
     # report the drop back to the UI (continuous mode reconnects afterwards).
     connected = False
+    master_left = False
     # Handshake forensics: every step below is bounded by a fixed timeout, so the
     # elapsed time is what tells a slow (relayed) path from a refused one.
     connect_started = monotonic()
@@ -521,7 +524,7 @@ async def p2p_websocket_client(
             # trusted by pin, not by a CA), so the check below is what
             # establishes trust.
             if use_https and not _pin_peer_certificate(websocket, expected_fingerprint):
-                return
+                return False
 
             log.info("WebSocket connected to master")
 
@@ -533,7 +536,7 @@ async def p2p_websocket_client(
                 source_resolver,
             )
             if not admitted:
-                return
+                return False
 
             _maybe_start_inventory_publisher(inventory_publisher, master_caps, websocket)
             log.info(f"WebSocket handshake completed in {monotonic() - connect_started:.1f}s")
@@ -602,10 +605,17 @@ async def p2p_websocket_client(
                     inbound=inbound,
                     state=presence_state,
                 )
+            master_left = websocket.close_code == P2P_WS_CLOSE_GOING_AWAY
 
     except asyncio.CancelledError:
         log.info("WebSocket connection cancelled")
         raise
+    except websockets.exceptions.ConnectionClosedError as e:
+        # The link dropped without a close handshake (the master crashed or the
+        # network failed): an expected event that the failover path handles.
+        log.warning(
+            f"Connection to the master lost after {monotonic() - connect_started:.1f}s: {e}"
+        )
     except Exception as e:
         log.error(f"WebSocket connection error after {monotonic() - connect_started:.1f}s: {e}")
     finally:
@@ -620,6 +630,7 @@ async def p2p_websocket_client(
             watcher=watcher,
             connected=connected,
         )
+    return master_left
 
 
 async def _p2p_periodic_resync(
@@ -685,6 +696,7 @@ def _build_p2p_dispatch_ctx(
         record_inbound_rename=(slave_handler.record_inbound_rename if slave_handler else None),
         record_inbound_delete=(slave_handler.record_inbound_delete if slave_handler else None),
         record_inbound_dir=(slave_handler.record_inbound_dir_created if slave_handler else None),
+        record_inbound_dir_mode=(slave_handler.record_inbound_dir_mode if slave_handler else None),
         recover_on_missing_rename_src=False,
         inventory_observer=inventory_observer,
         source_resolver=source_resolver,

@@ -81,6 +81,19 @@ def _drain_loguru_sinks():
 
 
 @pytest.fixture(autouse=True)
+def _no_master_refusal_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the slave's post-disconnect port probe off the network.
+
+    ``_run_as_slave`` dials the master's port after a WebSocket drop; unit tests
+    build masters with LAN-looking addresses, so a real dial would leave the
+    machine. The probe's own tests import the original function directly.
+    """
+    monkeypatch.setattr(
+        "hsync_client.p2p.handler._master_refuses_connections", lambda _host, _port: False
+    )
+
+
+@pytest.fixture(autouse=True)
 def _reset_realtime_pools():
     """Give every test a fresh realtime/transfer pool (test isolation).
 
@@ -534,6 +547,10 @@ def bb_sample(request: pytest.FixtureRequest):
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo):
     """On failure, append recorded black-box sample seeds to the report.
 
+    The call-phase report is also stored as ``item.rep_call``, so a fixture's
+    teardown can tell whether the test passed (the mesh harness keeps its
+    replica trees only for a failure).
+
     Uses ``hookwrapper=True`` so the default ``TestReport`` is still created
     by pytest's built-in implementation — a plain ``firstresult`` override
     would shadow it and break report-dependent fixture teardown.
@@ -541,6 +558,7 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo):
     outcome = yield
     if call.when == "call":
         report = outcome.get_result()
+        item.rep_call = report  # type: ignore[attr-defined]
         if report.failed:
             samples = getattr(item, "_bb_samples", None)
             if samples:

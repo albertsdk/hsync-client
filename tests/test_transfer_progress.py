@@ -440,7 +440,6 @@ def test_a_full_download_terminal_event_shares_the_attempt_id(monkeypatch):
 
     events: list[dict] = []
     monkeypatch.setattr(transfer, "emit_event", lambda _name, **kw: events.append(kw))
-    monkeypatch.setattr(transfer, "_apply_remote_metadata", lambda *_a: None)
     monkeypatch.setattr(transfer, "_record_synced_base", lambda *_a, **_k: None)
     monkeypatch.setattr(transfer_upload, "_remote_vclock", lambda _f: None)
     monkeypatch.setattr(transfer_upload, "_remote_corrected_mtime", lambda _f: None)

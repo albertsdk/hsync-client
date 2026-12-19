@@ -10,8 +10,8 @@ import between the two modules and eliminate duplicated code.
 
 import contextlib
 import uuid
-from collections.abc import Callable
-from typing import Literal
+from collections.abc import Callable, Coroutine
+from typing import Any, Literal
 
 from hsync_common.format import format_bytes
 from hsync_common.models.file import clear_sha256_cache
@@ -521,13 +521,13 @@ def _install_stdin_commands(handler: StdinCommandHandler, log) -> None:
     handler.register("SET_BANDWIDTH", _on_set_bandwidth)
 
 
-async def _with_stdin_commands(
+async def _with_stdin_commands[T](
     log,
-    coro,
+    coro: Coroutine[Any, Any, T],
     inventory_observer: InventoryObserver | None = None,
     source_resolver: P2PSourceResolver | None = None,
-) -> None:
-    """Run *coro* with a background stdin command reader.
+) -> T:
+    """Run *coro* with a background stdin command reader and return its result.
 
     The reader listens for JSON commands on stdin (one per line) and
     dispatches them to the appropriate handler.  ``PREVIEW`` triggers
@@ -597,7 +597,7 @@ async def _with_stdin_commands(
     stdin_task = asyncio.create_task(handler.run())
 
     try:
-        await coro
+        return await coro
     finally:
         stdin_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):

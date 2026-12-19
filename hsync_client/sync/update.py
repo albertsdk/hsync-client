@@ -53,6 +53,7 @@ from hsync_client.telemetry.events import (
     emit_event,
 )
 from hsync_client.utils import (
+    make_dirs_recorded,
     set_permissions,
     set_permissions_on_dir,
 )
@@ -183,7 +184,7 @@ def update_dir(data: dict, *, create: bool = True) -> Dir | None:
                     f'skipping "{dir.path}"'
                 )
                 return dir
-            Path(dir.path).mkdir(parents=True, exist_ok=True)
+            make_dirs_recorded(dir.path)
             emit_event(UiEventName.dir_created, path=dir.path)
             if dir.permissions:
                 set_permissions_on_dir(dir.path, dir.permissions)

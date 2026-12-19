@@ -6,7 +6,11 @@
 import time
 from unittest.mock import patch
 
-from hsync_client.config.constants import PEER_TIMEOUT, RENDEZVOUS_SOURCE_LEASE_S
+from hsync_client.config.constants import (
+    DEPARTED_PEER_QUARANTINE_S,
+    PEER_TIMEOUT,
+    RENDEZVOUS_SOURCE_LEASE_S,
+)
 from hsync_client.net.nat import TCP_PROTO, CandidateEndpoint
 from hsync_client.p2p.peers import (
     HEARTBEAT_SOURCE,
@@ -1777,3 +1781,42 @@ class TestTemporaryEligibility:
         pm.elect()
         assert pm.get_master_cid() is None
         assert "peer0000000000000002" in {peer.cid for peer in pm.get_alive_peers()}
+
+
+class TestPeerDeparture:
+    """A master that announced its shutdown is dropped at once (P2P_WS_CLOSE_GOING_AWAY)."""
+
+    @staticmethod
+    def _mesh() -> PeerManager:
+        pm = PeerManager(local_cid="zzz-local", bucket="photos", never_master=True)
+        pm.add_peer(Peer(cid="aaa", bucket="photos", address="10.0.0.1", port=1, server_ready=True))
+        pm.add_peer(Peer(cid="bbb", bucket="photos", address="10.0.0.2", port=2))
+        pm.mark_peer_connected("aaa")
+        return pm
+
+    def test_departure_elects_the_successor_without_waiting_for_the_heartbeat(self):
+        pm = self._mesh()
+        assert pm.get_master_cid() == "aaa"
+
+        pm.depart_peer("aaa")
+
+        assert pm.get_master_cid() == "bbb"
+        assert not pm.is_wss_connected("aaa")
+
+    def test_a_late_update_from_the_departed_master_is_ignored(self):
+        # Its shutdown still publishes mDNS updates; re-adding it would re-elect it.
+        pm = self._mesh()
+        pm.depart_peer("aaa")
+
+        late = Peer(cid="aaa", bucket="photos", address="10.0.0.1", port=1, server_ready=True)
+        assert pm.add_peer(late) is False
+        assert pm.get_master_cid() == "bbb"
+
+    def test_the_departed_peer_is_accepted_again_after_the_quarantine(self):
+        pm = self._mesh()
+        pm.depart_peer("aaa")
+        later = time.monotonic() + DEPARTED_PEER_QUARANTINE_S + 1
+        with patch("hsync_client.p2p.peers.time.monotonic", return_value=later):
+            back = Peer(cid="aaa", bucket="photos", address="10.0.0.1", port=1)
+            assert pm.add_peer(back) is True
+        assert "aaa" in pm._peers

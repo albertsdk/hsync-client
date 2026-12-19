@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import random
 import threading
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from ipaddress import ip_address
@@ -564,18 +564,22 @@ class P2PSourceResolver:
 
     def acquire_slot(
         self,
-        source: P2PPeerSource,
+        sources: Sequence[P2PPeerSource],
         *,
         timeout_s: float = P2P_PEER_SLOT_WAIT_S,
-    ) -> bool:
-        """Claim one of *source*'s advertised read slots, waiting up to *timeout_s*.
+    ) -> P2PPeerSource | None:
+        """Claim a read slot on the best of *sources* that has one, waiting up to *timeout_s*.
 
-        Returns ``False`` when the wait expires (or the peer path is disabled),
-        which the caller turns into the master fallback — never into a failed
-        attempt, so a saturated seeder is never punished as if it were broken.
+        *sources* is in preference order (``rank``). The first one with a free
+        slot is claimed at once, so a saturated top seeder spreads the load to
+        the next instead of queueing every worker on it. When all are saturated
+        the worker waits for whichever frees a slot first. ``None`` (the wait
+        expired, or the peer path is disabled) is turned by the caller into the
+        master fallback — never into a failed attempt, so a saturated seeder is
+        never punished as if it were broken.
 
-        Waiting is what keeps a healthy seeder in use for a pool wider than its
-        capacity: returning immediately instead would send every worker past its
+        Waiting is what keeps healthy seeders in use for a pool wider than their
+        capacity: returning immediately instead would send every worker past the
         limit straight to the master, which is the behaviour peer download exists
         to avoid (measured: 6.7 of 24 files from the peer vs 24 of 24 while
         waiting).
@@ -583,14 +587,16 @@ class P2PSourceResolver:
         deadline = self._clock() + timeout_s
         with self._slot_condition:
             while True:
-                if not self.enabled:
-                    return False
-                if self._inflight.get(source.cid, 0) < source.serve_slots:
-                    self._inflight[source.cid] = self._inflight.get(source.cid, 0) + 1
-                    return True
+                if not self.enabled or not sources:
+                    return None
+                for source in sources:
+                    taken = self._inflight.get(source.cid, 0)
+                    if taken < source.serve_slots:
+                        self._inflight[source.cid] = taken + 1
+                        return source
                 remaining = deadline - self._clock()
                 if remaining <= 0:
-                    return False
+                    return None
                 self._slot_condition.wait(timeout=remaining)
 
     def release_slot(self, source: P2PPeerSource) -> None:

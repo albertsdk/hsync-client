@@ -42,6 +42,9 @@ from watchdog.events import (
 
 from hsync_client.config.constants import (
     HSYNCKEEP_FILENAME,
+    MASTER_MUTATION_RETRY_ATTEMPTS,
+    MASTER_MUTATION_RETRY_MAX_WAIT_S,
+    MASTER_MUTATION_RETRY_MIN_WAIT_S,
     MIN_BANDWIDTH_BPS,
     STABILITY_DELAY_ON_CLOSED,
     ActionLabel,
@@ -59,6 +62,7 @@ from hsync_client.p2p.ws.events import (
     peek_inbound_origin,
 )
 from hsync_client.p2p.ws.runtime import _get_realtime_executor
+from hsync_client.runtime.errors import ServerBusyError
 from hsync_client.runtime.pools import log_future_error
 from hsync_client.sync.file_event_handler import (
     MODIFIED_DEBOUNCE_INTERVAL,
@@ -73,6 +77,7 @@ from hsync_client.telemetry.events import UiEventName, emit_event
 from hsync_client.transfer.upload_scheduler import PerPathUploadScheduler
 from hsync_client.utils import (
     cid_suffix,
+    consume_sync_made_dir,
     ensure_str_path,
     request_headers,
 )
@@ -376,6 +381,26 @@ def _rename_descendant_match(src: str, dst: str, r_src: str, r_dst: str) -> bool
     return (not suffix or suffix.startswith("/")) and src == r_src + suffix
 
 
+class _MasterRefusal(ServerBusyError):
+    """A transient master refusal (5xx/429), carrying the response to judge.
+
+    ``retry_after_s`` is None when the master named no ``Retry-After``: the
+    retry policy then counts the refusal as a failed attempt.
+    """
+
+    def __init__(self, response, retry_after_s: float | None) -> None:
+        super().__init__(f"Master refused: {response.status_code}", retry_after_s=retry_after_s)
+        self.response = response
+
+
+def _dir_mode(path: str) -> int | None:
+    """Permission bits of the directory at *path*; None when it is gone."""
+    try:
+        return os.stat(path).st_mode & 0o7777
+    except OSError:
+        return None
+
+
 class P2PSlaveFileEventHandler(FileSystemEventHandler):
     """
     File system event handler for P2P client mode.
@@ -523,6 +548,18 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         skip announcing the peer's own directory back to it.
         """
         self._applied_dirs.record(path)
+
+    def record_inbound_dir_mode(self, path: str) -> None:
+        """Take the mode an inbound event left on *path* as its chmod baseline.
+
+        Called while the apply's echo mark still holds, so the IN_ATTRIB the
+        apply fired finds no change instead of being pushed back to the master
+        as a local chmod (which would also re-assert a mode the writer may
+        already have changed).
+        """
+        mode = _dir_mode(path)
+        if mode is not None:
+            self._last_dir_mode[path] = mode
 
     def is_inbound_rename_echo(self, src: str, dst: str) -> bool:
         """Return True if ``(src, dst)`` matches a recent inbound rename.
@@ -769,27 +806,66 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
             timeout=30,
         )
 
-    def _create_dir_on_master(self, dir_path: str, permissions: str | None = None) -> None:
-        """Notify master about a directory creation.
+    def _call_master_retrying(self, http_fn, suffix: str, params: dict[str, str]):
+        """Call the master, re-sending a transiently refused request.
+
+        A 5xx/429 is the master shedding load or failing transiently, so the
+        request goes through the transfer retry policy
+        (``retry_on_transient_transfer_error`` with ``MASTER_MUTATION_RETRY_*``):
+        a ``Retry-After`` refusal is a deferral, anything else spends an attempt.
+        The last response is returned for the caller to judge.
+        """
+        from hsync_client.runtime.retry import retry_on_transient_transfer_error
+
+        retrying = retry_on_transient_transfer_error(
+            MASTER_MUTATION_RETRY_ATTEMPTS,
+            MASTER_MUTATION_RETRY_MIN_WAIT_S,
+            MASTER_MUTATION_RETRY_MAX_WAIT_S,
+        )(self._call_master_once)
+        try:
+            return retrying(http_fn, suffix, params)
+        except _MasterRefusal as refusal:
+            return refusal.response
+
+    def _call_master_once(self, http_fn, suffix: str, params: dict[str, str]):
+        """One master call; a transient refusal is raised for the retry policy."""
+        from hsync_client.transfer.download import _parse_retry_after
+
+        response = self._call_master(http_fn, suffix, params)
+        code = response.status_code
+        if code >= 500 or code == 429:
+            raise _MasterRefusal(response, _parse_retry_after(response.headers.get("Retry-After")))
+        return response
+
+    def _create_dir_on_master(self, dir_path: str) -> None:
+        """Push a directory, with its current mode, to the master.
 
         POSTs to the master's ``/dirs`` endpoint so the directory (and any
-        missing parents) is created on the master and propagated to other
-        slaves. Respects ``SYNC_DIRECTION == "download-only"``.
-        When *permissions* is given (a directory chmod propagate), the master
-        applies the mode to the already-existing directory (owner-floor
-        preserved) and re-broadcasts it.
+        missing parents) is created on the master, or its mode applied to the
+        existing one (owner-floor preserved), and propagated to other slaves.
+        Serves both a new directory and a directory chmod. Respects
+        ``SYNC_DIRECTION == "download-only"``.
+
+        The mode is read when the request is sent, under the path lock, never
+        captured at event time: a ``mkdir`` + ``chmod`` queues two requests that
+        run in parallel, and with event-time modes the older one could reach the
+        master last and win. Serialised and read late, the last request sent
+        always carries the directory's final mode.
         """
-        from hsync_client.utils import http_post
+        from hsync_client.utils import http_post, path_lock
 
         if runtime.CONFIG.get("SYNC_DIRECTION") == "download-only":
             return
 
         try:
-            params = self._master_params(path=self._rel_in_bucket(dir_path))
-            if permissions:
-                params["permissions"] = permissions
-            log.info(f'{ActionLabel.LOCAL_CREATE} "{dir_path}" (dir)')
-            response = self._call_master(http_post, REST_DIRS_SUFFIX, params)
+            with path_lock(dir_path):
+                mode = _dir_mode(dir_path)
+                if mode is None:
+                    return
+                params = self._master_params(path=self._rel_in_bucket(dir_path))
+                params["permissions"] = f"{mode:o}"
+                log.info(f'{ActionLabel.LOCAL_CREATE} "{dir_path}" (dir)')
+                response = self._call_master_retrying(http_post, REST_DIRS_SUFFIX, params)
             if response.status_code not in (200, 201, 204):
                 log.warning(f"Create dir request failed: {response.status_code}")
                 return
@@ -866,34 +942,24 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         deletion: one lost DELETE leaves the two sides diverged until the next
         reconcile, which then re-downloads what should have been removed.
         """
-        from time import sleep
-
         from hsync_client.utils import http_delete
 
-        attempts = 3
         try:
             params = self._master_params(
                 path=self._rel_in_bucket(filepath), is_dir=str(is_dir).lower()
             )
             log.info(f'{ActionLabel.LOCAL_DELETE} "{filepath}"')
-            for attempt in range(attempts):
-                response = self._call_master(http_delete, REST_FILES_SUFFIX, params)
-                if response.status_code in (200, 204, 404):
-                    return
-                transient = response.status_code >= 500
-                if not transient or attempt == attempts - 1:
-                    level = "ERROR" if transient else "WARNING"
-                    log.log(
-                        level,
-                        f"Delete request failed: {response.status_code}"
-                        + (f" (gave up after {attempts} attempts)" if transient else ""),
-                    )
-                    return
-                log.debug(
-                    f"Delete request failed: {response.status_code}, retrying "
-                    f'({attempt + 1}/{attempts}): "{filepath}"'
+            response = self._call_master_retrying(http_delete, REST_FILES_SUFFIX, params)
+            code = response.status_code
+            if code in (200, 204, 404):
+                return
+            if code >= 500 or code == 429:
+                log.error(
+                    f"Delete request failed: {code} "
+                    f'(gave up after {MASTER_MUTATION_RETRY_ATTEMPTS} attempts): "{filepath}"'
                 )
-                sleep(0.2 * (attempt + 1))
+            else:
+                log.warning(f'Delete request failed: {code}: "{filepath}"')
         except Exception as e:
             log.error(f"Failed to delete on master: {e}")
 
@@ -906,7 +972,7 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
                 src=self._rel_in_bucket(src_path), dst=self._rel_in_bucket(dst_path)
             )
             log.info(f'{ActionLabel.LOCAL_RENAME} "{src_path}" -> "{dst_path}"')
-            response = self._call_master(http_patch, REST_FILES_SUFFIX, params)
+            response = self._call_master_retrying(http_patch, REST_FILES_SUFFIX, params)
             if response.status_code not in (200, 204):
                 if response.status_code == 404 and (
                     self.is_inbound_rename_echo(src_path, dst_path)
@@ -940,12 +1006,15 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
 
             prune_parent_sentinel(src_path, label=ActionLabel.LOCAL_KEEP)
             self._ensure_sentinel(src_path)
-            if self._applied_dirs.get_live(src_path):
-                # Materialised by an inbound event a moment ago: the master
-                # owns this directory, and announcing it back would report a
-                # create nobody asked for — for a stale event, the very
-                # creation that ratifies a resurrection.
+            if self._applied_dirs.get_live(src_path) or consume_sync_made_dir(src_path):
+                # Materialised by an inbound event or as the missing parent of
+                # a download a moment ago: the master owns this directory.
+                # Announcing it back would report a create nobody asked for
+                # (for a stale event, the very creation that ratifies a
+                # resurrection) and push the umask mode it was born with over
+                # the folder's real mode. Its mode is still the chmod baseline.
                 log.debug(f'{ActionLabel.SKIP} Applied directory, not announced: "{src_path}"')
+                self.record_inbound_dir_mode(src_path)
                 emit_event(UiEventName.dir_status, path=src_path, state="synced")
                 return
             log.debug(f'{ActionLabel.LOCAL_CREATE} "{src_path}" (dir)')
@@ -953,10 +1022,15 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
             # parents) so it is propagated to other slaves.  The sentinel
             # upload is skipped by _handle_file_upload, so the directory
             # itself must be propagated via the dedicated /dirs endpoint.
-            self._start_operation(
-                target=self._create_dir_on_master,
-                args=(src_path,),
-            )
+            # Its mode travels with it (read at send time) and is the chmod
+            # baseline: without one, the first IN_ATTRIB (`mkdir` then `chmod`)
+            # is taken as a first observation and the mode never reaches the
+            # master.
+            mode = _dir_mode(src_path)
+            if mode is None:
+                return
+            self._last_dir_mode[src_path] = mode
+            self._start_operation(target=self._create_dir_on_master, args=(src_path,))
         elif not event.is_directory and not is_hidden_file(src_path):
             # The new entry may be the first content of a directory that still
             # carries the marker of a momentary emptiness (the directory is
@@ -1011,19 +1085,12 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
                 # WAS opened for writing, on_closed (the reliable, fd-closed
                 # trigger) can cancel this fallback and take precedence. If
                 # no on_closed arrives (atomic rename / hard-link), the timer
-                # fires and uploads the already-complete file. Empty files
-                # wait for on_closed / on_modified to avoid uploading a
-                # half-opened file.
-                try:
-                    size = os.stat(src_path).st_size
-                except OSError:
-                    size = 0
-                if size > 0:
-                    log.debug(
-                        f'{ActionLabel.LOCAL_CREATE} "{src_path}"'
-                        f" ({size} bytes, deferred to on_closed)"
-                    )
-                    self._schedule_create_upload(src_path)
+                # fires and uploads the already-complete file. Empty files are
+                # no exception: a file already inside a directory when its
+                # watch is added is reported only by watchdog's simulated
+                # IN_CREATE, so an empty one would get no other event at all.
+                log.debug(f'{ActionLabel.LOCAL_CREATE} "{src_path}" (deferred to on_closed)')
+                self._schedule_create_upload(src_path)
 
     def on_attrib(self, event: FileSystemEvent) -> None:
         """Handle a metadata-only event (watchdog >= 7 ``attrib``).
@@ -1115,9 +1182,8 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         master applies the mode (owner-floor preserved) and its watcher
         re-broadcasts the change to the other slaves.
         """
-        try:
-            mode = os.stat(src_path).st_mode & 0o7777
-        except OSError:
+        mode = _dir_mode(src_path)
+        if mode is None:
             return
         prev = self._last_dir_mode.get(src_path)
         self._last_dir_mode[src_path] = mode
@@ -1126,11 +1192,7 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         if prev == mode:
             return
         log.info(f'[PERMISSION] mode change: "{src_path}" (dir)')
-        self._start_operation(
-            target=self._create_dir_on_master,
-            args=(src_path,),
-            kwargs={"permissions": f"{mode:o}"},
-        )
+        self._start_operation(target=self._create_dir_on_master, args=(src_path,))
 
     def _propagate_metadata_change(self, src_path: str) -> None:
         """Push a content-identical local ``touch`` to the master.

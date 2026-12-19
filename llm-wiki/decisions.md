@@ -456,6 +456,13 @@ in [`p2p-protocol.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/
   `RateLimitedError` (a `ServerError`), retried with the server's `Retry-After`
   honoured inside the per-file `max_wait` bound (`retry._RetryAfterWait`); a peer
   429 defers the source like a 503.
+- **A refusal naming a `Retry-After` is a deferral, not a failed attempt**: the
+  master's admission refusals (per-host in-flight share 503, rate 429) carry
+  `Retry-After`, and the transfer retry policy (`retry._StopAfterFailures`) waits
+  without spending an attempt, within `TRANSFER_BUSY_BUDGET_S`. Counting them let
+  a 3-writer burst exhaust a file's 3 attempts in seconds, and the file then
+  waited for the next cycle (minutes). Slave structural requests (dir create,
+  delete, rename) share the same policy.
 - **Display-only flags are answered before the CLI framework is imported**: the
   Desktop polls ``--version`` and ``--capabilities-json`` at startup, so `main`
   (`hsync_client/main.py::_answer_display_flag`) prints the version or the

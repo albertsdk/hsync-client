@@ -87,7 +87,7 @@ from hsync_client.transfer.delta import (
     prepare_delta_upload,
     upload_file_delta,
 )
-from hsync_client.transfer.download import _parse_retry_after
+from hsync_client.transfer.download import _parse_retry_after, server_error
 from hsync_client.utils import (
     get_ssl_verify,
     path_lock,
@@ -865,7 +865,10 @@ def _handle_upload_response(file: File, response, t0: float) -> None:
             )
         case code if code >= 500:
             # Transient server-side failure: raise so the wrapper backs off.
-            raise ServerError(f'Server error uploading "{file.filepath}": {code}')
+            raise server_error(
+                f'Server error uploading "{file.filepath}": {code}',
+                response.headers.get("Retry-After"),
+            )
         case code:
             # 4xx (not 401/403/409): permanent — log the server's
             # diagnostic body and raise a non-retryable error. Escape

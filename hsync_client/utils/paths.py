@@ -5,6 +5,7 @@
 
 import os
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from os.path import abspath, normpath
@@ -279,6 +280,48 @@ def is_inflight_partial(path: str) -> bool:
     """Return whether *path* is currently being written by a transfer."""
     with _inflight_partials_guard:
         return path in _inflight_partials
+
+
+# Directories the sync engine created as a side effect (the missing parents of a
+# downloaded file, of a rename destination or of an inbound directory). The
+# watcher sees an ordinary ``created`` for each; a P2P slave that announced it
+# would send the umask mode it was born with, and the master would apply that
+# over the folder's real mode and broadcast it to every peer. Entries expire so
+# a later user-made directory with the same name is announced normally.
+_SYNC_MADE_DIR_TTL_S = 30.0
+_sync_made_dirs: dict[str, float] = {}
+_sync_made_dirs_guard = threading.Lock()
+
+
+def make_dirs_recorded(path: str) -> None:
+    """Create *path* and its missing ancestors, recording each one it created.
+
+    Consumers: ``hsync_client.transfer.download`` (download target parents),
+    ``hsync_client.sync.event_dispatch`` (rename destination parents) and
+    ``hsync_client.sync.update`` (inbound directories); read by the P2P slave
+    watcher through :func:`consume_sync_made_dir`.
+    """
+    missing: list[str] = []
+    current = Path(path)
+    while not current.exists() and current != current.parent:
+        missing.append(str(current))
+        current = current.parent
+    if missing:
+        deadline = time.monotonic() + _SYNC_MADE_DIR_TTL_S
+        with _sync_made_dirs_guard:
+            now = time.monotonic()
+            for stale in [p for p, until in _sync_made_dirs.items() if until < now]:
+                del _sync_made_dirs[stale]
+            for created in missing:
+                _sync_made_dirs[created] = deadline
+    Path(path).mkdir(parents=True, exist_ok=True)
+
+
+def consume_sync_made_dir(path: str) -> bool:
+    """Whether the sync engine created *path* recently; the record is consumed."""
+    with _sync_made_dirs_guard:
+        until = _sync_made_dirs.pop(path, None)
+    return until is not None and until >= time.monotonic()
 
 
 def open_partial_no_follow(path: str, write_mode: str) -> IO[bytes]:

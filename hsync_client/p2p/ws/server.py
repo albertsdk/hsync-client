@@ -16,7 +16,7 @@ from pathlib import Path
 from time import monotonic
 from typing import Any, cast
 
-from aiohttp import web
+from aiohttp import WSCloseCode, web
 from hsync_common.ids import is_valid_cid
 from hsync_common.net import normalize_peer_ip
 from hsync_common.protocol.handshake import (
@@ -957,9 +957,12 @@ class P2PWebSocketServer:
         self._watcher = watcher
         log.info(f"File watcher started for: {watch_path}")
 
-    def close_clients(self) -> Future[None] | None:
-        """Close every live control-plane client (role yield).
+    def close_clients(self, code: int = WSCloseCode.OK) -> Future[None] | None:
+        """Close every live control-plane client with *code*.
 
+        A role change keeps the normal close; the process shutdown passes
+        ``P2P_WS_CLOSE_GOING_AWAY`` (via ``_stop_p2p_serving``) so slaves drop
+        this master at once.
         Scheduled on the shared listener loop; idempotent and safe when the
         control plane never served. The client set is validated/iterated on the
         loop (where it is mutated), never read cross-thread here. Returns the
@@ -968,15 +971,15 @@ class P2PWebSocketServer:
         """
         if self._loop is None:
             return None
-        return asyncio.run_coroutine_threadsafe(self._close_all_clients(), self._loop)
+        return asyncio.run_coroutine_threadsafe(self._close_all_clients(code), self._loop)
 
-    async def _close_all_clients(self) -> None:
+    async def _close_all_clients(self, code: int) -> None:
         """Close all control-plane clients on the listener loop."""
         with self._clients_lock:
             clients = list(self._clients)
         for client in clients:
             with contextlib.suppress(Exception):
-                await client.close()
+                await client.close(code=code)
 
     def stop(self) -> None:
         """Stop the master file watcher and drop every connected client."""

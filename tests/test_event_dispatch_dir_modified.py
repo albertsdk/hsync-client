@@ -18,7 +18,7 @@ import pytest
 from hsync_common import deletions
 
 from hsync_client.remote.websocket import REMOTE_DISPATCH_CTX
-from hsync_client.sync.event_dispatch import apply_inbound_event
+from hsync_client.sync.event_dispatch import EventDispatchContext, apply_inbound_event
 from tests.sync_owner import patch_sync
 
 
@@ -89,6 +89,42 @@ class TestDirModifiedNeverCreates:
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
 
         assert (target.stat().st_mode & 0o777) == 0o755
+
+
+class TestAppliedModeBaseline:
+    @pytest.mark.parametrize(
+        ("name", "pre_exists"), [("added", False), ("modified", True)], ids=["create", "chmod"]
+    )
+    async def test_the_applied_mode_is_recorded_inside_the_echo_mark(
+        self, tmp_path, name, pre_exists
+    ):
+        """Regression: the apply's IN_ATTRIB was read after the unmark against a
+        stale baseline and sent back to the master as a local chmod."""
+        target = tmp_path / "Music"
+        if pre_exists:
+            target.mkdir()
+            target.chmod(0o700)
+        marked: set[str] = set()
+        recorded: list[tuple[str, int, bool]] = []
+
+        def record(path: str) -> None:
+            mode = (tmp_path / "Music").stat().st_mode & 0o777
+            recorded.append((path, mode, path in marked))
+
+        ctx = EventDispatchContext(
+            mark_receiving=marked.add,
+            unmark_receiving=marked.discard,
+            record_inbound_dir_mode=record,
+            dir_dedup=None,
+        )
+        event = {"name": name, "src": {"path": "Music", "permissions": "755"}}
+        config = _config(tmp_path)
+
+        with patch_sync("CONFIG", config):
+            await apply_inbound_event(event, ctx)
+
+        assert recorded == [(str(target), 0o755, True)]
+        assert not marked
 
 
 class TestMaterialisationInsideAnInFlightDelete:
