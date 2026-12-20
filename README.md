@@ -1,12 +1,5 @@
 <p align="center">
-  <img src="docs/assets/hsync-logo-horizontal.svg" alt="HSYNC logo" width="320">
-</p>
-
-<h1 align="center">HSYNC Client — <code>hsync</code></h1>
-
-<p align="center">
-  <strong>The command-line sync engine for servers, NAS, scripts, and automation.</strong><br>
-  One self-contained binary. Real-time or scheduled. Peer-to-peer or through your own server.
+  <img src="docs/assets/hsync-client-social-preview.png" alt="HSYNC Client — The command-line sync engine. Real-time or scheduled. Peer-to-peer or through your own server. One binary. Linux, macOS, Windows, Raspberry Pi, WD NAS. Example commands: real-time p2p sync on the LAN, a dry run, and a nightly additive backup.">
 </p>
 
 <p align="center">
@@ -20,7 +13,6 @@
   <a href="https://github.com/albertsdk/hsync-client/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/albertsdk/hsync-client/ci.yml?branch=main&amp;label=CI&amp;logo=github" alt="CI build status"></a>
   <a href="https://codecov.io/gh/albertsdk/hsync-client"><img src="https://codecov.io/gh/albertsdk/hsync-client/graph/badge.svg?branch=main" alt="Test coverage"></a>
   <a href="https://github.com/albertsdk/hsync-client/releases/latest"><img src="https://img.shields.io/github/v/release/albertsdk/hsync-client?sort=semver&amp;label=release" alt="Latest release"></a>
-  <a href="https://github.com/albertsdk/hsync-client/releases/latest"><img src="https://img.shields.io/badge/packages-deb_|_rpm_|_.exe_|_.tar.gz-informational" alt="Package formats: deb, rpm, Windows installer, tarball"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/albertsdk/hsync-client?label=license" alt="License: BSD-3-Clause"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/stack-Python_3-3776AB?logo=python&amp;logoColor=white" alt="Technology stack: Python 3"></a>
 </p>
@@ -28,9 +20,7 @@
 ---
 
 **`hsync` keeps a folder identical across your devices.** It runs continuously in
-the background, or once per invocation from cron, a systemd timer, or CI. It
-speaks ordinary HTTPS and keeps files in their normal format — no vendor account,
-no telemetry, no proprietary storage.
+the background, or once per invocation from cron, a systemd timer, or CI.
 
 > [!TIP]
 > **Test with a throwaway folder first.** HSYNC propagates deletions and renames.
@@ -74,9 +64,8 @@ sync group.
 | **Across networks** | HTTPS/WSS through your server | Optional self-hosted [Rendezvous](https://github.com/albertsdk/hsync-rendezvous) |
 | **Guide** | [Server Mode](docs/getting-started-server.md) | [p2p Mode](docs/getting-started-p2p.md) |
 
-Continuous mode is the default: changes are applied as they happen. Pass
-`--once` for a single cycle and exit — useful in cron, systemd timers, and CI.
-See [Sync Modes](docs/sync-modes.md).
+Continuous mode is the default; `--once` runs a single cycle and exits. See
+[Sync Modes](docs/sync-modes.md).
 
 ## Common jobs
 
@@ -88,33 +77,23 @@ See [Sync Modes](docs/sync-modes.md).
 - **Publish a read-only mirror** that other devices download and never modify.
 - **Share a drop folder** with a team: a file dropped on one machine lands on the
   others.
-- **Schedule a run** with cron or a systemd timer and act on the exit code.
 
 More scenarios, including NAS and photos, are in [Examples](docs/examples.md);
 automation is covered in [Scheduling & Automation](docs/scheduling.md).
 
-## Why HSYNC?
+## What makes `hsync` different
 
-- **Your infrastructure.** No vendor account and no telemetry. In Server Mode the
-  data goes only to the server you run; in p2p mode there is no central copy.
-- **Standard HTTPS.** Uploads and downloads use ordinary HTTP/HTTPS, which is
-  more likely to fit restricted networks than a custom protocol or a VPN.
-- **Plain files.** The destination folder is browsable on disk; use your own
-  backup and search tools.
-- **Built for the long run.** A stable device identity, certificate pinning,
-  retries, resumable uploads, and a documented event stream for front-ends.
-
-## Capabilities
-
-- Two-way sync, or one-way upload/download and read-only mirrors.
-- A filesystem watcher that starts a transfer when a file is saved.
-- Block-level delta transfer, SHA-256 verification, and zstd compression.
-- `.hsyncignore` rules, conflict handling, retries, and bounded concurrency.
-- Server Mode: WebSocket push events, API-key authentication, TLS.
-- p2p Mode: mDNS discovery, automatic master election, shared-key authorization,
-  trust-on-first-use device identity, optional UPnP and Rendezvous.
-- `--once` runs with a documented exit code for automation.
-- Troubleshooting aids: structured logs, log labels, and a dry-run preview.
+| | Feature | What it means for you |
+| --- | --- | --- |
+| ⚡ | **Real-time, or once** | A filesystem watcher starts a transfer when a file is saved; `--once` runs a single cycle with a documented exit code for cron, systemd timers, and CI. |
+| 🔍 | **Dry run and ignore rules** | `-n` prints the plan, one line per pending action, and writes nothing; `.hsyncignore` rules keep files out of the sync. |
+| 🛡️ | **Mass-deletion guard** | A cycle that would delete too many files pauses those deletions. A folder that lost every file, such as an unmounted drive, stops the sync until you confirm. |
+| ♻️ | **Local trash** | Files a sync deletes are kept on the device and can be restored with `hsync trash`. |
+| ⚖️ | **Causal conflict handling** | Vector clocks decide what changed where. When two devices edit the same file, the losing version is kept as a conflict copy. |
+| 🚀 | **Efficient transfers** | rsync-style block delta, zstd compression, resumable uploads, bounded concurrency, and bandwidth limits. |
+| 🔐 | **Verified and authenticated** | SHA-256 on every transfer. HTTPS/WSS with API keys in Server Mode; a shared group key and pinned device certificates in p2p. |
+| 🌐 | **Finds its peers** | mDNS discovery and automatic master election on the LAN; optional UPnP and a self-hosted Rendezvous with an encrypted relay across networks. |
+| 📂 | **Plain files, no account** | No vendor account, no telemetry. The destination is an ordinary folder you can browse and back up with your own tools. |
 
 ## Documentation
 
@@ -142,7 +121,7 @@ automation is covered in [Scheduling & Automation](docs/scheduling.md).
 | [HSYNC Rendezvous](https://github.com/albertsdk/hsync-rendezvous) | Optional cross-network peer discovery and relay |
 | [HSYNC Common](https://github.com/albertsdk/hsync-common) | Shared library and protocol |
 | [HSYNC WD My Cloud OS5](https://github.com/albertsdk/hsync-wd-os5) | NAS package and web UI |
-| [HSYNC Android](https://github.com/albertsdk/hsync-android) | Android app *(in development)* |
+| HSYNC Android | Android app *(in development; repository not yet public)* |
 
 ## Security and contributing
 
@@ -157,38 +136,27 @@ Development setup, tests, and contribution guidelines are in
 If HSYNC is useful to you, consider **starring the repository** to help others
 discover it.
 
-## 🙋‍♂️ A note from the maintainer
+## A note from the maintainer
 
-This project was born out of the need for a system capable of replicating the
-contents of a folder from a PC or Android device to a NAS, primarily for backup
-purposes. Several solutions were already available, but I couldn't find one that
-met all my requirements. This led to the somewhat questionable decision to
-develop one from scratch, while also providing an opportunity to gain a deeper
-understanding of programming languages, algorithms, frameworks, and related
-technologies.
+HSYNC started from a personal need: replicating a folder from a PC or an Android
+device to a NAS, mainly for backup. None of the tools I tried met all my
+requirements, so I built one, and used it to learn the languages, algorithms,
+and frameworks involved along the way. What began as a hobby has grown into a
+complete ecosystem under continuous development.
 
-Originally conceived as a hobby project, HSYNC has been under continuous
-development ever since. I believe it has now evolved to the point where its
-capabilities are comparable to those of commercial solutions, while also offering
-some distinctive features. As a result, it may also be suitable for deployment in
-certain production environments.
+HSYNC is developed in spare time. Please keep that in mind when you open an
+issue or a pull request: we are all doing our best to build something useful
+together.
 
-HSYNC is a passion project that I primarily develop and maintain in my spare
-time. Please keep this in mind when interacting with the project: we're all doing
-our best to build something great together, but this is not a paid, full-time job
-for any of us.
-
-## Disclaimer
-
-> [!WARNING]
-> **HSYNC manipulates files and directories** — it creates, overwrites, moves, and deletes data.
-> Misconfiguration, software defects, or other unforeseen conditions may lead to **data loss or
-> corruption**. **Use at your own risk and always keep verified, independent backups.**
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. Although the author has implemented reasonable safety measures, IN NO EVENT SHALL THE AUTHOR OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY — including, without limitation, any direct, indirect, incidental, special, exemplary, or consequential damages, loss of data, or business interruption — WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-This disclaimer supplements, and does not replace, the warranty disclaimer and limitation of liability provisions of the [BSD 3-Clause License](LICENSE), which govern this software.
-
-## License
+## License & disclaimer
 
 Distributed under the [BSD 3-Clause License](LICENSE).
+
+> [!WARNING]
+> HSYNC can create, overwrite, move, and delete files. Misconfiguration, software
+> defects, or unexpected conditions may result in data loss or corruption. Test
+> with non-critical data first and always maintain verified, independent backups.
+
+This disclaimer supplements, and does not replace, the warranty disclaimer and
+limitation of liability of the [BSD 3-Clause License](LICENSE): the software is
+provided "as is", without warranty of any kind.

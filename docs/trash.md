@@ -222,7 +222,7 @@ without a copy, and the log reports how many.
 ## Turn the trash off
 
 ```bash
-hsync server hsync.example.com -b BUCKET_NAME --no-trash
+hsync server --server-url hsync.example.com -b BUCKET_NAME --no-trash
 ```
 
 With the trash off, a deletion unlinks the file: the confirmation dialog and the
