@@ -140,11 +140,11 @@ def _cycle(client: RendezvousClient, cid: str) -> None:
             endpoints=[{"proto": "tcp", "host": "198.51.100.7", "port": 8443}],
         )
     )
-    assert ack is not None and ack.get("type") == "ack", ack
+    assert ack is not None and ack.type == "ack", ack
     response = client.query(build_query_frame(bucket=BUCKET))
-    assert response is not None and response.get("type") == "response", response
+    assert response is not None and response.type == "response", response
     refreshed = client.refresh(build_refresh_frame(cid=cid, bucket=BUCKET, connected=1))
-    assert refreshed is not None and refreshed.get("type") == "ack", refreshed
+    assert refreshed is not None and refreshed.type == "ack", refreshed
     client.leave(build_leave_frame(cid=cid, bucket=BUCKET))
 
 

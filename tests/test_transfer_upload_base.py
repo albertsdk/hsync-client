@@ -117,6 +117,40 @@ class TestUploadFile:
         ):
             upload_file(file, check_size=False)
 
+    def test_access_denied_403_reports_the_server_reason(self, tmp_path):
+        """A quota refusal is surfaced as such, not as a bare "access denied"."""
+        test_file = tmp_path / "file.txt"
+        test_file.write_text("test content")
+        file = File(filepath=str(test_file), sha256sum="abc123", size=12)
+
+        mock_response = MagicMock()
+        mock_response.status_code = 403
+        mock_response.json.return_value = {
+            "error": "HSYNC-3006",
+            "message": "Storage quota exceeded for the bucket owner",
+        }
+
+        with (
+            patch(
+                "hsync_client.transfer.upload.CONFIG",
+                {
+                    "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
+                    "REMOTE_BUCKET": "test",
+                    "LOCAL_BUCKET": str(tmp_path),
+                    "REQUEST_HEADERS": {"X-API-Key": "test"},
+                    "CID": "test-client",
+                },
+            ),
+            patch("hsync_client.transfer.upload.post", return_value=mock_response),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload._emit_transfer_failed") as failed,
+        ):
+            upload_file(file, check_size=False)
+
+        failed.assert_called_once_with(
+            "upload", file.filepath, "Storage quota exceeded for the bucket owner"
+        )
+
     def test_conflict_409_already_exists(self, tmp_path):
         """409 response means file already exists."""
         test_file = tmp_path / "file.txt"

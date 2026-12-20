@@ -12,7 +12,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import zstandard as zstd
-from hsync_common.compression import compression_level
+from hsync_common.compression import (
+    CONTENT_ENCODING_ZSTD,
+    compression_level,
+    should_compress,
+)
 from hsync_common.constants import (
     CONTENT_TYPE_OCTET_STREAM,
     HEADER_CHECKSUM_SHA256,
@@ -39,10 +43,6 @@ from hsync_client.telemetry.progress import (
     note_serving,
     progress_reporter,
     stop_serving,
-)
-from hsync_client.transfer.compression import (
-    CONTENT_ENCODING_ZSTD,
-    should_compress,
 )
 from hsync_client.utils import (
     cid_suffix,

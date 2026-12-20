@@ -28,7 +28,7 @@ Consumers: ``hsync-client`` (p2p handler, the two rendezvous plans, tests).
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, TypedDict, runtime_checkable
 
 from hsync_common.protocol.pairing import endpoint_pin_key
 from hsync_common.protocol.tls_trust import TrustPolicy
@@ -484,6 +484,22 @@ class RendezvousPlanState:
         raise NotImplementedError
 
 
+class _PlanArgs(TypedDict):
+    """Constructor arguments every rendezvous plan takes identically."""
+
+    cid: str
+    bucket: str
+    port: int
+    group: str | None
+    use_https: bool
+    cert_fingerprint: str | None
+    prefer_master: bool
+    never_master: bool
+    sync_direction: str
+    eligible_master_cid: str | None
+    peer_timeout: float
+
+
 def build_rendezvous_plan(
     config: HsyncConfig,
     *,
@@ -521,7 +537,7 @@ def build_rendezvous_plan(
     # through a rendezvous server is judged by that server's own sample window
     # (``p2p_peers.LivenessSource``), so a discovery cadence is never encoded in
     # this timeout.
-    shared: dict[str, object] = {
+    shared: _PlanArgs = {
         "cid": config["CID"],
         "bucket": config["REMOTE_BUCKET"],
         "port": resolved_port,
@@ -533,8 +549,8 @@ def build_rendezvous_plan(
         "sync_direction": config["SYNC_DIRECTION"],
         "eligible_master_cid": config.get("P2P_ELIGIBLE_MASTER_CID"),
         "peer_timeout": peer_timeout,
-        "heartbeat_interval": config.get("HEARTBEAT_INTERVAL") or HEARTBEAT_INTERVAL,
     }
+    heartbeat_interval = config.get("HEARTBEAT_INTERVAL") or HEARTBEAT_INTERVAL
     if not endpoints:
         if not bool(config.get("MDNS_ENABLED", True)):
             # No discovery channel left: the operator disabled mDNS and
@@ -545,11 +561,10 @@ def build_rendezvous_plan(
                 "MDNS_ENABLED is off but no discovery server is configured; "
                 "falling back to mDNS (no other discovery channel)"
             )
-        return MdnsRendezvous(**shared)  # type: ignore[arg-type]
+        return MdnsRendezvous(**shared, heartbeat_interval=heartbeat_interval)
     # Every rendezvous source follows the rdv/1 lease cadence (spec: refresh
     # every 30 s), sized against the node's query/register rate limits; it must
     # not reuse the mDNS heartbeat, which is far faster.
-    rendezvous_shared = {key: value for key, value in shared.items() if key != "heartbeat_interval"}
     pins = dict(config.get("RENDEZVOUS_SERVER_PINS") or {})
     map_data_port = bool(config.get("MAP_DATA_PORT", False))
     # One UPnP mapping for the whole process: N sources publish the same
@@ -561,7 +576,7 @@ def build_rendezvous_plan(
     shared_udp = P2pUdpSocket() if len(endpoints) > 1 else None
     sources = [
         RdvRendezvous(
-            **rendezvous_shared,  # type: ignore[arg-type]
+            **shared,
             refresh_interval=rendezvous_refresh,
             rendezvous_host=endpoint.host,
             rendezvous_port=endpoint.port or RENDEZVOUS_DEFAULT_PORT,
@@ -595,4 +610,7 @@ def build_rendezvous_plan(
     # sources share one PeerManager so the election stays single.
     from hsync_client.p2p.rendezvous.hybrid import HybridRendezvous
 
-    return HybridRendezvous(mdns=MdnsRendezvous(**shared), rendezvous=rendezvous_plan)  # type: ignore[arg-type]
+    return HybridRendezvous(
+        mdns=MdnsRendezvous(**shared, heartbeat_interval=heartbeat_interval),
+        rendezvous=rendezvous_plan,
+    )

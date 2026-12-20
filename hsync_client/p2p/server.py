@@ -12,8 +12,9 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
-from aiohttp import web
+from aiohttp import WSCloseCode, web
 from hsync_common.net import normalize_peer_ip
+from hsync_common.protocol.p2p import P2P_ADMISSION_RETRY_AFTER_S
 from hsync_common.ratelimit import TokenBucketLimiter
 from loguru import logger as log
 
@@ -51,6 +52,8 @@ from hsync_client.p2p.endpoints.transport import (
     _P2PSite,
     _per_ip_inflight_cap,
 )
+
+_ADMISSION_RETRY_HEADERS = {"Retry-After": str(P2P_ADMISSION_RETRY_AFTER_S)}
 
 
 class P2PServer:
@@ -98,7 +101,6 @@ class P2PServer:
         self._use_https = use_https
         self._cert_file = cert_file
         self._key_file = key_file
-        self._cid_guard = cid_guard
         # Receiver-side progress echo: the master publishes the bytes it stored
         # for a peer's upload on that peer's WebSocket session, so the sender's
         # row shows the delivery instead of its own transport counter. Wired by
@@ -109,26 +111,17 @@ class P2PServer:
         # ``cid_guard=None`` in its context, but the shared registry must survive
         # so a later master role still enforces duplicate-identity checks.
         self._registry = cid_guard
-        self._inventory_store = inventory_store
-        self._source_service = source_service
-        if peer_read_cap < 1:
-            raise ValueError("peer_read_cap must be at least 1")
-        self._peer_read_cap = peer_read_cap
-        self._bucket = bucket or str(core.CONFIG.get("REMOTE_BUCKET", ""))
         self._websocket_server = websocket_server
-        self._peer_read_slots = (
-            threading.BoundedSemaphore(peer_read_cap) if mode is P2PServerMode.seeder else None
-        )
         # The serving context is swapped as a single object, so a request always
         # reads one coherent role (mode + its bucket/guard/service/semaphore).
-        self._serving_context: _ServingContext | None = _ServingContext(
-            mode=mode,
-            bucket=self._bucket,
-            peer_read_slots=self._peer_read_slots,
-            cid_guard=self._cid_guard,
-            source_service=self._source_service,
-            inventory_store=self._inventory_store,
-            progress_echo=self._progress_echo,
+        self._serving_context: _ServingContext | None = None
+        self._install_role(
+            mode,
+            bucket=bucket or str(core.CONFIG.get("REMOTE_BUCKET", "")),
+            cid_guard=cid_guard,
+            source_service=source_service,
+            inventory_store=inventory_store,
+            peer_read_cap=peer_read_cap,
         )
         self._loop: asyncio.AbstractEventLoop | None = None
         self._runner: web.AppRunner | None = None
@@ -238,13 +231,36 @@ class P2PServer:
         reads either the old role or the new one — never a torn mix (ADR-0027).
         The seeder rebuilds its own bounded read semaphore; the master has none.
         """
+        self._install_role(
+            mode,
+            bucket=bucket,
+            cid_guard=cid_guard,
+            source_service=source_service,
+            inventory_store=inventory_store,
+            peer_read_cap=peer_read_cap,
+        )
+        # A role that serves events re-opens the control plane's push gate
+        # (symmetric with stop_serving): the hub may have been left gated by an
+        # earlier yield on this same reused listener.
+        if mode is P2PServerMode.master and self._websocket_server is not None:
+            self._websocket_server.set_publishing(True)
+
+    def _install_role(
+        self,
+        mode: P2PServerMode,
+        *,
+        bucket: str,
+        cid_guard: SlaveCidRegistry | None,
+        source_service: P2PSourceService | None,
+        inventory_store: P2PInventoryStore | None,
+        peer_read_cap: int,
+    ) -> None:
         if peer_read_cap < 1:
             raise ValueError("peer_read_cap must be at least 1")
         self._bucket = bucket
         self._cid_guard = cid_guard
         self._source_service = source_service
         self._inventory_store = inventory_store
-        self._peer_read_cap = peer_read_cap
         self._peer_read_slots = (
             threading.BoundedSemaphore(peer_read_cap) if mode is P2PServerMode.seeder else None
         )
@@ -257,13 +273,8 @@ class P2PServer:
             inventory_store=inventory_store,
             progress_echo=self._progress_echo,
         )
-        # A role that serves events re-opens the control plane's push gate
-        # (symmetric with stop_serving): the hub may have been left gated by an
-        # earlier yield on this same reused listener.
-        if mode is P2PServerMode.master and self._websocket_server is not None:
-            self._websocket_server.set_publishing(True)
 
-    def stop_serving(self) -> Future[None] | None:
+    def stop_serving(self, close_code: int = WSCloseCode.OK) -> Future[None] | None:
         """Retire the serving role without touching the listening socket.
 
         The listener stays bound but stops serving: the control plane's publish
@@ -273,7 +284,8 @@ class P2PServer:
         context, so a request either sees the old role or gets refused, never a
         mix. Roles are installed with :meth:`configure_role`; this only retires
         one. Returns the client-close completion future so a caller can wait for
-        the consumers to be gone before releasing shared state.
+        the consumers to be gone before releasing shared state. ``close_code`` is
+        the WebSocket close the clients receive.
         """
         close_future: Future[None] | None = None
         if self._websocket_server is not None:
@@ -282,7 +294,7 @@ class P2PServer:
             self._websocket_server.set_publishing(False)
         self._serving_context = None
         if self._websocket_server is not None:
-            close_future = self._websocket_server.close_clients()
+            close_future = self._websocket_server.close_clients(close_code)
         return close_future
 
     def _context(self) -> _ServingContext | None:
@@ -495,14 +507,18 @@ class P2PServer:
             self._rate_limited_total += 1
             if self._rate_limited_total == 1 or self._rate_limited_total % 100 == 0:
                 log.warning(f"P2P request rate limited ({self._rate_limited_total}) for {bucket}")
-            raise web.HTTPTooManyRequests(text="P2P request rate exceeded")
+            raise web.HTTPTooManyRequests(
+                text="P2P request rate exceeded", headers=_ADMISSION_RETRY_HEADERS
+            )
         inflight = self._ip_inflight.get(bucket, 0)
         # Fair-share the dispatch pool across active peers: as more distinct IPs
         # are active the per-peer cap shrinks toward an equal split, never below
         # the floor. A lone peer may still take P2P_MAX_INFLIGHT_PER_IP.
         per_ip_cap = _per_ip_inflight_cap(len(self._ip_inflight))
         if inflight >= per_ip_cap:
-            raise web.HTTPServiceUnavailable(text="P2P peer request limit reached")
+            raise web.HTTPServiceUnavailable(
+                text="P2P peer request limit reached", headers=_ADMISSION_RETRY_HEADERS
+            )
         self._ip_inflight[bucket] = inflight + 1
         try:
             loop = asyncio.get_running_loop()

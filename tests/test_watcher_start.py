@@ -26,6 +26,7 @@ from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
+from aiohttp import WSCloseCode
 
 from hsync_client.config.constants import (
     WATCHER_START_RETRY_DELAY_S,
@@ -636,7 +637,7 @@ class TestRunAsMasterWatcherBackoff:
             "the control plane stays attached to the unified server, not restarted"
         )
         ws_instance.stop.assert_called_once()
-        existing_server.stop_serving.assert_any_call()
+        existing_server.stop_serving.assert_any_call(WSCloseCode.OK)
         assert sleep_calls == [WATCHER_START_RETRY_DELAY_S], (
             "the retry must use the dedicated slow backoff, not the rendezvous cadence"
         )
@@ -650,7 +651,7 @@ class TestRunAsMasterWatcherBackoff:
         p2p_sync.port = 9000
         order: list[str] = []
         server = MagicMock()
-        server.stop_serving.side_effect = lambda: order.append("http_off")
+        server.stop_serving.side_effect = lambda _code: order.append("http_off")
         ws = MagicMock()
         ws.running = False
         ws.start.side_effect = WatcherStartError("inotify")

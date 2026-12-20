@@ -4,17 +4,20 @@
 
 import hashlib
 import hmac
-import math
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from os import fsync, remove, utime
+from os import fsync, remove
 from pathlib import Path
 from time import monotonic
 from time import sleep as time_sleep
-from typing import Any, cast
+from typing import IO, Any, cast
 
 import zstandard as zstd
+from hsync_common.compression import (
+    CONTENT_ENCODING_ZSTD,
+    decompress_stream,
+)
 from hsync_common.constants import (
     HEADER_CHECKSUM_SHA256,
     HEADER_UNCOMPRESSED_SIZE,
@@ -53,6 +56,7 @@ from hsync_client.runtime.errors import (
     PermanentDownloadError,
     RateLimitedError,
     RemoteVersionChangedError,
+    ServerBusyError,
     ServerError,
 )
 from hsync_client.runtime.retry import retry_on_transient_transfer_error
@@ -72,11 +76,8 @@ from hsync_client.transfer.common import (
     _emit_transfer_failed,
     _record_synced_base,
     _transfer_retry_params,
+    apply_remote_metadata,
     nothing_to_do,
-)
-from hsync_client.transfer.compression import (
-    CONTENT_ENCODING_ZSTD,
-    decompress_stream,
 )
 from hsync_client.transfer.delta import (
     DeltaTransferError,
@@ -86,11 +87,11 @@ from hsync_client.transfer.delta import (
 from hsync_client.utils import (
     get_ssl_verify,
     get_throttle_delay,
+    make_dirs_recorded,
     normalize_bucket_relpath,
     path_lock,
     register_inflight_partial,
     request_headers,
-    set_permissions,
     unregister_inflight_partial,
 )
 from hsync_client.utils import (
@@ -100,6 +101,7 @@ from hsync_client.utils import (
     open_partial_no_follow as _open_partial_no_follow,
 )
 from hsync_client.utils.fs_ops import clear_read_only, replace_with_retry
+from hsync_client.utils.http import parse_retry_after
 from hsync_client.utils.paths import local_path_length_ok
 
 # =============================================================================
@@ -125,25 +127,17 @@ def _local_dest_path(file: File) -> str | None:
 _CONTENT_RANGE_RE = re.compile(r"bytes ([0-9]+)-([0-9]+)/([0-9]+)\Z")
 
 
-def _parse_retry_after(value: str | None) -> float | None:
-    """Parse a ``Retry-After`` delay in seconds, or ``None`` when unusable.
+def server_error(message: str, retry_after_header: str | None) -> ServerError:
+    """The retryable error for a 5xx: a deferral when it names a ``Retry-After``.
 
-    Only the delay-seconds form is honoured (HTTP-date is not used by the P2P
-    seeder); unparseable, negative or non-finite values fall back to the local
-    default so a malformed header can never stall the requester. ``nan`` must be
-    rejected here: it parses as a float and survives every ``< 0`` comparison, so
-    a later ``sleep()`` on it raises ``ValueError`` instead of the transfer being
-    retried.
+    A peer that sheds load (its per-peer in-flight cap) answers 503 with a
+    ``Retry-After``; that refusal must not spend the file's attempt budget
+    (``ServerBusyError``). A 5xx without one is a genuine server failure.
     """
-    if not value:
-        return None
-    try:
-        seconds = float(value.strip())
-    except ValueError:
-        return None
-    if not math.isfinite(seconds) or seconds < 0:
-        return None
-    return seconds
+    retry_after_s = parse_retry_after(retry_after_header)
+    if retry_after_s is None:
+        return ServerError(message)
+    return ServerBusyError(message, retry_after_s=retry_after_s)
 
 
 class _PeerSourceFailure(Exception):
@@ -237,7 +231,7 @@ def _discard_partial(path: str) -> bool:
     except FileNotFoundError:
         return True
     except OSError as exc:
-        log.error(f'{ActionLabel.CLEANUP} Could not remove partial file "{path}": {exc}')
+        log.error(f'{ActionLabel.DOWNLOAD} Could not remove partial file "{path}": {exc}')
         return False
     return True
 
@@ -355,11 +349,11 @@ def _build_download_request(
             resumed=resume_offset > 0,
             compression_enabled=CONFIG.get("COMPRESSION_ENABLED", True),
         )
-        params = {
-            "filename": normalized_path,
-            "sha256": file.sha256sum,
-            "cid": own_cid or "",
-        }
+        params = {"filename": normalized_path}
+        # ``requests`` drops a ``None`` query value: an unknown digest is omitted.
+        if file.sha256sum is not None:
+            params["sha256"] = file.sha256sum
+        params["cid"] = own_cid or ""
     if resume_offset > 0:
         headers["Range"] = f"bytes={resume_offset}-"
         headers["Accept-Encoding"] = "identity"
@@ -452,14 +446,6 @@ def _already_up_to_date(
     return True
 
 
-def _apply_remote_metadata(file: File, path: str) -> None:
-    """Apply the listing's mtime and mode to a downloaded file."""
-    if file.mtime is not None:
-        utime(path, (file.mtime, file.mtime))
-    if file.permissions:
-        set_permissions(path, file.permissions)
-
-
 def _finalize_download(
     file: File,
     full_save_path: str,
@@ -471,14 +457,12 @@ def _finalize_download(
     wire_bytes: int = 0,
     body_seconds: float = 0.0,
     inventory_observer: InventoryObserver = NOOP_INVENTORY_OBSERVER,
-    metadata_errors_are_fatal: bool = False,
 ) -> None:
-    """Complete a committed download: log, event, metadata and merge base.
+    """Complete a committed download: log, event and merge base.
 
     Delta and full transfers share this post-condition so they cannot diverge on
-    the recorded merge base. ``metadata_errors_are_fatal`` lets the delta path
-    propagate a metadata failure into its caller's full-transfer fallback; the
-    full path has already committed the destination and can only log it.
+    the recorded merge base. The metadata was applied before the commit
+    (:func:`~hsync_client.transfer.common.apply_remote_metadata`).
     """
     source_detail = f" source_cid={source.cid}" if source is not None else ""
     log.info(
@@ -501,12 +485,6 @@ def _finalize_download(
             bytes_transferred=wire_bytes,
             body_seconds=body_seconds,
         )
-    try:
-        _apply_remote_metadata(file, full_save_path)
-    except OSError as exc:
-        if metadata_errors_are_fatal:
-            raise
-        log.error(f'Could not apply metadata to "{file.filepath}": {exc}')
     from hsync_client.transfer.upload import _remote_corrected_mtime, _remote_vclock
 
     _record_synced_base(
@@ -538,7 +516,6 @@ def _try_delta_download(
             full_save_path,
             t0,
             inventory_observer=inventory_observer,
-            metadata_errors_are_fatal=True,
         )
     except (DeltaTransferError, OSError) as exc:
         log.warning(f'Delta download for "{file.filepath}" fell back to full transfer ({exc})')
@@ -609,7 +586,7 @@ def _has_download_space(file: File, full_save_path: str, resume_offset: int) -> 
 
 def _raise_source_status_failure(status: int, response) -> None:
     """Map a non-200/206 status from a peer source to a deferrable failure."""
-    retry_after_s = _parse_retry_after(response.headers.get("Retry-After"))
+    retry_after_s = parse_retry_after(response.headers.get("Retry-After"))
     response.close()
     if status in (400, 401, 403):
         kind = PeerFailureKind.unauthorized
@@ -671,7 +648,7 @@ def _accept_download_response(
         # Transient: the server is rate-limiting (Retry-After names its window).
         # Raising makes the retry policy wait and re-attempt the file instead of
         # silently skipping it until the next cycle/RESYNC.
-        retry_after_s = _parse_retry_after(response.headers.get("Retry-After"))
+        retry_after_s = parse_retry_after(response.headers.get("Retry-After"))
         response.close()
         raise RateLimitedError(
             f'Server rate-limited downloading "{file.filepath}"',
@@ -679,7 +656,10 @@ def _accept_download_response(
         )
     if status >= 500:
         response.close()
-        raise ServerError(f'Server error downloading "{file.filepath}": {status}')
+        raise server_error(
+            f'Server error downloading "{file.filepath}": {status}',
+            response.headers.get("Retry-After"),
+        )
     if status not in (200, 206):
         log.error(f'Unexpected status downloading "{file.filepath}": {status}')
         response.close()
@@ -893,7 +873,7 @@ def _prepare_download_target(file: File) -> _DownloadTarget | None:
         # Already gated in download_file; stay defensive for direct callers.
         log.error(f'Refusing unsafe download path "{file.filepath}"')
         return None
-    Path(full_save_path).parent.mkdir(parents=True, exist_ok=True)
+    make_dirs_recorded(str(Path(full_save_path).parent))
     return _DownloadTarget(
         full_save_path=full_save_path,
         partial_file_path=transfer_sidecar(full_save_path, PARTIAL_DOWNLOAD_SUFFIX),
@@ -1011,11 +991,13 @@ def _write_download_body(
     with _open_partial_no_follow(partial_file_path, write_mode) as output:
         if is_compressed:
             response.raw.decode_content = False
-            counter_holder[0] = _CountingReader(
+            counter = _CountingReader(
                 response.raw, bandwidth_limit=CONFIG.get("MAX_BANDWIDTH_DOWNLOAD")
             )
+            counter_holder[0] = counter
+            # Duck-typed ``IO[bytes]``: what it does not wrap is delegated to the stream.
             for chunk in decompress_stream(
-                counter_holder[0],
+                cast(IO[bytes], counter),
                 max_output_size=write_cap,
                 read_size=max(1, min(chunk_size, max(write_cap, 1))),
             ):
@@ -1214,6 +1196,10 @@ def _validate_and_commit_download(
             "or renamed while downloading"
         )
         return True
+    try:
+        apply_remote_metadata(file, partial_file_path)
+    except OSError as exc:
+        log.error(f'Could not apply metadata to "{file.filepath}": {exc}')
     clear_read_only(full_save_path)
     replace_with_retry(partial_file_path, full_save_path)
     _finalize_download(
@@ -1516,15 +1502,17 @@ def _download_file_attempt_inner(
             refresh=refresh_peer_sources,
         )
         source_limit = int(CONFIG.get("P2P_PEER_SOURCES_MAX", 3))
-        for source in peer_sources[:source_limit]:
-            if not source_resolver.authorize(source):
-                continue
-            # Admission control: never exceed the capacity the seeder advertised.
-            # Waiting for a slot (bounded) keeps the peer path in use for a wide
-            # worker pool; expiring it selects the master without ever producing
-            # a refused attempt that would be counted against the seeder.
-            if not source_resolver.acquire_slot(source):
-                continue
+        remaining = [s for s in peer_sources[:source_limit] if source_resolver.authorize(s)]
+        while remaining:
+            # Admission control: never exceed the capacity a seeder advertised.
+            # The best seeder with a free slot is taken (load spreads across
+            # seeders); waiting (bounded) when all are full keeps the peer path in
+            # use for a wide worker pool, and expiring it selects the master
+            # without a refused attempt counted against any seeder.
+            source = source_resolver.acquire_slot(remaining)
+            if source is None:
+                break
+            remaining.remove(source)
             try:
                 handled = _download_from_source_attempt(
                     file,

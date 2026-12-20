@@ -19,10 +19,10 @@ from hsync_client.p2p.sources import P2PPeerSource, PeerFailureKind
 from hsync_client.runtime.errors import PermanentDownloadError, RemoteVersionChangedError
 from hsync_client.telemetry.events import UiEventName
 from hsync_client.transfer.download import (
-    _parse_retry_after,
     _prepare_download_target,
     download_file,
 )
+from hsync_client.utils.http import parse_retry_after
 from tests.sync_owner import patch_sync
 
 
@@ -155,16 +155,21 @@ class TestDownloadFile:
                 return_value=expected_sha,
             ),
             patch("hsync_client.transfer.download.replace_with_retry") as mock_replace,
-            patch("hsync_client.transfer.download.utime") as mock_utime,
-            patch("hsync_client.transfer.download.set_permissions") as mock_set_perms,
+            patch("hsync_client.transfer.download.apply_remote_metadata") as mock_meta,
             patch("hsync_client.transfer.download.remove"),
         ):
+            order = MagicMock()
+            order.attach_mock(mock_meta, "meta")
+            order.attach_mock(mock_replace, "replace")
             download_file(file)
             mock_replace.assert_called_once()
-            mock_utime.assert_called_once()
-            # atime mirrors mtime; ctime is not restored (POSIX ctime is not settable)
-            assert mock_utime.call_args.args[1] == (file.mtime, file.mtime)
-            mock_set_perms.assert_called_once()
+            # Regression: the metadata lands on the .part BEFORE the rename, so the
+            # file enters the watched tree complete (a chmod after the rename is a
+            # separate IN_ATTRIB that a slave re-uploads as a local edit).
+            assert [c[0] for c in order.mock_calls] == ["meta", "replace"]
+            part_path = mock_replace.call_args.args[0]
+            assert mock_meta.call_args.args == (file, part_path)
+            assert part_path.endswith(".part")
 
     def test_download_skipped_when_insufficient_disk_space(self, tmp_path):
         """Size-aware guard skips the download when free space is too low."""
@@ -414,8 +419,7 @@ class TestDownloadFileResume:
             patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
             patch("hsync_client.transfer.download.replace_with_retry"),
             patch("hsync_client.transfer.download.remove") as mock_remove,
-            patch("hsync_client.transfer.download.utime"),
-            patch("hsync_client.transfer.download.set_permissions"),
+            patch("hsync_client.transfer.download.apply_remote_metadata"),
         ):
             download_file(file)
             # Should append to partial file, not restart it
@@ -476,8 +480,7 @@ class TestDownloadFileResume:
             patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
             patch("hsync_client.transfer.download.get", return_value=mock_response),
             patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
-            patch("hsync_client.transfer.download.utime"),
-            patch("hsync_client.transfer.download.set_permissions"),
+            patch("hsync_client.transfer.download.apply_remote_metadata"),
         ):
             download_file(file)
 
@@ -519,8 +522,7 @@ class TestDownloadFileResume:
             patch("hsync_client.transfer.download.compute_sha256", return_value="abc123def"),
             patch("hsync_client.transfer.download.replace_with_retry"),
             patch("hsync_client.transfer.download.remove") as mock_remove,
-            patch("hsync_client.transfer.download.utime"),
-            patch("hsync_client.transfer.download.set_permissions"),
+            patch("hsync_client.transfer.download.apply_remote_metadata"),
         ):
             download_file(file)
             # Should remove the too-large partial file
@@ -604,8 +606,7 @@ class TestDownloadFileResume:
             patch("hsync_client.transfer.download.compute_sha256", return_value="abc123def"),
             patch("hsync_client.transfer.download.replace_with_retry"),
             patch("hsync_client.transfer.download.remove") as mock_remove,
-            patch("hsync_client.transfer.download.utime"),
-            patch("hsync_client.transfer.download.set_permissions"),
+            patch("hsync_client.transfer.download.apply_remote_metadata"),
         ):
             download_file(file)
             # Should remove partial file and retry
@@ -704,8 +705,7 @@ class TestDownloadCompressed:
             patch("hsync_client.transfer.download.get", return_value=mock_response),
             patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
             patch("hsync_client.transfer.download.replace_with_retry") as mock_replace,
-            patch("hsync_client.transfer.download.utime"),
-            patch("hsync_client.transfer.download.set_permissions"),
+            patch("hsync_client.transfer.download.apply_remote_metadata"),
         ):
             download_file(file)
             mock_replace.assert_called()
@@ -952,6 +952,8 @@ class TestPeerDownloadFallback:
         resolver = MagicMock()
         resolver.candidates_for.return_value = sources
         resolver.authorize.return_value = True
+        # Admission always grants the best remaining candidate.
+        resolver.acquire_slot.side_effect = lambda remaining, **_: remaining[0]
         resolver.request_headers.return_value = {"Accept-Encoding": "identity"}
         return resolver
 
@@ -1427,7 +1429,7 @@ class TestRetryAfterParsing:
         ],
     )
     def test_only_a_non_negative_delay_seconds_is_accepted(self, header, expected):
-        assert _parse_retry_after(header) == expected
+        assert parse_retry_after(header) == expected
 
 
 class TestFullLengthNames:
@@ -1616,3 +1618,16 @@ class TestFramedDownloadBounds:
             # A retryable attempt keeps the decoded prefix so the next attempt can
             # resume; the framing bound held either way.
             assert partial.stat().st_size <= 100
+
+
+def test_apply_remote_metadata_sets_mtime_and_sanitized_mode(tmp_path):
+    """The pre-commit helper stamps the listing's mtime and mode on the .part."""
+    from hsync_client.transfer.common import apply_remote_metadata
+
+    part = tmp_path / "f.bin.part"
+    part.write_bytes(b"x")
+    file = File(filepath="f.bin", sha256sum="0" * 64, size=1, mtime=1_000_000, permissions="4751")
+    apply_remote_metadata(file, str(part))
+    st = part.stat()
+    assert st.st_mtime == 1_000_000
+    assert st.st_mode & 0o7777 == 0o751  # setuid stripped (remote value)

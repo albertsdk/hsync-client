@@ -3,9 +3,9 @@
 
 """Unit tests for the ``rdv/1`` QUIC client and the STUN-echo extraction.
 
-These tests never open a socket: they cover the frame builders (validated
-against the ``hsync-common`` mirror), the fail-fast refusal of an invalid frame
-before any connection, the QUIC configuration (ALPN, verification mode) and the
+These tests never open a socket: they cover the frame builders (the strict
+``hsync-common`` models), the fail-fast refusal of an invalid frame before any
+connection, the QUIC configuration (ALPN, verification mode) and the
 server-reflexive address extraction from a validated ``ack``.
 """
 
@@ -19,15 +19,17 @@ import pytest
 from cryptography import x509
 from cryptography.x509.oid import NameOID
 from hsync_common import ssl_utils
+from hsync_common.protocol.rdv_tokens import derive_bucket_token
 from hsync_common.protocol.rendezvous import (
     CAPACITY_MAX,
     RDV_ALPN,
     RDV_IDLE_TIMEOUT,
-    validate_rdv_ack,
-    validate_rdv_frame,
+    RDV_REPLY_ADAPTER,
+    RdvAck,
 )
 from hsync_common.protocol.tls_trust import TrustPolicy
 from hsync_common.stun import MappedAddress
+from pydantic import ValidationError
 
 from hsync_client.config.constants import RDV_REPLY_TIMEOUT_S
 from hsync_client.net.stun import observed_address
@@ -38,6 +40,8 @@ from hsync_client.p2p.rendezvous.rdv_client import (
     RendezvousProtocolError,
     RendezvousRefused,
     RendezvousUnreachable,
+    frame_line,
+    parse_reply,
 )
 from hsync_client.p2p.rendezvous.rdv_frames import (
     build_leave_frame,
@@ -70,13 +74,12 @@ class TestFrameBuilders:
             endpoints=[{"proto": "tcp", "host": "198.51.100.7", "port": 8443}],
             connected=3,
         )
-        assert validate_rdv_frame(frame) is not None
-        assert frame["capacity"] == 5
+        assert frame.capacity == 5
         # The election advertisement is always part of the frame (defaults).
-        assert frame["server_ready"] is False
-        assert frame["prefer_master"] is False
-        assert frame["never_master"] is False
-        assert frame["sync_direction"] == "bidirectional"
+        assert frame.server_ready is False
+        assert frame.prefer_master is False
+        assert frame.never_master is False
+        assert frame.sync_direction == "bidirectional"
 
     def test_register_frame_carries_the_election_advertisement(self):
         frame = build_register_frame(
@@ -88,57 +91,52 @@ class TestFrameBuilders:
             never_master=True,
             sync_direction="upload-only",
         )
-        assert validate_rdv_frame(frame) is not None
-        assert frame["server_ready"] is True
-        assert frame["never_master"] is True
-        assert frame["sync_direction"] == "upload-only"
+        assert frame.server_ready is True
+        assert frame.never_master is True
+        assert frame.sync_direction == "upload-only"
 
     def test_refresh_frame_validates(self):
         frame = build_refresh_frame(cid=CID, bucket="shared", group="home", connected=2)
-        assert validate_rdv_frame(frame) is not None
-        assert "endpoints" not in frame  # refresh is TTL + connected only
+        assert "endpoints" not in type(frame).model_fields  # refresh is TTL + connected only
 
-    def test_leave_frame_validates(self):
+    def test_leave_frame_carries_the_token(self):
         frame = build_leave_frame(cid=CID, bucket="shared", bucket_token=TOKEN)
-        assert validate_rdv_frame(frame) is not None
+        assert frame.bucket_token == TOKEN
 
     def test_query_frame_validates(self):
         frame = build_query_frame(bucket="shared", group="home", limit=10)
-        assert validate_rdv_frame(frame) is not None
-        assert frame["limit"] == 10
+        assert frame.limit == 10
 
-    def test_optional_fields_omitted_when_none(self):
+    def test_absent_optional_fields_are_omitted_on_the_wire(self):
         frame = build_register_frame(
             cid=CID,
             bucket="shared",
             cert_fp="aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899",
             version="1.0.0",
         )
-        assert "group" not in frame
-        assert "bucket_token" not in frame
-        assert "connected" not in frame
-        assert frame["capacity"] == 0
-        assert frame["endpoints"] == []
+        wire = json.loads(frame_line(frame))
+        assert {"group", "bucket_token", "connected", "adv_mac"}.isdisjoint(wire)
+        assert wire["capacity"] == 0
+        assert wire["endpoints"] == []
 
 
 class TestFailFast:
-    def test_invalid_register_is_refused_before_connecting(self):
-        """An out-of-range capacity never reaches the network."""
-        client = RendezvousClient("127.0.0.1", 1)
-        frame = build_register_frame(
-            cid=CID,
-            bucket="shared",
-            cert_fp="aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899",
-            version="1.0.0",
-            capacity=CAPACITY_MAX + 1,
-        )
-        with pytest.raises(RendezvousProtocolError):
-            client.register(frame)
+    def test_invalid_register_cannot_be_built(self):
+        """An out-of-range capacity never becomes a frame, so it never reaches the network."""
+        with pytest.raises(ValidationError):
+            build_register_frame(
+                cid=CID,
+                bucket="shared",
+                cert_fp="aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899",
+                version="1.0.0",
+                capacity=CAPACITY_MAX + 1,
+            )
 
-    def test_unknown_frame_type_is_refused(self):
-        client = RendezvousClient("127.0.0.1", 1)
+    def test_a_reply_outside_the_contract_is_a_protocol_error(self):
         with pytest.raises(RendezvousProtocolError):
-            client._exchange({"protocol_version": "rdv/1", "type": "bogus"}, expect=None)
+            parse_reply(b'{"protocol_version": "rdv/1", "type": "bogus"}')
+        with pytest.raises(RendezvousProtocolError):
+            parse_reply(b"not-json")
 
 
 class TestUnreachableError:
@@ -220,7 +218,7 @@ class TestReplyBudget:
             )
         )
         assert ack is not None
-        assert ack["ttl"] == 60
+        assert ack.ttl == 60
 
     def test_a_reply_past_the_budget_names_the_missing_reply(self, monkeypatch):
         """The timeout message names the frame and carries an unprefixed detail."""
@@ -916,8 +914,8 @@ class TestRefusals:
         return frame
 
     def _client_returning(self, monkeypatch, reply: dict) -> RendezvousClient:
-        async def fake_exchange(self, payload, *, expect):
-            return reply
+        async def fake_exchange(self, frame, *, expect):
+            return parse_reply(json.dumps(reply).encode())
 
         # ``RendezvousClient`` is a frozen dataclass: patch the class, not the
         # instance (the network layer is what is being stubbed out).
@@ -986,15 +984,159 @@ class TestRefusals:
             client.refresh(build_refresh_frame(cid=CID, bucket="shared"))
 
 
+class _GatingNode:
+    """A node seen through ``_with_connection``: it presents ``cert_der`` and,
+    when ``gated``, refuses every frame that lacks the token bound to it."""
+
+    def __init__(self, cert_der: bytes, *, gated: bool, key: bytes = b"k" * 32) -> None:
+        self.cert_der = cert_der
+        self.gated = gated
+        self.key = key
+        self.frames: list[dict] = []
+
+    def expected_token(self, bucket: str) -> str:
+        fingerprint = ssl_utils.fingerprint_from_der(self.cert_der)
+        return derive_bucket_token(self.key, bucket, fingerprint)
+
+    def install(self, monkeypatch) -> None:
+        node = self
+
+        async def with_connection(client, action, *, what="reply"):
+            reply: list[bytes] = []
+
+            class _Writer:
+                def write(self, data: bytes) -> None:
+                    frame = json.loads(data)
+                    node.frames.append(frame)
+                    reply.append(json.dumps(node.answer(frame)).encode() + b"\n")
+
+                async def drain(self) -> None:
+                    return None
+
+            class _Reader:
+                async def readline(self) -> bytes:
+                    return reply.pop(0)
+
+            client.verify_peer_der(node.cert_der)
+            dial = type(
+                "_Dial",
+                (),
+                {"reader": _Reader(), "writer": _Writer(), "peer_cert_der": node.cert_der},
+            )()
+            return await action(dial)
+
+        monkeypatch.setattr(RendezvousClient, "_with_connection", with_connection)
+
+    def answer(self, frame: dict) -> dict:
+        if self.gated and frame.get("bucket_token") != self.expected_token(frame["bucket"]):
+            return TestRefusals._refusal_frame("token_required")
+        if frame["type"] == "query":
+            return {
+                "protocol_version": "rdv/1",
+                "type": "response",
+                "peers": [],
+                "count": 0,
+                "ttl": 60,
+            }
+        return dict(ACK)
+
+
+def _self_signed_der(common_name: str) -> bytes:
+    from cryptography.hazmat.primitives import serialization
+
+    certificate = ssl_utils.build_self_signed_certificate(
+        ssl_utils.generate_ecdsa_private_key(),
+        subject_attrs=[x509.NameAttribute(NameOID.COMMON_NAME, common_name)],
+        san_list=[x509.DNSName(common_name)],
+        validity_days=1,
+    )
+    return certificate.public_bytes(serialization.Encoding.DER)
+
+
+def _register(client: RendezvousClient) -> RdvAck | None:
+    return client.register(
+        build_register_frame(
+            cid=CID,
+            bucket="shared",
+            cert_fp="aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899",
+            version="1.0.0",
+        )
+    )
+
+
+class TestBucketTokenOnDemand:
+    """The token is sent only to a node that asks for it, bound to that node."""
+
+    def test_a_node_that_does_not_gate_the_bucket_never_receives_a_token(self, monkeypatch):
+        """Regression: every node received the group's token, gated or not."""
+        node = _GatingNode(_self_signed_der("open.example"), gated=False)
+        node.install(monkeypatch)
+        client = RendezvousClient("127.0.0.1", 1, policy=TrustPolicy.none, group_key=node.key)
+        assert _register(client) is not None
+        client.query(build_query_frame(bucket="shared"))
+        assert all("bucket_token" not in frame for frame in node.frames)
+
+    def test_a_gating_node_gets_the_token_bound_to_its_certificate(self, monkeypatch):
+        node = _GatingNode(_self_signed_der("gated.example"), gated=True)
+        node.install(monkeypatch)
+        client = RendezvousClient("127.0.0.1", 1, policy=TrustPolicy.none, group_key=node.key)
+        assert isinstance(_register(client), RdvAck)
+        assert "bucket_token" not in node.frames[0]
+        assert node.frames[1]["bucket_token"] == node.expected_token("shared")
+        # Once asked, the node gets the token up front: no second refusal.
+        response = client.query(build_query_frame(bucket="shared"))
+        assert response is not None and response.error is None
+        assert len(node.frames) == 3
+        assert node.frames[2]["bucket_token"] == node.expected_token("shared")
+
+    def test_two_nodes_receive_tokens_that_differ(self, monkeypatch):
+        """Regression: one token, valid on every node that shares the key."""
+        tokens = []
+        for name in ("one.example", "two.example"):
+            node = _GatingNode(_self_signed_der(name), gated=True)
+            node.install(monkeypatch)
+            client = RendezvousClient("127.0.0.1", 1, policy=TrustPolicy.none, group_key=node.key)
+            _register(client)
+            tokens.append(node.frames[-1]["bucket_token"])
+        assert tokens[0] != tokens[1]
+
+    def test_a_keyless_client_surfaces_the_refusal_after_one_attempt(self, monkeypatch):
+        node = _GatingNode(_self_signed_der("gated.example"), gated=True)
+        node.install(monkeypatch)
+        client = RendezvousClient("127.0.0.1", 1, policy=TrustPolicy.none)
+        with pytest.raises(RendezvousRefused) as excinfo:
+            _register(client)
+        assert excinfo.value.error == "token_required"
+        assert len(node.frames) == 1
+
+    def test_a_connection_without_a_certificate_forgets_the_last_node(self):
+        """Regression: a token stayed bound to a certificate seen earlier."""
+        client = RendezvousClient("127.0.0.1", 1, policy=TrustPolicy.none, group_key=b"k" * 32)
+        client.verify_peer_der(_self_signed_der("gated.example"))
+        assert client.note_token_required()
+        assert client.bucket_token("shared") is not None
+        client.verify_peer_der(None)
+        assert client.bucket_token("shared") is None
+
+    def test_a_wrong_key_is_refused_after_one_retry(self, monkeypatch):
+        node = _GatingNode(_self_signed_der("gated.example"), gated=True)
+        node.install(monkeypatch)
+        client = RendezvousClient("127.0.0.1", 1, policy=TrustPolicy.none, group_key=b"w" * 32)
+        with pytest.raises(RendezvousRefused):
+            _register(client)
+        assert len(node.frames) == 2
+
+
 class TestStunEcho:
     def test_observed_address(self):
-        ack = validate_rdv_ack(ACK)
-        assert ack is not None
+        ack = RDV_REPLY_ADAPTER.validate_json(json.dumps(ACK))
+        assert isinstance(ack, RdvAck)
         assert observed_address(ack) == MappedAddress(host="198.51.100.7", port=54321)
 
-    def test_malformed_ack_is_rejected_by_the_mirror(self):
+    def test_malformed_ack_is_rejected(self):
         bad = {**ACK, "observed_endpoint": {"proto": "udp", "ip": "198.51.100.7"}}
-        assert validate_rdv_ack(bad) is None
+        with pytest.raises(RendezvousProtocolError):
+            parse_reply(json.dumps(bad).encode())
 
 
 class TestTcpConnectTimeout:

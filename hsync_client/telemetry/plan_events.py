@@ -8,16 +8,22 @@ from __future__ import annotations
 import uuid
 
 from hsync_common.models.file import File
+from hsync_common.models.symlink import Symlink
 from hsync_common.protocol.events import UiEventName
 
 from hsync_client.state.sync_state import synced_at_for_relpath
 from hsync_client.telemetry.events import emit_event
 
-__all__ = ["emit_file_verdict", "emit_sync_plan"]
+__all__ = ["emit_file_verdict", "emit_sync_plan", "transfer_size"]
+
+
+def transfer_size(file: File | Symlink) -> int:
+    """Bytes a verdict reports for *file*: a link is replicated structurally (0)."""
+    return (file.size or 0) if isinstance(file, File) else 0
 
 
 def emit_file_verdict(
-    file: File,
+    file: File | Symlink,
     state: str,
     *,
     plan_id: str | None = None,
@@ -34,7 +40,7 @@ def emit_file_verdict(
     payload: dict[str, object] = {
         "state": state,
         "file": file.filepath,
-        "size": file.size or 0,
+        "size": transfer_size(file),
         "synced_at": synced_at_for_relpath(file.filepath),
     }
     if plan_id is not None:

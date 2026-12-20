@@ -25,6 +25,7 @@ from collections.abc import Callable, Iterable, Sequence
 from typing import Literal
 
 from hsync_common.protocol.p2p import (
+    EPOCH_MAX,
     SYNC_DIRECTION_BIDIRECTIONAL,
     ElectionCandidate,
     election_sort_key,
@@ -33,6 +34,7 @@ from hsync_common.protocol.p2p import (
 from loguru import logger as log
 
 from hsync_client.config.constants import (
+    DEPARTED_PEER_QUARANTINE_S,
     PEER_TIMEOUT,
     ActionLabel,
 )
@@ -174,13 +176,14 @@ class PeerManager:
         # host). ``_is_foreign_duplicate`` treats a peer presenting our CID from
         # any of them as our own record looped back; a single announced address
         # would misfire when the record lists the interfaces in another order.
-        announced = list(dict.fromkeys(local_addresses or ()))
-        if local_address and local_address not in announced:
-            announced.insert(0, local_address)
-        self._local_addresses = set(announced)
-        self._local_address = announced[0] if announced else None
+        self._local_addresses = set(local_addresses or ())
+        if local_address:
+            self._local_addresses.add(local_address)
         self._peer_timeout = peer_timeout
         self._peers: dict[str, Peer] = {}
+        # CID -> monotonic deadline of a peer that announced its departure
+        # (``depart_peer``); add_peer ignores it until the deadline.
+        self._departed: dict[str, float] = {}
         # Peers with a live WebSocket connection to (or from) this node. mDNS
         # staleness must never demote them: the WSS channel is the authoritative
         # liveness signal for the master<->slave links, while mDNS is discovery
@@ -255,8 +258,13 @@ class PeerManager:
         return self.epoch
 
     def _next_term_locked(self) -> int:
-        """Next leadership term: one above every term seen (lock held)."""
-        return max([self._epoch, *(peer.epoch for peer in self._peers.values())]) + 1
+        """Next leadership term: one above every term seen (lock held).
+
+        Clamped at :data:`EPOCH_MAX`: a term past it would be refused by every
+        validator, so this node could no longer advertise itself at all.
+        """
+        seen = max([self._epoch, *(peer.epoch for peer in self._peers.values())])
+        return min(seen + 1, EPOCH_MAX)
 
     @property
     def epoch(self) -> int:
@@ -290,10 +298,8 @@ class PeerManager:
         leaving the old ones in place would report our own record as a cloned
         device identity.
         """
-        ordered = list(dict.fromkeys(addresses))
         with self._lock:
-            self._local_addresses = set(ordered)
-            self._local_address = ordered[0] if ordered else None
+            self._local_addresses = set(addresses)
 
     def set_master_candidacy(self, eligible: bool) -> None:
         """Include or exclude the local node from the master election.
@@ -392,6 +398,9 @@ class PeerManager:
             return False
 
         with self._lock:
+            if self._departure_quarantined(peer.cid):
+                log.debug(f"Ignoring peer {peer.cid} - it announced its departure")
+                return False
             existing = self._peers.get(peer.cid)
             if existing is not None:
                 # Only an election-relevant change can alter the master choice;
@@ -546,6 +555,31 @@ class PeerManager:
                 "CID. Each machine must use its own HSYNC_DEVICE_DIR."
             ),
         )
+
+    def _departure_quarantined(self, cid: str) -> bool:
+        """Whether *cid* left within the quarantine window (``_lock`` held)."""
+        deadline = self._departed.get(cid)
+        if deadline is None:
+            return False
+        if time.monotonic() < deadline:
+            return True
+        del self._departed[cid]
+        return False
+
+    def depart_peer(self, cid: str) -> None:
+        """Drop a peer that announced its departure and re-elect at once.
+
+        The master's ``P2P_WS_CLOSE_GOING_AWAY`` is positive evidence that it
+        stopped, so the heartbeat window is not waited out; the quarantine
+        (``DEPARTED_PEER_QUARANTINE_S``) keeps its final mDNS updates from
+        restoring it.
+        """
+        with self._connected_lock:
+            self._connected_cids.discard(cid)
+        with self._lock:
+            self._departed[cid] = time.monotonic() + DEPARTED_PEER_QUARANTINE_S
+        log.info(f"Peer left the share: {cid}")
+        self.remove_peer(cid)
 
     def remove_peer(self, cid: str) -> None:
         """Remove a peer by CID."""

@@ -12,6 +12,7 @@ import contextlib
 import socket
 from typing import Any, cast
 
+from aiohttp import WSCloseCode
 from hsync_common.text import safe_json_for_log
 from loguru import logger as module_log
 
@@ -140,7 +141,12 @@ def _stop_slave_inventory(
     set_active_inventory_publisher(None)
 
 
-def _stop_p2p_serving(ws_server: P2PWebSocketServer | None, http_server: P2PServer | None) -> None:
+def _stop_p2p_serving(
+    ws_server: P2PWebSocketServer | None,
+    http_server: P2PServer | None,
+    *,
+    close_code: int = WSCloseCode.OK,
+) -> None:
     """Retire the serving role, keeping the process-wide listener bound (ADR-0027).
 
     The role is cleared FIRST so new HTTP/WS work is refused, then the live
@@ -149,12 +155,14 @@ def _stop_p2p_serving(ws_server: P2PWebSocketServer | None, http_server: P2PServ
     (ADR-0027). The listening socket stays up (it is swapped, not rebound, on the
     next role). The surrounding provider/publisher resets are left to the
     callers because they differ between the mastership-loss, role-transition and
-    shutdown paths.
+    shutdown paths. Only the process shutdown passes
+    ``P2P_WS_CLOSE_GOING_AWAY`` as ``close_code``: a role change leaves this node
+    a live peer, so its slaves must not drop it.
     """
     # The local pass belongs to the stint: stop it before anything else, so no
     # walk of the share is in flight while the role is torn down.
     stop_master_maintenance()
-    close_future = http_server.stop_serving() if http_server is not None else None
+    close_future = http_server.stop_serving(close_code) if http_server is not None else None
     # The relay listener belongs to the serving role: withdraw it together with
     # the role so a yielded node stops accepting relayed sessions at once.
     _stop_master_relay()

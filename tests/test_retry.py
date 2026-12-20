@@ -11,6 +11,7 @@ backoff and that permanent errors are never retried.
 
 from unittest.mock import MagicMock, patch
 
+import pytest
 from hsync_common.models.file import File
 from requests import RequestException
 
@@ -378,3 +379,121 @@ class TestRetryAfterWait:
         delay = wait(self._state(RateLimitedError("429", retry_after_s=float("nan"))))
 
         assert 1.0 <= delay <= 10.0
+
+
+class TestBusyDeferral:
+    """A refusal naming a ``Retry-After`` is a deferral, not a failed attempt."""
+
+    @staticmethod
+    def _flaky(errors: list[BaseException]):
+        calls = []
+
+        def fn():
+            calls.append(None)
+            if errors:
+                raise errors.pop(0)
+            return "ok"
+
+        return fn, calls
+
+    def test_deferrals_do_not_spend_the_attempt_budget(self):
+        """Regression: a burst of shed 503s exhausted a 3-attempt budget."""
+        from hsync_client.runtime.errors import ServerBusyError
+        from hsync_client.runtime.retry import retry_on_transient_transfer_error
+
+        fn, calls = self._flaky([ServerBusyError("503", retry_after_s=0.0) for _ in range(6)])
+        with patch("time.sleep"):
+            assert retry_on_transient_transfer_error(3, 0.0, 0.0)(fn)() == "ok"
+        assert len(calls) == 7
+
+    def test_failures_still_stop_at_the_budget_between_deferrals(self):
+        from hsync_client.runtime.errors import ServerBusyError, ServerError
+        from hsync_client.runtime.retry import retry_on_transient_transfer_error
+
+        busy = ServerBusyError("503", retry_after_s=0.0)
+        errors = [ServerError("500"), busy, ServerError("500"), busy, ServerError("500")]
+        fn, calls = self._flaky(list(errors) + [ServerError("never reached")])
+        with patch("time.sleep"), pytest.raises(ServerError, match=r"^500$"):
+            retry_on_transient_transfer_error(3, 0.0, 0.0)(fn)()
+        assert len(calls) == 5
+
+    def test_deferrals_are_bounded_in_time(self):
+        """A server that never stops shedding cannot hold a worker forever."""
+        from hsync_client.runtime.errors import ServerBusyError
+        from hsync_client.runtime.retry import retry_on_transient_transfer_error
+
+        clock = [1000.0]
+
+        def fake_sleep(seconds: float) -> None:
+            clock[0] += seconds
+
+        fn, calls = self._flaky([ServerBusyError("503", retry_after_s=1.0) for _ in range(9)])
+        with (
+            patch("hsync_client.runtime.retry.TRANSFER_BUSY_BUDGET_S", 2.5),
+            patch("time.monotonic", lambda: clock[0]),
+            patch("time.sleep", fake_sleep),
+            pytest.raises(ServerBusyError),
+        ):
+            retry_on_transient_transfer_error(3, 1.0, 10.0)(fn)()
+        # Deferrals at t=0 and t=1 fit; the one that would end at t=3 does not.
+        assert len(calls) == 3
+
+    def test_a_single_attempt_disables_deferrals_too(self):
+        """``TRANSFER_RETRY_ATTEMPTS=1`` means no retry, whatever the refusal."""
+        from hsync_client.runtime.errors import ServerBusyError
+        from hsync_client.runtime.retry import retry_on_transient_transfer_error
+
+        fn, calls = self._flaky([ServerBusyError("503", retry_after_s=0.0)])
+        with patch("time.sleep"), pytest.raises(ServerBusyError):
+            retry_on_transient_transfer_error(1, 0.0, 0.0)(fn)()
+        assert len(calls) == 1
+
+    def test_a_zero_retry_after_is_floored_at_min_wait(self):
+        """Deferrals spend no attempt: ``Retry-After: 0`` must not hot-loop."""
+        from hsync_client.runtime.errors import ServerBusyError
+        from hsync_client.runtime.retry import _RetryAfterWait
+
+        wait = _RetryAfterWait(min_wait=1.0, max_wait=10.0)
+        assert wait(TestRetryAfterWait._state(ServerBusyError("503", retry_after_s=0.0))) == 1.0
+
+    def test_upload_outlasts_a_shedding_master(self, tmp_path):
+        """Regression: the master's in-flight cap refused more times than the
+        attempt budget and the file waited for the next cycle."""
+        test_file = tmp_path / "f.txt"
+        test_file.write_bytes(b"shed")
+        file = File(filepath=str(test_file), sha256sum="abc123", size=4)
+        calls = 0
+
+        def _shed_then_accept(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls <= 5:
+                resp = _mock_500_response()
+                resp.status_code = 503
+                resp.headers = {"Retry-After": "1"}
+                return resp
+            return _mock_200_response()
+
+        with (
+            patch("hsync_client.transfer.upload.CONFIG", _RETRY_CONFIG),
+            patch("hsync_client.transfer.upload.post", side_effect=_shed_then_accept),
+            patch("hsync_client.transfer.upload.compute_sha256", return_value="abc123"),
+            patch("hsync_client.transfer.upload._wait_for_stable_file", return_value=True),
+            patch("hsync_client.transfer.upload._record_synced_base"),
+            patch("hsync_client.transfer.upload.prepare_delta_upload", return_value=None),
+            patch("hsync_client.transfer.upload._emit_transfer_failed") as failed,
+            patch("time.sleep"),
+        ):
+            upload_file(file, check_size=False)
+
+        assert calls == 6
+        failed.assert_not_called()
+
+    def test_a_5xx_without_retry_after_is_a_counted_failure(self):
+        from hsync_client.runtime.errors import ServerBusyError, ServerError
+        from hsync_client.transfer.download import server_error
+
+        assert type(server_error("500", None)) is ServerError
+        assert type(server_error("500", "soon")) is ServerError
+        busy = server_error("503", "2")
+        assert isinstance(busy, ServerBusyError) and busy.retry_after_s == 2.0

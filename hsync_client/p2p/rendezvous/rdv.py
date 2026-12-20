@@ -30,12 +30,13 @@ import os
 import random
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
-from typing import Any
+from collections.abc import Callable, Sequence
+from typing import Any, cast
 
 from hsync_common.constants import RDV_TRANSPORT_DEFAULT
 from hsync_common.endpoint import format_authority, is_valid_endpoint_host
-from hsync_common.protocol.rendezvous import RdvPeer, derive_bucket_token
+from hsync_common.protocol.rdv_tokens import verify_advertisement_mac
+from hsync_common.protocol.rendezvous import BucketProto, Endpoint, RdvPeer, SyncDirection
 from hsync_common.protocol.tls_trust import TrustPolicy
 from hsync_common.stun import MappedAddress
 from loguru import logger as log
@@ -141,9 +142,9 @@ def _test_advertised_endpoints_raw() -> str | None:
     return os.environ.get(_TEST_ADVERTISED_ENDPOINTS_ENV)
 
 
-def _wire_signature(wire: Sequence[Mapping[str, object]]) -> tuple[tuple[str, int], ...]:
+def _wire_signature(wire: Sequence[Endpoint]) -> tuple[tuple[str, int], ...]:
     """The ``(host, port)`` pairs of a wire ``endpoints[]`` list, as a signature."""
-    return tuple((str(entry["host"]), int(str(entry["port"]))) for entry in wire)
+    return tuple((entry.host, entry.port) for entry in wire)
 
 
 def _test_advertised_endpoints() -> list[CandidateEndpoint] | None:
@@ -167,14 +168,14 @@ def _test_advertised_endpoints() -> list[CandidateEndpoint] | None:
     return endpoints or None
 
 
-def _parse_test_endpoint(part: str) -> tuple[str, str, int]:
+def _parse_test_endpoint(part: str) -> tuple[BucketProto, str, int]:
     """Parse one ``[proto:]host:port`` test entry, defaulting to ``tcp``."""
-    proto = TCP_PROTO
+    proto: BucketProto = TCP_PROTO
     prefix, sep, rest = part.partition(":")
     # Only the two real protocols are a prefix; anything else is part of the host
     # (an IPv6 literal is full of colons).
     if sep and prefix in (TCP_PROTO, UDP_PROTO) and rest:
-        proto, part = prefix, rest
+        proto, part = (TCP_PROTO if prefix == TCP_PROTO else UDP_PROTO), rest
     host, sep, port_text = part.rpartition(":")
     if not sep or not host:
         raise ValueError(
@@ -351,6 +352,7 @@ class RdvRendezvous(RendezvousPlanState):
             policy=policy,
             prompt=prompt,
             transport=rendezvous_transport,
+            group_key=p2p_key.encode("utf-8") if p2p_key else None,
         )
         # One mapping per process, not per source: the multi-source plan passes a
         # shared holder, a single-source plan owns the one it creates here.
@@ -365,7 +367,9 @@ class RdvRendezvous(RendezvousPlanState):
         # The direct (UDP/QUIC) data plane's kill-switch: off publishes no udp
         # candidate and never probes, leaving the TCP and relay tiers only.
         self._udp_enabled = udp_enabled
-        self._token = derive_bucket_token(p2p_key.encode("utf-8"), bucket) if p2p_key else None
+        # The group key also signs this node's election advertisement and
+        # verifies every relayed peer's (``adv_mac``).
+        self._adv_key = p2p_key.encode("utf-8") if p2p_key else None
 
         self._peer_manager: PeerManager | None = None
         self._running = False
@@ -600,7 +604,6 @@ class RdvRendezvous(RendezvousPlanState):
             bucket=self._bucket,
             target_cid=target_cid,
             group=self._group,
-            bucket_token=self._token,
         )
 
     def direct_tunnel(
@@ -642,7 +645,6 @@ class RdvRendezvous(RendezvousPlanState):
             bucket=self._bucket,
             local_port=local_port,
             group=self._group,
-            bucket_token=self._token,
         )
 
     def endpoint_published(self) -> bool:
@@ -1154,7 +1156,6 @@ class RdvRendezvous(RendezvousPlanState):
                 cert_fp=cert_fp,
                 version=_client_version(),
                 group=self._group,
-                bucket_token=self._token,
                 capacity=self._capacity if publish_endpoint else 0,
                 endpoints=endpoints,
                 connected=self._current_connected() if self._server_ready else None,
@@ -1163,7 +1164,10 @@ class RdvRendezvous(RendezvousPlanState):
                 never_master=self._never_master,
                 inbound=self._inbound,
                 epoch=peer_manager.epoch if peer_manager is not None else 0,
-                sync_direction=self._sync_direction,
+                # The client keeps the vocabulary as ``str``; the strict frame
+                # model rejects any value outside it.
+                sync_direction=cast(SyncDirection, self._sync_direction),
+                adv_key=self._adv_key,
             )
         )
         received_at = time.time()
@@ -1172,7 +1176,7 @@ class RdvRendezvous(RendezvousPlanState):
             # reference here, on the same TLS path that already crosses the
             # NAT (ADR-0055). A better source keeps precedence.
             record_rendezvous_clock_offset(
-                ack.get("server_time"), sent_at=sent_at, received_at=received_at
+                ack.server_time, sent_at=sent_at, received_at=received_at
             )
             self._observed = observed_address(ack)
             self._published_endpoints = publish_endpoint
@@ -1182,7 +1186,7 @@ class RdvRendezvous(RendezvousPlanState):
             log.debug(
                 "Rendezvous register ok: observed "
                 f"{format_authority(self._observed.host, self._observed.port)}, "
-                f"ttl {ack['ttl']}s"
+                f"ttl {ack.ttl}s"
             )
         return ack is not None
 
@@ -1336,7 +1340,6 @@ class RdvRendezvous(RendezvousPlanState):
                 cid=self._cid,
                 bucket=self._bucket,
                 group=self._group,
-                bucket_token=self._token,
                 connected=self._current_connected() if self._server_ready else None,
             )
         )
@@ -1355,12 +1358,10 @@ class RdvRendezvous(RendezvousPlanState):
             # Inside a node-imposed backoff, or inside the start-up jitter: skip
             # this tick rather than spend a query token.
             return
-        response = self._client.query(
-            build_query_frame(bucket=self._bucket, group=self._group, bucket_token=self._token)
-        )
+        response = self._client.query(build_query_frame(bucket=self._bucket, group=self._group))
         if response is None:
             return
-        if response.get("error"):
+        if response.error is not None:
             # Uniform refusal (rate limit / token): the sample is empty by
             # contract — keep the peers already known and honour ``retry_after``
             # (falling back to the normal cadence) so the client backs off
@@ -1369,16 +1370,15 @@ class RdvRendezvous(RendezvousPlanState):
             # liveness window (the peers are not absent, they were not asked
             # about). INFO (not DEBUG) is what makes the gap visible in a field
             # log.
-            retry_after = response.get("retry_after")
-            if isinstance(retry_after, int) and retry_after > 0:
-                self._next_query_at = now + float(retry_after)
+            if response.retry_after is not None:
+                self._next_query_at = now + float(response.retry_after)
             else:
                 self._next_query_at = now + self._refresh_interval
             # A refusal ends the burst: the node asked us to slow down, so the
             # unspent tokens stay unspent instead of deepening the refusal.
             self._burst_left = 0
             log.info(
-                f"Rendezvous {authority} query refused: {response['error']}; "
+                f"Rendezvous {authority} query refused: {response.error}; "
                 f"next sample in {self._next_query_at - now:.0f}s"
             )
             return
@@ -1388,27 +1388,27 @@ class RdvRendezvous(RendezvousPlanState):
         # One answered round: the gate that holds off the incumbency claim until
         # the rendezvous has been seen once is satisfied.
         self._observed_sample = True
-        sampled = {wire["cid"] for wire in response["peers"]}
+        sampled = {wire.cid for wire in response.peers}
         # One answered sample: the source moves forward and the peers it drew are
         # stamped with the new generation. A peer missing from `window` answered
         # samples (``RENDEZVOUS_MISSED_SAMPLES``) is the one that expires.
         self._peer_manager.advance_source(self._source_name)
         unpublished = 0
-        for wire_peer in response["peers"]:
+        for wire_peer in response.peers:
             peer = self._peer_from_wire(wire_peer)
             if peer is None:
-                if wire_peer.get("cid") != self._cid:
+                if wire_peer.cid != self._cid:
                     unpublished += 1
                 continue
             if peer.cid != self._cid:
                 self._peer_manager.add_peer(peer, source=self._source_name)
         self._track_unpublished_peer(unpublished, now)
-        others = sum(1 for wire_peer in response["peers"] if wire_peer.get("cid") != self._cid)
+        others = sum(1 for wire_peer in response.peers if wire_peer.cid != self._cid)
         # Forensics for "I do not see the other peer": the drawn count and the
         # bucket/group tell a config mismatch (a live other peer drawn, or none)
         # apart from a timeout (no sample at all) without packet captures.
         log.debug(
-            f"Rendezvous {authority} sample: {len(response['peers'])} drawn, "
+            f"Rendezvous {authority} sample: {len(response.peers)} drawn, "
             f"{others} other peer(s), {unpublished} unpublished "
             f"(bucket {self._bucket}, group {self._group!r})"
         )
@@ -1456,17 +1456,16 @@ class RdvRendezvous(RendezvousPlanState):
         The full ``endpoints`` candidate list is kept on the peer and a
         same-subnet candidate is promoted to the primary address, so two peers
         behind the same NAT dial the local path instead of the public endpoint
-        (which has no hairpin route on most home routers). Only a *dialable*
-        host is kept: the node validates the list, but a relayed candidate is
-        still an unauthenticated claim, so the client never dials a loopback or
-        link-local address that would point at its own local services.
+        (which has no hairpin route on most home routers). Every relayed host is
+        dialable by contract (the ``Endpoint`` model rejects a loopback or
+        link-local literal), so an unauthenticated claim can never point the
+        client at its own local services.
         """
-        if not wire.get("reachable", True):
+        if not wire.reachable:
             return None
         candidates = tuple(
-            CandidateEndpoint(endpoint["proto"], endpoint["host"], endpoint["port"])
-            for endpoint in wire["endpoints"]
-            if is_valid_endpoint_host(endpoint["host"])
+            CandidateEndpoint(endpoint.proto, endpoint.host, endpoint.port)
+            for endpoint in wire.endpoints
         )
         if not candidates:
             return None
@@ -1483,29 +1482,74 @@ class RdvRendezvous(RendezvousPlanState):
             tcp_candidates[0].port,
             self._advertised_local_addresses(),
         )[0]
+        if self._advertisement_verified(wire):
+            server_ready = wire.server_ready
+            prefer_master = wire.prefer_master
+            never_master = wire.never_master
+            inbound = wire.inbound
+            epoch = wire.epoch
+        else:
+            # Anyone who knows the bucket name can register on an open bucket:
+            # an unauthenticated claim must not win (or poison the term of) the
+            # election, so the peer stays visible but is never a candidate.
+            server_ready = prefer_master = inbound = False
+            never_master = True
+            epoch = 0
+            # A udp candidate is only ever a punch target, and the serving master
+            # bursts at every one it knows: an unverified one would turn this node
+            # into a reflector toward any address a stranger registers.
+            candidates = tuple(c for c in candidates if c.proto != UDP_PROTO)
         return Peer(
-            cid=wire["cid"],
-            bucket=wire["bucket"],
+            cid=wire.cid,
+            bucket=wire.bucket,
             address=primary.host,
             port=primary.port,
-            version=wire.get("version", "0.0.0"),
-            group=wire.get("group"),
+            version=wire.version,
+            group=wire.group,
             use_https=True,
-            cert_fingerprint=wire.get("cert_fp"),
+            cert_fingerprint=wire.cert_fp,
             serves_blocks=False,
-            server_ready=wire["server_ready"],
-            epoch=int(wire.get("epoch") or 0),
-            connected=int(wire.get("connected") or 0),
-            prefer_master=wire["prefer_master"],
-            never_master=wire["never_master"],
-            inbound=wire["inbound"],
-            sync_direction=wire["sync_direction"],
+            server_ready=server_ready,
+            epoch=epoch,
+            connected=wire.connected,
+            prefer_master=prefer_master,
+            never_master=never_master,
+            inbound=inbound,
+            sync_direction=wire.sync_direction,
             endpoints=candidates,
         )
 
+    def _advertisement_verified(self, wire: RdvPeer) -> bool:
+        """Whether a relayed peer's election advertisement may be trusted.
+
+        Without a group key there is nothing to verify against, so the claim is
+        taken as relayed (the pre-existing trust-on-discovery model). With one,
+        only an ``adv_mac`` made with the same key admits it.
+        """
+        key = self._adv_key
+        if key is None:
+            return True
+        verified = verify_advertisement_mac(
+            key,
+            wire.adv_mac,
+            cid=wire.cid,
+            bucket=wire.bucket,
+            group=wire.group,
+            cert_fp=wire.cert_fp,
+            server_ready=wire.server_ready,
+            prefer_master=wire.prefer_master,
+            never_master=wire.never_master,
+            inbound=wire.inbound,
+            epoch=wire.epoch,
+            sync_direction=wire.sync_direction,
+        )
+        if not verified:
+            log.debug(f"Rendezvous peer {wire.cid}: unverified election advertisement")
+        return verified
+
     def _endpoint_wire(
         self, local_ips: Sequence[str], *, include_observed: bool = True
-    ) -> list[dict[str, object]]:
+    ) -> list[Endpoint]:
         """The ``endpoints[]`` list for the register frame.
 
         ``include_observed=False`` drops the server-reflexive candidate: the
@@ -1533,12 +1577,11 @@ class RdvRendezvous(RendezvousPlanState):
         # candidate (a test seam, or a host with only loopback) would make the
         # whole register frame invalid. Dropping it keeps the register valid;
         # an empty list is the legal endpoint-less (reachable=false) form.
-        wired: list[dict[str, object]] = []
-        for candidate in candidates:
-            wire = candidate.as_wire()
-            if is_valid_endpoint_host(str(wire["host"])):
-                wired.append(wire)
-        return wired
+        return [
+            candidate.as_wire()
+            for candidate in candidates
+            if is_valid_endpoint_host(candidate.host)
+        ]
 
     def _send_leave(self) -> None:
         """Tell the node we are leaving; strictly best-effort.
@@ -1550,9 +1593,7 @@ class RdvRendezvous(RendezvousPlanState):
         because it would replace a clean stop with a crash traceback.
         """
         try:
-            self._client.leave(
-                build_leave_frame(cid=self._cid, bucket=self._bucket, bucket_token=self._token)
-            )
+            self._client.leave(build_leave_frame(cid=self._cid, bucket=self._bucket))
         except Exception as exc:  # shutdown must never raise
             log.debug(f"Rendezvous leave failed (best-effort): {exc}")
 

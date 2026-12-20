@@ -138,15 +138,6 @@ def classify_stat_change(
     return None
 
 
-# Minimum quiet window for directory MODIFY events. inotify fires IN_ATTRIB on
-# a directory once per child create/write/rename/remove, so a single recursive
-# operation (rmtree of an inbound delete, a deep download, a mkdir burst) emits
-# a burst of MODIFY events for the same directory within milliseconds, each
-# with a distinct mtime. The stat-only dedup cannot collapse them (mtime changes
-# every time); within this window a second MODIFY whose mode is unchanged is
-# folded. A mode change (chmod) is never folded.
-DIR_MODIFY_WINDOW = 0.1
-
 # Maximum entries kept in the broadcast dedup dicts (_last_broadcast_stat /
 # _last_broadcast_hash). Mirrors SHA256_CACHE_MAX_SIZE so memory stays bounded
 # (~2 MB at ~200 bytes/entry) even in long-running watch sessions.
@@ -156,8 +147,8 @@ DEDUP_MAX_ENTRIES: int = 10_000
 # A writer emits a burst of IN_MODIFY/IN_ATTRIB events within milliseconds,
 # each with a DISTINCT mtime (so the stat dedup cannot collapse them); when the
 # content already matches what was propagated, every one would log a [TOUCH]
-# line and push a metadata-only update. Mirrors DIR_MODIFY_WINDOW for the same
-# reason: one line (and one propagation) per window. The final mtime still
+# line and push a metadata-only update: one line (and one propagation) per
+# window. The final mtime still
 # propagates on the close event or on the first change after the window.
 TOUCH_FOLD_WINDOW = 0.5
 
@@ -267,7 +258,6 @@ class BaseFileEventHandler(FileSystemEventHandler):
         """Drop the dedup caches for *path* so a re-created entry is re-evaluated."""
         self._last_broadcast_stat.pop(path, None)
         self._last_broadcast_hash.pop(path, None)
-        self._last_broadcast_ts.pop(path, None)
         self._last_mode.pop(path, None)
         self._last_mtime.pop(path, None)
         self._last_touch_ts.pop(path, None)
@@ -307,10 +297,7 @@ class BaseFileEventHandler(FileSystemEventHandler):
         #    editor safe-save rename). A hash match with a mode difference
         #    still propagates as a permission-only event.
         self._last_broadcast_stat: dict[str, tuple[int, int, int]] = {}
-        self._last_broadcast_hash: dict[str, str] = {}
-        # Last-broadcast monotonic timestamp per path, for the directory MODIFY
-        # window. Set and evicted in lockstep with _last_broadcast_stat/hash.
-        self._last_broadcast_ts: dict[str, float] = {}
+        self._last_broadcast_hash: dict[str, str | None] = {}
         # Per-path timestamp of the last propagated metadata-only touch, for the
         # file TOUCH fold window (a writer's burst of distinct mtimes would
         # otherwise log and push once per event). Kept beside the mode/mtime
@@ -507,7 +494,9 @@ class BaseFileEventHandler(FileSystemEventHandler):
                 log.info(touch_log_line(src_path, file_obj.size, self._cid_suffix(src_path)))
                 self._on_metadata_changed(file_obj, src_path)
 
-    def _record_broadcast(self, src_path: str, stat: tuple[int, int, int], sha256: str) -> None:
+    def _record_broadcast(
+        self, src_path: str, stat: tuple[int, int, int], sha256: str | None
+    ) -> None:
         """Record a broadcast for content dedup, evicting oldest if at capacity.
 
         Both ``_last_broadcast_stat`` and ``_last_broadcast_hash`` are updated
@@ -524,7 +513,6 @@ class BaseFileEventHandler(FileSystemEventHandler):
             self._invalidate_dedup(oldest)
         self._last_broadcast_stat[src_path] = stat
         self._last_broadcast_hash[src_path] = sha256
-        self._last_broadcast_ts[src_path] = monotonic()
         # Keep the mode baseline in step with the last PROPAGATED content, so a
         # later chmod is detected relative to the uploaded mode and not to a
         # stale pre-upload observation. stat is the 3-tuple produced by
@@ -700,21 +688,14 @@ class BaseFileEventHandler(FileSystemEventHandler):
             if current_stat == prev_stat:
                 log.debug(f'Skip unchanged (stat): "{src_path}" (dir)')
                 return
-            # Time-window dedup for directory metadata churn: a recursive
-            # operation (rmtree of an inbound delete, a deep download, a
-            # mkdir burst) fires IN_ATTRIB once per child change, each with
-            # a DISTINCT mtime the stat check above cannot collapse. A
-            # follow-up MODIFY within DIR_MODIFY_WINDOW whose mode is
-            # unchanged is folded; a mode change (chmod) never folds and
-            # falls through to broadcast.
-            last_ts = self._last_broadcast_ts.get(src_path)
-            last_mode = prev_stat[2] if prev_stat is not None else 0
-            if (
-                last_ts is not None
-                and monotonic() - last_ts < DIR_MODIFY_WINDOW
-                and current_stat[2] == last_mode
-            ):
-                log.debug(f'Skip dir modify (window): "{src_path}"')
+            # A directory event carries only its path and mode. Once the
+            # directory was broadcast, an mtime/size change with the same mode
+            # (a child created, written, renamed or removed: inotify fires
+            # IN_ATTRIB on the parent for each) tells the peers nothing, yet
+            # every peer would receive and apply it. Only a mode change (chmod)
+            # is propagated.
+            if prev_stat is not None and current_stat[2] == prev_stat[2]:
+                log.debug(f'Skip dir modify (mode unchanged): "{src_path}"')
                 return
             # A chmod changes only st_mode: mtime+size unchanged with a mode
             # change is a pure permission change (not a child add/remove), so

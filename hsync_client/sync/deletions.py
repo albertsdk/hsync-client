@@ -381,7 +381,7 @@ def _reconcile_tombstones(
     # resurrected from the server.
     from hsync_client.state.tombstones import get_payload, merge_payload
 
-    merge_payload(tombstones)
+    merge_payload(cast("dict[str, TombstoneEntry]", tombstones))
     union = get_payload()
     push_tombstones_remote(union)
     tombstones = cast("dict[str, dict]", union)
@@ -608,7 +608,9 @@ def _preserve_conflicts(
     for action in sync_actions:
         if action.name == SyncActionName.download and action.conflict:
             conflicts += 1
-            conflict_path = _save_conflict_copy(action.file)
+            conflict_path = (
+                _save_conflict_copy(action.file) if isinstance(action.file, File) else None
+            )
             if conflict_path:
                 conflict_file = File.get(conflict_path)
                 if conflict_file is not None:

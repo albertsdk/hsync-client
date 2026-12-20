@@ -308,8 +308,12 @@ losing copy — no conflict copy is made on the client side.
 
 - Timestamps are always **UTC**.
 - `<cid>` is the client ID that authored the losing version.
-- The same format is used whether the conflict is detected client-side
-  (`_save_conflict_copy` in `sync.py`) or receiver-side (`arbitration.py`).
+- The same format is used whether the conflict is detected client-side or
+  by the receiver (the server or the elected p2p master).
+- When the original name is too long for the filesystem to hold the
+  marker, `<stem>` is replaced by a fixed-length digest of the original
+  name, and `<ext>` is kept only if it still fits. Server and p2p master
+  apply the same rule.
 
 ### Chronological tie-break with deterministic fallback (no auto-merge)
 

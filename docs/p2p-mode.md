@@ -369,6 +369,7 @@ The master is elected using a **multi-criteria priority system**. Each peer inde
 
 **Rules:**
 - The `sync_direction`, `never_master`, `prefer_master` and `server_ready` flags of each peer are shared during rendezvous — through mDNS TXT records on a local network, and through the rendezvous when the group uses one — so the same election runs in both cases
+- With a shared key, a device signs the flags it publishes through the rendezvous and ignores a peer's flags unless their signature verifies: a stranger who registers on an open rendezvous bucket is listed but can never become master. Without a shared key the flags are trusted as received, so set `HSYNC_P2P_KEY` (or `HSYNC_P2P_PASSPHRASE`) on every device that uses a public rendezvous
 - A serving master (`server_ready`) keeps the role over a newcomer even if the newcomer sets `--prefer-master`; the preference wins once both are at parity on readiness
 - `--prefer-master` is **incompatible** with `--sync-direction upload-only` or `download-only` — the client will refuse to start
 - `--never-master` peers are removed from the candidate pool, so they are never elected (locally or by other peers)

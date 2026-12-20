@@ -107,7 +107,6 @@ class P2PInventoryPublisher:
         self._ack_queue: asyncio.Queue[P2PInventoryAckFrame] | None = None
         self._task: asyncio.Task[None] | None = None
         self._websocket: _PublisherWebSocket | None = None
-        self._disabled = False
         # Delivery-progress uplink: the latest sample per (file, attempt) plus a
         # set of keys with a send in flight, so a stalled socket coalesces
         # superseded samples instead of piling one coroutine per tick.
@@ -123,6 +122,9 @@ class P2PInventoryPublisher:
     def _normalize_entry(
         self, value: File | Mapping[str, object]
     ) -> P2PInventoryUpsertEntry | None:
+        raw_path: object
+        digest: object
+        size: object
         if isinstance(value, File):
             raw_path = value.filepath
             digest = value.sha256sum
@@ -250,7 +252,6 @@ class P2PInventoryPublisher:
         self._wake = asyncio.Event()
         self._ack_queue = asyncio.Queue(maxsize=1024)
         self._websocket = websocket
-        self._disabled = False
         self._task = self._loop.create_task(self._publish_loop())
         return self._task
 
@@ -398,7 +399,7 @@ class P2PInventoryPublisher:
             yield []
 
     @staticmethod
-    def _serialize(frame: P2PInventoryFrame) -> str:
+    def _serialize(frame: P2PInventoryFrame | P2PFileProgressFrame) -> str:
         return compact_json_bytes(frame).decode("utf-8")
 
     async def _await_ack(self, frame: P2PInventoryFrame) -> P2PInventoryAckFrame | None:
@@ -470,8 +471,6 @@ class P2PInventoryPublisher:
         if terminal is None:  # pragma: no cover - empty input always yields one chunk
             raise RuntimeError("inventory snapshot did not produce a terminal frame")
         ack = await self._send_with_ack(terminal)
-        if ack["status"] == "rejected":
-            self._disabled = True
         return ack["status"], generation, terminal["seq"] + 1
 
     async def _publish_deltas(self, generation: int, next_seq: int) -> tuple[str, int]:
@@ -490,8 +489,6 @@ class P2PInventoryPublisher:
             )
             ack = await self._send_with_ack(frame)
             if ack["status"] != "ok":
-                if ack["status"] == "rejected":
-                    self._disabled = True
                 return ack["status"], next_seq
             next_seq += 1
         return "ok", next_seq
@@ -517,7 +514,6 @@ class P2PInventoryPublisher:
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, P2P_INVENTORY_ACK_RETRY_MAX_S)
             except ConnectionError:
-                self._disabled = True
                 log.warning("P2P inventory publisher stopped: transport lost")
                 return
 

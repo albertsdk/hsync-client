@@ -99,33 +99,33 @@ class TestFileParseTime:
     def test_parse_datetime(self):
         """Parse datetime object to timestamp."""
         dt = datetime(2024, 1, 15, 12, 30, 0, tzinfo=UTC)
-        file = File()
+        file = File("a.txt")
         result = file._parse_time(dt)
         assert result == int(dt.timestamp())
 
     def test_parse_iso_string(self):
         """Parse ISO format string to timestamp."""
-        file = File()
+        file = File("a.txt")
         result = file._parse_time("2024-01-15T12:30:00+00:00")
         assert isinstance(result, int)
 
     def test_parse_int_timestamp(self):
         """Parse integer timestamp."""
-        file = File()
+        file = File("a.txt")
         ts = 1705320600
         result = file._parse_time(ts)
         assert result == ts
 
     def test_parse_float_timestamp(self):
         """Parse float timestamp."""
-        file = File()
+        file = File("a.txt")
         ts = 1705320600.123
         result = file._parse_time(ts)
         assert isinstance(result, int)
 
     def test_parse_none(self):
         """Parse None returns None."""
-        file = File()
+        file = File("a.txt")
         assert file._parse_time(None) is None
 
 

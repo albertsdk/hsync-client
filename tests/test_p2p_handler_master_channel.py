@@ -236,7 +236,8 @@ class TestRoleTransitionBarrier:
     """An undrained status pass must stop the transition, not race the preview."""
 
     def test_a_failed_drain_refuses_to_enter_the_requester_role(self, monkeypatch):
-        from hsync_client.cli.exitcodes import ExitCode
+        from hsync_common.exit_codes import ExitCode
+
         from hsync_client.p2p import handler as p2p_handler
 
         state = SimpleNamespace(
@@ -310,3 +311,49 @@ class TestRoleTransitionBarrier:
         )
         assert created == []
         p2p_sync.update_server_not_ready.assert_called_once()
+
+
+class TestSeederReadinessWithdrawal:
+    def test_readiness_is_withdrawn_once_not_every_master_iteration(self, monkeypatch):
+        """Regression: each master-loop iteration withdrew a seeder readiness the
+        node never announced as master, republishing its mDNS record every time."""
+        from hsync_client.p2p import handler as p2p_handler
+
+        withdrawals: list[bool] = []
+        monkeypatch.setattr(
+            p2p_handler,
+            "_stop_slave_inventory",
+            lambda _sync, _publisher, *, serving: withdrawals.append(serving),
+        )
+        monkeypatch.setattr(p2p_handler, "_MasterChannel", lambda *_a, **_k: MagicMock())
+        monkeypatch.setattr(p2p_handler, "_wire_master_ws_callbacks", lambda *_a, **_k: None)
+        monkeypatch.setattr(p2p_handler, "serve_blocks", lambda _config: True)
+        ws = SimpleNamespace(running=True, set_clients_changed_callback=MagicMock())
+        monkeypatch.setattr(p2p_handler, "_run_as_master", lambda **_k: (MagicMock(), ws))
+        monkeypatch.setattr(p2p_handler, "_stop_p2p_serving", lambda *_a, **_k: None)
+        monkeypatch.setattr(p2p_handler, "set_link_status", lambda *_a, **_k: None)
+        peer = MagicMock()
+        peer.is_master.return_value = False
+        peer.get_master_cid.return_value = None
+        state = SimpleNamespace(
+            no_master_since=None,
+            no_master_warned=False,
+            inventory_publisher=None,
+            seeder_attempted=True,  # the slave role announced readiness
+            master_channel=None,
+            master_serving=False,
+            p2p_ws_server=MagicMock(),
+            p2p_server=MagicMock(),
+        )
+
+        for _ in range(2):
+            p2p_handler._serve_master_stint(
+                state,
+                config=MagicMock(),
+                log=MagicMock(),
+                p2p_sync=MagicMock(),
+                peer_manager=peer,
+                cid_registry=None,
+            )
+
+        assert withdrawals == [True, False]

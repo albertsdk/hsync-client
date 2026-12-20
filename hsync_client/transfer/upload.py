@@ -14,6 +14,9 @@ from typing import Any, cast
 from uuid import uuid4
 
 from hsync_common.clock import parse_incoming_corrected_mtime
+from hsync_common.compression import (
+    should_compress,
+)
 from hsync_common.constants import (
     CHUNK_SIZE_SMALL,
 )
@@ -23,7 +26,7 @@ from hsync_common.hashing import compute_sha256
 from hsync_common.models.file import File
 from hsync_common.models.symlink import Symlink
 from hsync_common.models.tombstone import relpath_in_bucket
-from hsync_common.models.version import parse_version_info
+from hsync_common.models.version import FileVersion, parse_version_info
 from hsync_common.path_validation import (
     is_safe_symlink_target,
 )
@@ -79,15 +82,12 @@ from hsync_client.transfer.common import (
     _transfer_retry_params,
     is_file_stable,
 )
-from hsync_client.transfer.compression import (
-    should_compress,
-)
 from hsync_client.transfer.delta import (
     DeltaTransferError,
     prepare_delta_upload,
     upload_file_delta,
 )
-from hsync_client.transfer.download import _parse_retry_after
+from hsync_client.transfer.download import server_error
 from hsync_client.utils import (
     get_ssl_verify,
     path_lock,
@@ -104,6 +104,7 @@ from hsync_client.utils import (
 from hsync_client.utils import (
     upload_timeout as _upload_timeout,
 )
+from hsync_client.utils.http import parse_retry_after
 
 # Upload streaming chunk size (multipart bodies, plain and compressed spool).
 # Derived from the shared small tier so the client and the master never drift on
@@ -564,7 +565,7 @@ def _dispatch_upload(file: File, permissions_only: bool) -> bool:
     return True
 
 
-def _resolve_effective_version(file: File) -> dict | None:
+def _resolve_effective_version(file: File) -> FileVersion | None:
     """Return the effective local version dict for *file* (pure, no mutation).
 
     Used to record the merge base after a successful transfer. Mirrors
@@ -848,8 +849,11 @@ def _handle_upload_response(file: File, response, t0: float) -> None:
             # signal, not a substitute).
             _emit_transfer_failed("upload", file.filepath, "authentication failed")
         case 403:
-            log.error(f'Access denied uploading "{file.filepath}"')
-            _emit_transfer_failed("upload", file.filepath, "access denied")
+            # The server names the refusal (e.g. a storage or bucket quota): show
+            # it, since "access denied" alone sends the user to the wrong fix.
+            reason = _server_error_message(response) or "access denied"
+            log.error(f'Access denied uploading "{file.filepath}": {escape_loguru_markup(reason)}')
+            _emit_transfer_failed("upload", file.filepath, reason)
         case 409:
             _handle_upload_conflict_response(file, response)
         case 429:
@@ -858,11 +862,14 @@ def _handle_upload_response(file: File, response, t0: float) -> None:
             # instead of dropping the file until the next cycle/RESYNC.
             raise RateLimitedError(
                 f'Server rate-limited uploading "{file.filepath}"',
-                retry_after_s=_parse_retry_after(response.headers.get("Retry-After")),
+                retry_after_s=parse_retry_after(response.headers.get("Retry-After")),
             )
         case code if code >= 500:
             # Transient server-side failure: raise so the wrapper backs off.
-            raise ServerError(f'Server error uploading "{file.filepath}": {code}')
+            raise server_error(
+                f'Server error uploading "{file.filepath}": {code}',
+                response.headers.get("Retry-After"),
+            )
         case code:
             # 4xx (not 401/403/409): permanent — log the server's
             # diagnostic body and raise a non-retryable error. Escape
@@ -875,6 +882,16 @@ def _handle_upload_response(file: File, response, t0: float) -> None:
             raise PermanentUploadError(
                 f'Upload rejected (HTTP {code}) for "{file.filepath}": {body}'
             )
+
+
+def _server_error_message(response: Any) -> str:
+    """The ``message`` of a server error envelope, or ``""`` when absent."""
+    try:
+        body = response.json()
+    except ValueError:
+        return ""
+    message = body.get("message") if isinstance(body, dict) else None
+    return message[:200] if isinstance(message, str) else ""
 
 
 def _post_streaming_body(uri: str, headers: dict[str, str], body: Any) -> Any:

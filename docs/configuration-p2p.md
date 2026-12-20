@@ -52,10 +52,13 @@ trust each other. A user-typed `HSYNC_P2P_PASSPHRASE` only needs 12 characters
 because the client expands it to that 32-byte key with scrypt.
 
 With a rendezvous (see [Sync across networks](p2p-rendezvous.md)) the same key is also
-the rendezvous credential: the client derives the `bucket_token`
-(`HMAC-SHA256(key, "rdv/1" || bucket)[:32]`) it must present to a **protected
-bucket** or a **private node**, so it has to match the operator's `bucket=<key>`
-entry.
+the rendezvous credential: the client derives from it a `bucket_token` bound to
+the node's certificate, which it presents only when a **protected bucket** or a
+**private node** asks for it, so the key has to match the operator's
+`bucket=<key>` entry. A node that does not gate your bucket never receives the
+token. A node that asks for one can, however, test guesses of the key offline
+against it: with a node run by someone you do not share the key with, prefer a
+random key (`openssl rand -hex 32`) or a long random shared password.
 
 The `p2p` subcommand and `--prefer-master` have no environment-variable equivalents.
 The temporary-sharing flags are session-only and also have no environment

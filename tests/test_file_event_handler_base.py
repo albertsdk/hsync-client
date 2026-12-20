@@ -1763,12 +1763,12 @@ class TestFileEventHandler:
             # The chmod still propagates.
             assert mock_broadcast.call_count == 2
 
-    def test_on_modified_directory_broadcasts_after_window_expires(self):
-        """An mtime-only change after the window still broadcasts.
+    def test_on_modified_directory_mtime_only_change_is_not_broadcast(self):
+        """Regression: every child added to a directory re-broadcast it to every
+        peer although the event carries only the path and the (unchanged) mode.
 
-        The window must not over-suppress: two genuinely spaced changes to the
-        same directory (beyond DIR_MODIFY_WINDOW) each broadcast, even when the
-        mode is unchanged.
+        Once the directory was broadcast, an mtime-only change is not, however
+        far apart in time.
         """
         path = "/bucket/subdir"
         event = MagicMock()
@@ -1798,16 +1798,12 @@ class TestFileEventHandler:
             patch_sync("Path") as mock_path_cls,
             patch.object(self.handler, "_broadcast_event") as mock_broadcast,
             patch("hsync_client.remote.websocket.run_coroutine_threadsafe"),
-            patch_sync(
-                "monotonic",
-                side_effect=[0.0, 1.0, 1.5],
-            ),
         ):
             mock_path_cls.return_value.stat.side_effect = [stat1, stat2]
             self.handler.on_modified(event)
             self.handler.on_modified(event)
 
-            assert mock_broadcast.call_count == 2
+            assert mock_broadcast.call_count == 1
 
     def test_on_modified_directory_records_stat_before_broadcast(self):
         """Regression: the dedup stat is recorded *before* the broadcast.

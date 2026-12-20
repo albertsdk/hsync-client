@@ -35,7 +35,6 @@ __all__ = [
     "ArbitrationOutcome",
     "ArbitrationResult",
     "arbitrate_upload",
-    "conflicted_copy_name",
     "preserve_conflict_copy",
 ]
 

@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from .p2p_helpers import (
+    _P2P_KEY,
     _device_id,
     _p2p_start,
     _rendezvous_start,
@@ -106,8 +107,9 @@ class TestRdvRendezvous:
         finally:
             _stop_rendezvous(rendezvous)
 
+    @pytest.mark.parametrize("protected", [False, True], ids=["open", "protected"])
     def test_master_lists_a_joining_peer_without_waiting_for_the_cadence(
-        self, p2p_master_dir, p2p_slave_dir, p2p_bucket, tmp_path
+        self, p2p_master_dir, p2p_slave_dir, p2p_bucket, tmp_path, protected
     ):
         """Admitting a WebSocket pulls a sample: the peer list is never 30 s stale.
 
@@ -120,14 +122,22 @@ class TestRdvRendezvous:
         loopback source IP, so they share the per-``(IP, bucket)`` query budget
         and the refusal policy (not the pull) would decide the timing. The budget
         is a node-side anti-abuse bound, not part of the client contract.
+
+        On a node protecting the bucket with the peers' group key the same
+        configuration works unchanged: the peers present the bucket token the
+        node asks for.
         """
         # Given a loopback rendezvous started with the rate limit disabled
         rendezvous_port = _reserve_udp_port()
         ready_file = tmp_path / "rendezvous.ready"
+        node_args: tuple[str, ...] = ("--no-rate-limit",)
+        if protected:
+            keys_file = tmp_path / "group-keys"
+            keys_file.write_text(f"{p2p_bucket}={_P2P_KEY}\n", encoding="utf-8")
+            keys_file.chmod(0o600)
+            node_args += ("--protected-bucket", p2p_bucket, "--keys-file", str(keys_file))
         try:
-            rendezvous = _rendezvous_start(
-                rendezvous_port, ready_file, extra_args=("--no-rate-limit",)
-            )
+            rendezvous = _rendezvous_start(rendezvous_port, ready_file, extra_args=node_args)
         except FileNotFoundError:
             pytest.skip("hsync-rendezvous is not built (sibling repo venv missing)")
         try:

@@ -413,7 +413,7 @@ def _actions_from_remote(
                             local_file.filepath,
                             apply_corrected=apply_corrected,
                             corrected_mtime=int(remote_corrected),
-                            raw_mtime=int(remote_file.mtime),
+                            raw_mtime=int(remote_file.mtime or 0),
                         )
                 elif adopt_remote is False:
                     # Local wins: push it as a metadata-only upload. It carries

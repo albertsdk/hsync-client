@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2025 Alberto Basso
 
-"""Atomic text writes and the test-harness ready-file signalling."""
+"""Test-harness ready-file signalling."""
 
 import atexit
 import os
@@ -11,15 +11,6 @@ from hsync_common.fs import atomic_write_text
 
 _HSYNC_READY_FILE_PATH: str | None = None
 _HSYNC_READY_ATEXIT_REGISTERED = False
-
-
-def _atomic_write_text(path: Path, text: str, mode: int = 0o600) -> None:
-    """Write *text* to *path* atomically (temp file + rename), owner-only.
-
-    Thin module-local name for :func:`hsync_common.fs.atomic_write_text`, shared
-    by the test-harness ready file and the persistent device-identity file.
-    """
-    atomic_write_text(path, text, mode=mode)
 
 
 def _write_ready_file() -> None:
@@ -35,7 +26,7 @@ def _write_ready_file() -> None:
         return
     global _HSYNC_READY_FILE_PATH, _HSYNC_READY_ATEXIT_REGISTERED
     _HSYNC_READY_FILE_PATH = ready_path
-    _atomic_write_text(Path(ready_path), f"{os.getpid()}\n")
+    atomic_write_text(Path(ready_path), f"{os.getpid()}\n")
     if not _HSYNC_READY_ATEXIT_REGISTERED:
         atexit.register(_remove_ready_file)
         _HSYNC_READY_ATEXIT_REGISTERED = True

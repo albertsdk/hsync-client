@@ -12,7 +12,7 @@ from hsync_client.net.nat import CandidateEndpoint, candidate_endpoints
 
 
 def _wire(candidates):
-    return [c.as_wire() for c in candidates]
+    return [c.as_wire().model_dump() for c in candidates]
 
 
 def test_observed_ip_with_listen_port_never_the_quic_source_port():

@@ -41,8 +41,8 @@ __all__ = [
 
 def observed_address(ack: RdvAck) -> MappedAddress:
     """Public (server-reflexive) ``ip:port`` carried by a validated ``ack``."""
-    endpoint = ack["observed_endpoint"]
-    return MappedAddress(host=endpoint["ip"], port=endpoint["port"])
+    endpoint = ack.observed_endpoint
+    return MappedAddress(host=endpoint.ip, port=endpoint.port)
 
 
 @dataclass(frozen=True, slots=True)

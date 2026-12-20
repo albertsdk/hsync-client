@@ -39,6 +39,7 @@ from common import (
     measure,
     print_table,
 )
+from hsync_common.models.arbitration import conflicted_copy_name
 
 from hsync_client.config.model import set_config
 from hsync_client.state import sync_state
@@ -46,7 +47,6 @@ from hsync_client.state.backend import reset_bucket_folder_cache
 from hsync_client.sync.arbitration import (
     ArbitrationOutcome,
     arbitrate_upload,
-    conflicted_copy_name,
 )
 
 

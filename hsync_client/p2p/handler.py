@@ -9,18 +9,21 @@ master election, and WebSocket communication.
 """
 
 import os
+import socket
 import threading
 import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from hsync_common.endpoint import format_authority
-from hsync_common.protocol.rest import rest_buckets_url
+from hsync_common.exit_codes import ExitCode, exit_code_for_result
+from hsync_common.protocol.p2p import P2P_WS_CLOSE_GOING_AWAY
+from hsync_common.protocol.rest import http_to_ws, rest_buckets_url
 
-from hsync_client.cli.exitcodes import ExitCode, exit_code_for_result
 from hsync_client.config.constants import (
     HEARTBEAT_INTERVAL,
     MASTER_CLAIM_SETTLE_S,
+    MASTER_REFUSAL_PROBE_TIMEOUT_S,
     RENDEZVOUS_DEFAULT_PORT,
     WATCHER_START_RETRY_DELAY_S,
     ActionLabel,
@@ -86,8 +89,12 @@ from hsync_client.telemetry.events import (
     note_condition_standing,
     set_link_status,
 )
-from hsync_client.utils import http_to_ws
-from hsync_client.utils.http import get_http_session, http_connect_timeout, request_headers
+from hsync_client.utils.http import (
+    get_http_session,
+    get_ssl_verify,
+    http_connect_timeout,
+    request_headers,
+)
 
 if TYPE_CHECKING:
     from hsync_client.config.model import HsyncConfig
@@ -280,13 +287,15 @@ def run_p2p_mode(config: "HsyncConfig", log: Any) -> int:
     finally:
         if state.master_channel is not None:
             state.master_channel.close()
-        _stop_p2p_serving(state.p2p_ws_server, state.p2p_server)
+        # The process is leaving: tell the slaves, so they elect the successor
+        # without waiting out the heartbeat window.
+        _stop_p2p_serving(state.p2p_ws_server, state.p2p_server, close_code=P2P_WS_CLOSE_GOING_AWAY)
         _close_direct_tunnel()
         _close_relay_dialer()
         _stop_slave_inventory(
             p2p_sync,
             state.inventory_publisher,
-            serving=serve_blocks(config),
+            serving=state.seeder_attempted and serve_blocks(config),
         )
         state.p2p_server.stop()
         p2p_sync.stop()
@@ -393,10 +402,13 @@ def _serve_master_stint(
     """Serve one master stint; return ``False`` when the loop must stop."""
     state.no_master_since = None
     state.no_master_warned = False
+    # Readiness is withdrawn only if the slave role announced it: this runs on
+    # every master-loop iteration, and an unconditional withdrawal republished
+    # the mDNS record each time.
     _stop_slave_inventory(
         p2p_sync,
         state.inventory_publisher,
-        serving=serve_blocks(config),
+        serving=state.seeder_attempted and serve_blocks(config),
     )
     state.inventory_publisher = None
     state.seeder_attempted = False
@@ -566,6 +578,22 @@ def _request_immediate_retry() -> None:
     """Skip the next rendezvous wait: the link just failed, the answer is due now."""
     global _retry_immediately
     _retry_immediately = True
+
+
+def _master_refuses_connections(host: str, port: int) -> bool:
+    """Whether the master's port actively refuses a connection (process gone).
+
+    Only a refusal counts: a reachable host whose port is closed has no master
+    process any more. A timeout or any other error is ambiguous (a link blip
+    looks the same) and leaves the master to the heartbeat window.
+    """
+    try:
+        with socket.create_connection((host, port), timeout=MASTER_REFUSAL_PROBE_TIMEOUT_S):
+            return False
+    except ConnectionRefusedError:
+        return True
+    except OSError:
+        return False
 
 
 def _session_loss_warrants_immediate_retry(session_started: float) -> bool:
@@ -975,11 +1003,15 @@ def _start_presence_bootstrap(
                 }
                 if token is not None:
                     params["token"] = token
+                # The pinned adapter disables chain validation only in its pool
+                # context; requests' default ``verify=True`` re-enables it and
+                # refuses the self-signed master certificate.
                 response = session.get(
                     url,
                     params=params,
                     headers=request_headers(),
                     timeout=timeout,
+                    verify=get_ssl_verify(),
                 )
                 if response.status_code == 403:
                     # The serving stint changed (or the token expired): the next
@@ -1484,8 +1516,9 @@ def _run_as_slave(
             )
             endpoint_guard.start()
         session_started = time.monotonic()
+        master_left = False
         try:
-            run(
+            master_left = run(
                 _with_stdin_commands(
                     log,
                     p2p_websocket_client(
@@ -1524,6 +1557,15 @@ def _run_as_slave(
         # The WebSocket is down: clear the liveness mark so a master that died
         # mid-session is demoted by the sweep below, then re-enter rendezvous.
         peer_manager.mark_peer_disconnected(master.cid)
+        if master_left:
+            # The master announced its shutdown: elect the successor now rather
+            # than reconnecting to a node that is going away.
+            peer_manager.depart_peer(master.cid)
+        elif not tunneled and _master_refuses_connections(master_host, master_port):
+            # The master crashed without a close: its port now refuses
+            # connections, which is the same proof of departure.
+            log.info(f"Master no longer accepts connections: {master.cid}")
+            peer_manager.depart_peer(master.cid)
         # A dead transport is a fact, not a timeout: retry at once instead of
         # waiting a heartbeat. A session that barely lived is flapping, so the
         # normal cadence — the throttle against a full re-sync loop — still

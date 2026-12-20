@@ -165,7 +165,7 @@ class SyncCycleResult:
     """Outcome of a single sync cycle — the single source of truth for it.
 
     Populated by :func:`sync` and mapped to a process exit code by
-    :func:`hsync_client.cli.exitcodes.exit_code_for_result`; the same counters
+    :func:`hsync_common.exit_codes.exit_code_for_result`; the same counters
     travel on the ``sync_complete`` UI event so a front-end reports what the
     engine did instead of reconstructing it from the event stream (which never
     sees deletes, renames or metadata-only actions).

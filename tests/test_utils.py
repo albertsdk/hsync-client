@@ -9,16 +9,16 @@ import threading
 import time
 from unittest.mock import patch
 
+from hsync_common.ids import mint_cid
 from hsync_common.path_validation import is_valid_filename
+from hsync_common.permissions import get_permissions
 
 from hsync_client.config.model import CONFIG, set_config
 from hsync_client.utils import (
     WatchBudget,
     _suppress_insecure_warning,
     ensure_str_path,
-    get_cid,
     get_http_session,
-    get_permissions,
     get_ssl_verify,
     inotify_watch_budget,
     is_same_paths,
@@ -232,40 +232,40 @@ class TestIsSamePaths:
         assert is_same_paths("/tmp/file1.txt", "/tmp/file2.txt") is False
 
 
-class TestGetCid:
-    """Tests for get_cid function (NanoID-style)."""
+class TestMintCid:
+    """Tests for the shared CID generator (NanoID-style)."""
 
     def test_default_length(self):
         """Test default CID length is 21 (NanoID standard)."""
-        cid = get_cid()
+        cid = mint_cid()
         assert len(cid) == 21
 
     def test_custom_length(self):
         """Test custom CID length."""
-        cid = get_cid(length=32)
+        cid = mint_cid(length=32)
         assert len(cid) == 32
 
     def test_alphanumeric_characters(self):
         """Test CID contains only strictly alphanumeric characters (A-Za-z0-9)."""
-        cid = get_cid(length=100)
+        cid = mint_cid(length=100)
         valid_chars = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
         assert all(c in valid_chars for c in cid)
 
     def test_unique_cids(self):
         """Test CIDs are unique (cryptographically secure)."""
-        cids = [get_cid() for _ in range(100)]
+        cids = [mint_cid() for _ in range(100)]
         assert len(set(cids)) == 100
 
     def test_no_special_chars(self):
         """Test CID never contains - or _ (always starts alphanumeric)."""
         # Generate many CIDs; none may contain the old URL-safe specials.
-        cids = "".join(get_cid() for _ in range(100))
+        cids = "".join(mint_cid() for _ in range(100))
         assert "-" not in cids and "_" not in cids
 
     def test_first_char_always_alphanumeric(self):
         """Every generated CID starts with a letter or digit, never -/_."""
         for _ in range(200):
-            assert get_cid()[0].isalnum()
+            assert mint_cid()[0].isalnum()
 
 
 class TestGetPermissions:

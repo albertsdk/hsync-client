@@ -5,7 +5,7 @@
 Tests for process exit codes and one-shot cycle statistics.
 
 Covers:
-- ``hsync_client.cli.exitcodes``: the code table and its priority order.
+- ``hsync_common.exit_codes``: the code table and its priority order (client view).
 - ``hsync_client.sync.transfers._execute_parallel_transfers``: failed-transfer counting.
 - ``run_sync`` mapping from a cycle verdict to a process exit code
   (automation contract documented in ``docs/scheduling.md``).
@@ -15,8 +15,8 @@ import asyncio
 from unittest.mock import MagicMock, patch
 
 import pytest
+from hsync_common.exit_codes import ExitCode, exit_code_for_result
 
-from hsync_client.cli.exitcodes import ExitCode, exit_code_for_result
 from hsync_client.sync.cycle import SyncCycleResult
 
 

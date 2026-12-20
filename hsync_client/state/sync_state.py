@@ -29,6 +29,7 @@ from hsync_common.models.file import File
 from hsync_common.models.store_registry import PerKeyStores
 from hsync_common.models.tombstone import relpath_in_bucket
 from hsync_common.models.version import (
+    FileVersion,
     SyncStateStore,
     VersionInfo,
     merge_vclocks,
@@ -188,7 +189,7 @@ def mtime_diverges(local_mtime: int, remote_mtime: int) -> bool:
     return abs(local_mtime - remote_mtime) > MTIME_PROPAGATION_TOLERANCE_SECONDS
 
 
-def local_version_for_compare(abs_path: str, current_hash: str | None) -> dict | None:
+def local_version_for_compare(abs_path: str, current_hash: str | None) -> FileVersion | None:
     """Return the *effective* version for comparison without persisting (pure).
 
     If the current content hash differs from the stored base, a ticked copy is
@@ -202,7 +203,7 @@ def local_version_for_compare(abs_path: str, current_hash: str | None) -> dict |
 def local_version_and_base(
     abs_path: str,
     current_hash: str | None,
-) -> tuple[dict | None, str | None]:
+) -> tuple[FileVersion | None, str | None]:
     """Return ``(effective_version, stored_base_hash)`` in one store read.
 
     The reconcile core used to call :func:`local_version_for_compare` and then
@@ -215,7 +216,9 @@ def local_version_and_base(
     return _local_compare(abs_path, current_hash)
 
 
-def _mint_clock(relpath: str, entry: dict | None, cid: str, *, reserve: bool) -> dict[str, int]:
+def _mint_clock(
+    relpath: str, entry: FileVersion | None, cid: str, *, reserve: bool
+) -> dict[str, int]:
     """Advance a path's clock, seeded from the deletion marker it superseded.
 
     A path re-created after a deletion has no stored version (the delete removed
@@ -250,7 +253,7 @@ def _mint_clock(relpath: str, entry: dict | None, cid: str, *, reserve: bool) ->
 def _local_compare(
     abs_path: str,
     current_hash: str | None,
-) -> tuple[dict | None, str | None]:
+) -> tuple[FileVersion | None, str | None]:
     relpath = relpath_in_bucket(abs_path, bucket_dir())
     if not relpath:
         return None, None
@@ -295,7 +298,7 @@ def _local_compare(
 
 def note_local_edit_and_version(
     abs_path: str, current_hash: str, *, touch: bool = False
-) -> tuple[bool, dict | None]:
+) -> tuple[bool, FileVersion | None]:
     """Persist a self-recorded local edit and return the version to publish.
 
     One store read and one corrected-mtime stat serve both steps: the master
@@ -480,7 +483,7 @@ def version_info_for_path(abs_path: str) -> VersionInfo | None:
 
 def merge_and_record(
     abs_path: str,
-    base_hash: str,
+    base_hash: str | None,
     remote_vclock: dict[str, int] | None,
     remote_corrected_mtime: int = 0,
 ) -> None:

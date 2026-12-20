@@ -53,6 +53,7 @@ from hsync_client.telemetry.events import (
     emit_event,
 )
 from hsync_client.utils import (
+    make_dirs_recorded,
     set_permissions,
     set_permissions_on_dir,
 )
@@ -102,9 +103,8 @@ def _save_conflict_copy(file: File) -> str | None:
 
     if not src_path.exists():
         return None
+    from hsync_common.models.arbitration import conflicted_copy_name
     from hsync_common.time_utils import conflict_timestamp
-
-    from hsync_client.sync.arbitration import conflicted_copy_name
 
     ts = conflict_timestamp()
     conflict_path = conflicted_copy_name(str(src_path), paths.CONFIG.get("CID", ""), ts)
@@ -164,9 +164,14 @@ def update_dir(data: dict, *, create: bool = True) -> Dir | None:
     if dir:
         # Directory exists - check if permissions need updating
         dir_data = Dir.from_dict(data, paths.CONFIG["LOCAL_BUCKET"])
-        if dir.path and _directory_permissions_diverge(dir.permissions, dir_data.permissions):
-            dir.permissions = dir_data.permissions
-            set_permissions_on_dir(dir.path, dir.permissions)
+        remote_permissions = dir_data.permissions
+        if (
+            dir.path
+            and remote_permissions
+            and _directory_permissions_diverge(dir.permissions, remote_permissions)
+        ):
+            dir.permissions = remote_permissions
+            set_permissions_on_dir(dir.path, remote_permissions)
     else:
         if not create:
             log.debug(
@@ -183,7 +188,7 @@ def update_dir(data: dict, *, create: bool = True) -> Dir | None:
                     f'skipping "{dir.path}"'
                 )
                 return dir
-            Path(dir.path).mkdir(parents=True, exist_ok=True)
+            make_dirs_recorded(dir.path)
             emit_event(UiEventName.dir_created, path=dir.path)
             if dir.permissions:
                 set_permissions_on_dir(dir.path, dir.permissions)
@@ -312,7 +317,7 @@ def _converge_identical_content(
                 file.filepath,
                 apply_corrected=apply_corrected,
                 corrected_mtime=int(remote_corrected),
-                raw_mtime=int(file_data.mtime),
+                raw_mtime=int(file_data.mtime or 0),
             )
             sync_state.merge_and_record(file.filepath, file.sha256sum, remote_vclock)
             inventory_observer.upsert(file)

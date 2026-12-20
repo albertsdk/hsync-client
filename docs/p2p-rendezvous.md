@@ -21,8 +21,8 @@ network without a round trip through the node.
   disables verification and is meant for loopback/tests only.
 - The **same rendezvous** configured on every device of the group.
 - A **group key** if the rendezvous is private (`--private`) or the bucket is
-  protected: the client derives the token with
-  `HMAC-SHA256(key, "rdv/1" || bucket)[:32]`. Supply the secret as
+  protected: the client derives from it a token bound to that rendezvous and
+  sends it only when the rendezvous asks for it. Supply the secret as
   `HSYNC_P2P_PASSPHRASE` (at least 12 characters; derived with scrypt) or as
   `HSYNC_P2P_KEY` (a full key of at least 32 characters). The rendezvous always
   holds the **raw derived key** in its `bucket=<key>` line: for a passphrase

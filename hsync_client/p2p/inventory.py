@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
 from types import MappingProxyType
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeIs
 
 from hsync_common.hashing import sha256_hex
 from hsync_common.ids import is_valid_cid
@@ -34,7 +34,9 @@ from hsync_common.protocol.peer_download import (
     P2P_SERVE_SLOTS_MAX,
     P2P_WIRE_INT_MAX,
     P2PInventoryAckFrame,
+    P2PInventoryEntry,
     P2PInventoryFrame,
+    P2PInventoryUpsertEntry,
     P2PSourceFile,
     build_p2p_inventory_ack,
     validate_p2p_inventory_frame,
@@ -63,6 +65,10 @@ _RESET_STAGING_BY_TOKEN = f"UPDATE inventory_sessions SET {_STAGING_RESET_SET} W
 _RESET_STAGING_BY_CID_TOKEN = (
     f"UPDATE inventory_sessions SET {_STAGING_RESET_SET} WHERE cid = ? AND token = ?"
 )
+
+
+def _is_upsert(entry: P2PInventoryEntry) -> TypeIs[P2PInventoryUpsertEntry]:
+    return "sha256" in entry
 
 
 def _canonical_snapshot_digest(frame: P2PInventoryFrame) -> str:
@@ -663,7 +669,8 @@ class P2PInventoryStore:
             wanted = expected if gen == int(phase_gen) else 0
             return self._resync_locked(cid, token, gen=gen, expected=wanted)
 
-        entries = frame["entries"]
+        # The validator admits only upserts into a snapshot.
+        entries = [entry for entry in frame["entries"] if _is_upsert(entry)]
         paths = [entry["path"] for entry in entries]
         if paths:
             placeholders = ",".join("?" for _ in paths)
@@ -765,7 +772,7 @@ class P2PInventoryStore:
                 (self._bucket, cid, *paths),
             ).fetchall()
         }
-        upserts = [entry for entry in frame["entries"] if "sha256" in entry]
+        upserts = [entry for entry in frame["entries"] if _is_upsert(entry)]
         deletes = [entry for entry in frame["entries"] if "deleted" in entry]
         added = sum(1 for entry in upserts if entry["path"] not in existing)
         removed = sum(1 for entry in deletes if entry["path"] in existing)
@@ -804,7 +811,7 @@ class P2PInventoryStore:
                 )
         else:
             for entry in frame["entries"]:
-                if "sha256" in entry:
+                if _is_upsert(entry):
                     self._conn.execute(
                         """
                         INSERT INTO inventory_holders(bucket, cid, path, sha256, size)

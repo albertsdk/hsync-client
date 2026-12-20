@@ -3,11 +3,11 @@
 
 """HTTP/SSL helpers: fingerprint-pinned sessions, request wrappers, TLS hints."""
 
+import math
 import threading
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, cast
 
-from hsync_common.protocol import rest as rest_protocol
 from hsync_common.protocol.events import ConnectionErrorCode
 
 from hsync_client.config.constants import (
@@ -71,11 +71,6 @@ def request_headers() -> dict[str, str]:
     if not isinstance(req_headers, dict):
         return {}
     return {k: v for k, v in req_headers.items() if isinstance(k, str) and isinstance(v, str)}
-
-
-def http_to_ws(url: str) -> str:
-    """Return the WebSocket URL for an HTTP(S) *url* (shared implementation)."""
-    return rest_protocol.http_to_ws(url)
 
 
 def http_connect_timeout() -> float:
@@ -436,3 +431,24 @@ def classify_connection_error(exc: BaseException) -> str:
     if "proxy" in detail:
         return ConnectionErrorCode.proxy.value
     return ConnectionErrorCode.unknown.value
+
+
+def parse_retry_after(value: str | None) -> float | None:
+    """Parse a ``Retry-After`` delay in seconds, or ``None`` when unusable.
+
+    Only the delay-seconds form is honoured (HTTP-date is not used by the P2P
+    seeder); unparseable, negative or non-finite values fall back to the local
+    default so a malformed header can never stall the requester. ``nan`` must be
+    rejected here: it parses as a float and survives every ``< 0`` comparison, so
+    a later ``sleep()`` on it raises ``ValueError`` instead of the transfer being
+    retried.
+    """
+    if not value or not isinstance(value, str):
+        return None
+    try:
+        seconds = float(value.strip())
+    except ValueError:
+        return None
+    if not math.isfinite(seconds) or seconds < 0:
+        return None
+    return seconds

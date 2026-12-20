@@ -162,10 +162,11 @@ def load_or_create_device_identity() -> DeviceIdentity:
         pass  # missing or unreadable: generate below
 
     if device_id is None:
-        from hsync_client.utils import _atomic_write_text, get_cid
+        from hsync_common.fs import atomic_write_text
+        from hsync_common.ids import mint_cid
 
-        device_id = get_cid()
-        _atomic_write_text(id_path, device_id + "\n")
+        device_id = mint_cid()
+        atomic_write_text(id_path, device_id + "\n")
         log.info(f"Generated persistent device ID: {device_id}")
     else:
         log.info(f"Loaded persistent device ID: {device_id}")

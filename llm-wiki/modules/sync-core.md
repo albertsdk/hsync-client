@@ -202,7 +202,10 @@ end is guaranteed by `finally`. Deletes, renames and empty directories are not i
 the queue: they are applied inline with their own immediate events, and the
 complete action plan stays the preview contract. A cycle preceded by a preview
 re-announces the same rows idempotently. The per-file payload is the shared
-`hsync_client/telemetry/plan_events.py::emit_file_verdict` the preview uses too.
+`hsync_client/telemetry/plan_events.py::emit_file_verdict` the preview uses too. Its `size` comes from
+`hsync_client/telemetry/plan_events.py::transfer_size`: a symlink row (also a
+blocked `download_symlink`/`upload_symlink`) reports `0`, since a link is
+replicated structurally and has no byte size.
 
 An empty directory is synchronised as its internal `.hsynckeep` sentinel, which
 stays out of the plan (never user content). The directory itself is user
@@ -566,9 +569,9 @@ caller falls back to a full transfer.
 | Symbol | Line | Role |
 | ------ | ---- | ---- |
 | `download_file` / `_download_file_attempt` | `transfer.py` | per-path lock + retry wrapper around the frozen source order: master delta, ranked exact-hash peer full downloads, canonical master full fallback. Peer failures advance immediately; only final master transient errors reach retry. Every source uses an explicit certificate fingerprint/session, a completed body must match listing size + SHA-256, and peer success adds `source_cid` to the transfer event |
-| `_download_from_source_attempt` | `transfer.py` | shared peer/master streaming implementation; an 80-line orchestrator over named phases: `_prepare_download_target` (`_DownloadTarget`: destination, `.part` path, `existed_at_start` + marker snapshot), pre-flight shortcuts (`_already_up_to_date` (mtime shortcut + hash proof), `_try_delta_download`, `_resolve_resume_offset`, `_has_download_space`, the `MAX_INBOUND_SIZE` gate), `_open_download_stream` (`_OpenedDownload`: `_build_download_request` + GET + `_accept_download_response` status/`Content-Range`), and `_stream_download_body` (in-flight `.part` registration, `_validate_download_headers` (`_DownloadPlan`), the body stream, digest verify, pre-commit re-validation, `_finalize_download`, `finally` cleanup). `_peer_only_failure` is the single two-channel branch: a defect raises `_PeerSourceFailure` on a seeder and is logged/swallowed on the master. A valid interrupted prefix survives across sources; `206` requires the exact start/total `Content-Range`; range requests force `identity`; fresh peers may negotiate zstd. `Content-Length` is checked against wire bytes while decoded bytes are checked against listing size. Malformed range/total/source hash or completed hash mismatch deletes `.part`; a resumed master hash mismatch retries that master once from byte zero. The destination is **pre-commit re-validated**: `existed_at_start` + `deletion_marker_snapshot` captured before the body, re-checked with `tombstones.destination_mutation_since` right before `replace` — a destination deleted, renamed away or recreated while the body streamed is never resurrected or clobbered (the `.part` is discarded so the next cycle re-plans) |
+| `_download_from_source_attempt` | `transfer.py` | shared peer/master streaming implementation; an 80-line orchestrator over named phases: `_prepare_download_target` (`_DownloadTarget`: destination, `.part` path, `existed_at_start` + marker snapshot), pre-flight shortcuts (`_already_up_to_date` (mtime shortcut + hash proof), `_try_delta_download`, `_resolve_resume_offset`, `_has_download_space`, the `MAX_INBOUND_SIZE` gate), `_open_download_stream` (`_OpenedDownload`: `_build_download_request` + GET + `_accept_download_response` status/`Content-Range`), and `_stream_download_body` (in-flight `.part` registration, `_validate_download_headers` (`_DownloadPlan`), the body stream, digest verify, pre-commit re-validation, `_finalize_download`, `finally` cleanup). `_peer_only_failure` is the single two-channel branch: a defect raises `_PeerSourceFailure` on a seeder and is logged/swallowed on the master. A valid interrupted prefix survives across sources; `206` requires the exact start/total `Content-Range`; range requests force `identity`; fresh peers may negotiate zstd. `Content-Length` is checked against wire bytes while decoded bytes are checked against listing size. Malformed range/total/source hash or completed hash mismatch deletes `.part`; a resumed master hash mismatch retries that master once from byte zero. The destination is **pre-commit re-validated**: `existed_at_start` + `deletion_marker_snapshot` captured before the body, re-checked with `tombstones.destination_mutation_since` right before `replace` — a destination deleted, renamed away or recreated while the body streamed is never resurrected or clobbered (the `.part` is discarded so the next cycle re-plans). The listing's mtime and mode are stamped on the verified `.part` **before** the rename (`hsync_client/transfer/common.py::apply_remote_metadata`, also called by `hsync_client/transfer/delta.py::download_file_delta`, where a failure falls back to the full transfer): the file enters the watched tree once, complete, so a slave's watcher never sees a post-commit `chmod` (`IN_ATTRIB`) it would classify as a local mode change and upload back |
 | download read chunk | `adaptive_chunk_size` (hsync-common) | tier chosen from the listing size (`CHUNK_SIZE_SMALL/MEDIUM/LARGE`). The sub-1MB tier is 256 KB so a typical burst file is read in **one** iteration: each iteration pays a frame read, the throttle wrapper, one `hash.update` and a write, which at an 8 KB tier would make a 200 KB file pay 26 iterations. A/B on the HTTPS apply path with incompressible payloads: 5.5 ms CPU/file at 8 KB vs 4.3 ms at 256 KB; above ~1 MB the tier is neutral, so it only bounds buffering (`CHUNK_SIZE_LARGE × MAX_CONCURRENT_TRANSFERS`). The end-to-end burst probe could not resolve the saving (the LAN apply path spends ~15 ms CPU/file for reasons still unattributed) |
-| `upload_file` / `_upload_file_attempt` | `hsync_client/transfer/upload.py::upload_file` / `hsync_client/transfer/upload.py::_upload_file_attempt` | retry wrapper + one attempt; resumable via `.part` + offset, but the resumable-upload status probe is skipped below `UPLOAD_STATUS_PREFLIGHT_MIN_SIZE` (1 MiB) for non-permission uploads — a fresh transfer is cheaper than the extra round trip, a stale server-side partial is discarded by the offset=0 POST and an already-complete file is caught by the 409 dedup, while resume is kept for large files; delta upload attempted first via `delta_transfer.upload_delta`. The compressed branch **stream-compresses to a temp file** (`_compress_to_temp_file` → `hsync_common.compress_file_to_file`) and streams it as a regular file part: neither the source nor the zstd frame is ever fully resident in RAM. A `202` partial on the standard branch is a **retryable, resumable outcome**: `_upload_file_attempt` raises `ServerError` so the wrapper re-probes `_get_upload_status` and resumes, and the terminal `transfer_failed` is published once the retries are exhausted (the Desktop row never stays frozen). A resumed upload **anchors** its first progress sample at the resuming offset before the first chunk (`hsync_client/telemetry/progress.py::ProgressReporter.update`), so the Desktop's short rate window never reads the jump as an instantaneous burst. Both branches own a local reporter in p2p too (the wire size for the compressed one): the master's delivery echo only supersedes it while its frames keep arriving, and a 401/403 answer closes the in-flight row with `transfer_failed` |
+| `upload_file` / `_upload_file_attempt` | `hsync_client/transfer/upload.py::upload_file` / `hsync_client/transfer/upload.py::_upload_file_attempt` | retry wrapper + one attempt; resumable via `.part` + offset, but the resumable-upload status probe is skipped below `UPLOAD_STATUS_PREFLIGHT_MIN_SIZE` (1 MiB) for non-permission uploads — a fresh transfer is cheaper than the extra round trip, a stale server-side partial is discarded by the offset=0 POST and an already-complete file is caught by the 409 dedup, while resume is kept for large files; delta upload attempted first via `delta_transfer.upload_delta`. The compressed branch **stream-compresses to a temp file** (`_compress_to_temp_file` → `hsync_common.compress_file_to_file`) and streams it as a regular file part: neither the source nor the zstd frame is ever fully resident in RAM. A `202` partial on the standard branch is a **retryable, resumable outcome**: `_upload_file_attempt` raises `ServerError` so the wrapper re-probes `_get_upload_status` and resumes, and the terminal `transfer_failed` is published once the retries are exhausted (the Desktop row never stays frozen). A resumed upload **anchors** its first progress sample at the resuming offset before the first chunk (`hsync_client/telemetry/progress.py::ProgressReporter.update`), so the Desktop's short rate window never reads the jump as an instantaneous burst. Both branches own a local reporter in p2p too (the wire size for the compressed one): the master's delivery echo only supersedes it while its frames keep arriving, and a 401/403 answer closes the in-flight row with `transfer_failed`; a 403 carries the server's `message` (e.g. the storage quota refusal) into the log and event, via `hsync_client/transfer/upload.py::_server_error_message` |
 | `_get_upload_status` | `hsync_client/transfer/upload.py::_get_upload_status` | query server for resume offset; not called for small non-permission uploads (see `upload_file`) |
 | `delete_file_remote` / `rename_file_remote` / `wire_relpath` | `hsync_client/transfer/upload.py::delete_file_remote` / `hsync_client/transfer/upload.py::rename_file_remote` / `hsync_client/transfer/upload.py::wire_relpath` | the two outbound mutations of the reconcile. `wire_relpath` normalises a `File` (remote listing or local scan) to the bucket-relative path a peer may touch. `delete_file_remote` speaks each transport's DELETE contract (server form fields, p2p query params). `rename_file_remote` sends the single shared rename contract (`PATCH …/files?src&dst&expected_sha256&mtime&permissions`) and returns the decoded `{file, version}` payload, or `None` on 404/405/409 so the caller falls back to delete + upload; any other non-200 is a `ServerError` |
 | `is_file_stable` / `_file_already_settled` / `_wait_for_stable_file` | `transfer.py` | size+mtime-ns stability gate: the probe is the shared `hsync_common/fs.py::file_signature` (same identity used by the TOCTOU guard; an unreadable/deleted file counts as stable so the caller's `open` reports it); `from_closed` → 0.3s re-check; conservative path skips the 5s poll when mtime is already older than `STABILITY_DELAY` (reconcile / atomic rename); otherwise poll until `MAX_WAIT_TIMEOUT` **seconds elapse on a monotonic deadline** (each probe costs `STABILITY_DELAY`, so the budget is not an iteration count) |
@@ -668,10 +671,19 @@ Transfers are serialized per local path via `utils.path_lock` (`hsync_client/uti
 Retry policy: `retry.retry_on_transient_transfer_error` (`hsync_client/runtime/retry.py::retry_on_transient_transfer_error`); params
 from `hsync_client/config/constants.py::TRANSFER_RETRY_ATTEMPTS_DEFAULT`–`hsync_client/config/constants.py::TRANSFER_RETRY_MAX_WAIT_DEFAULT`.
 A 429 (``RateLimitedError``, `hsync_client/runtime/errors.py::RateLimitedError`) is
-transient, not a permanent 4xx: both the master download and the upload raise it
-and the wait is `retry._RetryAfterWait` (`hsync_client/runtime/retry.py::_RetryAfterWait`),
-which takes the server's `Retry-After` when present, capped at the per-file
-`max_wait`. A peer 429 is deferred like a 503 (`PeerFailureKind.busy`).
+transient, not a permanent 4xx: both the master download and the upload raise it.
+A 5xx becomes `ServerBusyError` (`hsync_client/runtime/errors.py::ServerBusyError`,
+the base of `RateLimitedError`) when it carries a usable `Retry-After`, otherwise a
+plain `ServerError` (`hsync_client/transfer/download.py::server_error`; the header is
+parsed by `hsync_client/utils/http.py::parse_retry_after`). The wait is
+`retry._RetryAfterWait` (`hsync_client/runtime/retry.py::_RetryAfterWait`): the
+server's `Retry-After` when present, floored at `min_wait` and capped at `max_wait`.
+The stop is `retry._StopAfterFailures` (`hsync_client/runtime/retry.py::_StopAfterFailures`):
+a failure carrying a `Retry-After` is a **deferral** that does not spend an attempt,
+bounded in total time by `hsync_client/config/constants.py::TRANSFER_BUSY_BUDGET_S`
+from the first attempt. A burst of load-shedding refusals therefore no longer
+exhausts a file's budget and leaves it to the next cycle. A peer 429 is deferred
+like a 503 (`PeerFailureKind.busy`).
 
 ## event_dispatch.py — apply inbound events
 
@@ -705,7 +717,10 @@ delivers the `IN_ATTRIB` of a move-out while the vacated path is still
 A directory this node materialised is reported through
 `EventDispatchContext.record_inbound_dir`
 (`hsync_client/sync/event_dispatch.py::EventDispatchContext`), so the watcher does not
-announce it back to the peer that owns it.
+announce it back to the peer that owns it. Every directory an inbound event
+created or re-moded is also reported through
+`EventDispatchContext.record_inbound_dir_mode` while the echo mark still holds,
+so the node's chmod detection takes the applied mode as its baseline.
 
 Each event is applied to completion by the dispatcher: the `added`/`modified` file
 branch awaits `update_file` on a worker thread with the **mark/unmark** echo
@@ -972,6 +987,13 @@ would be silently dropped: the standard emitter produces a `FileCreatedEvent`, w
 `on_created` deliberately ignores on inotify (a plain `IN_CREATE` fires while
 the file is still being written — content propagates via `on_closed`, which a
 move-in never emits).
+The p2p slave maps a move-in the same way through
+`hsync_client/p2p/ws/handlers.py::P2PSlaveFileEventHandler.on_created`, whose
+file branch defers every created file (empty ones included) to
+`hsync_client/p2p/ws/handlers.py::P2PSlaveFileEventHandler._schedule_create_upload`:
+a later `on_closed` cancels the timer, and a file that gets no close (a move-in,
+or a file already inside a directory when its watch was added, which watchdog
+reports only with a simulated `IN_CREATE`) is uploaded when it fires.
 
 **Local rename UI event** (`on_moved`, `hsync_client/sync/file_event_handler.py::BaseFileEventHandler.on_moved`): when a
 real rename is broadcast to peers/server, the originating side also emits
@@ -983,6 +1005,12 @@ identity could count a locally renamed-then-edited file twice. `Event.__init__`
 already strips the bucket prefix from `message.src`/`dst`, hence the raw
 `src_path`/`dst_path` are used. Emitted for files and directories alike; a no-op
 when no events fd is attached.
+
+**Inbound rename link confinement**: before applying a `renamed` event,
+`hsync_client/sync/event_dispatch.py::_rename_path` checks
+`hsync-common/hsync_common/path_validation.py::links_stay_confined`. A move would
+rebase relative links inside a moved directory, so one that would aim a link
+outside the bucket is skipped with a `SECURITY` warning instead of applied.
 
 **Stdin command reader guard** (`hsync_client/cli/stdin.py::_BoundedLineReader`): `epoll` cannot
 register every file type — `/dev/null` and regular files fail with `EPERM`,
@@ -1060,7 +1088,7 @@ preceding no-op close):
   **distinct** mtime, so the stat dedup cannot collapse them) fold inside
   `hsync_client/sync/file_event_handler.py::TOUCH_FOLD_WINDOW` (0.5s) through
   `hsync_client/sync/file_event_handler.py::fold_metadata_touch`: one line and one propagation per
-  window, mirroring the directory `DIR_MODIFY_WINDOW`. The final mtime still
+  window. The final mtime still
   propagates on the close event (`on_closed` → `_process_file_ready`) or on the
   first change after the window.
 - **Non-inotify platforms**: the same mode comparison lives in stage 2 of
@@ -1101,9 +1129,15 @@ appear in the `/files` listing):
   slave's directory-chmod line.
 - **p2p slave watcher** (Linux IN_ATTRIB): the slave keeps a `_last_dir_mode`
   map and, on a mode change, pushes the directory through `POST /dirs` with
-  `permissions` set (`_propagate_dir_permission_change`, `p2p_websocket.py`);
+  `permissions` set
+  (`hsync_client/p2p/ws/handlers.py::P2PSlaveFileEventHandler._propagate_dir_permission_change`);
   the master applies the mode (owner rwx floor) and its watcher re-broadcasts
-  the change.
+  the change. The baseline is seeded by the directory's own create (which
+  sends its mode too, so a `mkdir` + `chmod` is never lost as a "first
+  observation") and by every inbound apply
+  (`P2PSlaveFileEventHandler.record_inbound_dir_mode`, invoked inside the echo
+  mark), so the IN_ATTRIB an inbound apply fires is not pushed back as a local
+  chmod.
 - **Inbound events**: `update_dir` (`sync.py`) applies the remote mode with
   the owner rwx floor via `set_permissions_on_dir` (`utils/permissions.py`) — a peer mode
   like `000` can never lock the receiver out of its own storage.
@@ -1187,20 +1221,14 @@ change updates the directory mtime and is never skipped. The log carries a
 `(dir)` annotation to distinguish these directory-level metadata events from
 file content changes.
 
-**Directory-modify time window** (same branch): the stat check alone cannot
-collapse the burst of a recursive operation — each child create/remove bumps
-the directory mtime, so every `IN_ATTRIB` has a *distinct* `(mtime_ns, size,
-mode)` and passes the stat check. A second guard folds a follow-up `MODIFY`
-for the same path within `DIR_MODIFY_WINDOW` (0.1s, `file_event_handler.py`)
-**only when the mode is unchanged**: pure mtime/size churn (an inbound
-`rmtree` applied on the receiving side, a deep download, a `mkdir` burst) is
-noise, while a `chmod` (mode change) is the one meaningful directory signal
-and always falls through to broadcast. When it does, the branch detects a
-mode-only change (`st_mode` changed, `st_mtime`/`st_size` unchanged) and logs
-`[PERMISSION] mode change: "<path>" (dir)` instead of `[LOCAL/REMOTE MODIFY]`
-(see "Directory permission-only changes" above). The timestamp lives in a
-parallel `_last_broadcast_ts` map, written in `_record_broadcast` and
-evicted/invalidated in lockstep with `_last_broadcast_stat`/`_last_broadcast_hash`.
+**Directory modify carries only a mode change** (same branch): a directory
+event carries only its path and permissions, so once the directory was
+broadcast, a `MODIFY` with the same mode (an mtime/size change: inotify fires
+`IN_ATTRIB` on the parent for every child create/write/rename/remove) is not
+broadcast at all. Only a mode change (`chmod`) is. When the mtime and size are
+also unchanged, the branch logs it as `[PERMISSION] mode change: "<path>" (dir)`
+instead of `[LOCAL/REMOTE MODIFY]` (see "Directory permission-only changes"
+above).
 
 **Directory create dedup** (`on_created`, directory branch,
 `file_event_handler.py`): mirrors the directory-modify dedup. Watchdog emits

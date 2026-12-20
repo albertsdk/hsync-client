@@ -295,16 +295,6 @@ class GroupPresenceCoordinator:
             self._emit()
             return True
 
-    def note_inventory(self, cid: str, *, published: bool) -> None:
-        with self._lock:
-            if cid not in self._devices:
-                self.note_session(cid, True, publishes_index=True)
-            self._update(
-                cid,
-                inventory=InventoryState.PUBLISHED if published else InventoryState.PENDING,
-            )
-            self._emit(force=True)
-
     def note_inventory_batch(
         self,
         live_cids: Iterable[str],

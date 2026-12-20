@@ -58,18 +58,17 @@ class ServerError(NetworkError):
     default_message = "Server error"
 
 
-class RateLimitedError(ServerError):
-    """The server rate-limited this request (HTTP 429).
+class ServerBusyError(ServerError):
+    """The server shed this request and named when to come back (5xx + ``Retry-After``).
 
-    Transient by definition — the limit window refills — so the transfer retry
-    policy retries it instead of treating the file as permanently rejected.
-    ``retry_after_s`` carries the server's ``Retry-After`` delay when present, so
-    the retry wait can honour the window the server asked for instead of hammering
-    it on the blind exponential backoff.
+    ``retry_after_s`` carries the server's ``Retry-After`` delay. A refusal that
+    carries one is load shedding, not a failure: the transfer retry policy waits
+    that long and re-attempts without spending the per-file attempt budget
+    (bounded in time by ``TRANSFER_BUSY_BUDGET_S``).
     """
 
-    error_code = "HSYNC-C2007"
-    default_message = "Server rate limit exceeded"
+    error_code = "HSYNC-C2008"
+    default_message = "Server busy"
 
     def __init__(
         self,
@@ -80,6 +79,19 @@ class RateLimitedError(ServerError):
     ) -> None:
         super().__init__(message, details)
         self.retry_after_s = retry_after_s
+
+
+class RateLimitedError(ServerBusyError):
+    """The server rate-limited this request (HTTP 429).
+
+    Transient by definition — the limit window refills — so the transfer retry
+    policy retries it instead of treating the file as permanently rejected. With
+    a ``Retry-After`` it is a deferral like any :class:`ServerBusyError`; without
+    one it spends an attempt on the blind exponential backoff.
+    """
+
+    error_code = "HSYNC-C2007"
+    default_message = "Server rate limit exceeded"
 
 
 class BucketMissingError(ServerError):

@@ -6,7 +6,7 @@ community feedback and contributor availability.
 
 ## In Progress
 
-- **Android app** — [hsync-android](https://github.com/albertsdk/hsync-android), native file sync for Android
+- **Android app** — native file sync for Android (repository not yet public)
 
 ## Shipped
 

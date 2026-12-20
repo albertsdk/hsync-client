@@ -152,6 +152,36 @@ def _p2p_env(local_path: str, extra: dict[str, str | None] | None = None) -> dic
     return env
 
 
+# Simulates a distinct host for a peer on one machine: every outgoing IPv4 TCP
+# socket is bound to the given loopback address (any 127.0.0.0/8 address is
+# local on Linux), so the peers it talks to see that address as its remote IP.
+# Without it every peer shares the host's address, and per-IP server policies
+# (the master's in-flight fair share) treat N peers as one. The peer also
+# advertises that address as its only one: a seeder is used only when its
+# session address is among its announced addresses, so advertising the LAN IP
+# while connecting from 127.0.0.N would disable peer offload. The product is
+# run unmodified through ``runpy``; only the test process's socket layer and
+# address discovery change (patched before any product module imports them).
+_SOURCE_IP_LAUNCHER = """
+import runpy, socket, sys
+_src = sys.argv.pop(1)
+import hsync_client.net.utils as _net_utils
+_net_utils.get_local_ip = lambda: _src
+_net_utils._get_adapters = lambda: []
+_connect = socket.socket.connect
+def _bound_connect(sock, address):
+    if (
+        sock.family == socket.AF_INET
+        and sock.type == socket.SOCK_STREAM
+        and sock.getsockname()[1] == 0
+    ):
+        sock.bind((_src, 0))
+    return _connect(sock, address)
+socket.socket.connect = _bound_connect
+runpy.run_module("hsync_client", run_name="__main__", alter_sys=True)
+"""
+
+
 def _p2p_start(
     local_path: str,
     bucket: str,
@@ -164,6 +194,7 @@ def _p2p_start(
     extra_env: dict[str, str | None] | None = None,
     events_path: str | None = None,
     command_stdin: bool = False,
+    source_ip: str | None = None,
 ) -> subprocess.Popen:
     """Start a P2P-mode client subprocess with isolated identity and state.
 
@@ -178,13 +209,15 @@ def _p2p_start(
     (``--events-json-fd``) to a regular file, so a test can assert what a GUI
     consumer would receive. ``command_stdin`` gives the child a pipe to its
     stdin command reader (see :func:`_p2p_send_command`); the default inherits
-    the test runner's stdin, which the reader cannot command.
+    the test runner's stdin, which the reader cannot command. ``source_ip`` (a
+    127.0.0.0/8 address) makes the peer appear as a distinct host (see
+    ``_SOURCE_IP_LAUNCHER``).
     """
     env = _p2p_env(local_path, extra_env)
+    launcher = ["-c", _SOURCE_IP_LAUNCHER, source_ip] if source_ip else ["-m", "hsync_client"]
     args = [
         sys.executable,
-        "-m",
-        "hsync_client",
+        *launcher,
         "p2p",
         "-b",
         bucket,

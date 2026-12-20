@@ -4,16 +4,15 @@
 
 import os
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from errno import EACCES, EBUSY, EIO, ENOENT
 from os import walk
 from pathlib import Path
+from typing import cast
 
-from hsync_common.listing import iter_bucket_entries as _iter_bucket_entries
-from hsync_common.models.file import (
-    File,
-)
+from hsync_common.listing import iter_bucket_entries
+from hsync_common.models.file import File
 from hsync_common.models.symlink import Symlink
 from hsync_common.models.tombstone import TombstoneEntry, relpath_in_bucket
 from hsync_common.path_validation import (
@@ -132,7 +131,8 @@ def _get_single_file_metadata(file_path: str) -> dict | None:
         try:
             file_obj = File.get(file_path)
             if file_obj:
-                return file_obj.to_dict()
+                # The listing is the untyped wire shape (``list[dict]``).
+                return cast(dict, file_obj.to_dict())
             # No coherent snapshot: gone, unreadable, or still being written
             # (``File.get`` never publishes a torn size/digest pair). The next
             # cycle or watcher event retries, so there is nothing to retry here.
@@ -170,7 +170,7 @@ def _cached_file_metadata(file_path: str) -> dict | None:
     if os.path.islink(file_path):
         return None
     hit = File.get_cached(file_path)
-    return hit.to_dict() if hit is not None else None
+    return cast(dict, hit.to_dict()) if hit is not None else None
 
 
 def _get_optimal_workers(file_count: int) -> int:
@@ -232,21 +232,6 @@ def _get_optimal_workers(file_count: int) -> int:
     # For large file counts, use more parallelism but cap at 8
     # to avoid overwhelming the system with too many threads
     return min(8, file_count, resource_cap)
-
-
-def iter_bucket_entries(bucket: str) -> Iterator[tuple[str, Symlink | None]]:
-    """Yield ``(abs_path, symlink_or_none)`` for every syncable bucket entry.
-
-    Thin wrapper over the shared ``hsync_common.listing.iter_bucket_entries``,
-    which owns the walk, the hidden/ignored filters and the symlink-confinement
-    check (a link whose target escapes the bucket is skipped, never
-    dereferenced). Shared with the P2P master's listing and the central server so
-    the three surfaces cannot drift on the security filter.
-
-    Safe symlinks yield their :class:`Symlink`; regular files and unreadable
-    symlinks yield ``None``.
-    """
-    yield from _iter_bucket_entries(bucket)
 
 
 def get_files_local() -> list[dict]:

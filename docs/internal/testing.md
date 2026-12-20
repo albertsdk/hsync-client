@@ -409,6 +409,7 @@ files:
 | `test_bb_p2p_rendezvous_relay.py` | Two real clients exchange files through the rendezvous data relay (both `[RELAY]` lines plus the file exchange). |
 | `test_bb_p2p_rendezvous_stress.py` | Stress: the rendezvous transport under concurrent lease cycles (TLS/TCP and QUIC/UDP). |
 | `test_bb_p2p_stress.py` | Stress: the P2P load/replication harness under burst load. |
+| `test_bb_p2p_mesh_stress.py` | Stress: a master plus N slaves (fan-out, late joiner, concurrent writers, master failover); each peer runs as a distinct host (stress plan §13.14). |
 | `test_bb_p2p_tombstone_restart.py` | A deletion survives a restart of *both* peers. |
 | `test_bb_p2p_tree_delete.py` | Deleting a whole tree converges on both peers. |
 | `test_bb_p2p_direct.py` | The **direct (punched UDP/QUIC) tier** end-to-end: the node runs **without** `--relay`, the master advertises only its udp data socket (seam `HSYNC_P2P_TEST_ADVERTISED_ENDPOINTS_FILE` with the `udp:` prefix), and the slave must punch/attach and sync through the tunnel — `[P2P QUIC]` lines and the file exchange, with no `[RELAY]` line. The second case pins the kill-switch (`HSYNC_P2P_QUIC=0`: no udp candidate, TCP/relay only). |
@@ -578,6 +579,7 @@ stays fast:
 cd hsync-client && HSYNC_BB_STRESS=1 .venv/bin/python -m pytest -q tests/test_bb_server_stress.py
 cd hsync-client && HSYNC_BB_STRESS=1 .venv/bin/python -m pytest -q tests/test_bb_p2p_stress.py
 cd hsync-client && HSYNC_BB_STRESS=1 .venv/bin/python -m pytest -q tests/test_bb_p2p_rendezvous_stress.py
+cd hsync-client && HSYNC_BB_STRESS=1 .venv/bin/python -m pytest -q -s tests/test_bb_p2p_mesh_stress.py
 
 # Full-scale benchmark (long)
 make -C .. test-stress

@@ -4,8 +4,7 @@
 
 - **[FAQ](docs/faq.md)** — answers to common questions and troubleshooting tips.
 - **[Documentation](docs/README.md)** — complete documentation index: installation, configuration, sync modes, p2p mode, and more.
-- **[GitHub Issues](https://github.com/albertsdk/hsync-client/issues)** — bug reports and feature requests. Please search existing issues before opening a new one.
-- **[GitHub Discussions](https://github.com/albertsdk/hsync-client/discussions)** — community questions, ideas, and general discussion.
+- **[GitHub Issues](https://github.com/albertsdk/hsync-client/issues)** — bug reports, feature requests, and questions. Please search existing issues before opening a new one.
 - **[Security Policy](SECURITY.md)** — how to report security vulnerabilities privately.
 
 ## Before asking for help
@@ -15,6 +14,6 @@
 3. Run with verbose output (`-v`) to see detailed log messages.
 4. Verify your configuration: `HSYNC_SERVER_URL` and `HSYNC_API_KEY` must be set (Server Mode), or `hsync p2p` with a reachable p2p peer.
 
-## 💚 Solo project
+## 💚 Volunteer project
 
-HSYNC is a passion project maintained in spare time by volunteers. Feature requests, bug reports, and pull requests are reviewed as soon as possible, but response times may vary. Thank you for your patience and support!
+HSYNC is a passion project maintained in spare time by a small group of volunteers. Feature requests, bug reports, and pull requests are reviewed as soon as possible, but response times may vary. Thank you for your patience and support!

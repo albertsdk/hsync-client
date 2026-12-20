@@ -1,7 +1,7 @@
 .\" Man page for HSYNC - file synchronization client
 .\" =====================================================================
 
-.TH HSYNC 1 "2026-12-17" "hsync 1.2.5" "User Commands"
+.TH HSYNC 1 "2026-12-20" "hsync 1.2.5" "User Commands"
 .
 .\" ---------------------------------------------------------------------
 .SH NAME
@@ -872,8 +872,8 @@ a bracketed IPv6 literal or
 (the HTTPS scheme and the default port 9753 are implied), or a full
 .RI https://host[:port][/path]
 URL (a base path is allowed only in this form). Alternative to the
-.B hostname
-argument of
+.B \-\-server\-url
+option of
 .BR "hsync server" .
 .TP
 .B HSYNC_API_KEY
@@ -1368,35 +1368,35 @@ not inside the synced directory.
 Basic sync with a remote server:
 .RS
 .EX
-hsync server server.example.com \-b photos
+hsync server \-\-server\-url server.example.com \-b photos
 .EE
 .RE
 .TP
 Sync a specific local directory:
 .RS
 .EX
-hsync server server.example.com \-b documents \-p ~/Documents
+hsync server \-\-server\-url server.example.com \-b documents \-p ~/Documents
 .EE
 .RE
 .TP
 Continuous (default) mode:
 .RS
 .EX
-hsync server server.example.com \-b projects
+hsync server \-\-server\-url server.example.com \-b projects
 .EE
 .RE
 .TP
 One-shot sync:
 .RS
 .EX
-hsync server server.example.com \-b projects \-\-once
+hsync server \-\-server\-url server.example.com \-b projects \-\-once
 .EE
 .RE
 .TP
 Dry-run preview (no changes made):
 .RS
 .EX
-hsync server server.example.com \-b backup \-n
+hsync server \-\-server\-url server.example.com \-b backup \-n
 .EE
 .RE
 .TP
@@ -1490,9 +1490,9 @@ first), or accept the first sighting non\-interactively:
 .PP
 .EX
 hsync trust server fingerprint server.example.com
-hsync trust server add server.example.com sha256:FINGERPRINT \-\-port 9753
-hsync server server.example.com \-b photos \-\-server\-trust strict
-hsync server server.example.com \-b photos \-\-server\-tofu
+hsync trust server add server.example.com:9753 sha256:FINGERPRINT
+hsync server \-\-server\-url server.example.com \-b photos \-\-server\-trust strict
+hsync server \-\-server\-url server.example.com \-b photos \-\-server\-tofu
 .EE
 .
 .PP
@@ -1509,21 +1509,21 @@ hsync state reset \-\-folder ~/Photos \-\-quarantine
 Backup mode (upload only, never delete remote files):
 .RS
 .EX
-hsync server server.example.com \-b backup \-\-sync\-direction upload\-only \-\-deletion\-policy keep
+hsync server \-\-server\-url server.example.com \-b backup \-\-sync\-direction upload\-only \-\-deletion\-policy keep
 .EE
 .RE
 .TP
 Bandwidth-limited sync:
 .RS
 .EX
-hsync server server.example.com \-b media \-\-limit\-upload 2MB
+hsync server \-\-server\-url server.example.com \-b media \-\-limit\-upload 2MB
 .EE
 .RE
 .TP
 Reverse proxy on the standard HTTPS port (the default port is 9753):
 .RS
 .EX
-hsync server server.example.com \-\-port 443 \-b photos
+hsync server \-\-server\-url server.example.com:443 \-b photos
 .EE
 .RE
 .

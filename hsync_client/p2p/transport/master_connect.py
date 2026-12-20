@@ -85,6 +85,10 @@ _direct_warning_cid: str | None = None
 # punched path needs the master to have sent to the peer *first*, so its burst
 # must stay ahead of any peer's own punch attempt.
 _PUNCH_PASS_INTERVAL_S = P2P_QUIC_PUNCH_WINDOW_S
+# Distinct udp targets one pass may burst at. Peer candidates are discovery
+# claims, so the bound (with the per-target dedup) is what caps the datagrams a
+# forged peer list can make this node send toward a third party.
+_PUNCH_MAX_TARGETS = 32
 _last_punch_pass = 0.0
 _relay_liveness: tuple[Any, str] | None = None
 _direct_liveness: tuple[Any, str] | None = None
@@ -576,7 +580,9 @@ def _punch_known_peers(peer_manager: Any, log) -> None:
     otherwise drops the dialer's first ``Initial`` (an address-restricted NAT only
     admits sources it has already talked to). Peers are punched at most once per
     ``_PUNCH_PASS_INTERVAL_S``; a full-cone NAT simply pays a few datagrams per
-    peer per window, and the log line says what happened.
+    peer per window, and the log line says what happened. Each distinct
+    ``(host, port)`` is punched once per pass and at most ``_PUNCH_MAX_TARGETS``
+    of them, however many peers claim it.
     """
     global _last_punch_pass
     acceptor = _active_direct_acceptor
@@ -586,12 +592,14 @@ def _punch_known_peers(peer_manager: Any, log) -> None:
     if now - _last_punch_pass < _PUNCH_PASS_INTERVAL_S:
         return
     _last_punch_pass = now
-    punched = 0
+    targets: dict[tuple[str, int], Any] = {}
     for peer in peer_manager.get_alive_peers():
         for candidate in peer.endpoints:
-            if candidate.proto == UDP_PROTO:
-                acceptor.punch(candidate)
-                punched += 1
+            if candidate.proto == UDP_PROTO and len(targets) < _PUNCH_MAX_TARGETS:
+                targets.setdefault((candidate.host, candidate.port), candidate)
+    for candidate in targets.values():
+        acceptor.punch(candidate)
+    punched = len(targets)
     if punched:
         log.debug(f"{_DIRECT_LABEL} punched {punched} candidate(s) toward known peers")
 

@@ -198,6 +198,7 @@ All new code lives in `hsync-client` and mirrors the existing BB conventions
 | `hsync-client/tests/stress_tree.py` | Shared, importable-only helper: deterministic generator, manifest, verifier, metrics. **No tests inside.** |
 | `hsync-client/tests/test_bb_server_stress.py` | Server-mode stress (one-shot + mutation + concurrency sweep). Verification is **REST-primary** (listings + per-file download re-hash); FS cross-check on the bucket is **secondary** (§6). Gate: `HSYNC_BB_STRESS=1`. |
 | `hsync-client/tests/test_bb_p2p_stress.py` | p2p-mode stress (initial burst + mutation). Gate: `HSYNC_BB_STRESS=1`. |
+| `hsync-client/tests/test_bb_p2p_mesh_stress.py` | p2p mesh stress: a master plus N slaves (§13.14). Gate: `HSYNC_BB_STRESS=1`. |
 | `Makefile` (workspace root) | `test-bb-client-stress` (bounded scale, inside `make ci`) and `test-stress` (full scale) — see §11. |
 
 ## 5. Tree generator specification (`stress_tree.generate`)
@@ -423,6 +424,9 @@ the test body (§13.5).
 | `HSYNC_BB_STRESS_SUBPROCESS` | unset | Server mode only: `"1"` runs the client as a wall-clock subprocess instead of in-process (plan §13.5) |
 | `HSYNC_BB_STRESS_PEER_ROLE_OFF` | unset | p2p mode only: `"1"` starts the slave with `--peer-role off`, for the peer-offload A/B (plan §13.12) |
 | `HSYNC_BB_STRESS_PROFILE_CPU` | unset | p2p mode only: `"1"` prints the slave's per-thread CPU across the initial burst (`[LAN-CPU]`, plan §13.13) |
+| `HSYNC_BB_STRESS_PEERS` | `3` | Mesh only: comma list of slave counts, one parametrized run each (§13.14) |
+| `HSYNC_BB_STRESS_PEER_ROLE` | unset | Mesh only: `--peer-role` value for every peer |
+| `HSYNC_BB_STRESS_DEBUG` | unset | Mesh only: `"1"` runs every peer with `-v` (debug lines in the per-peer logs) |
 | `HSYNC_BB_STRESS_REPORT` | unset | Path for the JSON report (optional) |
 
 Prefer **CLI flags** over `HSYNC_*` env for per-run tuning (see §13.5 — the
@@ -637,6 +641,51 @@ thread. It is the reproducible harness behind
 which used it to accept the lane cost (seeder isolation refuted; the per-file
 resolver lookup is required for per-file offload). It changes no product
 behaviour.
+
+### 13.14 p2p mesh (master + N slaves)
+
+`tests/test_bb_p2p_mesh_stress.py` scales the loopback-mDNS setup to one
+`--prefer-master` peer and N slaves (`HSYNC_BB_STRESS_PEERS`). It covers what a
+single pair cannot reach:
+
+| Scenario | What it checks |
+| --- | --- |
+| `fanout` | A burst on the master converges on every slave; reports the share of downloads served by other slaves |
+| `late_joiner` | A slave that joins a converged mesh is served (partly) by seeders |
+| `multi_writer` | Every peer writes its own subtree at the same time; all converge on the union, folder modes included |
+| `master_failover[term\|kill]` | The master leaves (graceful or `SIGKILL`); a slave is re-elected and a new burst converges |
+
+Each peer prints one line with: time to sync, mismatches, downloads,
+peer-served downloads, CPU, peak RSS, threads, and its WARNING/ERROR counts.
+
+**Distinct hosts.** Every peer runs as its own host `127.0.0.<n>`. The client
+is started through a launcher (`p2p_helpers._SOURCE_IP_LAUNCHER`) that binds
+each outgoing IPv4 TCP socket to that address, so the master sees a different
+remote IP per slave. Without it, all slaves share the machine's address, and
+the master's per-host limits treat N peers as one: load shedding becomes N
+times harsher than on a real network. `127.0.0.1` is not used because the
+master keys loopback requests by peer CID (relayed peers). The launcher also
+makes the peer advertise `127.0.0.<n>` as its only address. A slave is used as
+a seeder only when the address of its session with the master is one it
+advertises, so advertising the LAN IP while connecting from `127.0.0.<n>` would
+disable peer offload in every scenario.
+
+**One session at a time.** Every peer holds inotify instances. Running the mesh
+next to another pytest session can reach `fs.inotify.max_user_instances`
+(often 128); the watchers then fail and hundreds of unrelated tests break. Run
+the mesh alone.
+
+**Disk.** Every scenario replicates the whole tree on each peer. After a
+passing test the replica trees are deleted, and the per-peer logs and event
+streams are kept. A failing test keeps everything for diagnosis.
+
+```bash
+cd hsync-client && HSYNC_BB_STRESS=1 HSYNC_BB_STRESS_PEERS=2,3,5 \
+  .venv/bin/python -m pytest -q -s tests/test_bb_p2p_mesh_stress.py
+```
+
+From the workspace root, `make test-stress-mesh` runs it at full scale, and
+`make test-bb-client-stress` includes it at the bounded scale.
 
 ## 14. Out of scope / deferred (v1)
 

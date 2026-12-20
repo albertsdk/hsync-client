@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- An upload refused with `403` reports the server's reason (e.g. storage quota) instead of "access denied".
+
+### Security
+
+- Inbound renames and P2P master renames are refused when they would rebase a symlink outside the bucket.
+
 ## [1.2.0] - 2026-12-05
 
 ### Added

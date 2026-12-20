@@ -143,6 +143,11 @@ MASTER_CLAIM_SETTLE_S = 3.0
 TRANSFER_RETRY_ATTEMPTS_DEFAULT = 3
 TRANSFER_RETRY_MIN_WAIT_DEFAULT = 1  # seconds
 TRANSFER_RETRY_MAX_WAIT_DEFAULT = 10  # seconds
+# A transfer refused with a ``Retry-After`` (the peer shedding load) is deferred
+# for that delay without spending a retry attempt, for at most this long from the
+# file's first attempt; past it the file waits for the next cycle like any
+# exhausted retry.
+TRANSFER_BUSY_BUDGET_S = 30.0
 
 # =============================================================================
 # Server Connectivity Check Retry
@@ -172,8 +177,8 @@ MASS_DELETE_PERCENT_DEFAULT = _defaults.MASS_DELETE_PERCENT_DEFAULT
 # Server Connection
 # =============================================================================
 
-# Default HTTPS port of the remote hsync server when `hsync server HOSTNAME`
-# runs without `--port` (SSOT: ``hsync_common.constants.SERVER_DEFAULT_PORT``).
+# Default HTTPS port of the remote hsync server when `--server-url` names no
+# port (SSOT: ``hsync_common.constants.SERVER_DEFAULT_PORT``).
 SERVER_DEFAULT_PORT = _SERVER_DEFAULT_PORT
 
 # =============================================================================
@@ -223,6 +228,28 @@ MIN_BANDWIDTH_BPS = 10 * 1024 * 1024
 # P2P heartbeat / peer timeout defaults (seconds)
 HEARTBEAT_INTERVAL = 5
 PEER_TIMEOUT = 15
+# A master that closed its WSS with ``P2P_WS_CLOSE_GOING_AWAY`` is ignored for
+# this long: its last mDNS updates (sent while it shuts down) must not re-add it
+# to the roster and re-elect it. A master that restarts is re-added by its next
+# heartbeat announce after the window.
+DEPARTED_PEER_QUARANTINE_S = 5.0
+
+# After its WebSocket to the master drops, a slave dials the master's port once
+# with this timeout: a refused connection (the host is up, nothing listens) is
+# proof the master process is gone and the successor is elected at once. A
+# timeout proves nothing (a link blip looks the same) and leaves the master to
+# the heartbeat window.
+MASTER_REFUSAL_PROBE_TIMEOUT_S = 1.0
+
+# A slave's structural request to the master (dir create, delete, rename) that
+# is refused transiently (5xx, 429) is retried by the transfer retry policy with
+# these bounds; a ``Retry-After`` refusal (the master shedding load) is a
+# deferral that spends no attempt. Dropping it leaves the two sides diverged:
+# the master later creates the folder implicitly with its own mode, or a removed
+# path is re-downloaded.
+MASTER_MUTATION_RETRY_ATTEMPTS = 5
+MASTER_MUTATION_RETRY_MIN_WAIT_S = 0.25
+MASTER_MUTATION_RETRY_MAX_WAIT_S = 2.0
 
 # mDNS announce burst. A peer that is already running learns about this node only
 # from an announce, so a fresh record (process start, network change, recovered

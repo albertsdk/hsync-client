@@ -261,16 +261,16 @@ def main(
     [bold]Examples:[/bold]
 
         [dim]# Basic sync with a remote server (https:// and port 9753 are implied)[/dim]
-        $ hsync server server.example.com -b photos
+        $ hsync server --server-url server.example.com -b photos
 
         [dim]# Sync a specific local directory[/dim]
-        $ hsync server server.example.com -b documents -p ~/Documents
+        $ hsync server --server-url server.example.com -b documents -p ~/Documents
 
         [dim]# One-shot sync (single cycle, then exit)[/dim]
-        $ hsync server server.example.com -b projects --once
+        $ hsync server --server-url server.example.com -b projects --once
 
         [dim]# Dry run to see what would be synced[/dim]
-        $ hsync server server.example.com -b backup -n
+        $ hsync server --server-url server.example.com -b backup -n
 
         [dim]# P2P mode (no central server, peer-to-peer)[/dim]
         $ hsync p2p -b shared
@@ -280,7 +280,7 @@ def main(
 
     [bold]Environment Variables:[/bold]
 
-        HSYNC_SERVER_URL          Full server URL (alternative to the HOSTNAME argument)
+        HSYNC_SERVER_URL      Server URL (alternative to --server-url)
         HSYNC_API_KEY         API key for authentication
         HSYNC_P2P_PASSPHRASE  Shared password (>=12 chars, derived to the group key)
         HSYNC_P2P_KEY         Raw shared key (>=32 chars), used as-is
@@ -970,7 +970,8 @@ def state_reset(
     # Lazy imports keep the CLI fast paths free of the state/engine modules.
     import sqlite3
 
-    from hsync_client.cli.exitcodes import ExitCode
+    from hsync_common.exit_codes import ExitCode
+
     from hsync_client.runtime.identity import InstanceLockError
     from hsync_client.state.reset import reset_folder_state
     from hsync_client.telemetry.logger import setup_logging
@@ -1062,9 +1063,9 @@ def _trash_store(folder: str, trash_dir: str | None):
     """
     from pathlib import Path
 
+    from hsync_common.exit_codes import ExitCode
     from hsync_common.models.trash import trash_root_inside_folder
 
-    from hsync_client.cli.exitcodes import ExitCode
     from hsync_client.sync.trash import TrashStore
 
     settings = _trash_settings(trash_dir)
@@ -1088,7 +1089,7 @@ def _require_folder(folder: str):
     """
     from pathlib import Path
 
-    from hsync_client.cli.exitcodes import ExitCode
+    from hsync_common.exit_codes import ExitCode
 
     target = Path(folder).expanduser()
     if not target.is_dir():
@@ -1180,7 +1181,8 @@ def trash_add(
     the local copy while the peers keep theirs, and the next cycle would download
     it back (``hsync_client/config/model.py::deletions_are_kept``).
     """
-    from hsync_client.cli.exitcodes import ExitCode
+    from hsync_common.exit_codes import ExitCode
+
     from hsync_client.config.model import get_deletion_policy
 
     target_folder = _require_folder(folder)
@@ -1319,7 +1321,7 @@ def trash_restore(
     restored, no-entry, destination-exists, download-only, payload-missing,
     payload-corrupt or failed, and the exit code stays non-zero on a refusal.
     """
-    from hsync_client.cli.exitcodes import ExitCode
+    from hsync_common.exit_codes import ExitCode
 
     target = _require_folder(folder)
     targets = (relpath is not None, all_entries, prefix is not None)

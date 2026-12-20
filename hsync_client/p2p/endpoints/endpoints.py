@@ -9,7 +9,7 @@ import json
 import os
 import ssl
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from http import HTTPStatus
 from typing import IO, TYPE_CHECKING, Any
 from urllib.parse import urlparse
@@ -24,6 +24,8 @@ from hsync_common.ids import is_valid_cid
 from hsync_common.path_validation import resolve_within
 from hsync_common.protocol.peer_download import (
     P2P_SOURCES_MAX_BODY_BYTES,
+    P2PSourceFile,
+    P2PSourcesResponse,
     build_p2p_sources_response,
     validate_p2p_sources_request,
 )
@@ -139,13 +141,13 @@ class P2PEndpointMixin(
         self.log_message('"%s" %s %s', self.requestline, str(code), str(size))
 
     @staticmethod
-    def _encode_json_response(data: dict | list) -> bytes:
+    def _encode_json_response(data: Mapping[str, Any] | list[Any]) -> bytes:
         return compact_json_bytes(data)
 
     def _send_json_response(
         self,
         status: int,
-        data: dict | list,
+        data: Mapping[str, Any] | list[Any],
         *,
         extra_headers: Mapping[str, str] | None = None,
     ) -> None:
@@ -541,7 +543,7 @@ class P2PEndpointMixin(
         with transfer_attempt():
             self._do_post()
 
-    def _do_post(self) -> None:  # noqa: C901
+    def _do_post(self) -> None:
         """Handle POST requests."""
         if self._is_seeder():
             self._send_method_not_allowed()
@@ -590,47 +592,23 @@ class P2PEndpointMixin(
 
         if not self._check_mutation_auth():
             return
-
-        # Tombstone gossip (slave -> master): /api/v1/buckets/{bucket}/tombstones
-        if path.endswith(core.ENDPOINT_TOMBSTONES_SUFFIX) and core.ENDPOINT_BUCKETS_PREFIX in path:
-            if self._reject_temporary_operation(OPERATION_TOMBSTONES_MERGE, body=True):
-                return
-            self._handle_tombstones_merge()
+        if self._dispatch_mutation_post(path):
             return
-
-        # Symlink creation (slave -> master): /api/v1/buckets/{bucket}/symlinks
-        if path.endswith(core.ENDPOINT_SYMLINKS_SUFFIX) and core.ENDPOINT_BUCKETS_PREFIX in path:
-            if self._reject_temporary_operation(OPERATION_SYMLINK, body=True):
-                return
-            self._handle_symlink(_parse_request_query(self.path))
-            return
-
-        # Delta apply (upload delta): /api/v1/buckets/{bucket}/files/delta/apply
-        if path.endswith(core.ENDPOINT_DELTA_APPLY_SUFFIX) and core.ENDPOINT_BUCKETS_PREFIX in path:
-            if self._reject_temporary_operation(OPERATION_DELTA, body=True):
-                return
-            self._handle_delta_apply()
-            return
-
-        # Create directory: /api/v1/buckets/{bucket}/dirs
-        if path.endswith(core.ENDPOINT_DIRS_SUFFIX) and core.ENDPOINT_BUCKETS_PREFIX in path:
-            if self._reject_temporary_operation(OPERATION_CREATE_DIR, body=True):
-                return
-            query = _parse_request_query(self.path)
-            self._handle_create_dir(query)
-            return
-
-        # Upload file: /api/v1/buckets/{bucket}/files
-        if path.endswith(core.ENDPOINT_FILES_SUFFIX) and core.ENDPOINT_BUCKETS_PREFIX in path:
-            if self._reject_temporary_operation(OPERATION_UPLOAD, body=True):
-                return
-            self._handle_upload()
-            return
-
         self._send_error_response(core.HTTP_NOT_FOUND, "Not found")
 
+    def _dispatch_mutation_post(self, path: str) -> bool:
+        """Route an authenticated bucket mutation by suffix; True if handled."""
+        if core.ENDPOINT_BUCKETS_PREFIX not in path:
+            return False
+        for suffix, operation, handle in _MUTATION_POST_ROUTES:
+            if path.endswith(suffix):
+                if not self._reject_temporary_operation(operation, body=True):
+                    handle(self)
+                return True
+        return False
+
     @staticmethod
-    def _empty_sources_response(files: list[dict]) -> Any:
+    def _empty_sources_response(files: list[P2PSourceFile]) -> P2PSourcesResponse:
         """Build the all-empty garbage-collection response for *files*."""
         return build_p2p_sources_response(
             files=[
@@ -953,3 +931,31 @@ class P2PEndpointMixin(
             self._send_error_response_safe(core.HTTP_INTERNAL_ERROR, "Delta apply error")
         finally:
             self._discard_temp_artifact(literal_path, raw_file)
+
+
+# Slave -> master mutations under /api/v1/buckets/{bucket}, matched by path
+# suffix. Lambdas resolve the handler on the instance, so overrides and test
+# patches apply.
+_MUTATION_POST_ROUTES: tuple[tuple[str, str, Callable[[P2PEndpointMixin], None]], ...] = (
+    (
+        core.ENDPOINT_TOMBSTONES_SUFFIX,
+        OPERATION_TOMBSTONES_MERGE,
+        lambda handler: handler._handle_tombstones_merge(),
+    ),
+    (
+        core.ENDPOINT_SYMLINKS_SUFFIX,
+        OPERATION_SYMLINK,
+        lambda handler: handler._handle_symlink(_parse_request_query(handler.path)),
+    ),
+    (
+        core.ENDPOINT_DELTA_APPLY_SUFFIX,
+        OPERATION_DELTA,
+        lambda handler: handler._handle_delta_apply(),
+    ),
+    (
+        core.ENDPOINT_DIRS_SUFFIX,
+        OPERATION_CREATE_DIR,
+        lambda handler: handler._handle_create_dir(_parse_request_query(handler.path)),
+    ),
+    (core.ENDPOINT_FILES_SUFFIX, OPERATION_UPLOAD, lambda handler: handler._handle_upload()),
+)

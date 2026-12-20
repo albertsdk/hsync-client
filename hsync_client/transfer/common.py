@@ -4,13 +4,17 @@
 
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import suppress
-from os import close, remove, stat_result
+from os import close, remove, stat_result, utime
 from pathlib import Path
 from tempfile import mkstemp
 from time import sleep as time_sleep
 from time import time as wall_time
 from typing import Any
 
+from hsync_common.compression import (
+    compress_file_to_file,
+    compression_level,
+)
 from hsync_common.constants import (
     CONTENT_TYPE_OCTET_STREAM,
 )
@@ -34,13 +38,24 @@ from hsync_client.telemetry.events import (
 from hsync_client.telemetry.progress import (
     current_transfer_id,
 )
-from hsync_client.transfer.compression import (
-    compress_file_to_file,
-    compression_level,
-)
 from hsync_client.utils import (
     get_throttle_delay,
+    set_permissions,
 )
+
+
+def apply_remote_metadata(file: File, part_path: str) -> None:
+    """Apply the listing's mtime and mode to a verified ``.part`` before its commit.
+
+    Applied before the rename so the file enters the watched tree with its final
+    metadata in one event: a ``chmod`` after the rename raises a separate
+    ``IN_ATTRIB`` that a slave's watcher can classify as a local edit and upload
+    back to the master.
+    """
+    if file.mtime is not None:
+        utime(part_path, (file.mtime, file.mtime))
+    if file.permissions:
+        set_permissions(part_path, file.permissions)
 
 
 def _transfer_retry_params(config: Mapping[str, Any]) -> tuple[int, float, float]:
@@ -81,6 +96,10 @@ def _suppress_temporary_conflict(file: File) -> None:
         return
     if len(_TEMPORARY_CONFLICT_SUPPRESSED) >= _TEMPORARY_CONFLICT_SUPPRESSED_CAP:
         _TEMPORARY_CONFLICT_SUPPRESSED.clear()
+    if file.sha256sum is None:
+        # Nothing identifies the refused revision: suppress nothing.
+        _TEMPORARY_CONFLICT_SUPPRESSED.pop(file.filepath, None)
+        return
     _TEMPORARY_CONFLICT_SUPPRESSED[file.filepath] = file.sha256sum
 
 

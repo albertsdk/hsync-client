@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import http.client
 import json
+import threading
+import time
 from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -861,17 +863,62 @@ def test_admission_never_exceeds_the_advertised_capacity(tmp_path: Path) -> None
         serve_slots=2,
     )
 
-    assert resolver.acquire_slot(narrow, timeout_s=0.05) is True
-    assert resolver.acquire_slot(narrow, timeout_s=0.05) is False
+    assert resolver.acquire_slot([narrow], timeout_s=0.05) is narrow
+    assert resolver.acquire_slot([narrow], timeout_s=0.05) is None
     # A second seeder is unaffected by the first one's saturation.
-    assert resolver.acquire_slot(wide, timeout_s=0.05) is True
-    assert resolver.acquire_slot(wide, timeout_s=0.05) is True
-    assert resolver.acquire_slot(wide, timeout_s=0.05) is False
+    assert resolver.acquire_slot([wide], timeout_s=0.05) is wide
+    assert resolver.acquire_slot([wide], timeout_s=0.05) is wide
+    assert resolver.acquire_slot([wide], timeout_s=0.05) is None
     # Releasing a slot makes it available again (no leak on the fallback path).
     resolver.release_slot(narrow)
-    assert resolver.acquire_slot(narrow, timeout_s=0.05) is True
+    assert resolver.acquire_slot([narrow], timeout_s=0.05) is narrow
     resolver.release_slot(narrow)
     resolver.release_slot(wide)
+
+
+def test_a_saturated_top_seeder_spreads_to_the_next(tmp_path: Path) -> None:
+    """Regression: every worker queued on the top-ranked seeder's slots while the
+    next seeder sat idle, so one seeder served a whole late joiner."""
+    resolver = _source_resolver(tmp_path)
+    top, second = (
+        P2PPeerSource(
+            cid=cid,
+            download_url=f"https://{host}:8443/api/v1/buckets/bucket/files/download",
+            cert_fingerprint=fp * 64,
+            compression=False,
+            serve_slots=1,
+        )
+        for cid, host, fp in ((PEER_B, "10.0.0.2", "b"), (PEER_C, "10.0.0.3", "c"))
+    )
+
+    assert resolver.acquire_slot([top, second], timeout_s=0.05) is top
+    started = time.monotonic()
+    assert resolver.acquire_slot([top, second], timeout_s=5.0) is second
+    assert time.monotonic() - started < 1.0, "a free seeder must be taken without waiting"
+    assert resolver.acquire_slot([top, second], timeout_s=0.05) is None
+
+
+def test_a_waiting_worker_takes_whichever_seeder_frees_first(tmp_path: Path) -> None:
+    resolver = _source_resolver(tmp_path)
+    top, second = (
+        P2PPeerSource(
+            cid=cid,
+            download_url=f"https://{host}:8443/api/v1/buckets/bucket/files/download",
+            cert_fingerprint=fp * 64,
+            compression=False,
+            serve_slots=1,
+        )
+        for cid, host, fp in ((PEER_B, "10.0.0.2", "b"), (PEER_C, "10.0.0.3", "c"))
+    )
+    assert resolver.acquire_slot([top, second], timeout_s=0.05) is top
+    assert resolver.acquire_slot([top, second], timeout_s=0.05) is second
+
+    timer = threading.Timer(0.1, resolver.release_slot, args=(second,))
+    timer.start()
+    try:
+        assert resolver.acquire_slot([top, second], timeout_s=5.0) is second
+    finally:
+        timer.join()
 
 
 def test_admission_is_closed_when_peer_download_is_disabled(tmp_path: Path) -> None:
@@ -885,5 +932,5 @@ def test_admission_is_closed_when_peer_download_is_disabled(tmp_path: Path) -> N
         serve_slots=2,
     )
 
-    assert resolver.acquire_slot(source, timeout_s=0.05) is False
+    assert resolver.acquire_slot([source], timeout_s=0.05) is None
     assert resolver.release_slot(source) is None

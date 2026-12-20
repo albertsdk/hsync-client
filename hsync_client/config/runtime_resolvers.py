@@ -12,14 +12,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from hsync_common.endpoint import HostPort, server_fallback_url, url_host_port
+from hsync_common.endpoint import server_fallback_url, url_host_port
+from hsync_common.ids import mint_cid
 from hsync_common.protocol.rdv_tokens import (
     WeakGroupPassphrase,
     derive_group_key,
     validate_group_key,
     validate_group_passphrase,
 )
-from hsync_common.protocol.rest import rest_health_url
+from hsync_common.protocol.rest import http_to_ws, rest_health_url
 
 from hsync_client.cli.run_options import RunOptions
 from hsync_client.cli.startup_checks import _fatal_startup
@@ -52,7 +53,6 @@ from hsync_client.config.model import (
 )
 from hsync_client.telemetry.events import UiEventName, emit_event
 from hsync_client.telemetry.logger import set_client_id
-from hsync_client.utils import get_cid, http_to_ws
 
 _SERVER_PORT_PROBE_TIMEOUT_S = 3.0
 
@@ -122,7 +122,7 @@ def _resolve_endpoints(options: RunOptions, log) -> tuple[str, str, bool]:
 
     if not effective_server_url and not options.p2p.p2p_mode:
         _fatal_startup(
-            "Server URL is required (use 'hsync server HOSTNAME' or set HSYNC_SERVER_URL)",
+            "Server URL is required (pass --server-url or set HSYNC_SERVER_URL)",
             log=log,
         )
 
@@ -158,7 +158,7 @@ def _resolve_identity(options: RunOptions, log) -> str:
         set_client_id(cid)
         log.info(f"Device ID: {cid}")
     else:
-        cid = get_cid()
+        cid = mint_cid()
         set_client_id(cid)
         log.info(f"Session CID: {cid}")
     emit_event(UiEventName.session, cid=cid)
@@ -266,8 +266,7 @@ def _resolve_autotune(
                 profile_transfer_queue,
             )
 
-            host_port = url_host_port(effective_server_url) or HostPort("localhost", 443)
-            rtt_host, rtt_port = host_port.host, host_port.port
+            rtt_host, rtt_port = url_host_port(effective_server_url) or ("localhost", 443)
 
             # P2P placeholder: no server to probe yet — defer RTT measurement
             # to the post-rendezvous refresh in p2p_handler (slave role only).

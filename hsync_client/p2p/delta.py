@@ -32,12 +32,20 @@ import shutil
 import tempfile
 import threading
 import uuid
+from collections.abc import Mapping
 from email.message import Message
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 import zstandard as zstd
 from hsync_common.clock import clamp_incoming_raw_mtime
+from hsync_common.compression import (
+    CONTENT_ENCODING_ZSTD,
+    compress_file_to_file,
+    compression_level,
+    decompress_stream,
+    should_compress,
+)
 from hsync_common.constants import (
     CONTENT_TYPE_OCTET_STREAM,
     DELTA_MAX_LITERAL_SIZE,
@@ -80,13 +88,6 @@ from hsync_client.telemetry.progress import (
     emit_failed_transfer,
     progress_reporter,
     transfer_attempt,
-)
-from hsync_client.transfer.compression import (
-    CONTENT_ENCODING_ZSTD,
-    compress_file_to_file,
-    compression_level,
-    decompress_stream,
-    should_compress,
 )
 from hsync_client.utils.fs_ops import replace_with_retry
 from hsync_client.utils.paths import (
@@ -260,7 +261,7 @@ class _DeltaHandler(Protocol):
 
     def _send_error_response(self, status: int, message: str) -> None: ...
 
-    def _send_json_response(self, status: int, data: dict | list) -> None: ...
+    def _send_json_response(self, status: int, data: Mapping[str, Any] | list[Any]) -> None: ...
 
 
 def _delta_disabled(handler: _DeltaHandler) -> bool:

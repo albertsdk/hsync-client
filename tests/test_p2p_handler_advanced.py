@@ -545,7 +545,8 @@ class TestRunLanModeOuterLoopMasterPath:
         serve, so `--once` exits with the documented no-peer code instead of
         serving forever.
         """
-        from hsync_client.cli.exitcodes import ExitCode
+        from hsync_common.exit_codes import ExitCode
+
         from hsync_client.p2p import handler as p2p_handler
 
         config = _make_p2p_config(tmp_path, PEER_RENDEZVOUS_TIMEOUT=10, ONE_SHOT=True)
@@ -677,7 +678,8 @@ class TestRunLanModeRendezvousTimeout:
         ``wait_for_rendezvous``, which ended the whole p2p run with
         ``ExitCode.FATAL`` even when the local network had peers to sync with.
         """
-        from hsync_client.cli.exitcodes import ExitCode
+        from hsync_common.exit_codes import ExitCode
+
         from hsync_client.p2p.handler import run_p2p_mode
 
         config = _make_p2p_config(tmp_path, PEER_RENDEZVOUS_TIMEOUT=0, ONE_SHOT=True)
@@ -1061,6 +1063,32 @@ class TestRunAsSlave:
 
         assert result[0] is True
         peer_mgr.reconcile_stale_peers.assert_called_once()
+
+    @pytest.mark.parametrize("refused", [True, False])
+    def test_a_master_whose_port_refuses_is_departed(self, tmp_path, refused):
+        """Regression: a crashed master (no 1001 close) held the group for the
+        whole heartbeat window; a refused port is proof it is gone."""
+        from hsync_client.p2p.handler import _run_as_slave
+
+        config = _make_p2p_config(tmp_path, ONE_SHOT=False)
+        peer_mgr = MagicMock()
+        peer_mgr.get_master.return_value = _make_master()
+
+        with (
+            patch("hsync_client.p2p.handler.set_config"),
+            patch("hsync_client.p2p.handler._evaluate_master_pin", return_value=True),
+            patch("hsync_client.p2p.handler.sync", new=MagicMock()),
+            patch("hsync_client.p2p.handler.p2p_websocket_client", new=MagicMock()),
+            patch("hsync_client.p2p.handler._with_stdin_commands", new=MagicMock()),
+            patch("asyncio.run", side_effect=[None, False]),
+            patch(
+                "hsync_client.p2p.handler._master_refuses_connections", return_value=refused
+            ) as probe,
+        ):
+            _run_as_slave(config, MagicMock(), False, peer_mgr)
+
+        probe.assert_called_once()
+        assert peer_mgr.depart_peer.called is refused
 
     def test_continuous_sync_exception_reenters_loop(self, tmp_path):
         """A transport failure in continuous mode must not terminate the run.
