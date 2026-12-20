@@ -1385,6 +1385,30 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         ensure_sentinel(dir_path, label=ActionLabel.LOCAL_KEEP)
         self._publish_sentinel(dir_path)
 
+    def settle_inbound_dir(self, dir_path: str) -> None:
+        """Settle a directory this slave materialised for an inbound event.
+
+        Runs on the apply path (``sync.event_dispatch``) instead of the watcher:
+        the mkdir's ``created`` event is consumed as an echo whenever it lands
+        before the apply releases ``mark_receiving``, and ``on_created`` returns
+        before any housekeeping. The marker is what the peers' empty-directory
+        verdict matches, so without it the folder reads "To sync" on every peer
+        until the resync interval (minutes) repairs the gap.
+
+        The apply also reports a directory it skipped because its path exceeds
+        the platform limit (``update_dir`` returns the ``Dir`` without creating
+        it): only a directory that exists gets a marker and a verdict.
+        """
+        if not os.path.isdir(dir_path):
+            return
+        from hsync_client.sync.sentinels import prune_parent_sentinel
+
+        # A new subdirectory is content for its parent, exactly as a file is: a
+        # marker the parent still carries from a momentary emptiness is stale.
+        prune_parent_sentinel(dir_path, label=ActionLabel.LOCAL_KEEP)
+        self._ensure_sentinel(dir_path)
+        emit_event(UiEventName.dir_status, path=dir_path, state="synced")
+
     def _publish_sentinel(self, dir_path: str) -> None:
         """Put *dir_path*'s sentinel in the inventory snapshot right away."""
         sentinel = Path(dir_path) / HSYNCKEEP_FILENAME

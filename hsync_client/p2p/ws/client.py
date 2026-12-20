@@ -697,6 +697,7 @@ def _build_p2p_dispatch_ctx(
         record_inbound_delete=(slave_handler.record_inbound_delete if slave_handler else None),
         record_inbound_dir=(slave_handler.record_inbound_dir_created if slave_handler else None),
         record_inbound_dir_mode=(slave_handler.record_inbound_dir_mode if slave_handler else None),
+        settle_inbound_dir=(slave_handler.settle_inbound_dir if slave_handler else None),
         recover_on_missing_rename_src=False,
         inventory_observer=inventory_observer,
         source_resolver=source_resolver,

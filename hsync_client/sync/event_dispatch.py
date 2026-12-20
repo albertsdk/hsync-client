@@ -154,6 +154,14 @@ class EventDispatchContext:
             absolute path of every directory an inbound event created or
             re-moded, while the echo mark still holds, so the node's chmod
             detection takes the applied mode as its baseline.
+        settle_inbound_dir: Optional callback invoked with the confined absolute
+            path of every directory this node *created* for an inbound event, to
+            run the transport's local housekeeping for it (the empty-directory
+            sentinel with its inventory announcement, and the folder verdict).
+            The mkdir's own watcher event can be consumed as an echo while the
+            mark above still holds, so the marker cannot depend on it: the peers'
+            empty-directory verdict matches that sentinel, and the periodic
+            rescan that would repair the gap runs on the resync interval.
         recover_on_missing_rename_src: If ``True`` and a rename's source
             does not exist locally, the destination is materialised
             (downloaded or resynced) instead of being silently dropped.
@@ -172,6 +180,7 @@ class EventDispatchContext:
     record_inbound_delete: Callable[[str], None] | None = None
     record_inbound_dir: Callable[[str], None] | None = None
     record_inbound_dir_mode: Callable[[str], None] | None = None
+    settle_inbound_dir: Callable[[str], None] | None = None
     recover_on_missing_rename_src: bool = False
     dir_dedup: _DirDedup | None = field(default_factory=lambda: _DirDedup())
     inventory_observer: InventoryObserver = NOOP_INVENTORY_OBSERVER
@@ -263,7 +272,12 @@ def _unmark(ctx: EventDispatchContext, path: str) -> None:
 
 
 async def _update_file_with_echo(ctx: EventDispatchContext, src: dict, target: str | None) -> None:
-    """Run ``update_file`` with echo-suppression bracketing and thread offload."""
+    """Run ``update_file`` with echo-suppression bracketing and thread offload.
+
+    The landed file is content for its directory, so a ``.hsynckeep`` the
+    directory still carries from a momentary emptiness is pruned afterwards: the
+    echo mark suppresses the watcher's own prune.
+    """
     if target:
         _mark(ctx, target)
     try:
@@ -276,6 +290,16 @@ async def _update_file_with_echo(ctx: EventDispatchContext, src: dict, target: s
     finally:
         if target:
             _unmark(ctx, target)
+    if not target:
+        return
+    # The file is content for its directory: a marker a momentary emptiness left
+    # there (the directory is materialised before its files) is stale. The echo
+    # mark above suppresses the watcher's own prune, so run it here — one stat
+    # when the directory carries no marker. Without a mark the watcher still
+    # prunes it, and the transport installs none.
+    from hsync_client.sync.sentinels import prune_parent_sentinel
+
+    prune_parent_sentinel(target)
 
 
 async def _handle_subdir_scope(src, dst, event_name, ctx: EventDispatchContext, origin_cid) -> bool:
@@ -425,6 +449,13 @@ async def _apply_add_or_modify(
             # returned: record it so the creating peer's own directory is not
             # announced back to it as a local create.
             ctx.record_inbound_dir(abs_local)
+        if result is not None and pre_dir is None and abs_local and ctx.settle_inbound_dir:
+            # The mkdir's watcher event can also land *inside* the echo mark
+            # released above, and that echo is dropped: the local housekeeping
+            # (empty-directory sentinel, its inventory announcement and the
+            # folder verdict) must not depend on an event that may never be
+            # seen, or the folder stays pending on every peer until the rescan.
+            ctx.settle_inbound_dir(abs_local)
         if result is not None:
             label = "CREATE" if event_name == EventName.added.value else "MODIFY"
             # Already-converged no-op: the directory existed before the apply

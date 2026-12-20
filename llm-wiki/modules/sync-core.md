@@ -720,11 +720,25 @@ A directory this node materialised is reported through
 announce it back to the peer that owns it. Every directory an inbound event
 created or re-moded is also reported through
 `EventDispatchContext.record_inbound_dir_mode` while the echo mark still holds,
-so the node's chmod detection takes the applied mode as its baseline.
+so the node's chmod detection takes the applied mode as its baseline. A directory
+the apply **created** is finally handed to
+`EventDispatchContext.settle_inbound_dir`
+(`hsync_client/sync/event_dispatch.py::EventDispatchContext`): the transport runs
+its local housekeeping on the apply path (the P2P slave drops the parent's stale
+marker, creates the `.hsynckeep` sentinel, announces it in the inventory and
+emits the `dir_status` verdict through
+`P2PSlaveFileEventHandler.settle_inbound_dir`,
+`hsync_client/p2p/ws/handlers.py::P2PSlaveFileEventHandler.settle_inbound_dir`).
+The mkdir's own watcher event cannot own that work: it is dropped as an echo
+whenever it lands inside the mark, which left an empty folder without its marker
+— and therefore `to_upload` on every peer — until the next resync walk.
 
 Each event is applied to completion by the dispatcher: the `added`/`modified` file
 branch awaits `update_file` on a worker thread with the **mark/unmark** echo
-suppression bracketing the write. Scheduling, per-path ordering and the
+suppression bracketing the write, and drops the parent directory's stale
+`.hsynckeep` afterwards (`hsync_client/sync/sentinels.py::prune_parent_sentinel`):
+the file is content for that directory, and the echo mark suppresses the watcher
+prune that would otherwise remove the marker. Scheduling, per-path ordering and the
 concurrency bound of the applied events belong to the receive loop, not to the
 dispatcher — see [inbound_queue.py](#inbound_queuepy--scheduling-inbound-mutations).
 
