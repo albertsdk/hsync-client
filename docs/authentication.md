@@ -1,218 +1,88 @@
 # Authentication — Client-Side
 
-This document describes how the **HSYNC Client** authenticates to a remote peer
-in both **Server Mode** and **p2p Mode**. For the shared contracts (CID format,
-message schema, protocol versioning), see
-[`hsync-common/docs/authentication.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/authentication.md).
-For the server-side perspective in Server Mode, see
+How the **HSYNC client** proves who it is to the other side, in **Server Mode**
+and **p2p Mode**. Server-side view:
 [`hsync-server/docs/authentication.md`](https://github.com/albertsdk/hsync-server/blob/main/docs/authentication.md).
+Shared contracts:
+[`hsync-common/docs/authentication.md`](https://github.com/albertsdk/hsync-common/blob/main/docs/authentication.md).
+
+## Credentials at a glance
+
+| Variable | Mode | Purpose |
+|---|---|---|
+| `HSYNC_API_KEY` | Server | Account token (`hs_<id>_<secret>`) issued by the server |
+| `HSYNC_P2P_PASSPHRASE` | p2p | Shared password (**at least 12 characters**). Mutually exclusive with `HSYNC_P2P_KEY` |
+| `HSYNC_P2P_KEY` | p2p | Raw shared key (**at least 32 characters**), used as-is. With a rendezvous it is also the group key for protected buckets and private nodes |
+
+Credentials are set as environment variables only (never as CLI flags). Each
+device also has its own identity (**CID**), generated automatically; you do not
+configure it.
 
 ---
 
 ## 1. Server Mode — Client to Central Server
 
-The client connects to a central HSYNC Server over WSS, presents an API key, and
-receives real-time file change events.
+The client connects to the server over HTTPS/WSS and presents `HSYNC_API_KEY`.
+If the key is valid, the server starts sending file change events.
 
-### Diagram
-
-```text
-HSYNC Client                        HSYNC Server
-  │                                       │
-  │── WSS connect ───────────────────────▶│
-  │     /api/v1/buckets/{bucket}/events/{cid} │
-  │                                       │
-  │── {"type": "auth",                    │
-  │    "token": "<HSYNC_API_KEY>",        │
-  │    "app_version": "1.2.3",            │
-  │    "protocol_version": "ws/1",        │
-  │    "capabilities": ["compression",    │
-  │                     "delta"]} ───────▶│
-  │                                       │── validate protocol, CID, API key
-  │                                       │
-  │◀── {"type": "auth",                   │
-  │     "status": "ok",                   │
-  │     "capabilities": [...]} ───────────│
-  │                                       │
-  │◀── file change events ────────────────│
-  │── upload/delete/rename (HTTP) ───────▶│
-```
-
-### Key points
-
-- **Account token via `HSYNC_API_KEY`** environment variable, sent as the `token` field
-  (the value is an `hs_<id>_<secret>` account token issued by the server)
-- **CID is in the URL path** and in the auth frame — validated by the server
-- **Protocol version** (`ws/1`) is mandatory; mismatch closes the connection
-- **Capabilities** are negotiated: the server advertises `compression` and `delta`;
-  the client adapts accordingly
-
-### Source code
-
-| Component | File |
-|---|---|
-| WebSocket connect + auth | `hsync_client/remote/websocket.py` |
-| Auth frame builder | `hsync_common/protocol/handshake.py` |
+- Set `HSYNC_API_KEY` to the **complete token**, `hs_` prefix and both parts
+  included.
+- The client and server must speak the same protocol version; otherwise the
+  connection is closed.
+- If the server operator rotates the account's key, the previous token stops
+  authenticating — immediately, or at the end of the `--grace` window if the
+  rotation asked for one. Update `HSYNC_API_KEY` on every device using that
+  account with the token the rotation prints.
 
 ---
 
-## 2. p2p with `P2P_KEY` — Authenticated Master/Slave
+## 2. p2p with a shared secret — Authenticated Master/Slave
 
-> `P2P_KEY` below denotes the resolved shared secret: the raw `HSYNC_P2P_KEY`, or
-> the 64-hex key the client derives from `HSYNC_P2P_PASSPHRASE`.
-
-When a shared secret (`P2P_KEY`) is configured, the master authenticates every
-incoming slave connection. The slave must present the correct key and its CID.
-
-### Diagram
+When a shared secret (`HSYNC_P2P_PASSPHRASE` or `HSYNC_P2P_KEY`) is set, the
+master asks every incoming slave to prove it knows the key. A slave with the
+wrong key is rejected and disconnected. All peers in a group must use the same
+secret. A passphrase is turned into the group key automatically.
 
 ```text
 Slave                                Master
-  │                                       │
-  │── WSS connect ───────────────────────▶│
-  │                                       │
-  │◀── {"type": "auth_required"} ─────────│
-  │                                       │
-  │── {"type": "auth",                    │
-  │    "token": "<P2P_KEY>",              │
-  │    "cid": "<CID>"} ─────────────v────▶│
-  │                                       │── is_valid_cid(CID)?
-  │                                       │   ├── ❌ → {"status": "failed",
-  │                                       │   │          "reason": "invalid_cid"}
-  │                                       │   │          → close
-  │                                       │   └── ✅ → continue
-  │                                       │── hmac.compare_digest(token, P2P_KEY)?
-  │                                       │   ├── ❌ → {"status": "failed"}
-  │                                       │   │          → close
-  │                                       │   └── ✅ → {"status": "ok"}
-  │                                       │
-  │◀── {"type": "auth",                   │
-  │     "status": "ok"} ──────────────────│
-  │                                       │
-  │◀── file change events ────────────────│  Log: (CID: <CID>)
-  │── upload/delete/rename (HTTPS) ──────▶│  CID used for echo suppression
+  │── connect ───────────────────────────▶│
+  │◀── "authentication required" ─────────│
+  │── group key + device ID (CID) ───────▶│
+  │                                       │── check CID, then key
+  │◀── ok (or failed → disconnect) ───────│
+  │◀── file change events ────────────────│
+  │── upload/delete/rename ──────────────▶│
 ```
 
-### Key points
-
-- **HMAC comparison** (`hmac.compare_digest`) prevents timing attacks
-- **CID is validated first** (before the token check) with `is_valid_cid()`;
-  a malformed CID is rejected regardless of the token
-- **Echo suppression** uses the authenticated CID: the master substitutes the
-  slave's CID into broadcast events so the originator can discard its own echo
-- **CID is registered** in `_authenticatedCids` (Python: `_clients` with `authenticated=True`;
-  Android: `_authenticatedCids` map)
-
-### Source code (Python)
-
-| Component | File |
-|---|---|
-| Server-side auth | `hsync_client/p2p_websocket/` → `P2PWebSocketServer._handle_client` |
-| Client-side auth | `hsync_client/p2p_websocket/` → `p2p_websocket_client` |
-| CID validation | `hsync_common/ids.py` → `is_valid_cid()`, `CID_PATTERN` |
-
-### Source code (Android)
-
-| Component | File |
-|---|---|
-| Server-side auth + hello | `P2PWebSocketServer.kt` → `performAuth()` |
-| Client-side auth + hello | `WebSocketClient.kt` → `handleLanMessage()` |
-| CID validation | `P2PWebSocketServer.kt` companion → `CID_PATTERN`, `isValidCid()` |
+The master logs the authenticated device ID as `(CID: <CID>)`.
 
 ---
 
-## 3. p2p without `P2P_KEY` — Unauthenticated Hello Handshake
+## 3. p2p without a shared secret — Unauthenticated
 
-When no shared secret is configured, the master still wants to know the slave's
-CID for log attribution. A lightweight **hello handshake** lets the slave declare
-its CID. The CID is **not cryptographically authenticated** — the log carries an
-explicit `(unauthenticated)` qualifier.
+> ⚠️ Without a shared secret, anyone on the network can join the group. The
+> device ID a peer declares is **not verified**.
 
-A keyless p2p is **read-only for writes**: rendezvous, listings and downloads
+A keyless p2p is **read-only for writes**: discovery, listings and downloads
 keep working, but a write-capable sync is refused with `[AUTH REQUIRED]` unless
 it runs `--sync-direction download-only` or the dangerous
 `--allow-unauthenticated-writes` opt-in is explicit on both sides. A keyless run
 also asks for confirmation at start-up (or requires
 `--allow-unauthenticated-p2p`) and fails closed without a terminal.
 
-### Diagram
+The slave only tells the master its device ID, for log attribution. The master
+marks it in the log as `(CID: <CID>, unauthenticated)`. If a peer does not
+answer within 5 seconds (for example an old client), the connection proceeds
+and the master logs `CID: unknown`.
 
 ```text
 Slave                                Master
-  │                                       │
-  │── WSS connect ───────────────────────▶│
-  │                                       │
-  │◀── {"type": "hello"} ─────────────────│
-  │                                       │
-  │── {"type": "hello",                   │
-  │    "cid": "<CID>"} ──────────────────▶│
-  │                                       │── is_valid_cid(CID)?
-  │                                       │   ├── ❌ → log warning, stay "unknown"
-  │                                       │   └── ✅ → CID = declared CID
-  │                                       │            Log: (CID: <CID>,
-  │                                       │                  unauthenticated)
-  │                                       │
-  │◀── file change events ────────────────│  (echo suppression uses master CID)
-  │── upload/delete/rename (HTTPS) ──────▶│
+  │── connect ───────────────────────────▶│
+  │◀── "hello" ───────────────────────────│
+  │── "hello" + device ID (CID) ─────────▶│   (not verified)
+  │◀── file change events ────────────────│
+  │── upload/delete/rename ──────────────▶│
 ```
 
-### Key points
-
-- **No authentication**: the CID is whatever the slave declares; there is no
-  shared secret to verify
-- **CID is still validated** with `is_valid_cid()`: a malformed declaration is
-  rejected (logged as a warning, CID stays `"unknown"`)
-- **`(unauthenticated)` qualifier** in every log line: makes the security posture
-  explicit — the operator knows the CID is self-declared
-- **Echo suppression is disabled** for this connection: `consume_inbound_origin`
-  returns `None` for unauthenticated entries, so the master's own CID is used in
-  broadcast events
-- **5-second timeout**: if the slave doesn't respond to `"hello"` in time, the
-  master falls back to `CID: unknown` and the connection proceeds normally
-- **Legacy compatibility**: a client that doesn't recognize `"hello"` (old client)
-  will not respond; the master times out gracefully and logs `CID: unknown`
-
-### Source code (Python)
-
-| Component | File |
-|---|---|
-| Server-side hello | `hsync_client/p2p_websocket/` → `_handle_client` (else branch) |
-| Client-side hello response | `hsync_client/p2p_websocket/` → `p2p_websocket_client` |
-| Echo suppression gate | `hsync_client/p2p_websocket/` → `consume_inbound_origin` |
-
-### Source code (Android)
-
-| Component | File |
-|---|---|
-| Server-side hello | `P2PWebSocketServer.kt` → `performAuth()` (lanKey empty branch) |
-| Client-side hello response | `WebSocketClient.kt` → `handleLanMessage()` ("hello" branch) |
-| CID validation | `P2PWebSocketServer.kt` companion → `CID_PATTERN`, `isValidCid()` |
-
----
-
-## Configuration reference
-
-| Variable | Mode | Purpose |
-|---|---|---|
-| `HSYNC_API_KEY` | Server | Account token (`hs_<id>_<secret>`) for central server authentication |
-| `HSYNC_P2P_PASSPHRASE` | p2p | Shared password typed by users (**at least 12 characters**); the client derives the 64-hex group key with scrypt. Mutually exclusive with `HSYNC_P2P_KEY` |
-| `HSYNC_P2P_KEY` | p2p | Full raw group key (**at least 32 characters**), used as-is. With a rendezvous it is also the group key: the client derives the `bucket_token` from it for protected buckets and private nodes |
-
-`HSYNC_API_KEY` carries the complete token, `hs_` prefix and both parts
-included. When the server operator rotates the account's key, the previous token
-stops authenticating — immediately, or at the end of the `--grace` window if the
-rotation asked for one — so update `HSYNC_API_KEY` on every device using that
-account with the token the rotation prints.
-
-The `cid` carried in the p2p auth frames is derived from the local **device
-identity** — it is not configurable via environment.
-
-When a shared secret (`HSYNC_P2P_PASSPHRASE` or `HSYNC_P2P_KEY`) is set and
-non-empty:
-- The **master** sends `{"type": "auth_required"}` to incoming slaves
-- The **slave** sends `{"type": "auth", "token": "<derived-group-key>", "cid": "<CID>"}`
-  (a passphrase is derived to the 64-hex group key before use)
-
-When neither is set:
-- The **master** sends `{"type": "hello"}` to incoming slaves
-- The **slave** sends `{"type": "hello", "cid": "<CID>"}`
+To authenticate peers, set `HSYNC_P2P_PASSPHRASE` or `HSYNC_P2P_KEY`; see
+[p2p Mode → Security & Pairing](p2p-mode.md#security--pairing).

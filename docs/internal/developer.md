@@ -4,7 +4,7 @@ This page covers internal implementation details useful for contributors and
 developers working on the HSYNC Client codebase.
 
 > For the high-level system design, see [Architecture](architecture.md).
-> For the sync protocol, see [Sync Flow](../sync-flow.md).
+> For the sync protocol, see [Sync Flow](sync-flow.md).
 
 ## Table of Contents
 
@@ -314,9 +314,9 @@ connections to that peer are refused until it is confirmed.
 
 ### see also
 
-- [Conflict Resolution](../conflict-resolution.md) — three-way merge algorithm and conflict handling.
+- [Conflict Resolution](conflict-resolution.md) — three-way merge algorithm and conflict handling.
 - [Architecture](architecture.md) — high-level system overview and data flows.
-- [Sync Flow](../sync-flow.md) — client-side sync flow.
+- [Sync Flow](sync-flow.md) — client-side sync flow.
 - [p2p Internals](p2p-internals.md) — deep dive into the p2p protocol.
 - [Contributing](../../CONTRIBUTING.md) — development setup and guidelines.
 - [HSYNC Common docs](https://github.com/albertsdk/hsync-common/blob/main/docs/README.md) — shared models and protocol.

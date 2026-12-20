@@ -1003,8 +1003,9 @@ HostArg = Annotated[
     str | None,
     typer.Argument(
         help=(
-            "Remote host or IP, optionally with a port (HOST[:PORT]); https:// is "
-            "always used. Omit to read the full URL from HSYNC_SERVER_URL."
+            "Host or IP, optionally with a port (HOST[:PORT]). Without a port: "
+            f"{RENDEZVOUS_DEFAULT_PORT} for a rendezvous server, {SERVER_DEFAULT_PORT} "
+            "for a sync server."
         ),
         metavar="HOST[:PORT]",
     ),

@@ -4,8 +4,8 @@ Measured throughput of HSYNC by operating mode, workload size and sync phase.
 This page is a **reference**: it states what the current implementation achieves
 and under which conditions. For how these numbers are produced (harness design,
 methodology, measurement pitfalls), see the
-[Stress Test Plan](internal/stress-test-plan.md) and the
-[Test Suite Guide](internal/testing.md).
+[Stress Test Plan](stress-test-plan.md) and the
+[Test Suite Guide](testing.md).
 
 > **Terminology:** in this page **LAN** denotes the p2p lane measured over mDNS
 > on the reference host. p2p mode also supports the rdv rendezvous plan,
@@ -112,4 +112,4 @@ per-file Python work and, in p2p mode, by the single-core GIL ceiling.
 
 Changes to the p2p trust model or sync engine may move these numbers.
 To re-run the stress see
-[Stress Test Plan](internal/stress-test-plan.md) for the exact commands.
+[Stress Test Plan](stress-test-plan.md) for the exact commands.

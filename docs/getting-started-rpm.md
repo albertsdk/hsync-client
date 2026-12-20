@@ -7,7 +7,7 @@ it at boot.
 > The RPM binaries are built on a Rocky Linux 9 baseline (glibc 2.34), so they
 > run on RHEL/Rocky/Alma 9+, recent Fedora, and any distro with glibc ≥ 2.34.
 > `armv7`/`armhf` hosts are covered by the [Debian package](getting-started-deb.md)
-> and the Raspberry Pi binaries instead.
+> (or by [building from source](getting-started-source.md)).
 
 ## Prerequisites
 

@@ -211,7 +211,7 @@ def server_mismatch_guidance(
         store_path=store_path,
         explicit_pins=explicit_pins,
         flag_name="server-fingerprint",
-        env_var="HSYNC_SERVER_FINGERPRINT",
+        env_var="HSYNC_SERVER_FINGERPRINTS",
     )
 
 

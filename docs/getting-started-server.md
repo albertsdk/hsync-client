@@ -60,7 +60,7 @@ either folder — changes propagate within seconds.
 Set the required variables in your shell or export them in a `.env` file:
 
 ```bash
-export HSYNC_SERVER_URL="https://server.example.com"
+export HSYNC_SERVER_URL="server.example.com"
 export HSYNC_API_KEY="hs_ACCOUNT_ID_ACCOUNT_SECRET"
 ```
 

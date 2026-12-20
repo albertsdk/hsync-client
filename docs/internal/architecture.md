@@ -309,14 +309,14 @@ flowchart LR
 
 ### Pre-Sync Safety Check (Deletion Risk)
 
-Before starting synchronization, the client runs a **deletion risk check** (`_check_deletion_risk()` in `main_logic.py`). If the local directory is non-empty and the sync settings could cause file deletions, the user is warned and asked for confirmation:
+Before starting synchronization, the client runs a **deletion risk check** (`_check_deletion_risk()` in `cli/startup_checks.py`). If the local directory is non-empty and the sync settings could cause file deletions, the user is warned and asked for confirmation:
 
 | Condition | Risk Level | Behavior |
 |-----------|------------|----------|
 | `--sync-direction upload-only` | ✅ Safe | No warning |
 | p2p mode + `--prefer-master` | ✅ Safe | No warning |
-| Bidirectional server mode | ✅ Safe | No warning (normal behavior) |
-| p2p mode without `--prefer-master` | ⚠️ Risky | Warning + confirmation prompt |
+| `--deletion-policy keep` | ✅ Safe | No warning |
+| Bidirectional (server or p2p) | ✅ Safe | No warning (local-only files are uploaded) |
 | `--sync-direction download-only` | ⚠️ Risky | Warning + confirmation prompt |
 | Empty directory | ✅ Safe | No warning (nothing to delete) |
 

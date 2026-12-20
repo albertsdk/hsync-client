@@ -56,7 +56,13 @@ Each release ships a `SHA256SUMS` file covering every asset. Always verify your
 download before running it:
 
 ```bash
+# Linux
 sha256sum -c SHA256SUMS --ignore-missing
+```
+
+```bash
+# macOS
+shasum -a 256 -c SHA256SUMS --ignore-missing
 ```
 
 ## Next

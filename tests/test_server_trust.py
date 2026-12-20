@@ -5,11 +5,18 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from hsync_common.protocol.tls_trust import TrustPolicy
 
+from hsync_client.config.model import EnvSettings
 from hsync_client.trust import server as server_trust
-from hsync_client.trust.messages import server_mismatch_guidance, server_pairing_needed_guidance
+from hsync_client.trust.messages import (
+    mismatch_guidance,
+    server_mismatch_guidance,
+    server_pairing_needed_guidance,
+)
 from hsync_client.trust.server import (
     SERVER_TRUST_FILE_ENV,
     ServerTrustStore,
@@ -197,3 +204,11 @@ class TestServerTrustMessages:
         )
         assert "--server-fingerprint" in block
         assert "hsync trust server fingerprint h:443" in block
+
+    @pytest.mark.parametrize("guidance", [server_mismatch_guidance, mismatch_guidance])
+    def test_explicit_mismatch_names_an_env_var_the_client_reads(self, guidance):
+        block = guidance("h", 443, _FP_B, stored=None, store_path="/p.json", explicit_pins=True)
+        named = set(re.findall(r"\bHSYNC_[A-Z0-9_]+\b", block))
+        read = {f"HSYNC_{field.upper()}" for field in EnvSettings.model_fields}
+        assert named, block
+        assert named <= read, named - read

@@ -433,7 +433,7 @@ positive proof the removal was intentional.
 Tombstones are not a recycle bin: they hold no file bytes, and their TTL only
 garbage-collects the marker. The bytes of a deletion this device applied are kept
 in the local trash instead (ADR-0056), for the retention window
-(`--trash-retention`, 30 days by default) — see [Trash](trash.md). Keep verified
+(`--trash-retention`, 30 days by default) — see [Trash](../trash.md). Keep verified
 backups for anything older than that window.
 
 ### Directories: sweep, not tombstones
@@ -473,6 +473,6 @@ folder here, `keep` leaves it in place.
 ## See also
 
 - [Sync Flow](sync-flow.md) — client-side sync flow with conflict handling diagrams.
-- [Architecture](internal/architecture.md) — high-level system overview.
-- [Developer Guide](internal/developer.md) — performance optimizations and internals.
+- [Architecture](architecture.md) — high-level system overview.
+- [Developer Guide](developer.md) — performance optimizations and internals.
 - [HSYNC Common → Version models](https://github.com/albertsdk/hsync-common/blob/main/docs/internal/architecture.md) — shared version store.

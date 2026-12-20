@@ -31,18 +31,16 @@ mkdir -p /tmp/hsync-p2p-a /tmp/hsync-p2p-b
 # 2. Put a file in the first folder
 echo "hello hsync p2p" > /tmp/hsync-p2p-a/hello.txt
 
-# 3. Terminal 1 — prefer this peer as the master (it already holds the file,
-#    so no deletion-risk warning is shown) and start p2p Mode. Give it its own
-#    device identity: the two peers run on the same machine but must be two
-#    distinct devices, or rendezvous would ignore them as "self".
+# 3. Terminal 1 — start p2p Mode. Give it its own device identity: the two
+#    peers run on the same machine but must be two distinct devices.
 #    Both terminals share the same p2p key: it authorizes writes, and a
 #    write-capable run without a key is refused with [AUTH REQUIRED].
 HSYNC_P2P_PASSPHRASE="demo-shared-password" \
 HSYNC_DEVICE_DIR=/tmp/hsync-p2p-a-device \
-  hsync p2p -b demo-p2p -p /tmp/hsync-p2p-a --prefer-master
+  hsync p2p -b demo-p2p -p /tmp/hsync-p2p-a
 
-# 4. Terminal 2 — start a second peer with its own device identity; it
-#    discovers the master via mDNS and downloads hello.txt
+# 4. Terminal 2 — start a second peer with its own device identity; the two
+#    peers find each other via mDNS and hello.txt is copied across
 HSYNC_P2P_PASSPHRASE="demo-shared-password" \
 HSYNC_DEVICE_DIR=/tmp/hsync-p2p-b-device \
   hsync p2p -b demo-p2p -p /tmp/hsync-p2p-b
@@ -55,14 +53,6 @@ Continuous mode is **implicit** in p2p Mode: edit or create a file in either fol
 and the change propagates to the other peer in real time. Press `Ctrl+C` in
 both terminals to stop.
 
-> **Why `--prefer-master` here?** The first peer already holds the file, so
-> electing it as master avoids the initial
-> deletion-risk warning on a non-empty directory. The master is only the
-> transport hub — it holds no special authority over file contents. On a real
-> LAN with multiple devices, omit `--prefer-master` and let master election
-> happen automatically
-> (see [p2p Mode → Master Election](p2p-mode.md#master-election)).
->
 > **Why the `HSYNC_DEVICE_DIR` lines?** Every installation owns one persistent
 > device identity (a stable device ID) stored in `$XDG_STATE_HOME/hsync/device/`
 > (or `~/.local/state/hsync/device/` when `XDG_STATE_HOME` is unset).
@@ -74,17 +64,14 @@ both terminals to stop.
 
 ## What to expect in p2p Mode
 
-The first time you run `hsync p2p` on a non-empty directory, the client prints
-a **deletion-risk warning** and asks for confirmation: files that exist only on
-this peer (and not on the elected master) are deleted during the initial sync.
-This is intentional — it lets deletions made on the master reach offline peers.
+A normal (bidirectional) peer never deletes files that exist only on it: it
+sends them to the others. Only a `--sync-direction download-only` peer mirrors
+the others and may remove local-only files, so on a non-empty folder it asks for
+confirmation first (`--allow-deletions` answers it in advance for scripts and
+services). To make sure this device never deletes anything, use
+`--deletion-policy keep`.
 
-- Use `--allow-deletions` to accept the deletion-risk confirmation in scripts/services.
-- Use `--sync-direction upload-only` if you never want local files deleted.
-- Use `--prefer-master` on the device that already holds the data.
-
-See [p2p Mode → Deletion Risk Warning](p2p-mode.md#deletion-risk-warning) for
-the full explanation.
+See [p2p Mode → Deletion Risk Warning](p2p-mode.md#deletion-risk-warning).
 
 ## Authentication (shared password)
 
@@ -127,7 +114,7 @@ See [Configuration — p2p Mode](configuration-p2p.md) for all p2p-mode options.
 ## Crossing networks
 
 Devices on different networks cannot see each other over mDNS, so point every
-device of the group at the same rendezvous node. mDNS stays active on the same
+device of the group at the same discovery server. mDNS stays active on the same
 client, so same-network peers are still found locally:
 [Sync across networks (rendezvous)](p2p-rendezvous.md).
 

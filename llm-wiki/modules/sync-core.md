@@ -1,1294 +1,145 @@
-# HSYNC Client — Sync core
-
-Mode-agnostic engine: list/diff/transfer + the watcher pipeline. Shared by remote
-and p2p modes.
-
-Mode dispatch (`main_logic.run_sync`) imports the mode-specific stacks **lazily**,
-not at module level: `run_p2p_mode` is imported inside the `P2P_MODE` branch
-(`hsync_client/main_logic.py::run_sync`) and `remote_connect` inside `_run_with_stdin_commands`
-(`hsync_client/main_logic.py::_run_with_stdin_commands`). So `import hsync_client.main_logic` pulls only the shared
-engine (requests/loguru) and never `zeroconf`/`watchdog` (LAN-only) or
-`websockets` (remote-only); pinned by `tests/test_startup_imports.py`.
-
-## sync.py — reconcile loop
-
-| Symbol | Line | Role |
-| ------ | ---- | ---- |
-| `sync` | `hsync_client/sync/cycle.py::sync` | one full reconcile cycle (p2p_mode flag); an orchestrator over the phase helpers in this table (`_cycle_preflight`, `_collect_listings`, `_reconcile_tombstones`, `_retain_merge_bases`, `_partition_sync_actions`, `_apply_offline_renames`, `_apply_deletions`, `_preserve_conflicts`, `_replicate_symlinks`, `_finalize_cycle`). Every cycle is bracketed on the `activity` axis (`hsync_client/telemetry/events.py::begin_activity` … `end_activity` in the `finally`), so the phase reaches the front-end whatever the outcome and never touches the link state |
-| `log_initial_sync_start` | `hsync_client/sync/cycle_state.py::log_initial_sync_start` (above `sync`) | emits the colored `[INITIAL SYNC]` phase marker; called by the initial-sync entry points (`p2p_handler._run_as_slave`, `remote_websocket.remote_connect`, the preview-confirm transition, `main_logic` one-shot) right before the first `sync()` of a run. Log only: the structured phase is the `activity` axis |
-| `periodic_resync` | `hsync_client/sync/cycle.py::periodic_resync` | shared RESYNC loop for remote + p2p slave; re-raises `CancelledError`. **Off switch lives here**: a non-positive `CONFIG["RESYNC"]` (`-i 0` / `HSYNC_RESYNC=0`) returns immediately, because the p2p caller (`hsync_client/p2p/ws/client.py::_p2p_periodic_resync`) starts the loop unconditionally — remote mode keeps its own `if CONFIG["RESYNC"]` guard (`remote_websocket`). The interval default is the shared `hsync_common/defaults.py::RESYNC_DEFAULT` (`hsync_client/config/constants.py::RESYNC_DEFAULT`). **Safety-net watchdog**: the skip branch consults `sync_cycle_age()` and escalates to WARNING only when the running cycle is older than `_SAFETY_NET_STALL_FACTOR` intervals (2) — one overlap is the normal cost of a long cycle, two mean a whole period passed with no full check, and the WARNING is what keeps a permanently stuck cycle from silently disabling the only recovery for missed watcher events. Cycle timing is module bookkeeping (`_sync_cycle_started_at` under `_cycle_bookkeeping_lock`, exposed by `sync_cycle_age()`); `sync()` rebinds it under an explicit `global` (a missing declaration would silently bind a local and the watchdog would always read "idle"). Measured cost of the loop itself: a quiescent cycle is **0.23–0.43 s on 2000 files** (0.7 s at 6000, extrapolated) against a 300 s interval, so the safety net is cheap — its risk is silence, not overhead |
-| `get_files_local` | `hsync_client/sync/listings.py::get_files_local` | scan local tree: entries whose digest the cache already holds are answered inline (`hsync_client/sync/listings.py::_cached_file_metadata` over `File.get_cached`, the same `lstat` + `stat` the pool path would spend), and only the rest (new, changed, or no longer a plain file) go to the parallel `_get_single_file_metadata` pool with adaptive workers (`hsync_client/sync/listings.py::_get_optimal_workers`) — eight GIL-bound workers on stat-sized tasks are several times slower than one thread; rejects file-symlinks whose target escapes `LOCAL_BUCKET` via `is_safe_symlink_target` (security: prevents exfiltrating out-of-bucket targets such as `secret -> /etc/passwd`). `os.walk` (followlinks=False) never descends into symlinked dirs, so an in-bucket dir-symlink pointing outside is not traversed. `_get_optimal_workers` bounds the `ThreadPoolExecutor` by the cgroup CPU quota **and**, when a cgroup memory limit is detected (containers), by `get_memory_limit_bytes` / `WORKER_MEMORY_BUDGET_BYTES` (8 MiB/worker); on bare metal the memory probe is `None` and only the CPU quota applies. **Unchanged files are never re-hashed across cycles**: `File.get`'s SHA-256 cache is keyed on the change identity (`hsync_common.fs_identity.content_identity`; per-filesystem fields, see `hsync-common/llm-wiki/modules/fs-profile.md`) and `sync()` keeps it across cycles — continuous-mode force resyncs are metadata-only. Applies the `--subdir` scope (`CONFIG["FILTER_PATH"]` through `_in_subdir`) so a scoped run restricts the **local** listing too — component-aware (`media` never matches `media2`); without it an upload/bidirectional `--subdir` run would still push files outside the subtree. Entries whose bucket-relative path fails `validate_remote_relpath` (a name some device cannot store: forbidden characters, trailing dot/space, a reserved name) are **left out of the run** and reported once per scan (`emit_warning`, `WarningSource.names`, `WarningReason.invalid_names`, with the count of the entries it left out), retracted by the next clean scan (`emit_warning_cleared`) — never renamed, because a renamed copy would stop matching the sender's |
-| `get_files_remote` | `hsync_client/sync/listings.py::get_files_remote` | fetch remote file list |
-| `get_tombstones_remote` / `push_tombstones_remote` | `hsync_client/sync/listings.py::get_tombstones_remote` / `hsync_client/sync/listings.py::push_tombstones_remote` | tombstone exchange |
-| offline-deletion tombstone minting | `hsync_client/sync/deletions.py::mint_missing_base_deletions`, called by `hsync_client/sync/deletions.py::_reconcile_tombstones` | a merge-base entry missing from the local filesystem is tombstoned (deleted while offline, or below the watcher's radar in a one-shot run). The existence check uses the ignore-agnostic `_existing_file_paths` (`sync.py`) snapshot only — it enumerates every real file bypassing the active `IgnoreMatcher`, so a file hidden by `.hsyncignore` is never mistaken for a deletion ("exclude protects, it does not delete", rsync `--exclude`, Syncthing `.stignore`); it is a superset of the syncable listing for on-disk files, so no separate syncable `local_keys` set is kept: it would race a mid-scan deletion (a file deleted while `get_files_remote` retries bridge a transiently-unreachable master would survive in the stale listing and be resurrected). The same snapshot keeps the merge base alive across `retain`, so re-including the file later reconciles with full causal history instead of a false conflict. Paths are normalized via `relpath_in_bucket` before hashing (absolute-path hashes never match the relative-keyed store). The mint inherits the peer's advertised clock (`_parse_advertised_version` over the cycle's remote listing) when that copy is byte-identical to the merge base **and** the base records no foreign component: the base then provably descends from the deleted version, so the marker dominates it instead of looking concurrent and re-downloading the file; a base that already knows the peer, or a remote copy whose hash changed, keeps the marker's own clock (add-wins, ADR-0003). The pure plan lives in `hsync_client/sync/deletions.py::plan_offline_deletions` so the preview can simulate it. The serving role runs the same mint with no remote listing (`hsync_client/p2p/master_maintenance.py::local_reconcile`), which is gated whole on `hsync_client/sync/maintenance.py::bucket_availability`: its replica is the reference, so there is no peer clock to inherit and its own is the authority |
-| `get_sync_actions` | `hsync_client/sync/reconcile.py::get_sync_actions` | diff → `SyncAction`s; applies `--sync-direction` filter; skips unsafe/internal listing entries (`validate_remote_relpath`); `persist_state=False` (preview/dry-run) skips `merge_and_record` so the state DB is never mutated. A one-way direction that refuses a transfer still reports it through the optional `blocked_out` list (`hsync_client/sync/reconcile.py::_BLOCKED_REPORTABLE`: downloads/uploads and their symlinks, never deletions), so the preview can surface it as `to_download_blocked`/`to_upload_blocked` instead of dropping it silently. The base is recorded whenever both sides hold the **same content**, not only when the action is `nothing`: a metadata-only cycle (a fresh device's `664` against the share's `644`) is a permissions-only upload and still leaves the agreement recorded, which is what lets a later removal be proved. A remote entry the disk no longer has is compared against this cycle's local listing (`hsync_client/sync/reconcile.py::_local_hash_index`): an equal hash proves the copy was the advertised version, so the marker is minted with that clock (`hsync_client/state/tombstones.py::record_deletion_by_key`) and the same pass queues `delete_remote` instead of a download. The direction filter keeps that outbound action in upload-only (it refuses only `download`/`download_symlink`/`delete`, `hsync_client/sync/reconcile.py::_UPLOAD_ONLY_EXCLUDE`) and refuses it in download-only (`hsync_client/sync/reconcile.py::_DOWNLOAD_ONLY_EXCLUDE`), matching the live watchers. A preview neither mints nor persists: `hsync_client/sync/preview.py::_run_preview` plans with the markers the cycle would reach — `hsync_client/sync/deletions.py::plan_offline_deletions` and `hsync_client/sync/deletions.py::simulate_cycle_tombstones` merge the local markers, the remote ones and the in-memory minted ones — and reports a remote removal as the `to_delete_remote` verdict, so the confirmation never claims a removal this device's trash could restore. The two passes are delegated to `hsync_client/sync/reconcile.py::_actions_from_remote` (returns the actions plus the set of remote paths) and `hsync_client/sync/reconcile.py::_actions_from_local`, so each half is unit-testable on its own. **Symlink entries** (`"type": "symlink"`, local or remote listing) are routed to `SyncActionName.upload_symlink` / `download_symlink` — the pair (path,target) is replicated STRUCTURALLY, never as File content (regola 1); direction filters treat them as uploads/downloads |
-| remote-only tombstone proofs | `hsync_client/sync/cycle.py::sync` | the remote-only branch decides **download vs `delete_remote`** on positive causal proof only: `_tombstone_clock_dominates(entry, remote_vclock)` (`hsync_client/sync/paths.py::_tombstone_clock_dominates`) — the tombstone clock dominating the remote advertised version proves the remote copy is a stale ancestor (ADR-0003). Content equality is **not** a delete proof: a file re-created byte-for-byte identically (an empty file being the trivial case — every empty file shares the same SHA-256) is an intentional re-creation and is downloaded (add-wins, mirroring Syncthing's modification-beats-deletion policy). A marker without a valid causal clock never deletes. `delete_remote` is executed best-effort per cycle (`hsync_client/sync/deletions.py::_apply_deletions`) and retried by the next reconcile because the tombstone stays in the local store |
-| applied deletions keep their bytes | `hsync_client/sync/trash.py::delete_local_file` | before the unlink, every local deletion is moved into the device-local trash (`hsync_client/sync/trash.py::TrashStore.move`, ADR 0056). A store that cannot take the file is reported on the log and the unlink still runs: an aborted deletion would resurrect the file on every cycle. The store comes from `hsync_client/sync/trash.py::store_for_folder` — built once per cycle, refusing a root inside the synced folder (the CLI check cannot see an env-file change, and a store in the shared tree would upload its bytes to every peer). The same pair serves the realtime handlers, so a deletion keeps its bytes whichever path applies it. The store never opens the state DB, so the cycle adds no second writer; `prune_if_due` applies the retention/budget sweep at most hourly from the same loop (`hsync trash prune` applies it on demand). A `keep` device (`hsync_client/config/model.py::deletions_are_kept`) applies **no** deletion from any path: a peer's `DELETE` is refused with `409` by `hsync_client/p2p/endpoints/endpoints.py::P2PEndpointMixin.do_DELETE` before `_handle_delete` runs, so nothing is unlinked or trashed; a local removal the watcher sees is logged `[LOCAL DEL KEPT]` / `[REMOTE DEL KEPT]` at INFO and propagated to nobody; and `hsync trash add` refuses outright (`hsync_client/cli/app.py::trash_add`), because it would strip the local copy while every peer kept its own and the next cycle would download it back |
-| rename shortcut (inbound) | `hsync_client/sync/tombstones.py::split_rename_pairs` / `hsync_client/sync/tombstones.py::_apply_local_rename` | a tombstone-confirmed delete plus a download carrying the same content hash and size are one rename: the local file is moved (the destination directory is created when the rename also moved it, and a local `os.replace` failure puts both halves back on the ordinary delete + download path), the old path's base is dropped (its marker stays) and the new path is recorded with the advertised clock. `split_rename_pairs` is the single pairing definition: `preview.py` calls it too, so the plan a confirmation shows and the plan the cycle executes cannot disagree (ADR-0043) |
-| rename shortcut (outbound) | `hsync_client/sync/tombstones.py::_apply_remote_rename` + `hsync_client/transfer/upload.py::rename_file_remote` | the mirror case, i.e. a rename performed *here* while the peer was unreachable: a tombstone-confirmed `delete_remote` of the stale remote path plus an `upload` of the new one. Same `(sha256, size)` pairing; the cycle then asks the peer to move its own copy (`PATCH …/files?src&dst`, identical contract on the central server and the p2p master) instead of deleting and re-sending the bytes. The local file is re-hashed before the call (the listing predates the transfer phase: moving stale remote bytes would publish the pre-edit content at the new path), `expected_sha256` makes the peer verify, and `mtime`/`permissions` converge the metadata an upload would have applied. Any refusal (409 destination/checksum, 404/405 unsupported) or transport error returns False and both halves go back on the ordinary path. On success `sync_state.clear_base(old)` + `merge_and_record(new, …, version from the response)` are recorded, `renamed` is incremented and `UiEventName.rename` is emitted (ADR-0044) |
-| `_parse_advertised_version` | `hsync_client/sync/paths.py::_parse_advertised_version` | shared wire `version` parser (vclock + corrected mtime) used by the remote-only branch, the two-sided compare, and `update_file` — third use extracted per the Rule of Three |
-| `_compare_files` | `hsync_client/sync/reconcile.py::_compare_files` | per-file decision via `resolve_three_way` (ADR-0022/0023): content identity → causal dominance → **corrected_mtime** tie-break on true concurrency → SHA-256 if mtime missing or tied. Raw wall clock is never consulted |
-| `_save_conflict_copy` | `hsync_client/sync/update.py::_save_conflict_copy` | write a conflict copy on `conflict_download` (remote won the causal tie-break); resolves bucket-relative action paths against `LOCAL_BUCKET` before reading/preserving the local file (a raw relative path is silently skipped) |
-| `_execute_parallel_transfers` | `sync.py` | run downloads+uploads via `asyncio.Semaphore`; resolves one bounded peer-source wantlist for initial downloads, passes an immutable candidate map explicitly to each worker, and catches `PermanentDownloadError`. Threads come from a process-wide persistent executor so per-thread, per-fingerprint HTTP sessions remain warm across cycles |
-| folder gate | `hsync_client/state/backend.py::folder_availability` | classifies the bucket root before a cycle, a preview or a serving pass touches its state: `root_missing`, `marker_missing` or `available`. A folder that still tracks files but lost its `.hsyncfolder` marker is **unavailable** (an unmounted drive leaves its mount point behind), so nothing runs and `hsync_client/state/backend.py::resolve_bucket_folder` returns `None` instead of writing a marker into the empty directory (ADR-0025). The check reads the marker on disk every cycle because the resolved folder is memoized, and the traverse warns through `hsync_client/sync/maintenance.py::bucket_availability`. A one-shot run (and its dry-run) then exits `ExitCode.FOLDER_UNAVAILABLE` |
-| outgoing deletion guard | `hsync_client/sync/deletions.py::mint_missing_base_deletions` | records the deletion markers for tracked paths the disk lacks, after the `keep` policy has returned early. A folder that still tracks files while its disk holds none is always suspect (ADR-0015): nothing is minted, the cycle aborts with `sync_paused(side="remote")` and keeps the merge bases, so the next cycle re-evaluates. The only way past that rule is the operator's confirmation, `hsync_client/sync/deletions.py::allow_empty_folder_deletion_once` (stdin `ALLOW_EMPTY_FOLDER_DELETION`, armed by the desktop's problems badge): it is consumed by the pass it unblocks, so a second incident asks again. The plan (`hsync_client/sync/deletions.py::plan_offline_deletions`) is pure, so the preview can simulate it |
-| directory sweep | `hsync_client/sync/directories.py::sweep_empty_local_dirs` | after a successful `get_dirs_remote()` listing (so `None` = peer unreachable → no removal) removes local directories that are empty and absent from the peer, deepest first (`os.walk(topdown=False)` + `os.rmdir()` as the emptiness test); skipped for dot-directories, `DELETION_POLICY=keep`, `SYNC_DIRECTION=upload-only`, `DRYRUN`, and outside `FILTER_PATH`. Directories have no tombstone, so this is the only path that converges a removed folder, and the peer's absence is what it reads: `hsync_client/p2p/endpoints/mutation.py::_MutationEndpointsMixin._handle_delete` prunes the directory a remote file delete emptied (`_prune_empty_ancestors`), so `GET /dirs` cannot keep advertising the folder; it runs **before** `reconcile_directories` in the same cycle, because that listing predates the reconcile's local→remote pushes (a shell must not be re-published, a folder the peer dropped must not be re-created) |
-| deletion policy | `hsync_client/config/model.py::deletions_are_kept` | the single read of `DELETION_POLICY` (`propagate` default, `keep` for an additive backup), asked by every delete path: `hsync_client/sync/file_event_handler.py::BaseFileEventHandler.on_deleted` (outbound, and the marker is not recorded), `hsync_client/sync/event_dispatch.py::_apply_delete` (inbound event), the p2p master's delete handler and `sync()` queued deletions. `keep` therefore means *no* deletion in either direction, and it also stops the cycle's offline-deletion scan from minting markers (`iter_merge_bases` → `record_deletion_by_key`), so a file removed here is never propagated as a deletion; `get_sync_actions` also stops emitting `delete_remote` under `keep` (a historical marker must not delete the copy that survives on the peer — the remote-only branch downloads it instead) |
-| cycle result | `hsync_client/sync/cycle.py::SyncCycleResult` | the single source of truth for what a cycle did: `downloaded`/`uploaded`/`deleted`/`renamed`/`skipped`/`failed`/`conflicts` plus `completed`/`guard_tripped`, with `applied` summing the actions that changed state. The same counters travel on `sync_complete` (`hsync_common.protocol.events`), so a front-end reports the engine's result instead of counting transfer events (a rename moves no bytes) |
-| `_mass_deletion_blocked` | `hsync_client/sync/deletions.py::_mass_deletion_blocked` | §12 guard: pause when deletions exceed threshold/percent or empty master. `side` names the direction (`local` for the incoming batch, `remote` for offline-detected removals) and `emptied_only` leaves the threshold and percentage to the incoming side only: offline, an edited file is indistinguishable from a removed one, so a small folder would stall on its own edit |
-| `allow_empty_folder_deletion_once` | `hsync_client/sync/deletions.py::allow_empty_folder_deletion_once` | arms the one-shot override of the emptied-folder rule (consumed by `_consume_emptied_deletion_override` inside the mint). Registering it means "the operator confirmed this wipe"; `--no-mass-delete-guard` is the run-wide alternative. Consumers: the stdin handler in `hsync_client/sync/preview.py::_with_stdin_commands` (command `ALLOW_EMPTY_FOLDER_DELETION`, sent by the desktop) and the tests of the mint |
-| `_permanent_download_failures` / `_reset_permanent_failures` / `_is_permanently_failed` | `hsync_client/sync/failures.py::_permanent_download_failures` | H8 per-cycle skip-set of permanently-failed downloads (keyed `filepath\|sha256`); cleared at the start of each cycle |
-| `update_file` / `update_dir` | `hsync_client/sync/update.py::update_file` / `hsync_client/sync/update.py::update_dir` | apply inbound metadata; reject unsafe remote paths |
-| `ensure_hsynckeep_files` | `hsync_client/sync/sentinels.py::ensure_hsynckeep_files` | reconcile the empty-dir markers of the local tree in one walk: create one where nothing syncable exists, drop the one a momentary emptiness left behind (`sync.prune_sentinel`). The serving role runs it from `hsync_client/p2p/master_maintenance.py::local_reconcile`, since the p2p master's watcher is the only other writer of a sentinel |
-| `prune_sentinel` / `prune_parent_sentinel` | `hsync_client/sync/sentinels.py::prune_sentinel` / `hsync_client/sync/sentinels.py::prune_parent_sentinel` | inverse of `ensure_sentinel`: remove a stale `.hsynckeep` once the directory holds content (a file or a subdirectory). Called by the walk above and by both watchers on the creation of an entry; the marker's own delete is never propagated to a peer (`file_event_handler.py::BaseFileEventHandler.on_deleted`, `hsync_client/p2p/ws/handlers.py::P2PSlaveFileEventHandler.on_deleted`) |
-| `_cleanup_partial_files` | `hsync_client/sync/maintenance.py::_cleanup_partial_files` | drop stale `.part` files **except the ones a live transfer owns**: inbound downloads run outside the sync cycle that owns this sweep (both receive loops), so a sweep that ignored the in-flight registry deleted the `.part` of a stream mid-flight — the transfer then failed at its final atomic rename, logged as "Error saving file" with no retry, and the path stayed unsynced until the next cycle. Writers mark their artifacts via `utils.register_inflight_partial` (`transfer._download_from_source_attempt` for `<final>.part`, `delta_transfer` for `<final>.delta.part` + its parked `.lit` payload) and release them in their `finally`; `utils.is_inflight_partial` is the read side |
-| `incremental_vacuum_if_due` | `hsync_client/state/maintenance.py::incremental_vacuum_if_due` | end-of-cycle compaction of the state DB (ADR-0025), called by `hsync_client/sync/cycle.py::_finalize_cycle` after `sync_state.flush()`; throttled to `INCREMENTAL_VACUUM_INTERVAL_S` and bounded to `INCREMENTAL_VACUUM_PAGES` free pages. A full `VACUUM` runs once at process exit via `vacuum_on_shutdown` (`hsync_client/state/maintenance.py::vacuum_on_shutdown`), wired in `main_logic.run_sync`'s `finally` |
-
-Tombstone-vs-local decision: `_tombstone_deletes_local` (`hsync_client/sync/paths.py::_tombstone_deletes_local`,
-delegating to `hsync_client/sync/paths.py::_tombstone_clock_dominates`). The decision is used **only** by the
-tombstone resurrection guard — content comparison is causal (vector clocks)
-and never consults the wall clock.
-
-## Causal conflict resolution (ADR-0022)
-
-`_compare_files` calls `hsync_common.models.version.resolve_three_way` with
-hashes, vclocks, `base_hash`, and `local_corrected_mtime` /
-`remote_corrected_mtime` (ADR-0023). The two timestamps reach it through
-`_chronological_inputs` (`hsync_client/sync/reconcile.py::_chronological_inputs`), which
-returns `(0, 0, 0)` when no trusted basis is in force
-(`ClockOffsetStore.is_trusted` false): a host without a usable basis cannot rank
-concurrent versions by time, so the SHA-256 fallback decides (ADR-0054). The
-third value is the combined error bound (`2 * ClockOffsetStore.uncertainty`):
-a difference inside it is not an order either (ADR-0055).
-
-| Decision | Meaning | Action |
-| -------- | ------- | ------ |
-| `in_sync` | content identical | nothing |
-| `upload` | local causally ahead (or remote at base) | upload |
-| `download` | remote causally ahead (or local at base) | download |
-| `conflict_upload` | concurrent; local wins corrected_mtime (SHA-256 fallback) | upload (receiver preserves its loser) |
-| `conflict_download` | concurrent; remote wins tie-break | preserve local + download |
-
-**Metadata-only divergence (content identical).** `resolve_three_way` checks
-content identity first, so a content-identical file whose corrected mtime
-diverges (a plain `touch`) would otherwise resolve to `nothing` and never
-converge. The reconcile adds an explicit pass (server mode): when the on-disk
-corrected mtime differs from the remote advertised corrected mtime by more than
-`hsync_common.constants.MTIME_PROPAGATION_TOLERANCE_SECONDS`, the side whose
-version is causally ahead wins — the editor pushes the new mtime as a
-metadata-only upload (`transfer.patch_permissions_remote`, first choice) and the
-other side adopts it locally (`sync._apply_local_mtime`). Direction is resolved
-first: `download-only` always adopts the remote, `upload-only` always pushes the
-local, and only `bidirectional` uses the causal order to pick the winner. The
-wire value is an ADR-0023 *corrected* time, so adoption converts it back to the
-local raw clock (`clock.uncorrect_mtime`) before `utime`; the PATCH sends the
-corrected value plus the effective vclock/version id so the server records the
-change as a real version. In p2p mode the master's watcher drives it instead:
-`file_event_handler._on_metadata_changed` is emitted for a content-identical
-mtime change, the master records the touch (`sync_state.note_local_edit`) and
-broadcasts the `File` with the mtime in its `version`
-(`p2p_websocket._attach_effective_version`), and the slave adopts it in
-`sync.update_file`. The reverse direction is symmetric: the slave's `on_modified`
-tracks the mtime alongside the mode and, on a content-identical touch, pushes a
-metadata-only PATCH to the master (`_propagate_metadata_change`); inbound
-adoptions hold the receiving mark so they never echo back. Either way a `touch`
-propagates without transferring bytes.
-
-**Metadata-only touch with no measured clock.** An untrusted clock (ADR-0054)
-makes every replica advertise `corrected_mtime = 0`, so the corrected-time pass
-cannot order the change. A content-identical `touch` then mints a new *causal*
-version at the touching replica: `sync_state.note_local_edit` takes
-`touch=True` (`p2p_websocket._publish_modified` for a `metadata edit`), because
-`mtime_diverges` on two
-unknown (0) values is blind to the change. The advanced vclock lets the peer
-adopt it by causal dominance in `sync.update_file` /
-`sync._actions_from_remote`. The whole branch — divergence test, direction
-override, corrected-clock tie and raw fallback — is one helper,
-`sync._metadata_only_decision`, shared by both call sites so they never drift.
-With trusted clocks and a non-comparable (equal/concurrent) version the tie
-follows the caller's role (`adopt_on_tie`): the realtime event (`update_file`)
-adopts the peer's value, while the reconcile keeps and pushes the local one.
-With no measured clock the advertised *raw* mtime is the deterministic last
-resort (`sync._remote_metadata_wins`), symmetric on both replicas and clamped
-(`hsync_common.clock::clamp_incoming_raw_mtime`) so a far-future value cannot win
-every tie-break. The local claim compared is the **live on-disk** corrected mtime
-(`sync_state._corrected_mtime_of`), not the stored snapshot, which can be stale.
-A clock-free node that touches a file pushes the value through the metadata
-`PATCH …/files/permissions`: the corrected `mtime` when a clock was measured,
-else the `raw_mtime` field, applied verbatim (clamped) by both
-`p2p_server._handle_patch_permissions` and the central server
-(`hsync_server.api.files.permissions.patch_file_permissions`, which records the
-corrected equivalent so trusted clients keep ordering it). This applies to **files only**:
-directories sync their existence and permissions (`update_dir`), never their
-mtime — a directory's mtime changes on every child create/delete/rename, so
-replicating it would be pure churn (and would echo against the peer's own
-writes).
-
-### Cross-platform local mutations
-
-| Concern | Implementation |
-| --- | --- |
-| lossy permission host | `update_file` (`hsync_client/sync/update.py::update_file`) compares only the owner-write bit when the local host is lossy (`hsync_common/permissions.py::local_permissions_are_lossy`) or the peer advertised `readonly_permissions` (`CONFIG["REMOTE_READONLY_PERMISSIONS"]`, `hsync_client/config/model.py::HsyncConfig`), so a POSIX `600` and a Windows canonical `644` never re-apply each other |
-| case-insensitive destination | `_drop_case_collisions` (`hsync_client/sync/collisions.py::_drop_case_collisions`) runs before the download phase and folds names by NFC on every filesystem (and by case when `is_case_insensitive` (`hsync_client/utils/paths.py::is_case_insensitive`, a probe of the volume) reports that it folds): the winner is `_collision_winner` (`hsync_client/sync/collisions.py::_collision_winner`), computed over the **union** of both listings (NFC form first, then case-folded order) so every peer agrees. With a single remote spelling the local file is renamed to it by `_align_case_spelling` (`hsync_client/sync/collisions.py::_align_case_spelling`) when only the case differs (the same file there). Real twins (two remote spellings on a folding filesystem) are left untouched — no rename, overwrite or delete — and reported with the standing `case-conflict` warning (`emit_warning`, cleared by a clean cycle). On a case-sensitive filesystem the spellings are distinct files and only the NFC twins converge (the NFC spelling kept) |
-| case-only rename | `_apply_local_rename` (`hsync_client/sync/tombstones.py::_apply_local_rename`) resolves both pair paths against `LOCAL_BUCKET` first (a local vacated path is absolute, a remote-derived one is relative), then a case-only pair goes through `_replace_case_only` (`hsync_client/sync/collisions.py::_replace_case_only`), the marker-based two-step move shared with `_align_case_spelling` and built on `replace_with_retry` (`hsync_common/fs.py::replace_with_retry`, re-exported by `hsync_client/utils/fs_ops.py`): it survives a transient Windows lock and a case-insensitive self-replace, and never addresses the process CWD |
-| long paths | `absolute_path_length_ok` (`hsync_client/utils/paths.py::absolute_path_length_ok`) guards downloads and directory creation (`hsync_client/sync/update.py::update_file`), `local_path_length_ok` (`hsync_client/utils/paths.py::local_path_length_ok`) guards uploads (`hsync_client/transfer/upload.py::upload_file`); an over-limit path is skipped with a warning |
-| symlink privilege | `create_symlink_or_skip` (`hsync_common/fs.py::create_symlink_or_skip`) creates a link where the platform allows it and otherwise skips it with one warning (re-exported by `hsync_client/utils/fs_ops.py`) |
-| read-only cleanup | `clear_read_only` (`hsync_common/fs.py::clear_read_only`) and `remove_with_retry` (`hsync_common/fs.py::remove_with_retry`, both re-exported by `hsync_client/utils/fs_ops.py`) clear the Read-only attribute before an overwrite or delete that would otherwise raise `PermissionError` |
-
-
-The local vclock is resolved **purely** (no store mutation) via
-`sync_state.local_version_for_compare` (ticks the stored clock by this node's
-cid when the content differs from the recorded base). Persistence happens only
-after a successful sync (`merge_and_record` on `in_sync`, `_record_synced_base`
-on transfer). `get_sync_actions(persist_state=False)` skips the
-`merge_and_record` step so a dry-run/preview never mutates the state DB.
-
-**Every mint is seeded from the path's deletion marker**
-(`hsync_client/state/sync_state.py::_mint_clock`, reading
-`hsync_client/state/tombstones.py::marker_vclock`): a path re-created after a deletion
-has no stored version but keeps the marker, and minting from an empty clock
-would make the fresh version a causal *ancestor* of the marker — so any peer
-still holding the marker proves the re-creation stale and issues `delete_remote`
-(a re-created file disappearing on both peers). Seeding from the marker keeps
-the re-creation causally after the deletion, which is exactly the ADR-0003
-delete-vs-recreate rule. The broadcaster must therefore clear its own marker
-**after** the mint (the version is resolved inside the broadcast), never before.
-
-With **no history at all** (no version row *and* no marker: a file that vanished
-outside the watcher, e.g. an unmounted volume, then came back) the mint reserves
-a value from the installation-wide counter
-(`hsync_common.models.version_store.SyncStateStore.next_clock_counter`, SQLite
-`counters` table) instead of restarting at 1. A counter this node already
-published for the path is thus never re-minted, so a peer's surviving marker
-cannot dominate the fresh version — the node-scope anti-aliasing invariant
-(ADR-0022 §6); every persisted clock raises the floor.
-
-Preview (`hsync_client/sync/preview.py::_run_preview`) and sync (`sync.py`) report failures through
-the UI-event channel: an `AuthenticationError` is emitted as
-`UiEventName.auth_error` (so the desktop prompts for the shared password), while
-any other failure stays a generic `UiEventName.error`.
-
-The preview also reports the two plan facts a confirmation cannot derive:
-`UiEventName.preview_skipped` (`reason="deletion_policy"`, `count`, `size`) when
-the configured policy drops the planned deletions, and
-`UiEventName.preview_warning` (`reason="mass_delete_guard"`, `deletes`, `local`,
-`side`) when the plan trips the guard that `sync()` applies to unconfirmed
-deletions (`hsync_client/sync/deletions.py::_mass_deletion_blocked`, called with the same
-partition; `side="remote"` when the run would stop before sending an offline
-removal). A front-end never infers either from the absence of a `to_delete` row
-(ADR 0043). Renames are reported exactly as the cycle will apply them, in both
-directions, because the pairing is the shared
-`hsync_client/sync/tombstones.py::split_rename_pairs`. A tombstone-backed `delete_remote`
-is listed as `to_delete_remote` (removed on the other side), never `to_delete`:
-the keep policy and the guard still never see it, and only `to_delete` is
-restorable from this device's trash.
-
-The plan's text log mirrors those events: one INFO line per pending action and a
-closing one-line summary, while a file already in sync is DEBUG detail (`-v`) and
-built lazily — it is the steady-state majority, so one INFO line per such file
-would drown the plan. The `file_status` event is emitted at every level: the row
-a front-end renders comes from it, never from the text log.
-
-**Applied-cycle queue** (ADR 0061): an actual cycle never publishes the full
-action plan, but it announces its **transfer queue** so a front-end lists every
-pending row at plan time instead of one by one at the first `progress` sample.
-`hsync_client/sync/cycle.py::sync` calls
-`hsync_client/telemetry/plan_events.py::emit_sync_plan` right after `_apply_offline_renames`
-(the rename pairs are already applied with their own events) and before
-`_apply_deletions` and the transfers: it brackets one `file_status` per download
-(`to_download`) and per upload and permission-only upload (`to_upload`) with
-`sync_plan_start` / `sync_plan_end`, always — even for an empty queue — and the
-end is guaranteed by `finally`. Deletes, renames and empty directories are not in
-the queue: they are applied inline with their own immediate events, and the
-complete action plan stays the preview contract. A cycle preceded by a preview
-re-announces the same rows idempotently. The per-file payload is the shared
-`hsync_client/telemetry/plan_events.py::emit_file_verdict` the preview uses too. Its `size` comes from
-`hsync_client/telemetry/plan_events.py::transfer_size`: a symlink row (also a
-blocked `download_symlink`/`upload_symlink`) reports `0`, since a link is
-replicated structurally and has no byte size.
-
-An empty directory is synchronised as its internal `.hsynckeep` sentinel, which
-stays out of the plan (never user content). The directory itself is user
-content, so `hsync_client/sync/empty_dirs.py::empty_dir_states` derives its own verdict from the
-sentinel identity the peer’s listing holds and it is emitted through the
-`UiEventName.dir_status` event (`state` `synced` / `to_upload` / `to_download`, or
-the `_blocked` variant this device's direction refuses,
-`hsync_client/sync/empty_dirs.py::direction_verdict`; `path` the directory): it is what settles the folder row of a directory that is
-in sync on every device, which no transfer ever names. The marker only *suggests*
-emptiness — a copy creates the directory before its files — so the verdict is
-emitted only for a directory that is empty on both sides, from the listings and
-from the local tree on disk (`dir_has_syncable_entry`: a subdirectory is content),
-and the bucket root has no row. **Both roles must keep a
-sentinel and must report the verdict when they materialise a directory**: on the
-serving side `hsync_client/p2p/endpoints/mutation.py::_MutationEndpointsMixin._handle_create_dir`
-creates it with the directory (the local pass
-`hsync_client/p2p/master_maintenance.py::local_reconcile` would only reach it at the
-next resync interval, leaving the folder pending until then), and the slave's request path
-(`hsync_client/p2p/ws/handlers.py::P2PSlaveFileEventHandler._create_dir_on_master`)
-does the same locally and announces it in the inventory immediately — the peers'
-verdict matches that identity, and the watcher never uploads the sentinel, so
-without the announcement it would only reach the master at the next full sync
-cycle (minutes later), leaving the folder "to upload" in the meantime. The
-converged no-op branch of the inbound apply
-(`hsync_client/sync/event_dispatch.py::_apply_add_or_modify`) reports it too: the peer
-announced a directory this node already holds. The markers are kept honest the
-same way: the watchers drop a parent's marker when an entry appears
-(`sync.prune_parent_sentinel`) and `sync.ensure_hsynckeep_files` reconciles both
-directions on each cycle, so a marker always means "empty here".
-
-### Warning channel (`hsync_client/telemetry/events.py::emit_warning`)
-
-A warning is a condition the engine keeps running through — a watcher that
-degraded to polling because inotify/descriptor limits ran out, a rendezvous that
-could not be reached while rendezvous retried. The engine already logs each
-occurrence (`[WATCHER FALLBACK]`, `[FD EXHAUSTED]`, the rendezvous line); the
-structured counterpart is `emit_warning` (`hsync_client/telemetry/events.py::emit_warning`), which
-publishes `UiEventName.warning` with `message`, a `source` (`WarningSource`) and a
-`reason` (`WarningReason`) — both required and validated by `build_event`. It is
-**never** an `error`: a consumer must not report a failure, and the desktop
-surfaces it as a warning banner/notification.
-
-`message` is this process's English diagnostic sentence: a front-end logs it and
-renders the user-facing text from the vocabulary instead, so it stays stable (no
-varying detail). The facts the localized sentence needs travel as fields:
-`needed`/`limit` for a bounded resource (inotify watches, open descriptors),
-`path` (folder root or watched folder), `count` (invalid names, case collisions),
-`port` (a NAT mapping), `url`/`fingerprint`/`peer_cid` (a first-use identity).
-
-The emitter deduplicates: at most one event per `(source, message)` per
-`hsync_client/telemetry/events.py::_WARNING_DEDUP_WINDOW_S` (10 min, bounded map, `reset_warning_dedup`
-for a new run). A flapping condition must not become a notification storm — that
-would be worse than the silence it replaces. `transient=True` marks a condition
-that heals itself, which a front-end shows as an ephemeral notice and never as a
-persistent problem — the flag is published beside the cause, so a reason never
-doubles as a presentation policy. The payload fields are never part of the dedup
-key.
-
-Sources wired today (`emit_warning` call sites):
-
-| `source` | Condition | `reason` | Level |
-| --- | --- | --- | --- |
-| `watcher` | the file watcher degraded to `PollingObserver` (`watcher.py`, startup downgrade and runtime swap; carries `path`) | `polling_fallback` / the `WatcherLimit` mapping (`inotify_instances`, `inotify_watches_exceeded`, `fd_exhaustion`) | persistent |
-| `watcher` | the shared folder is at or past the inotify watch limit, or the tree cannot fit it at all (`hsync_client/utils/resources.py::warn_if_inotify_watch_limit_low`, carries `needed`/`limit`/`path`) | `inotify_watches_exceeded` / `inotify_watches_near` | persistent |
-| `watcher` | the process is close to its soft `RLIMIT_NOFILE` (`hsync_client/utils/resources.py::warn_if_open_fds_high`, carries `needed`/`limit`) | `fd_exhaustion` | persistent |
-| `rendezvous` | the rendezvous is unreachable in the lease loop (`p2p_rendezvous_rdv.py`, carries the `url`) | `rendezvous_unreachable` | persistent |
-| `clock` | the group has no usable time basis, the serving node's `local` basis is outside the tie-break resolution, or the host clock moved during the run (`timesync.py`, `sync.py`) | `clock_unanchored` / `clock_mismatch` / `clock_skew` | persistent |
-| `sync` | a cycle outlived two resync intervals (`_SAFETY_NET_STALL_FACTOR`), so the safety net recovers nothing (`hsync_client/sync/cycle.py::periodic_resync`) | `safety_net_stalled` | persistent |
-| `path` | the shared folder is not accessible at runtime — unmounted, renamed — or it lost its marker (`sync.py`, carries `path`) | `folder_missing` / `folder_marker_missing` | persistent |
-| `storage` | free space below `MIN_FREE_DISK_SPACE` (`hsync_client/sync/maintenance.py::_warn_disk_reserve`, once per cycle) | `disk_reserve` | persistent |
-| `scan` | files that exist but cannot be read, aggregated per scan batch (`hsync_client/sync/maintenance.py::_warn_unreadable_files`, carries `count`) | `scan_unreadable` | transient |
-| `events` | real-time events dropped by a full queue (`hsync_client/sync/event_queue.py::EventQueue._drop_event`, carries `count`) | `events_dropped` | transient |
-| `upload` | a file never stabilised, so its upload was skipped (`hsync_client/transfer/upload.py::_reschedule_upload`) | `upload_changing` | transient |
-| `rendezvous` | the node presented a different identity (the source is disabled for the run, carries the `url`) | `rendezvous_untrusted` | persistent |
-| `rendezvous` | a node gated the bucket with a group token (`rdv_client` / `p2p_rendezvous_rdv.py`, carries `url` + `path`) | `rendezvous_token_required` | persistent |
-| `server` / `rendezvous` / `peer` | an endpoint identity was accepted on first use (`server_trust_resolution.py`, `rdv_client.py`, `p2p_master_connect.py`; carries `url`/`peer_cid` + `fingerprint`) | `tofu_first_use` | persistent |
-| `upnp` | no IGD on the network (a fact about the path, published `transient`) or the router refused the mapping (`p2p_rendezvous_rdv.py`, carries `port` when refused) | `upnp_no_gateway` / `upnp_refused` | transient / persistent |
-| `relay` | no direct path and the node cannot relay the data plane (`p2p_master_connect.py`, carries `peer_cid`) | `relay_unavailable` | persistent |
-| `p2p_quic` | the session runs through the relay (a fact: published `transient`) | `direct_unavailable` | transient |
-| `network` | the host has no route to any network (`net_watch.py`) | `network_offline` | persistent |
-| `names` | entries whose names cannot exist on every device (`sync.py`, carries `count`) | `invalid_names` | persistent |
-| `case-conflict` | names differing only by case that cannot coexist here (`sync.py`, carries `count`) | `case-conflict` | persistent |
-
-A file skipped for insufficient space is *not* a warning: it is a terminal
-`transfer_failed` (`hsync_client/transfer/download.py::_has_download_space`), because that file will
-not arrive. A refused p2p master without HTTPS/fingerprint is a
-`security_rejected` (`p2p_handler.py`), not a warning: it is a security decision.
-
-A persistent condition also has a **retraction**: `emit_warning_cleared`
-(`hsync_client/telemetry/events.py::emit_warning_cleared`) publishes `UiEventName.warning_cleared` with
-the same `source`, so a front-end drops the entry instead of reporting a problem
-that is gone. Only the transition is published — the emitter tracks the sources
-currently standing and drops a retraction that was never raised, so a consumer
-never has to guard against one. Wired today: the watcher restore
-(`hsync_client/sync/watcher.py::_try_upgrade`, the counterpart of the polling downgrade), a
-rendezvous lease succeeding again (`p2p_rendezvous_rdv.py`, which also covers a
-`rendezvous_token_required`/`rendezvous_untrusted` refusal because it fires only
-on a successful lease), and the p2p election giving the group a primary again
-(`p2p_handler.py`, the counterpart of `no_master`). The relay follows the same
-rule from both edges: a tunnel that pairs retracts it
-(`hsync_client/p2p/transport/master_connect.py::_relay_master_endpoint`, where the hint is already discarded),
-and so does the master answering on a direct candidate again (the same function's
-caller, where the premise — "unreachable directly" — is gone). No probe of its
-own is needed: the relay attempt *is* the probe, and the rendezvous loop already
-re-enters it under `RELAY_RETRY_BACKOFF_S`. The other two persistent sources
-retract where their condition is re-checked: the disk reserve
-(`hsync_client/sync/maintenance.py::_warn_disk_reserve`, on the cycle that finds the space again, and when
-the reserve is disabled) and the stalled safety net (`hsync_client/sync/cycle.py::periodic_resync`,
-on a cycle that completes or is still within its interval). `no_master` is the
-one bespoke condition: it emits its own event, so its producer marks the source
-standing (`hsync_client/telemetry/events.py::note_condition_standing`) for the retraction to be
-publishable. `path` needs none — the desktop stops the run on the missing folder,
-and the run boundary clears the registry.
-
-In-flight transfers emit throttled `UiEventName.progress` events
-(`hsync_client/telemetry/progress.py::ProgressReporter`, coalesced to at most one per 0.25 s plus a
-final update at completion) from **every** data mover, in both transports. Each
-logical transfer (including its retries) runs inside
-`hsync_client/telemetry/progress.py::transfer_attempt`, so every reporter and the single
-terminal event share one `transfer_id`; retries reuse the outer id instead of
-leaving orphan rows, and two concurrent transfers of the same path never
-collapse into one Desktop row. Delivery-progress echoes do not carry the
-uploader's id; the Desktop closes them by path when the tagged terminal for the
-same path arrives.
-
-- the full-file download loops
-  (`hsync_client/transfer/download.py::_download_from_source_attempt`), the delta download payload
-  stream (`hsync_client/transfer/delta.py::download_file_delta`, measured against the
-  peer-declared literal size) and the upload streams — the standard/compressed
-  body (`hsync_client/transfer/common.py::_build_multipart_streaming`, throttled via
-  `hsync_client/utils/throttle.py::get_throttle_delay`) and the **delta-apply**
-  payload (`hsync_client/transfer/delta.py::upload_file_delta`);
-- the P2P server: serving a full file (`hsync_client/p2p/endpoints/download.py::_write_served_chunk`,
-  against the file size — the compressed branch counts the source bytes it has
-  read, the same scale the receiver measures), serving a parked delta payload
-  (`hsync_client/p2p/delta.py::handle_delta_data`) and receiving a peer's upload or
-  delta-apply (`hsync_client/telemetry/progress.py::ProgressWriter`), the latter against the
-  `payload_size` the sender declares in the delta metadata.
-
-`op` is the *local* direction: bytes that arrived are a `download` (a received
-file has no local row yet, so the desktop needs the direction to create one),
-bytes that left are an `upload`. A master serving a peer therefore reports
-`upload`, and a master receiving a peer's push reports `download`.
-
-Every committed transfer then ends with exactly one terminal
-`UiEventName.transfer` carrying the **file** size
-(`hsync_client/telemetry/progress.py::emit_completed_transfer`): the desktop closes the row and counts
-the file and its bytes only from that event, so a progress stream without it
-would leave the row open. Engine sentinels (`.hsynckeep`) are skipped at the
-source (`hsync_client/telemetry/progress.py::progress_reporter`).
-
-An attempt that ends because the source no longer holds the version its listing
-described ends with exactly one `UiEventName.transfer_deferred`
-(`hsync_client/telemetry/progress.py::emit_deferred_transfer`, published by
-`hsync_client/sync/failures.py::_record_download_deferral` with the streak and the
-window): the path is parked and retried once the writer settles, so the row
-closes as a wait and never as a failure. Only a streak whose window can no
-longer grow budgets out (`hsync_client/sync/failures.py::_defer_download` reaching
-`_DEFER_MAX_S`) escalates to `transfer_failed`.
-
-An **aborted** transfer ends with exactly one `UiEventName.transfer_failed`
-instead (`hsync_client/telemetry/progress.py::emit_failed_transfer`, `hsync_client/transfer/common.py::_emit_transfer_failed`).
-Every path that started moving bytes and then gave up must publish a terminal
-event: the retry-exhausted upload/download, a local file that disappears or
-becomes unreadable mid-upload (`hsync_client/transfer/upload.py::_upload_file_attempt`), and the
-serving-side aborts in `p2p_server.py` (peer gone, file changed mid-serve,
-socket error). A **committed upload publishes it on every path that ends it** —
-201 (created), 200 (same content, permissions updated), the delta upload
-(`hsync_client/transfer/upload.py::_upload_file_attempt`), the preflight "already present on server"
-(`status == "complete"`), and the legacy 409 `File already present`
-(`hsync_client/transfer/upload.py::_handle_upload_conflict_response`) — because a row ends only on a
-terminal event. The no-op paths matter under a relay: a connection that drops
-after the master committed makes the retry land on one of them, so without the
-event the Desktop row would sit in flight forever. Every terminal upload event
-goes through `hsync_client/telemetry/progress.py::emit_completed_transfer`, not a bare `emit_event`, so
-it also clears the path's delivery mark (`hsync_client/telemetry/progress.py::forget_delivery_progress`)
-and its next upload reports progress again.
-
-**The merge base after a committed upload mirrors the peer's clock.** The `201`
-body carries `version` (`vclock` + `corrected_mtime`) — the clock the server or
-the P2P master recorded — and `hsync_client/transfer/upload.py::_record_201_upload`
-stores it as the base instead of the local clock. A base that carries only the
-local clock makes a later deletion marker *concurrent* with the peer's version,
-so the deletion cannot prove itself and the file is downloaded again
-(`hsync_client/sync/paths.py::_tombstone_clock_dominates`); the P2P master must therefore answer
-with the same `version` field as the FastAPI server
-(`hsync_client/p2p/endpoints/upload.py::_UploadEndpointsMixin._handle_upload`).
-
-**The sender always reports its own counter; the receiver's echo upgrades it.**
-Every data mover above owns a local `ProgressReporter`, so a row leaves its
-planned status on the first chunk even when no echo exists — the control
-WebSocket is established only *after* a peer's initial sync (so a first-cycle
-upload has none), a reconnect or a relay pause drops it, and a delta-apply has no
-echo at all. The echo is an accuracy upgrade, never a dependency:
-
-- a peer's **upload** is echoed by the master — the bytes it stored, carrying
-  the uploader's ``transfer_id`` from the upload form, unicast as a
-  ``file_progress`` frame on that peer's session
-  (``hsync_client/p2p/endpoints/upload.py::_UploadEndpointsMixin._upload_progress_echo``, wired to
-  ``hsync_client/p2p/ws/server.py::P2PWebSocketServer.send_to_sync`` by the serving role) —
-  and the uploading slave turns it into a local ``progress`` sample
-  (``hsync_client/p2p/ws/events.py::_apply_master_progress``);
-- a master's **serve** is echoed by the receiving slave — the bytes it stored,
-  sent up its session (``hsync_client/transfer/download.py::_download_delivery_echo`` →
-  ``hsync_client/p2p/inventory_publisher.py::P2PInventoryPublisher.report_received``; only a
-  canonical-master download echoes, a seeder-served one has nothing the master
-  serves) — and the serving master turns it into a local ``progress`` sample
-  (``hsync_client/p2p/ws/events.py::_apply_slave_progress``), but only for the serve
-  *that peer* requested: the registry is keyed by ``(rel, cid)``
-  (``hsync_client/telemetry/progress.py::note_serving`` / ``mark_delivery_if_serving`` /
-  ``stop_serving``), so a concurrent serve of the same file, another peer's frame,
-  or a stale one cannot drive the row.
-
-While an echo keeps arriving, the sender marks the path and its own counter
-stands down (``hsync_client/telemetry/progress.py::note_delivery_progress`` /
-``hsync_client/telemetry/progress.py::delivery_progress_active``), so the row shows the
-receiver's scale. The mark **expires** after
-``hsync_client/telemetry/progress.py::DELIVERY_HOLD_SECONDS`` unless refreshed: an echo
-that stops hands the row back to the local counter instead of freezing it, and a
-resumed echo takes it over again. A serve owns its mark until the last serve of
-the path ends (the terminal event's
-``hsync_client/telemetry/progress.py::forget_delivery_progress`` defers while one is in
-flight, and ``stop_serving`` clears it). The scales each counter reports:
-identity transfers use the file size on both ends; a compressed upload/serve
-reports the wire (zstd) size until the echo replaces it with the file size; a
-delta upload/serve and the delta-apply receiver report the literal payload
-(``payload_size``). A central server publishes no echoes, so there the local
-counter is the signal in both directions.
-
-The upload request itself is bounded by an **inactivity window** derived from
-the body size (`hsync_client/utils/http.py::upload_timeout` →
-`hsync_client/utils/http.py::upload_stall_timeout`), not a total budget and not a fixed
-number: the socket timer resets on every byte, so a slow link uploads to
-completion, while the window is what the body takes at
-`hsync_client/config/constants.py::MIN_BANDWIDTH_BPS` plus `hsync_client/config/constants.py::UPLOAD_STALL_TIMEOUT_S`,
-capped by `hsync_client/config/constants.py::UPLOAD_STALL_TIMEOUT_MAX_S` — the same policy family as
-the WebSocket drain budget (`hsync_client/p2p/ws/handlers.py::P2PSlaveFileEventHandler.wait_pending`). A peer that stops
-accepting — or a relay that stops forwarding the body — fails the request after
-that silence and hands it to the retry policy, instead of leaving the transfer,
-and its Desktop row, in flight forever.
-
-`progress` samples travel on a non-blocking, lock-free path
-(`hsync_client/telemetry/events.py::EventEmitter.emit_progress`: one `os.write` on a duplicated
-non-blocking fd, atomic up to `PIPE_BUF`, sample dropped on `EAGAIN`), so a
-stalled consumer can never block the thread moving the bytes — a serving master
-holds up to `hsync_client/p2p/endpoints/core.py::P2P_SERVER_MAX_THREADS` transfers in flight, and a
-blocking write under the emitter lock would stall the whole data plane.
-Structured events keep the lossless blocking path. The delta **upload** streams
-its literal payload from disk through `_build_multipart_streaming` like the
-full-upload bodies and reports the payload's own progress
-(`hsync_client/transfer/delta.py::upload_file_delta`): the delta-apply endpoint
-has no delivery echo, and the receiving side counts the same literal bytes
-against the `payload_size` it declares, so both rows share one scale.
-
-Bandwidth caps (`MAX_BANDWIDTH_UPLOAD`/`MAX_BANDWIDTH_DOWNLOAD`) are applied by
-`get_throttle_delay` (`hsync_client/utils/throttle.py::get_throttle_delay`) from
-`_build_multipart_streaming`/`_CountingReader` through `get_throttle_delay`, plus
-`p2p_server._throttle_upload`. It
-paces every chunk on a per-direction timeline, so the sustained rate is the cap
-from the first byte (an idle period grants no burst) and the budget is shared by
-all transfers running in that direction instead of one limit each.
-
-Completed transfers emit `UiEventName.transfer` (`op="download"`/`"upload"` with
-`size`), which the desktop renders as the session Sent/Received files and bytes.
-The P2P serving side (`p2p_server.py`, `_handle_download`) emits `op="upload"`
-for a completed full-file serve (identity or zstd body), so the master's Sent
-counter reflects the files it sends to peers; range/resume responses are partial
-and are not counted.
-
-Status (`UiEventName.status`) reports the **link**, not the sync activity, and is
-published through `hsync_client/telemetry/events.py::set_link_status`, which drops a repeat
-of the current state (consumers act on `connected` — the desktop starts a preview
-— so a per-cycle repetition would restart it on every cycle). Remote mode: a
-successful REST round publishes `connected` as soon as the cycle has fetched both
-listings (`hsync_client/sync/cycle.py::sync`), so the initial sync — whose event channel connects
-*afterwards* (`hsync_client/remote/websocket.py::remote_connect`) — and the re-sync after a
-drop show `connected` before the channel attaches and never report
-"waiting"/"connecting" while transferring; `waiting`
-is published when the event channel closes (`hsync_client/remote/websocket.py::remote_events`)
-and `connected` when it (re)connects. p2p mode keeps its peer-based state:
-`connecting` on connection teardown, `connected` once the slave link is ready
-(`hsync_client/p2p/ws/client.py::p2p_websocket_client`) and, for a serving master, `connected`
-only when at least one slave is linked — a lone master is `waiting`
-(`hsync_client/p2p/master_channel.py::_p2p_status`, kept in sync by the WS client-count callback), so
-the desktop status bar tracks the real p2p link.
-
-`no_peers` (`UiEventName.no_peers`, `hsync_client/p2p/handler.py::NO_PEERS_MESSAGE`) is emitted
-when a p2p one-shot aborts because no peer was discovered (`ExitCode.P2P_NO_PEER`)
-so a GUI can say "no devices to send to" instead of inferring from the exit code.
-The generic `error` event carries `reason="connection"` for a connection-level
-failure (`NetworkError`, not `ServerError`) in preview/sync, so a GUI can name the
-cause ("could not reach the server"); `auth_error` stays separate. **A p2p cycle
-whose primary device is simply gone is not an error**: another device closing the
-app or stopping its sync is routine, so `hsync_client/sync/cycle.py::_primary_gone`
-(p2p mode **and** a `refused` connection — "nothing is listening" — only) makes
-`hsync_client/sync/cycle.py::_report_sync_failure` log one `[MASTER UNREACHABLE]`
-warning naming the device and publish **no** event: the front-end already owns
-that fact through its link-loss message and the `no_master` event the election
-raises once it gives up, and a stack trace for it would report a crash that never
-happened. A timeout, a DNS/TLS failure or a truncated listing stay errors in both
-modes — those are things the user or the network must fix — and server mode keeps
-its connection error path, because a server is a service.
-A missing
-bucket is its own case: `hsync_client/sync/listings.py::get_files_remote` raises
-`hsync_client/runtime/errors.py::BucketMissingError` (a `ServerError` subclass, error
-code `HSYNC-C2005`) on the 404 of the first listing — the server answers 404 both
-for a missing bucket and for one the account cannot reach, and the listing comes
-before any upload, so the bucket is never created implicitly. The retry decorator
-excludes it (`hsync_client/runtime/retry.py::retry_on_network_error`), and
-`hsync_client/sync/cycle.py::_report_sync_failure` publishes it as
-`reason="share_missing"` so a front-end can localize the remedy. The console
-line for a failed comparison is deduplicated
-(`hsync_client/sync/preview.py::_log_preview_failure`): the comparison is retried until the link is
-back, so only the first failure of an episode is an `ERROR` and the repeats stay
-at `DEBUG` until a comparison answers (`hsync_client/sync/preview.py::_note_preview_success`).
-
-`folder_size` (`UiEventName.folder_size`, `hsync_client/sync/folder_size.py::emit_folder_size`) is emitted
-after a full-share sync/preview fetches both listings: `local_bytes` is the sum of
-the local regular files and `total_bytes` is the sync-set union (remote/master
-listing sizes plus local-only files pending upload). For a path present on both
-sides the remote size wins, so the total is an approximate indicator on size
-conflicts. Symlinks and `.hsynckeep` sentinels are excluded. Scoped runs
-(`FILTER_PATH` set) skip it, so a subfolder total never replaces the full-share
-values; identical pairs are deduplicated (`hsync_client/sync/folder_size.py::_last_folder_size`).
-
-No node is authoritative: the server and the elected p2p master are transport
-hubs. Upload arbitration is the shared decision in
-`hsync-common/hsync_common/models/arbitration.py::decide_arbitration` (bound client-side in
-`hsync_client/sync/arbitration.py` and server-side in `hsync-server/hsync_server/arbitration.py`);
-the tie-break is deterministic by highest
-SHA-256 so every node converges without a central authority.
-
-## delta_transfer.py — rsync-style block sync
-
-Delta transfer reduces bandwidth for large files with small changes by transferring
-only changed blocks. Integrated transparently into `transfer.py` upload/download paths.
-
-| Symbol | Line | Role |
-| ------ | ---- | ---- |
-| `upload_file_delta` | `hsync_client/transfer/delta.py::upload_file_delta` | GET signatures → rolling match → POST apply; the literal payload streams from disk and reports its own `progress` (wire total = `payload_size`, sent with the metadata); fallback to full upload on failure |
-| `download_file_delta` | `hsync_client/transfer/delta.py::download_file_delta` | POST signatures → GET data → rebuild; fallback to full download on failure |
-| `_peer_supports_delta` | `hsync_client/transfer/delta.py::_peer_supports_delta` | gate: size threshold, base hash exists, capability check, direction logic |
-
-**Delta duration logging**: the `[DELTA ↑]`/`[DELTA ↓]` success logs include
-the wall-clock duration via `format_duration(..., subsecond=True)` — e.g.
-`[DELTA ↑] "/path" 512 KB literal (saved 1.0 MB) in 120ms`.
-
-Delta transfer is **enabled by default** (`HSYNC_DELTA_ENABLED=true`). Size thresholds:
-≥ 256 KB server mode, ≥ 1 MB p2p mode (configurable via `HSYNC_DELTA_MIN_FILE_SIZE`
-and `HSYNC_DELTA_MIN_FILE_SIZE_P2P`). Falls back to full transfer on any failure
-(network error, hash mismatch, peer doesn't support delta).
-
-**TOCTOU protection**: After the rolling scan, the client re-checks mtime+size. For
-files smaller than 10 MB (`DELTA_TOCTOU_REHASH_THRESHOLD`), it also does a full SHA-256
-re-hash to catch content changes that mtime+size alone miss (e.g., rapid edits within
-the same second). If the file changed during the scan, the delta is aborted and the
-caller falls back to a full transfer.
-
-## transfer.py — file I/O over HTTP(S)
-
-| Symbol | Line | Role |
-| ------ | ---- | ---- |
-| `download_file` / `_download_file_attempt` | `transfer.py` | per-path lock + retry wrapper around the frozen source order: master delta, ranked exact-hash peer full downloads, canonical master full fallback. Peer failures advance immediately; only final master transient errors reach retry. Every source uses an explicit certificate fingerprint/session, a completed body must match listing size + SHA-256, and peer success adds `source_cid` to the transfer event |
-| `_download_from_source_attempt` | `transfer.py` | shared peer/master streaming implementation; an 80-line orchestrator over named phases: `_prepare_download_target` (`_DownloadTarget`: destination, `.part` path, `existed_at_start` + marker snapshot), pre-flight shortcuts (`_already_up_to_date` (mtime shortcut + hash proof), `_try_delta_download`, `_resolve_resume_offset`, `_has_download_space`, the `MAX_INBOUND_SIZE` gate), `_open_download_stream` (`_OpenedDownload`: `_build_download_request` + GET + `_accept_download_response` status/`Content-Range`), and `_stream_download_body` (in-flight `.part` registration, `_validate_download_headers` (`_DownloadPlan`), the body stream, digest verify, pre-commit re-validation, `_finalize_download`, `finally` cleanup). `_peer_only_failure` is the single two-channel branch: a defect raises `_PeerSourceFailure` on a seeder and is logged/swallowed on the master. A valid interrupted prefix survives across sources; `206` requires the exact start/total `Content-Range`; range requests force `identity`; fresh peers may negotiate zstd. `Content-Length` is checked against wire bytes while decoded bytes are checked against listing size. Malformed range/total/source hash or completed hash mismatch deletes `.part`; a resumed master hash mismatch retries that master once from byte zero. The destination is **pre-commit re-validated**: `existed_at_start` + `deletion_marker_snapshot` captured before the body, re-checked with `tombstones.destination_mutation_since` right before `replace` — a destination deleted, renamed away or recreated while the body streamed is never resurrected or clobbered (the `.part` is discarded so the next cycle re-plans). The listing's mtime and mode are stamped on the verified `.part` **before** the rename (`hsync_client/transfer/common.py::apply_remote_metadata`, also called by `hsync_client/transfer/delta.py::download_file_delta`, where a failure falls back to the full transfer): the file enters the watched tree once, complete, so a slave's watcher never sees a post-commit `chmod` (`IN_ATTRIB`) it would classify as a local mode change and upload back |
-| download read chunk | `adaptive_chunk_size` (hsync-common) | tier chosen from the listing size (`CHUNK_SIZE_SMALL/MEDIUM/LARGE`). The sub-1MB tier is 256 KB so a typical burst file is read in **one** iteration: each iteration pays a frame read, the throttle wrapper, one `hash.update` and a write, which at an 8 KB tier would make a 200 KB file pay 26 iterations. A/B on the HTTPS apply path with incompressible payloads: 5.5 ms CPU/file at 8 KB vs 4.3 ms at 256 KB; above ~1 MB the tier is neutral, so it only bounds buffering (`CHUNK_SIZE_LARGE × MAX_CONCURRENT_TRANSFERS`). The end-to-end burst probe could not resolve the saving (the LAN apply path spends ~15 ms CPU/file for reasons still unattributed) |
-| `upload_file` / `_upload_file_attempt` | `hsync_client/transfer/upload.py::upload_file` / `hsync_client/transfer/upload.py::_upload_file_attempt` | retry wrapper + one attempt; resumable via `.part` + offset, but the resumable-upload status probe is skipped below `UPLOAD_STATUS_PREFLIGHT_MIN_SIZE` (1 MiB) for non-permission uploads — a fresh transfer is cheaper than the extra round trip, a stale server-side partial is discarded by the offset=0 POST and an already-complete file is caught by the 409 dedup, while resume is kept for large files; delta upload attempted first via `delta_transfer.upload_delta`. The compressed branch **stream-compresses to a temp file** (`_compress_to_temp_file` → `hsync_common.compress_file_to_file`) and streams it as a regular file part: neither the source nor the zstd frame is ever fully resident in RAM. A `202` partial on the standard branch is a **retryable, resumable outcome**: `_upload_file_attempt` raises `ServerError` so the wrapper re-probes `_get_upload_status` and resumes, and the terminal `transfer_failed` is published once the retries are exhausted (the Desktop row never stays frozen). A resumed upload **anchors** its first progress sample at the resuming offset before the first chunk (`hsync_client/telemetry/progress.py::ProgressReporter.update`), so the Desktop's short rate window never reads the jump as an instantaneous burst. Both branches own a local reporter in p2p too (the wire size for the compressed one): the master's delivery echo only supersedes it while its frames keep arriving, and a 401/403 answer closes the in-flight row with `transfer_failed`; a 403 carries the server's `message` (e.g. the storage quota refusal) into the log and event, via `hsync_client/transfer/upload.py::_server_error_message` |
-| `_get_upload_status` | `hsync_client/transfer/upload.py::_get_upload_status` | query server for resume offset; not called for small non-permission uploads (see `upload_file`) |
-| `delete_file_remote` / `rename_file_remote` / `wire_relpath` | `hsync_client/transfer/upload.py::delete_file_remote` / `hsync_client/transfer/upload.py::rename_file_remote` / `hsync_client/transfer/upload.py::wire_relpath` | the two outbound mutations of the reconcile. `wire_relpath` normalises a `File` (remote listing or local scan) to the bucket-relative path a peer may touch. `delete_file_remote` speaks each transport's DELETE contract (server form fields, p2p query params). `rename_file_remote` sends the single shared rename contract (`PATCH …/files?src&dst&expected_sha256&mtime&permissions`) and returns the decoded `{file, version}` payload, or `None` on 404/405/409 so the caller falls back to delete + upload; any other non-200 is a `ServerError` |
-| `is_file_stable` / `_file_already_settled` / `_wait_for_stable_file` | `transfer.py` | size+mtime-ns stability gate: the probe is the shared `hsync_common/fs.py::file_signature` (same identity used by the TOCTOU guard; an unreadable/deleted file counts as stable so the caller's `open` reports it); `from_closed` → 0.3s re-check; conservative path skips the 5s poll when mtime is already older than `STABILITY_DELAY` (reconcile / atomic rename); otherwise poll until `MAX_WAIT_TIMEOUT` **seconds elapse on a monotonic deadline** (each probe costs `STABILITY_DELAY`, so the budget is not an iteration count) |
-| `_reschedule_upload` | `hsync_client/transfer/upload.py::_reschedule_upload` | §15: defer torn-file uploads (bounded) |
-| `_build_multipart_streaming` / `_SizedStreamingBody` | `hsync_client/transfer/common.py::_build_multipart_streaming` / `hsync_client/transfer/common.py::_build_multipart_streaming` | streaming multipart |
-| `_CountingReader` | `hsync_client/transfer/common.py::_CountingReader` | counts and throttles the compressed download stream; upload pacing lives in `_build_multipart_streaming` via `get_throttle_delay` |
-| `_record_synced_base` | `hsync_client/transfer/common.py::_record_synced_base` | persist merge base after success (sync_state); resolves relative action paths to absolute before recording (a raw relative path is a silent no-op that degrades every later cycle to the mtime heuristic); accepts the merged `vclock` to record (convergence invariant, ADR-0022 §5). **Durability**: for real-time transfers (watcher uploads / inbound event downloads, detected via `is_sync_cycle_active()` being False) the merge base is flushed to the state DB immediately, so a process kill cannot lose it and resurrect a file deleted while offline; during a full reconcile cycle the record stays in memory and is flushed once by the single end-of-cycle `sync_state.flush()` (batch, avoids per-file rewrites of the whole version map) |
-| `_handle_upload_conflict_response` | `transfer.py` | handle 409 upload responses: `superseded`/`conflict_lost` → download needed (next cycle); `409 File already present` → record base as in-sync |
-| `resolve_upload_version_fields` (`hsync_client/state/sync_state.py::resolve_upload_version_fields`) / `_resolve_local_version_pair` (`hsync_client/transfer/upload.py::_resolve_local_version_pair`) | `transfer.py` | resolve the effective local `vclock`/`version_id` for the upload form and merge-base recording. Both the full-upload and the delta channel call the `sync_state` SSOT directly; `_resolve_local_version_pair` resolves `(vclock, corrected_mtime)` once for the merge-base record instead of twice |
-| `_emit_transfer_failed` | `hsync_client/transfer/common.py::_emit_transfer_failed` | emit `transfer_failed` UI event on exhaustion |
-| `_record_download_deferral` / `_record_permanent_download_failure` | `hsync_client/sync/failures.py::_record_download_deferral` / `hsync_client/sync/failures.py::_record_permanent_download_failure` | classify a download outcome by the exception caught: a `RemoteVersionChangedError` is parked for a doubling window and published as `transfer_deferred`, escalating to `transfer_failed` plus the per-cycle skip-set once the window stops growing; every `PermanentDownloadError` goes straight to the skip-set and `transfer_failed` |
-| `_local_dest_path` | `hsync_client/transfer/download.py::_local_dest_path` | confine remote path to `LOCAL_BUCKET` via `resolve_within` (returns `None` on unsafe input) |
-| `open_partial_no_follow` | `hsync_client/utils/paths.py::open_partial_no_follow` | `.part` writes with `O_NOFOLLOW` where supported (anti-TOCTOU) |
-| `register_inflight_partial` / `unregister_inflight_partial` / `is_inflight_partial` | `hsync_client/utils/paths.py::register_inflight_partial` | lock-guarded set of artifacts a live transfer is writing (`<final>.part`, `<final>.delta.part`, `<final>.delta.part.lit`); the read side is `sync._cleanup_partial_files`, so the per-cycle leftover sweep never deletes an in-flight stream. **Every writer registers**: the serving role's local pass runs the same sweep (`hsync_client/p2p/master_maintenance.py::local_reconcile`), so the master's inbound-upload `.part` announces itself in `hsync_client/p2p/endpoints/upload.py::_UploadEndpointsMixin._open_upload_destination` and is released by `_UploadEndpointsMixin._release_inflight_partial` in the request's `finally` (which also frees the artifact a resumable `202` keeps, and the path lock is still held at that point), and the delta rebuild does the same around `hsync_client/p2p/delta.py::handle_delta_apply`. A writer that skips the registration loses its stream to the next sweep |
-| escaping-symlink upload guard | `upload_file` `transfer.py` | refuses (before any hashing/read) a symlink whose target escapes `LOCAL_BUCKET` via `is_safe_symlink_target` (realtime watch/LAN path; the reconcile routes links structurally instead — see symlink replication below). Emits `security_rejected` |
-| `upload_symlink` / `download_symlink` / `materialize_symlink_local` | `transfer.py` (symlink section) | **Structural replication**: `upload_symlink` POSTs `(path, target)` to `/symlinks` (central server AND p2p master — same surface, transport-agnostic); an ABSOLUTE local target is relativized against the link's parent via `hsync_common.wire_symlink_target` (rsync `munge` semantics: the sender's absolute paths must never reach peers; escaping targets → security_rejected). `download_symlink` → `materialize_symlink_local` recreates the LINK locally through `hsync_common.symlink_fs.materialize_symlink` (confined `resolve_within(..., resolve_final=False)` at the call site, target validated inside the shared helper), replacing an existing file/link but refusing a non-empty directory. `upload_file` is never used for links in the reconcile path |
-
-**Full-length filenames (transfer artifacts)**: every sibling artifact a transfer
-writes — the download `.part`, the delta `.delta.part` and its parked `.lit`
-payload — is named by `transfer_sidecar`
-(`hsync-common/hsync_common/transfer_paths.py::transfer_sidecar`). A filename at
-the 255-byte component limit therefore stays downloadable: the artifact becomes
-`.<digest><suffix>.part.part` in the same directory (internal, so the scan and
-the leftover sweep ignore it) instead of `<final><suffix>`, which the filesystem
-refuses with `ENAMETOOLONG`. The download gate measures those bounded names
-(`hsync_client/transfer/download.py::download_file`), so a legal name is never skipped for
-an artifact it no longer carries, and `_cleanup_partial_files` recognises both
-shapes through `is_partial_file`.
-
-One artifact keeps the readable shape on purpose: the case-only rename marker
-(`hsync_client/sync/paths.py::_RENAME_TEMP_SUFFIX`) must be reversible by the startup
-sweep, so a name whose marker would exceed the component limit is skipped with a
-warning (the stored spelling keeps its current form) instead of gaining a digest
-the sweep could not invert.
-
-After `_wait_for_stable_file` succeeds, `upload_file` snapshots
-`(size, st_mtime_ns)` before the wait and compares it after. If both match and
-the `File` already carries a digest (watcher / reconcile scan), that digest is
-reused. Otherwise it rehashes with `compute_sha256` — `File.get`'s cache is
-keyed on `int(mtime)+size` and would miss a same-second same-size rewrite.
-
-**Transfer duration logging**: every `[DOWNLOAD]`/`[UPLOAD]` success log
-includes the per-attempt wall-clock duration via
-`format_duration(monotonic() - t0, subsecond=True)` — e.g.
-`[DOWNLOAD] "/path" 1.5 MB in 320ms`. The `t0` is captured at the start of
-`_download_file_attempt` / `_upload_file_attempt` (covers the delta-fallback
-path too: a failed delta attempt's time is included in the full-transfer
-duration).
-
-Compressed downloads stream through `decompress_stream` with a hard output cap
-(anti decompression-bomb, `hsync_client/transfer/download.py::_stream_download_body`); the
-payload is never fully buffered in memory. The bound comes from the **response
-itself** — `Content-Length` for an identity body,
-`hsync_common/constants.py::HEADER_UNCOMPRESSED_SIZE` for a chunked zstd one —
-and never from the listing's declared size, which is only the fallback for a
-response that frames nothing (`hsync_client/transfer/download.py::_incoming_write_cap`;
-a resumed `206` counts the prefix it was asked for). `MAX_INBOUND_SIZE` stays
-the policy ceiling over both, so a hostile framing header cannot raise the
-bound it is meant to describe (`--max-inbound-size`, mirroring the server's
-`max_upload_size`; `0` = the framed length only), and a listing whose declared
-size alone exceeds it is still rejected before a connection is opened. LAN-master
-received uploads keep `utils.inbound_size_cap` (`min(declared,
-MAX_INBOUND_SIZE)`).
-
-Identity and completeness are separate decisions: the SHA-256 decides *which
-version* the body is, so a body whose digest matches the listing is accepted
-even when its length disagrees with a stale `size`, and `file.size` is
-reconciled to the bytes actually received (`hsync_client/transfer/download.py::_verify_download_digests`)
-— a torn listing no longer fails the transfer. A body that contradicts its own
-framing is a malformed source, and a canonical-server response whose
-`X-Checksum-SHA256` already names another version is refused **before the body**
-(`hsync_client/transfer/download.py::_validate_download_headers`): the header proves the GET would end
-in a digest mismatch. Both conditions raise
-`RemoteVersionChangedError` (`hsync_client/runtime/errors.py::RemoteVersionChangedError`),
-a sibling of `PermanentDownloadError` rather than a subclass: nothing about them
-is permanent, and the caller classifies them by the exception it catches.
-
-`sync._record_download_deferral` treats that error as a **deferral with a
-scheduled retry**: the path never enters the per-cycle skip-set, and instead of
-being re-attempted on every `modified` event (an appending writer emits one per
-write, and each attempt against it fails again) it is parked for a doubling,
-capped window (`sync._defer_download`: 1 s, 2 s, … up to `sync._DEFER_MAX_S`,
-bounded to `sync._DEFERRED_PATHS_CAP` paths) and published as
-`UiEventName.transfer_deferred` with the streak and the window it was parked for.
-The window is keyed by *path* — a growing file changes its hash on every append —
-and a successful download clears it (`sync._clear_download_deferral`). A streak
-whose window stopped growing has spent the whole retry budget (1+2+4+8+16+32 s
-before the cap): it escalates to `transfer_failed` and enters the skip-set for
-the rest of the cycle, so a remote copy that never settles still reaches the
-operator. Every permanent failure (e.g. the absolute cap) keeps the skip-set
-behaviour outright.
-Wire-supplied permissions go through
-`utils.set_permissions` (`hsync_client/utils/permissions.py::set_permissions`) which strips setuid/setgid/sticky bits
-(`sanitize_remote_permissions`).
-
-Transfers are serialized per local path via `utils.path_lock` (`hsync_client/utils/paths.py::path_lock`, §14).
-Retry policy: `retry.retry_on_transient_transfer_error` (`hsync_client/runtime/retry.py::retry_on_transient_transfer_error`); params
-from `hsync_client/config/constants.py::TRANSFER_RETRY_ATTEMPTS_DEFAULT`–`hsync_client/config/constants.py::TRANSFER_RETRY_MAX_WAIT_DEFAULT`.
-A 429 (``RateLimitedError``, `hsync_client/runtime/errors.py::RateLimitedError`) is
-transient, not a permanent 4xx: both the master download and the upload raise it.
-A 5xx becomes `ServerBusyError` (`hsync_client/runtime/errors.py::ServerBusyError`,
-the base of `RateLimitedError`) when it carries a usable `Retry-After`, otherwise a
-plain `ServerError` (`hsync_client/transfer/download.py::server_error`; the header is
-parsed by `hsync_client/utils/http.py::parse_retry_after`). The wait is
-`retry._RetryAfterWait` (`hsync_client/runtime/retry.py::_RetryAfterWait`): the
-server's `Retry-After` when present, floored at `min_wait` and capped at `max_wait`.
-The stop is `retry._StopAfterFailures` (`hsync_client/runtime/retry.py::_StopAfterFailures`):
-a failure carrying a `Retry-After` is a **deferral** that does not spend an attempt,
-bounded in total time by `hsync_client/config/constants.py::TRANSFER_BUSY_BUDGET_S`
-from the first attempt. A burst of load-shedding refusals therefore no longer
-exhausts a file's budget and leaves it to the next cycle. A peer 429 is deferred
-like a 503 (`PeerFailureKind.busy`).
-
-## event_dispatch.py — apply inbound events
-
-`apply_inbound_event` (`hsync_client/sync/event_dispatch.py::apply_inbound_event`) routes a remote event dict to
-`_apply_add_or_modify` (`hsync_client/sync/event_dispatch.py::_apply_add_or_modify`, also receives `event_name` to log `[REMOTE CREATE]` vs
-`[REMOTE MODIFY]` for the directory branch — the log is gated on `update_dir` returning
-non-`None`, so a security-rejected directory is not pre-logged as created), `_apply_rename` (`hsync_client/sync/event_dispatch.py::_apply_rename`), `_apply_delete` (`hsync_client/sync/event_dispatch.py::_apply_delete`,
-locked via `_remove_locked` (`hsync_client/sync/event_dispatch.py::_remove_locked`, which parks the bytes with `hsync_client/sync/trash.py::delete_local_file` before unlinking, so a realtime deletion is as recoverable as a cycle's); the directory branch parks the tree's files with `hsync_client/sync/trash.py::delete_local_tree` before the `rmtree`)), `_apply_symlink` (`hsync_client/sync/event_dispatch.py::_apply_symlink`). Echo suppression uses
-the `EventDispatchContext` (`hsync_client/sync/event_dispatch.py::EventDispatchContext`) marking (`_mark` (`hsync_client/sync/event_dispatch.py::_mark`) / `_unmark` (`hsync_client/sync/event_dispatch.py::_unmark`)).
-Path resolution: `_resolve_local_path` (`hsync_client/sync/event_dispatch.py::_resolve_local_path`).
-
-`_apply_rename` emits the `rename` UI event **after** the local rename is applied,
-so consumers that read the destination from the filesystem (e.g. the desktop's
-modified-date column) never observe a transiently missing file.
-
-Two rules keep a directory event from resurrecting a removed tree, and they are
-the receiver's guarantee (the sender cannot provide it: an encrypted `$HOME`
-delivers the `IN_ATTRIB` of a move-out while the vacated path is still
-`stat`-able):
-
-- **A `modified` never materialises a directory.** `update_dir`
-  (`hsync_client/sync/update.py::update_dir`) takes `create=`, which the directory
-  branch of `_apply_add_or_modify` passes only for `added`. A `modified` for an
-  absent directory is a DEBUG skip: the metadata burst a deletion emits on every
-  directory it empties must not recreate the tree.
-- **An in-flight recursive delete owns its subtree.** Every materialising event
-  (`added`/`modified`/`symlink`, plus a rename's destination) is dropped when it
-  lands inside a tree an open `delete` window owns
-  (`hsync-common/hsync_common/deletions.py::covered_by_tree_delete`).
-
-A directory this node materialised is reported through
-`EventDispatchContext.record_inbound_dir`
-(`hsync_client/sync/event_dispatch.py::EventDispatchContext`), so the watcher does not
-announce it back to the peer that owns it. Every directory an inbound event
-created or re-moded is also reported through
-`EventDispatchContext.record_inbound_dir_mode` while the echo mark still holds,
-so the node's chmod detection takes the applied mode as its baseline. A directory
-the apply **created** is finally handed to
-`EventDispatchContext.settle_inbound_dir`
-(`hsync_client/sync/event_dispatch.py::EventDispatchContext`): the transport runs
-its local housekeeping on the apply path (the P2P slave drops the parent's stale
-marker, creates the `.hsynckeep` sentinel, announces it in the inventory and
-emits the `dir_status` verdict through
-`P2PSlaveFileEventHandler.settle_inbound_dir`,
-`hsync_client/p2p/ws/handlers.py::P2PSlaveFileEventHandler.settle_inbound_dir`).
-The mkdir's own watcher event cannot own that work: it is dropped as an echo
-whenever it lands inside the mark, which left an empty folder without its marker
-— and therefore `to_upload` on every peer — until the next resync walk.
-
-Each event is applied to completion by the dispatcher: the `added`/`modified` file
-branch awaits `update_file` on a worker thread with the **mark/unmark** echo
-suppression bracketing the write, and drops the parent directory's stale
-`.hsynckeep` afterwards (`hsync_client/sync/sentinels.py::prune_parent_sentinel`):
-the file is content for that directory, and the echo mark suppresses the watcher
-prune that would otherwise remove the marker. Scheduling, per-path ordering and the
-concurrency bound of the applied events belong to the receive loop, not to the
-dispatcher — see [inbound_queue.py](#inbound_queuepy--scheduling-inbound-mutations).
-
-**Inbound directory dedup** (`_apply_add_or_modify` + `_DirDedup`): the master
-broadcasts a burst of near-identical `added`/`modified` directory events per
-`mkdir` (its watcher fires several `IN_ATTRIB` ~1ms apart). There are two
-suppression layers, both keyed on the **absolute** local path:
-
-1. **Converged no-op degradation**: before the apply, the local directory is
-   snapshotted (`Dir.get`); if it already exists with the same permissions the
-   event carries (or the event carries no permissions to adjust), `update_dir`
-   mutates nothing and the event degrades to a DEBUG `Already converged` line,
-   with **no** `transfer` UI event. This makes the echo loopback of the node's
-   own `POST /dirs` (visible when no `P2P_KEY` enables CID echo suppression)
-   truthful instead of a fake INFO `[REMOTE CREATE]`. A directory that did not
-   exist before is a real creation and stays INFO.
-2. **`_DirDedup` cache** (`dir path -> permissions`, threaded through
-   `EventDispatchContext.dir_dedup`, default per-context): suppresses the
-   repeat of a genuine apply — it is keyed on the **absolute** local path
-   (matching the delete/rename invalidation), records before acting so a
-   concurrently-dispatched sibling is caught, and is invalidated on `deleted`
-   (`_apply_delete`) and `renamed` (`_rename_path`) so a re-created directory
-   with the same permissions is applied fresh. A genuine change carries
-   different permissions and is never skipped; a security-rejected path
-   (`update_dir` → `None`) is never recorded or degraded.
-
-The LAN WebSocket loop builds **one context per connection** via
-`_build_p2p_dispatch_ctx` (`hsync_client/p2p/ws/client.py::_build_p2p_dispatch_ctx`) and hands it to the connection's
-`InboundEventQueue`; the context-scoped `dir_dedup` factory guarantees the
-cache lives for the whole connection. Remote mode reuses a module-level
-`REMOTE_DISPATCH_CTX` (`hsync_client/remote/websocket.py::REMOTE_DISPATCH_CTX`).
-
-**Symlink echo marking + idempotency** (`_apply_symlink`,
-`hsync_client/sync/event_dispatch.py::_apply_symlink`): the mutation section (unlink/rmdir cleanup +
-`os_symlink`) is wrapped in `_mark(ctx, local)`/`finally: _unmark(ctx, local)`
-— placed *after* mkdir of the parent and *after* all validations, so a rejected
-(unsafe) path is never marked. Without the mark, a p2p peer materialising an
-inbound link re-broadcasts its own `deleted`/`created` watcher events to the
-master (its `_receiving_files` echo filter never sees the path), which
-broadcasts back: an infinite ping-pong loop across peers. On top of the mark,
-the function is **idempotent**: a link already present with the SAME target
-(`readlink == target`) is a converged echo and is skipped before any mutation,
-so no watcher events fire at all. This breaks the loop even when inotify
-delivers the `deleted`/`created` pair after the mark/unmark window (the window
-only covers the instant syscall, while watchdog events arrive later). A
-different target — or a missing link — is a real change and goes through. In
-remote mode the `REMOTE_DISPATCH_CTX` has no marking callbacks, so
-`_mark`/`_unmark` are no-ops (the central server never echoes an event back to
-its sender via `ConnectionManager.send_message`).
-
-**Benign-echo degradation** (`_apply_delete`, dir branch `hsync_client/sync/event_dispatch.py::_apply_delete` / file branch
-`hsync_client/sync/event_dispatch.py::_apply_delete`): when an inbound `deleted` event targets a path already absent locally,
-the delete has nothing to act on (the originator removed it, a peer's delete
-converged after a local deletion, or the path never existed here). This is logged
-at **DEBUG**, not WARNING — mirroring the master's "File already deleted" success
-branch (`p2p_server.py:_handle_delete`) and the rename 404-echo degradation
-(`_rename_on_master`). WARNINGs here are noise because echo suppression can miss
-when the master has no `P2P_KEY` set (the `mark_inbound_origin` cid gate is a
-security measure) or when a directory's children are removed by `rmtree` without
-being individually marked.
-
-**Recursive inbound delete echo** (`_apply_delete` dir branch,
-`event_dispatch.py`): before `rmtree`, the confined absolute root path is
-passed to `EventDispatchContext.record_inbound_delete` (new callback; `None`
-in remote mode). `_mark`/`_unmark` only cover the tree root, so the applying
-node's own watcher still fires `deleted` per descendant removed by `rmtree`:
-the p2p slave caches the root with a 10 s TTL (`record_inbound_delete` /
-`is_inbound_delete_echo` in `p2p_websocket.py`, exact + descendant match with
-the same `/`-suffix guard as the rename echo) and its `on_deleted` drops those
-echoes instead of re-sending them to the master (where each would 404 as a
-benign echo). Remote mode never installs the callback — the central server
-never echoes an event back to its sender.
-
-**Inbound path security gate** (`hsync_client/sync/event_dispatch.py::apply_inbound_event`): every src/dst path is validated with
-`hsync_common.path_validation.validate_remote_relpath` before dispatch —
-traversal, absolute paths, backslashes and internal engine files
-(`.hsync*`/`*.part`) are dropped, logged with `ActionLabel.SECURITY` and
-surfaced as a `security_rejected` UI event (`_reject_unsafe:207`). When a
-payload carries both `filepath` and `path`, *every* present key is validated
-(`hsync_common.wire_relpaths`, SSOT shared with the server relay gate) so a
-malicious second key cannot smuggle past the gate.
-Delete/rename/symlink targets are additionally **confined** with
-`resolve_within` (`_confined_local:177`): lexical safety alone cannot stop a
-symlink *inside* the bucket (e.g. `docs -> /home/user`) from redirecting the
-operation outside it. Delete/rename/symlink-materialisation use
-`resolve_final=False` (the final component is NOT dereferenced): deleting or
-replacing an existing link acts on the LINK entry — a dangling link is a real
-directory entry and must be removable (`_path_present` = `is_symlink() or
-exists()`). `_apply_symlink` also validates the link target with
-`is_safe_symlink_target`; `update_dir`/`update_file` (`sync.py`) apply the
-full-resolve confinement before mkdir/metadata writes.
-
-**Log labels** (`_tag:166`): every bracketed label in this module is resolved
-through `hsync_common.labels.resolve_label` (the SSOT shared with
-`BaseFileEventHandler._label`), so the watchdog handlers and the inbound
-dispatcher emit identical, colorizable tags. Inbound events are always
-peer-caused, so the prefix is the module constant `INBOUND_PREFIX = "REMOTE "`
-(`hsync_client/sync/file_event_handler.py::BaseFileEventHandler._label`) and every dispatch label is `REMOTE_*` (`[REMOTE RENAME]`,
-`[REMOTE DELETE]`, `[REMOTE SECURITY]`, `[REMOTE ECHO]`, …). There is no
-project-local label table, and `EventDispatchContext` carries no `log_prefix`
-field — both inbound contexts share the
-same value).
-
-## inbound_queue.py — scheduling inbound mutations
-
-`InboundEventQueue` (`hsync_client/sync/inbound_queue.py::InboundEventQueue`) is what
-a WebSocket receive loop submits every accepted frame to. `submit`
-(`hsync_client/sync/inbound_queue.py::InboundEventQueue.submit`) schedules the
-mutation and returns, so the loop goes straight back to `recv`: a
-multi-gigabyte download never delays a later event, an instant delete included.
-One queue per connection, built and drained by
-`remote_websocket._process_remote_events`
-(`hsync_client/remote/websocket.py::_process_remote_events`) and
-`p2p_websocket.p2p_websocket_client`
-(`hsync_client/p2p/ws/client.py::p2p_websocket_client`).
-
-| Property | Rule |
-| -------- | ---- |
-| Ordering | mutations touching the same path never interleave: each task first awaits the pending task of every path it carries (`event_path_keys`, `hsync_client/sync/event_dispatch.py::event_path_keys`). A **rename** occupies both source and destination — applied before the pending download of its source it would find the source missing, re-download the destination, and then the pending download would re-create the source |
-| Concurrency | `asyncio.Semaphore(MAX_CONCURRENT_TRANSFERS)`, so the live stream and the reconcile share one bandwidth budget. The per-path wait happens **before** a slot is taken, which is what keeps a chained task from deadlocking |
-| Backpressure | `INBOUND_MAX_PENDING_EVENTS_DEFAULT` (`hsync_client/config/constants.py::INBOUND_MAX_PENDING_EVENTS_DEFAULT`) bounds the outstanding mutations; `submit` waits once it is reached, pushing back on the socket instead of buffering a backlog it could never apply |
-| Isolation | a mutation that raises is logged and the stream continues |
-| Teardown | `drain` (`hsync_client/sync/inbound_queue.py::InboundEventQueue.drain`) awaits everything still outstanding before the connection returns to its outer loop, so the reconnect's full sync never races a half-applied tree |
-
-Ordering is per path only: mutations of **distinct** paths run concurrently, so
-their log and UI events arrive in execution order, not in wire order. The event
-stream stays the causal order for each path, and `periodic_resync` is the safety
-net for anything a burst loses.
-
-## file_event_handler.py — watchdog adapter
-
-**Watch scope (what gets a watch)** — a directory the ignore rules exclude (the
-**basename** form the sync scan uses, `hsync_common/listing.py::iter_bucket_entries`)
-gets **no** inotify watch and is skipped by the polling scan:
-`hsync_client/sync/watcher.py::_watch_scope_allows` prunes the inotify emitter's
-recursive walk (a custom `InotifyWatchGroup`, so an ignored subtree costs no
-watch) and the polling scan goes through
-`hsync_client/sync/watcher.py::_filtered_scandir`;
-`hsync_client/utils/resources.py::inotify_watch_budget` applies the same
-predicate, so a tree that fits after pruning is not forced into polling.
-**Per-filesystem source** — on start the manager resolves the watched root's
-profile (`hsync_common.fs_profile.profile_for`) and logs the filesystem; on a
-mount whose native watcher cannot observe every change
-(`hsync_common.fs_profile.FsProfile.realtime_complete` False, e.g. NFS/SMB) the
-manager starts the bounded **adaptive poller**
-(`hsync_client/sync/poller.py::AdaptivePoller`): a per-directory exponentially-decayed
-activity score (`hsync_client/sync/poller.py::ActivityTracker`) ranks the frontier, so
-hot directories are polled often and cold ones back off up to RESYNC, and it
-emits the same watchdog events into the handler. `WatcherManager.note_change`
-feeds it from the event handler; the per-tick directory budget is bounded.
-
-**Watcher lifecycle (limits, Linux)** — every watcher in the client (p2p master
-`hsync_client/p2p/ws/handlers.py::P2PMasterFileEventHandler`, p2p slave `hsync_client/p2p/ws/handlers.py::P2PSlaveFileEventHandler`, remote continuous
-`hsync_client/remote/websocket.py::RemoteFileEventHandler`, `.hsyncignore` hot-reload `hsync_client/main_logic.py::_start_hsyncignore_watcher`) is
-owned by a `WatcherManager` (`hsync_client/sync/watcher.py::WatcherManager`), which records every `(handler,
-path, recursive)` registration so a backend swap can replay the full watch set
-onto a fresh observer. Before the first inotify attempt the startup checks size
-the tree against the kernel budget (`hsync_client/utils/resources.py::inotify_watch_budget` →
-`WatchBudget`): when the folder alone needs more watches than
-`fs.inotify.max_user_watches` allows, no released watch can make it fit, so the
-manager starts directly in polling mode and skips the doomed attempt (a partial
-success would leave shadow watches behind) — the supervisor still probes, so
-raising the limit restores inotify. On an inotify-limit `OSError` (`EMFILE` instances /
-`ENOSPC` watches) or a descriptor-exhaustion `EMFILE`/`ENFILE`
-(`watcher.watcher_oserror_class`, `hsync_client/sync/watcher.py::watcher_oserror_class`), the manager logs the
-parsable `[WATCHER FALLBACK]` / `[FD EXHAUSTED]` line and **downgrades to a
-`PollingObserver`** (no inotify resources, higher CPU, ~1 s event latency)
-instead of blocking realtime sync. A limit hit at runtime (adding a watch for a
-new directory, `WatcherManager.schedule_directory` `hsync_client/sync/watcher.py::WatcherManager.schedule_directory`) is detected inline,
-the single watch is skipped (RESYNC reconciles it) and the downgrade is
-performed at a safe point by a supervisor thread (the manager remembers the
-triggering `WatcherLimit` in `_last_limit`, so the swap's structured warning names
-the real cause instead of a generic one). Swaps are adopted only while
-the manager is not `stop()`ed: an observer whose build raced a `stop()` is torn
-down instead, so no live watcher can outlive `stop()` (and a swap failure —
-e.g. polling defeated by true descriptor exhaustion — keeps the current backend
-and retries at the grown cadence). While degraded, the supervisor periodically
-probes inotify and restores it (`[WATCHER RESTORE]`) once the limits free up;
-failed probes and downgrade retries grow the same exponential backoff
-(`WATCHER_UPGRADE_PROBE_*`, `constants.py`), and a successful upgrade drops a
-stale downgrade request. Only if the polling fallback also fails does the manager
-log `[WATCHER ERROR]` and raise `exceptions.WatcherStartError` (carrying the
-raw kernel error in `.original`), which the retry policies treat specially
-because a kernel limit never clears at the normal cadence: the p2p slave
-(`p2p_handler._run_as_slave`)
-and the p2p master (tearing down the half-started WSS server,
-`p2p_handler._run_as_master`) sleep `WATCHER_START_RETRY_DELAY_S` (60 s,
-`constants.py`) before re-entering their loops; remote mode reuses its
-exponential backoff with a dedicated log line. User-facing diagnosis/remedies:
-`docs/troubleshooting.md`; parsable log rows in `hsync-common/docs/log-labels.md`
-(`[WATCHER FALLBACK]`, `[WATCHER RESTORE]`, `[FD EXHAUSTED]`, client-only).
-
-**Inotify event-filter trim** (`watcher.py:_INOTIFY_EVENT_FILTER`, passed as
-`event_filter` at every inotify `schedule`): the watch excludes
-`FileOpenedEvent` and `FileClosedNoWriteEvent` — pure reads (the master's own
-HTTP downloads above all) are never sync-relevant, yet the default mask
-parsed/queued/dispatched tens of thousands of them per burst, flooding the
-watcher thread and stalling real events behind them (measured ~7× more
-events parsed, ~6× slower dispatch with downloads running; the replica with
-the filter drains ~2.7× faster under the same load). `FileClosedEvent`
-(IN_CLOSE_WRITE) stays: it is the file-ready signal after a save. The polling
-backend is unaffected (no filter passed).
-
-`FileAttribEvent`/`DirAttribEvent` are **required** in the filter since
-watchdog 7: the library reports `IN_ATTRIB` (a chmod or a touch) as a dedicated
-``attrib`` event class instead of a `modified` one, and
-`watchdog.observers.api.BaseObserver.queue_event` drops any event matching no
-filter class. Omitting them silently discarded every chmod/touch before the
-handler ran, so metadata converged only at the periodic RESYNC. `IN_ATTRIB`
-stays in the *kernel* mask regardless, because watchdog's
-`get_event_mask_from_filter` still maps the `DirModifiedEvent`/
-`FileModifiedEvent` entries to `IN_ATTRIB`; the Attrib entries widen the queue
-filter and every handler now routes `on_attrib` to `on_modified`.
-
-`BaseFileEventHandler` (`hsync_client/sync/file_event_handler.py::BaseFileEventHandler`) maps watchdog callbacks to the
-transfer pipeline. On Linux with the inotify backend, content propagates via
-`on_closed` (`SUPPORTS_ON_CLOSED`, `hsync_client/sync/file_event_handler.py::SUPPORTS_ON_CLOSED`); other platforms fall back to
-`on_modified`. `on_attrib` (`hsync_client/sync/file_event_handler.py::BaseFileEventHandler.on_attrib`) handles the watchdog ≥ 7
-metadata-only ``attrib`` event and delegates to `on_modified`, so the chmod/touch
-classification below is reached on every platform. **Backend-aware propagation** (`_uses_polling_backend`,
-`hsync_client/sync/file_event_handler.py::_uses_polling_backend`, feeding on `WatcherManager.backend`,
-`hsync_client/sync/watcher.py::WatcherManager.backend`): the polling fallback observer emits no close-write event,
-so file content is propagated from `on_created`/`on_modified` there (inotify
-keeps the close-write path — a plain `IN_CREATE` fires mid-write and must not
-broadcast partial content; a repeated mid-write poll diff is collapsed by the
-two-stage dedup). Subclasses implement `_on_file_ready` and, for a
-content-identical `touch`, `_on_metadata_changed` (remote/LAN-master variants). `_label` (`hsync_client/sync/file_event_handler.py::BaseFileEventHandler._label`) resolves bracketed log labels
-through `hsync_common.labels.resolve_label` with an **origin-aware prefix**:
-`"REMOTE "` when `_origin_cid(src, dst)` attributes the event to a peer (the
-master's inbound-origin map), `"LOCAL "` otherwise. `RemoteFileEventHandler` never overrides
-`_origin_cid`, so its lines are always `LOCAL_*`; on the p2p master the same
-hook produces `REMOTE_*` for peer-caused events, so the master's watchdog
-output is colorized identically to the slave's inbound dispatcher. The `[MOVE]`
-debug trace (`hsync_client/p2p/ws/events.py::peek_inbound_origin`) is deliberately unprefixed (internal trace, not the
-propagated event).
-
-**Safe-save handling** (`on_moved` file branch, `hsync_client/sync/file_event_handler.py::BaseFileEventHandler.on_moved`): when an editor
-safe-saves (writes to a temp like `.goutputstream-*` or `*.tmp` then atomically
-renames over the final file), the temp is hidden (`DEFAULT_IGNORE_PATTERNS`)
-so the rename is reframed as a content `modified` of the destination via
-`_process_file_ready(dest, trigger="safe-save")` — not a user-initiated
-`renamed`.
-
-**Move-in / move-out propagation** (`on_moved`, `hsync_client/sync/file_event_handler.py::BaseFileEventHandler.on_moved`; observer creation
-`hsync_client/sync/watcher.py::_new_observer`, `hsync_client/sync/file_event_handler.py::BaseFileEventHandler.on_moved`): the inotify observer runs with
-`generate_full_events=True`, so a move whose other end lies **outside** the
-watched tree arrives as a move event with an empty source (move-in) or empty
-destination (move-out) instead of being collapsed into a create/delete event.
-The kwarg is inotify-only: off Linux `watchdog.observers.Observer` is the
-platform-native observer (`WindowsApiObserver`/FSEvents/kqueue), which has no
-such parameter, so `_new_observer` builds it without the kwarg (gated by
-`hsync_client/sync/watcher.py::_HAS_INOTIFY`) — passing it there raised a `TypeError`
-that aborted the watcher start.
-`on_moved` maps them explicitly: empty source → the file is propagated exactly
-like a close (`_process_file_ready(dest, trigger="move-in")`; directories via
-`on_created`), empty destination → routed through `on_deleted` (tombstones,
-coalescing, delete broadcast). This closes the gap where a file moved into the
-folder from elsewhere (drag & drop, `mv`, extraction tools, atomic publishers)
-would be silently dropped: the standard emitter produces a `FileCreatedEvent`, which
-`on_created` deliberately ignores on inotify (a plain `IN_CREATE` fires while
-the file is still being written — content propagates via `on_closed`, which a
-move-in never emits).
-The p2p slave maps a move-in the same way through
-`hsync_client/p2p/ws/handlers.py::P2PSlaveFileEventHandler.on_created`, whose
-file branch defers every created file (empty ones included) to
-`hsync_client/p2p/ws/handlers.py::P2PSlaveFileEventHandler._schedule_create_upload`:
-a later `on_closed` cancels the timer, and a file that gets no close (a move-in,
-or a file already inside a directory when its watch was added, which watchdog
-reports only with a simulated `IN_CREATE`) is uploaded when it fires.
-
-**Local rename UI event** (`on_moved`, `hsync_client/sync/file_event_handler.py::BaseFileEventHandler.on_moved`): when a
-real rename is broadcast to peers/server, the originating side also emits
-`UiEventName.rename` with the **absolute** `src_path`/`dst_path`
-(`hsync_client/telemetry/events.py::emit_event`) — mirroring what the receiver emits when it applies the
-event (`hsync_client/sync/event_dispatch.py::_rename_path`). Without it the sender's own UI saw no
-rename (only inbound renames reached the desktop), so consumers tracking file
-identity could count a locally renamed-then-edited file twice. `Event.__init__`
-already strips the bucket prefix from `message.src`/`dst`, hence the raw
-`src_path`/`dst_path` are used. Emitted for files and directories alike; a no-op
-when no events fd is attached.
-
-**Inbound rename link confinement**: before applying a `renamed` event,
-`hsync_client/sync/event_dispatch.py::_rename_path` checks
-`hsync-common/hsync_common/path_validation.py::links_stay_confined`. A move would
-rebase relative links inside a moved directory, so one that would aim a link
-outside the bucket is skipped with a `SECURITY` warning instead of applied.
-
-**Stdin command reader guard** (`hsync_client/cli/stdin.py::_BoundedLineReader`): `epoll` cannot
-register every file type — `/dev/null` and regular files fail with `EPERM`,
-and Python 3.14 propagates that failure (it surfaces as an unhandled
-`Exception in callback _UnixReadPipeTransport._add_reader()` and leaves the
-transport half-broken). The
-reader therefore skips itself up front unless stdin is a pipe, socket or
-terminal (the documented channel contract is a parent-process pipe / TTY).
-
-On Windows neither polling primitives work: `select` cannot wait on a pipe and
-the Proactor loop can only read an *overlapped* pipe, while a parent's stdin pipe
-is synchronous (`ReadFile(OVERLAPPED)` → `ERROR_INVALID_PARAMETER` 87). There
-`StdinCommandHandler.run` uses a blocking reader thread
-(`hsync_client/cli/stdin.py::StdinCommandHandler._run_blocking_reader`) that
-hands each line to the loop with `call_soon_threadsafe`;
-`hsync_client/cli/stdin.py::_BoundedLineReader.readline_blocking` is the
-synchronous counterpart of its async `readline`.
-
-
-**Symlink broadcast guard** (`on_created`, `hsync_client/sync/file_event_handler.py::BaseFileEventHandler.on_created`): the
-shared watchdog handler (remote + p2p master) refuses to broadcast a `symlink`
-event whose target escapes `LOCAL_BUCKET` via `is_safe_symlink_target` — an
-escaping link such as `secret -> /etc/passwd` must never reach peers (the
-server/master would re-create the out-of-bucket link, and a p2p slave that
-materialises links as files would copy the target's content). In-bucket
-symlinks are broadcast normally.
-
-**Content-aware dedup** (`_process_file_ready`, `hsync_client/sync/file_event_handler.py::_process_file_ready`): a two-stage filter
-suppresses spurious broadcasts without a naive time-based debounce (which is
-counterproductive: it suppresses the real safe-save rename while keeping the
-preceding no-op close):
-
-1. **Stat pre-check** — compares `(mtime, size, mode)` with the last broadcast
-   for the path (`_last_broadcast_stat`, `_stat_key` masks `st_mode` to the
-   permission bits `0o7777`). If identical, skips without hashing (catches an
-   editor open/close with no write; cost: one `stat()`).
-2. **Hash compare** — if the stat changed, computes the SHA-256 (via
-   `File.get`, which the code already did) and compares with
-   `_last_broadcast_hash`. If the content is identical (e.g. mtime touched
-   but bytes unchanged), skips the broadcast. Only a genuine content change
-   propagates.
-
-**Permission-only changes (chmod)** propagate as a normal `modified` change
-(no special policy), driven by the mode half of the stat key:
-
-- **Linux (inotify)**: a `chmod` fires only `IN_ATTRIB` (no `IN_CLOSE_WRITE`),
-  delivered as an ``attrib`` event and routed by `on_attrib` to `on_modified`,
-  which calls `_process_permission_only` (`file_event_handler.py`),
-  which tracks the mode **and** the mtime: on a real mode change it refreshes the
-  cached mode and invokes the transport hook `_on_permissions_changed(file,
-  path)`, and on a plain `touch` (content hash unchanged, mtime newer) it invokes
-  `_on_metadata_changed(file, path)`. The mtime branch only fires when the
-  content hash still equals the last propagated one, so a mid-write `IN_MODIFY`
-  burst is never mistaken for a touch. Content bytes are NEVER read from this
-  path (a concurrent partial write would be torn). The mode and mtime baselines
-  live in the dedicated `_last_mode`/`_last_mtime` maps — deliberately SEPARATE
-  from `_last_broadcast_stat`: writing the first-observed stat there poisoned
-  stage 1 of `_process_file_ready` (a fast single-syscall write reaches its final
-  size before the handler runs, so `on_closed` saw the same stat and skipped the
-  file as "unchanged", silently losing the upload); both are kept in step with
-  the last *propagated* content in `_record_broadcast` and invalidated on
-  rename/delete/eviction.
-- **``[TOUCH]`` line, content guard and fold window**: a metadata-only touch
-  propagates only while the bytes still match the version the peers hold —
-  `hsync_client/sync/file_event_handler.py::content_unchanged`, evaluated against the in-memory
-  `_last_broadcast_hash` in Server Mode and on the p2p master (both through
-  `BaseFileEventHandler`) and against the recorded merge base
-  (`sync_state.get_base_hash`) on the p2p slave. A writer's mid-write burst
-  therefore never advertises a version that never corresponded to real content;
-  the content path (`on_closed` → upload) owns those events. The line carries
-  the file's *current* on-disk size (`hsync_client/sync/file_event_handler.py::touch_log_line`,
-  `format_bytes`), never a final one — a writer may still be appending, and the
-  growing figure tells an operator the event is a write in progress rather than
-  a settled touch. Repeated mtime changes for the same path (each with a
-  **distinct** mtime, so the stat dedup cannot collapse them) fold inside
-  `hsync_client/sync/file_event_handler.py::TOUCH_FOLD_WINDOW` (0.5s) through
-  `hsync_client/sync/file_event_handler.py::fold_metadata_touch`: one line and one propagation per
-  window. The final mtime still
-  propagates on the close event (`on_closed` → `_process_file_ready`) or on the
-  first change after the window.
-- **Non-inotify platforms**: the same mode comparison lives in stage 2 of
-  `_process_file_ready` — a hash match with a different mode triggers the hook
-  instead of the skip.
-- **Transports**: the Remote handler uploads the file with
-  `permissions_only=True`; when the upload-status precheck reports
-  `complete`, the `PATCH …/files/permissions` endpoint is tried first
-  (`patch_permissions_remote` / `_patch_permissions_only`, `transfer.py`):
-  the mode travels alone, NO file bytes cross the wire. When the peer does
-  not expose the endpoint (older peer), the same-SHA full-upload
-  branch is the fallback. The p2p master broadcasts `modified` so slaves
-  converge via `update_file`. The p2p slave handler
-  (`P2PSlaveFileEventHandler.on_modified` Linux branch, reached from the
-  watchdog ≥ 7 ``attrib`` event via `P2PSlaveFileEventHandler.on_attrib`) keeps its own
-  `_last_mode` map and uploads on mode change so the master re-applies the
-  permissions to itself and re-broadcasts.
-- **One-shot reconcile** (`get_sync_actions`, `sync.py`): when content hashes
-  agree but permissions differ, the `nothing` action is reclassified —
-  `upload` in bidirectional/upload-only (local permissions win) or local
-  `set_permissions(remote)` in download-only (remote wins). The permission
-  mutation is gated on `persist_state` so a dry-run never chmods anything.
-
-**Directory permission-only changes (chmod on a dir)** propagate through the
-directory metadata surface (directories carry no content hash and never
-appear in the `/files` listing):
-
-- **Remote / LAN-master watcher** (`BaseFileEventHandler.on_modified`,
-  directory branch, `file_event_handler.py`): a directory `chmod` fires only
-  `IN_ATTRIB`, which watchdog ≥ 7 delivers as a `DirAttribEvent` routed through
-  `on_attrib` into this branch. The
-  branch detects a mode-only change — `st_mode` changed but `st_mtime` and
-  `st_size` unchanged — and logs `[PERMISSION] mode change: "<path>" (dir)`
-  (with the `(CID:)` suffix when peer-attributed on the master) instead of
-  `[LOCAL/REMOTE MODIFY]`. The `modified` event with the `Dir` (including the
-  new `permissions`) is broadcast unchanged. This mirrors the file-chmod path
-  (`_process_permission_only`, logged `[PERMISSION] mode change`) and the LAN
-  slave's directory-chmod line.
-- **p2p slave watcher** (Linux IN_ATTRIB): the slave keeps a `_last_dir_mode`
-  map and, on a mode change, pushes the directory through `POST /dirs` with
-  `permissions` set
-  (`hsync_client/p2p/ws/handlers.py::P2PSlaveFileEventHandler._propagate_dir_permission_change`);
-  the master applies the mode (owner rwx floor) and its watcher re-broadcasts
-  the change. The baseline is seeded by the directory's own create (which
-  sends its mode too, so a `mkdir` + `chmod` is never lost as a "first
-  observation") and by every inbound apply
-  (`P2PSlaveFileEventHandler.record_inbound_dir_mode`, invoked inside the echo
-  mark), so the IN_ATTRIB an inbound apply fires is not pushed back as a local
-  chmod.
-- **Inbound events**: `update_dir` (`sync.py`) applies the remote mode with
-  the owner rwx floor via `set_permissions_on_dir` (`utils/permissions.py`) — a peer mode
-  like `000` can never lock the receiver out of its own storage.
-- **One-shot reconcile**: `converge_directory_permissions`
-  (`sync.py`) compares the dedicated `GET /dirs` listing (exposed by both the
-  server and the p2p master) against the local tree and applies the remote
-  mode where it diverges. When either side is a lossy host
-  (`local_permissions_are_lossy` or `CONFIG["REMOTE_READONLY_PERMISSIONS"]`) a
-  divergence is skipped instead: such a host cannot represent a non-writable
-  directory, so converging would only ping-pong `555`/`755`. Gate is
-  `_dir_converge_enabled` (`sync.py`): it runs
-  in p2p mode (both directions) **and** server download-only — never in
-  upload-only or previews. It runs **after** `_execute_parallel_transfers`
-  inside `sync()`: directories materialized by the same cycle's downloads
-  (whose `mkdir(parents=True)` creates them with the process umask, since
-  directory entries are never part of the file listing) are corrected within
-  the cycle instead of staying divergent until an event-driven fix.
-
-This correctly handles the no-op-close-before-safe-save scenario: the first
-close (content unchanged) is skipped at stage 2, and the subsequent rename
-(content changed) is broadcast. The hash is already computed by `File.get`,
-so the comparison adds zero I/O cost.
-
-**Delete invalidates the dedup cache** (`on_deleted`, `file_event_handler.py`):
-after broadcasting `deleted`, the handler pops the path from both
-`_last_broadcast_stat` and `_last_broadcast_hash`. Without this, a re-created
-file sharing `mtime_ns` + `size` (and even `sha256`) with its pre-deletion
-version would be silently skipped at stage 1 as "Skip unchanged (stat)",
-dropping the create → delete → **re-create** third event so peers never
-receive the re-creation.
-
-**Rename invalidates the dedup cache for the source path** (`on_moved`,
-`file_event_handler.py`): a visible→visible rename pops `src_path` from both
-dedup dicts — the file branch after building the `renamed` event, the
-directory branch before logging it. Without this, a path later re-created at
-the original source location with an identical stat (and hash) would be
-skipped at stage 1 the same way as the delete case. Renaming preserves the
-directory's mtime, so the directory invalidation is what lets an undone
-rename (dir back to its old path) re-broadcast instead of being
-stat-suppressed by the directory-create dedup.
-
-**Delete buffering dedup** (`on_deleted`, `file_event_handler.py`): the
-coalescing buffer rejects an identical `(path, is_directory)` pair already
-pending in the same window. A directory with its own watch reports its
-deletion twice (`IN_DELETE` from the parent's watch and `IN_DELETE_SELF` from
-its own watch on the same path); without the guard the flush emits two
-identical `[LOCAL DELETE]` lines and two identical `deleted` broadcasts. The
-p2p slave's own buffer (`p2p_websocket.py`) applies the same dedup before
-sending the single recursive DELETE to the master.
-
-**Stale-delete guard at flush** (`split_stale_deletes`,
-`file_event_handler.py`): the coalescing window can outlive the path it refers
-to. `rm <f>` immediately followed by a rewrite of the same name — an ordinary
-atomic-writer pattern — leaves the delete queued while the fresh file already
-exists, and a flush without the guard broadcasts a delete for a **live** file:
-the peer removes the re-created file and its own delete echo comes back through
-the master's DELETE API, wiping the source too (a permanently diverged path).
-Both flushes (base class broadcast and the LAN
-slave's DELETE request) re-check existence at flush time and drop the stale
-entry; the slave additionally clears the causal tombstone it had recorded when
-buffering, so the marker does not outlive the deletion it refers to. Because the
-folding prefixes are built from the surviving entries only, a re-created
-directory never swallows the deletes of genuinely removed descendants. The
-existence check is `hsync_client.utils.path_present` (symlink-aware: a dangling
-link is still a directory entry). Guarded by
-`tests/test_file_event_handler_base.py::TestFileEventHandler::test_stale_delete_*`
-and
-`tests/test_p2p_websocket_slave.py::TestSlaveFileEventHandler::test_stale_delete_dropped_when_path_recreated_inside_window`.
-
-**Directory modify dedup** (`on_modified`, directory branch,
-`file_event_handler.py`): inotify fires `IN_ATTRIB` on a directory whenever a
-child is created, written, renamed or removed, so a single file save can
-emit several identical directory `MODIFY` lines. The directory branch applies
-the same stat pre-check as the file stage-1 filter (`(mtime_ns, size, mode)`
-against `_last_broadcast_stat`) and suppresses the duplicate broadcast + log
-line. The stat is recorded **before** the broadcast (not after): `mkdir` emits
-a burst of `IN_ATTRIB` ~1ms apart and the second can be dispatched while
-`Dir.get` + broadcast of the first is still in flight, so recording up front
-lets the pre-check catch the sibling immediately. A later genuine content
-change updates the directory mtime and is never skipped. The log carries a
-`(dir)` annotation to distinguish these directory-level metadata events from
-file content changes.
-
-**Directory modify carries only a mode change** (same branch): a directory
-event carries only its path and permissions, so once the directory was
-broadcast, a `MODIFY` with the same mode (an mtime/size change: inotify fires
-`IN_ATTRIB` on the parent for every child create/write/rename/remove) is not
-broadcast at all. Only a mode change (`chmod`) is. When the mtime and size are
-also unchanged, the branch logs it as `[PERMISSION] mode change: "<path>" (dir)`
-instead of `[LOCAL/REMOTE MODIFY]` (see "Directory permission-only changes"
-above).
-
-**Directory create dedup** (`on_created`, directory branch,
-`file_event_handler.py`): mirrors the directory-modify dedup. Watchdog emits
-a synthetic `DirCreatedEvent` for children already present whenever a watch
-is scheduled on a fresh directory (the `observer.schedule` below), so a
-chain of mkdirs can fire two `DirCreatedEvent` for the same directory within
-milliseconds. The branch applies the same `(mtime_ns, size)` stat pre-check
-against `_last_broadcast_stat` and records before logging/broadcasting, so
-the duplicate is suppressed (one `[LOCAL/REMOTE CREATE]` line + one broadcast
-per directory). The delete flush and the directory-rename branch both
-invalidate the entry (`_flush_pending_deletes` / `on_moved`), so a
-re-created directory with an identical stat is never skipped. If the
-directory is already gone at event time (`stat()` raises), the event is
-noise and is dropped.
-
-**Recursive-delete MODIFY suppression** (same branch): before the stat
-pre-check, two guard clauses drop the `IN_ATTRIB` noise of an `rmtree` —
-(a) `_is_covered_by_pending_delete` (`file_event_handler.py`): the path
-equals or descends from a directory already buffered in `_pending_deletes`
-(snapshot under `_delete_lock`, because the flush timer drains it from
-another thread); (b) `stat()` raising OSError: the directory is already gone.
-During `rm -rf` the removed ancestors are buffered before the surrounding
-MODIFY burst is delivered, so both guards suppress the spurious per-child
-MODIFY lines that mtime changes would otherwise keep "fresh". A path inside
-the coalescing window but NOT covered by a delete (e.g. a sibling dir) still
-broadcasts normally.
-
-## event_queue.py — outbound WS event retries
-
-`EventQueue` (`hsync_client/sync/event_queue.py::EventQueue`) buffers `QueuedEvent` (`hsync_client/sync/event_queue.py::QueuedEvent`) and retries
-sending over the WS with exponential backoff (`MAX_RETRIES` `hsync_client/sync/event_queue.py::MAX_RETRIES`, `INITIAL/MAX/_
-MULTIPLIER` `hsync_client/sync/event_queue.py::INITIAL_BACKOFF`–`hsync_client/sync/event_queue.py::BACKOFF_MULTIPLIER`). `WebSocketProtocol` (`hsync_client/sync/event_queue.py::WebSocketProtocol`) is the minimal send interface.
-
-`_send_event` (`hsync_client/sync/event_queue.py::_send_event`) serializes **before** sending: a payload
-that cannot be JSON-serialized (`TypeError`/`ValueError` from `dumps`) is a
-**permanent** failure — retries would re-serialize the same broken payload and
-stall the queue with head-of-line blocking — so the event is dropped immediately
-(terminal outcome) and the next event proceeds; the affected file is picked up
-by the next full sync. Transient `send` failures are retried.
-
-`_await_event` (`hsync_client/sync/event_queue.py::_await_event`) races `queue.get()` against `_stop_event`. Both waiters
-are always cancelled-and-awaited via `_await_cancelled` (`hsync_client/sync/event_queue.py::_await_cancelled`), including when
-`process()` itself is cancelled in the same tick as `stop()` (`remote_events`
-finally). A `Queue.get()` task left pending makes the queue
-log `Task was destroyed but it is pending!` during later GC (e.g. after a large
-upload).
-
-> Human-facing: event processing + stability + parallel transfers in
-> `../../docs/internal/architecture.md`; modes in `../../docs/sync-modes-server.md` and `../../docs/sync-modes-p2p.md`.
+# Sync core
+
+Mode-agnostic engine shared by remote and p2p modes: listing, three-way
+reconcile, transfers, deletions/trash, and the realtime pipeline (watcher →
+event handler → outbound queue; inbound queue → event dispatch). Transport-specific
+code lives in [remote-mode.md](remote-mode.md) and [p2p-mode.md](p2p-mode.md).
+
+`hsync_client/main_logic.py::run_sync` imports the mode stacks **lazily**
+(`run_p2p_mode` in the `P2P_MODE` branch, `remote_connect` in
+`hsync_client/main_logic.py::_run_with_stdin_commands`) so importing the shared
+engine never pulls `zeroconf`/`watchdog` or `websockets`; pinned by
+`tests/test_startup_imports.py`.
+
+## Map
+
+| Component | Entry points | Role |
+| --- | --- | --- |
+| Cycle | `hsync_client/sync/cycle.py::sync`, `hsync_client/sync/cycle.py::periodic_resync`, `hsync_client/sync/cycle.py::SyncCycleResult` | One reconcile cycle (orchestrator over phase helpers); RESYNC safety-net loop; the single source of truth for what a cycle did (also sent on `sync_complete`) |
+| Listings | `hsync_client/sync/listings.py::get_files_local`, `hsync_client/sync/listings.py::get_files_remote`, `hsync_client/sync/listings.py::get_tombstones_remote` | Local scan (cache-first, parallel stat pool), remote listing, tombstone exchange |
+| Reconcile | `hsync_client/sync/reconcile.py::get_sync_actions`, `hsync_client/sync/reconcile.py::_compare_files`, `hsync_client/sync/reconcile.py::_metadata_only_decision` | Diff → `SyncAction`s; per-file causal decision via `resolve_three_way`; direction filtering |
+| Apply inbound | `hsync_client/sync/update.py::update_file`, `hsync_client/sync/update.py::update_dir`, `hsync_client/sync/update.py::_save_conflict_copy` | Apply remote metadata/content decisions locally |
+| Deletions | `hsync_client/sync/deletions.py::_reconcile_tombstones`, `hsync_client/sync/deletions.py::mint_missing_base_deletions`, `hsync_client/sync/deletions.py::plan_offline_deletions`, `hsync_client/sync/deletions.py::_mass_deletion_blocked` | Offline-deletion minting, deletion guards, remote deletes |
+| Renames | `hsync_client/sync/tombstones.py::split_rename_pairs`, `hsync_client/sync/tombstones.py::_apply_local_rename`, `hsync_client/sync/tombstones.py::_apply_remote_rename` | Delete + transfer of the same content collapsed into a move |
+| Trash | `hsync_client/sync/trash.py::delete_local_file`, `hsync_client/sync/trash.py::store_for_folder` | Device-local recoverable store for applied deletions |
+| Preview | `hsync_client/sync/preview.py::_run_preview`, `hsync_client/telemetry/plan_events.py::emit_sync_plan` | Side-effect-free plan + plan events |
+| Directories | `hsync_client/sync/directories.py::sweep_empty_local_dirs`, `hsync_client/sync/directories.py::converge_directory_permissions`, `hsync_client/sync/sentinels.py::ensure_hsynckeep_files`, `hsync_client/sync/empty_dirs.py::empty_dir_states` | Directory convergence (no tombstones), `.hsynckeep` sentinels, empty-dir verdicts |
+| Collisions | `hsync_client/sync/collisions.py::_drop_case_collisions` | NFC/case-twin handling before downloads |
+| Failures | `hsync_client/sync/failures.py::_record_download_deferral`, `hsync_client/sync/failures.py::_record_permanent_download_failure` | Deferral vs permanent-failure classification |
+| Maintenance | `hsync_client/sync/maintenance.py::_cleanup_partial_files`, `hsync_client/sync/maintenance.py::bucket_availability`, `hsync_client/state/backend.py::folder_availability` | `.part` sweep, folder gate, disk-reserve/unreadable warnings |
+| Transfers | `hsync_client/transfer/download.py::download_file`, `hsync_client/transfer/upload.py::upload_file`, `hsync_client/transfer/delta.py::upload_file_delta`, `hsync_client/transfer/common.py::_record_synced_base` | Per-path-locked, retried HTTP(S) data movers; delta; base recording |
+| Symlinks | `hsync_client/transfer/symlink.py::upload_symlink` | Structural (path, target) replication; never as file content |
+| Watcher | `hsync_client/sync/watcher.py::WatcherManager`, `hsync_client/sync/poller.py::AdaptivePoller` | Observer ownership, inotify→polling downgrade, adaptive poller for lossy mounts |
+| Event handler | `hsync_client/sync/file_event_handler.py::BaseFileEventHandler` | watchdog → transfer pipeline; dedup, coalescing, echo-safe metadata propagation |
+| Inbound | `hsync_client/sync/event_dispatch.py::apply_inbound_event`, `hsync_client/sync/inbound_queue.py::InboundEventQueue` | Apply peer events; per-path-ordered scheduling |
+| Outbound queue | `hsync_client/sync/event_queue.py::EventQueue` | Buffered WS send with retry |
+| Telemetry | `hsync_client/telemetry/events.py::emit_warning`, `hsync_client/telemetry/progress.py::emit_completed_transfer` | Structured events consumed by the desktop |
+
+## Cycle order
+
+Constraints that matter (see `hsync_client/sync/cycle.py::sync`):
+
+1. Folder gate first: `hsync_client/state/backend.py::folder_availability` before any state is touched; an unavailable folder runs nothing and is never given a fresh marker (ADR-0025).
+2. Fetch both listings, then publish link `connected` (remote mode) — before the event channel attaches.
+3. Tombstones are reconciled/minted (`_reconcile_tombstones`) against the **ignore-agnostic** disk snapshot, before actions are partitioned.
+4. Offline renames are applied (`_apply_offline_renames`), then `emit_sync_plan`, then deletions (`_apply_deletions`), then transfers (`hsync_client/sync/transfers.py`), then `converge_directory_permissions` — after transfers, so directories created by downloads get corrected in the same cycle.
+5. `sweep_empty_local_dirs` runs **before** `reconcile_directories` (its peer listing predates the reconcile's pushes).
+6. `_finalize_cycle` flushes `sync_state` once (batch), then `hsync_client/state/maintenance.py::incremental_vacuum_if_due`.
+7. The whole cycle is bracketed on the `activity` axis in a `finally` (`hsync_client/telemetry/events.py::begin_activity`); it never touches link state.
+
+## Invariants & gotchas
+
+### Watcher
+- Each watcher is owned by `WatcherManager`, which records `(handler, path, recursive)` registrations so a backend swap replays them. Swaps are adopted only while not `stop()`ed — no live watcher may outlive `stop()`.
+- Inotify limit hit (`hsync_client/sync/watcher.py::watcher_oserror_class`) downgrades to `PollingObserver` instead of blocking realtime sync; a runtime limit skips the single watch (RESYNC reconciles it) and the swap happens at a safe point in a supervisor thread. A supervisor keeps probing and restores inotify. Only if polling also fails: `WatcherStartError`, which retry policies treat specially (kernel limits don't clear at normal cadence).
+- Ignored directories get no watch and are skipped by the polling scan (`hsync_client/sync/watcher.py::_watch_scope_allows`); `hsync_client/utils/resources.py::inotify_watch_budget` applies the same predicate so a tree that fits after pruning isn't forced into polling.
+- Mounts where native watching is incomplete (`hsync-common/hsync_common/fs_profile.py::FsProfile`) get the adaptive poller emitting the same watchdog events.
+- `generate_full_events=True` is inotify-only; the kwarg raised `TypeError` on other platforms, so `hsync_client/sync/watcher.py::_new_observer` gates it on `_HAS_INOTIFY`. With it, move-in/out arrive with an empty src/dst and `on_moved` maps them explicitly (move-in = close; move-out = delete).
+- The inotify event filter drops pure-read events (open/close-no-write) but **must keep** `FileAttribEvent`/`DirAttribEvent` (watchdog ≥ 7 reports chmod/touch as `attrib`; without them metadata converges only at RESYNC) and `FileClosedEvent` (file-ready signal).
+- Content propagates from `on_closed` on inotify (a plain `IN_CREATE` fires mid-write) but from `on_created`/`on_modified` on the polling backend, which emits no close-write (`hsync_client/sync/file_event_handler.py::_uses_polling_backend`). The p2p slave defers every created file to a timer that a later close cancels (`hsync_client/p2p/ws/handlers.py::P2PSlaveFileEventHandler._schedule_create_upload`).
+- Safe-save (hidden temp renamed over the target) is reframed as a content `modified` of the destination, not a `renamed`.
+- stdin reader: `epoll` rejects regular files and `/dev/null`, so `hsync_client/cli/stdin.py::_BoundedLineReader` only runs on pipe/socket/tty; Windows uses a blocking reader thread.
+
+### Cycle / reconcile
+- **Causal, never wall-clock**: `_compare_files` → `resolve_three_way` (ADR-0022/0023): content identity → causal dominance → corrected-mtime tie-break on true concurrency → SHA-256. With no trusted clock basis the mtime inputs are `(0,0,0)` so SHA-256 decides (ADR-0054); a difference inside the error bound is not an order (ADR-0055) — `hsync_client/sync/reconcile.py::_chronological_inputs`.
+- The local vclock is resolved purely (`sync_state.local_version_for_compare`); persistence only after success (`merge_and_record` on in-sync, `_record_synced_base` on transfer). `get_sync_actions(persist_state=False)` (preview/dry-run) never mutates the state DB or chmods anything.
+- The merge base is recorded whenever both sides hold the same content (not only on `nothing`), so a later removal can be proved.
+- **Every clock mint is seeded from the path's deletion marker** (`hsync_client/state/sync_state.py::_mint_clock`): minting from empty would make a re-creation a causal ancestor of the marker and a peer would delete it. The broadcaster must clear its marker **after** the mint. With no history at all the mint draws from the installation-wide counter so a surviving peer marker cannot dominate it (ADR-0022 §6).
+- **Metadata-only divergence** (content identical, mtime differs): resolved by one shared helper (`_metadata_only_decision`) for reconcile and `update_file`, so they cannot drift. Direction wins first (download-only adopts remote, upload-only pushes local), bidirectional uses causal order. Untrusted clock: a `touch` mints a new causal version (`note_local_edit(touch=True)`) because corrected mtimes are both 0; raw-mtime fallback is clamped (`hsync-common/hsync_common/clock.py::clamp_incoming_raw_mtime`). Adoption converts wire corrected time back to raw before `utime`. **Files only**: directory mtime is never replicated (churn/echo).
+- **Remote-only entry: download vs `delete_remote`** decides on positive causal proof only (`hsync_client/sync/paths.py::_tombstone_clock_dominates`, ADR-0003). Content equality is not a delete proof (re-created identical/empty files are add-wins). A marker without a valid clock never deletes.
+- Remote listing entries the disk no longer has are matched by hash against this cycle's local listing; equal hash proves it was the advertised version, so the marker is minted with that clock and `delete_remote` is queued instead of a download.
+- Direction filters: upload-only refuses `download`/`download_symlink`/`delete` only; refused transfers are reported via `blocked_out` for the preview (`to_download_blocked`/`to_upload_blocked`), never dropped silently.
+- **Unchanged files are never re-hashed across cycles** (digest cache keyed on `hsync-common/hsync_common/fs_identity.py::content_identity`; `sync()` keeps it). A same-second same-size rewrite is missed by that key, so `upload_file` rehashes when the pre/post-stability snapshot differs.
+- The local scan applies `--subdir` scope (component-aware), rejects symlinks escaping `LOCAL_BUCKET` (`is_safe_symlink_target`), and **leaves out** entries failing `validate_remote_relpath` with one `invalid_names` warning — never renames them (a renamed copy would stop matching the sender's).
+- Symlinks are replicated structurally as (path, target) via `upload_symlink`/`download_symlink`, never as `File` content; absolute targets are relativized (rsync-munge semantics).
+- `periodic_resync` is the only recovery for missed watcher events: a non-positive RESYNC returns immediately (p2p starts the loop unconditionally), and a cycle older than `_SAFETY_NET_STALL_FACTOR` intervals escalates to a `safety_net_stalled` warning. `sync()` rebinds `_sync_cycle_started_at` under an explicit `global` — a missing declaration binds a local and the watchdog always reads "idle".
+- Permanent download failures go to a per-cycle skip-set (`hsync_client/sync/failures.py::_permanent_download_failures`, keyed `filepath|sha256`).
+- Cross-platform: lossy permission hosts compare only the owner-write bit (`hsync-common/hsync_common/permissions.py::local_permissions_are_lossy`); case/NFC twins are resolved over the **union** of both listings so every peer agrees (`hsync_client/sync/collisions.py::_collision_winner`), real twins are left untouched and warned; case-only renames use the marker two-step move (`hsync_client/sync/collisions.py::_replace_case_only`); the case-rename marker stays readable on purpose so the startup sweep can invert it (`hsync_client/sync/paths.py::_RENAME_TEMP_SUFFIX`).
+- Directories sync existence + permissions only; an empty dir is carried by its `.hsynckeep` sentinel, which stays out of the plan. **Both roles must create the sentinel and report the `dir_status` verdict when they materialise a directory** (serving: `hsync_client/p2p/endpoints/mutation.py::_MutationEndpointsMixin._handle_create_dir`; slave: `hsync_client/p2p/ws/handlers.py::P2PSlaveFileEventHandler._create_dir_on_master`), otherwise the folder stays "to upload" until the next resync. Dir permission convergence skips lossy hosts (would ping-pong `555`/`755`) and runs in p2p and server download-only, never upload-only or preview.
+
+### Transfers
+- Transfers are serialized per local path (`hsync_client/utils/paths.py::path_lock`); retry policy in `hsync_client/runtime/retry.py::retry_on_transient_transfer_error`. A failure carrying `Retry-After` is a deferral that does not spend an attempt (bounded by `hsync_client/config/constants.py::TRANSFER_BUSY_BUDGET_S`).
+- Sources are tried in a frozen order (master delta → exact-hash peers → master full); peer failures advance immediately. Every body must match listing size + SHA-256; **the digest decides identity** — a matching digest with a stale `size` is accepted and `file.size` reconciled (`hsync_client/transfer/download.py::_verify_download_digests`).
+- **Pre-commit re-validation**: destination state is snapshotted before the body streams and re-checked right before the rename; a destination deleted/renamed/recreated meanwhile is never resurrected or clobbered (the `.part` is discarded; next cycle re-plans).
+- Listing mtime/mode are stamped on the verified `.part` **before** the rename (`hsync_client/transfer/common.py::apply_remote_metadata`), so a slave's watcher never sees a post-commit chmod it would upload back.
+- Wire permissions are sanitized (setuid/setgid/sticky stripped, `hsync_client/utils/permissions.py::set_permissions`); remote paths are confined (`hsync_client/transfer/download.py::_local_dest_path`); `.part` is opened with `O_NOFOLLOW`.
+- Decompression/size bounds come from the **response framing**, never the listing; `MAX_INBOUND_SIZE` is the policy ceiling over both (`hsync_client/transfer/download.py::_incoming_write_cap`).
+- `RemoteVersionChangedError` (source no longer holds the listed version) is a **deferral**, not a failure: doubling window keyed by path (growing files change hash on every append), `transfer_deferred` event, escalation to `transfer_failed` + skip-set only when the window stops growing (`hsync_client/sync/failures.py::_defer_download`).
+- **Sidecar names** (`.part`, `.delta.part`, `.lit`) come from `hsync-common/hsync_common/transfer_paths.py::transfer_sidecar` so 255-byte names stay downloadable; the download gate measures the bounded names.
+- **In-flight registry**: every writer of a `.part` artifact must register it (`hsync_client/utils/paths.py::register_inflight_partial`) and release in `finally`; the leftover sweep `hsync_client/sync/maintenance.py::_cleanup_partial_files` runs outside inbound transfers and in the serving role's local pass, and deletes an unregistered stream mid-flight (failing its final rename with no retry).
+- Delta: gated by `hsync_client/transfer/delta.py::_peer_supports_delta`; TOCTOU re-check of mtime+size (plus full re-hash below the threshold) after the rolling scan, falling back to a full transfer on any failure.
+- **Merge base after a committed upload mirrors the peer's clock** (`hsync_client/transfer/upload.py::_record_201_upload`): a base with only the local clock makes a later deletion marker concurrent with the peer's version and the file is re-downloaded. The p2p master must return the same `version` as the FastAPI server (`hsync_client/p2p/endpoints/upload.py::_UploadEndpointsMixin._handle_upload`).
+- `_record_synced_base` resolves relative paths to absolute (a relative path is a silent no-op degrading later cycles to the mtime heuristic) and flushes immediately for realtime transfers (`is_sync_cycle_active()` false) so a kill cannot resurrect an offline-deleted file; during a cycle it batches into the end-of-cycle flush.
+- Upload timeout is an **inactivity window** scaled by body size (`hsync_client/utils/http.py::upload_timeout`), not a total budget; a `202` partial is retryable/resumable; the status probe is skipped for small non-permission uploads.
+- Compressed uploads stream-compress to a temp file — neither source nor frame is fully resident in RAM.
+- Torn-file uploads are rescheduled (bounded) by `hsync_client/transfer/upload.py::_reschedule_upload`; stability uses a monotonic deadline and `hsync-common/hsync_common/fs.py::file_signature`.
+- **Terminal-event rule**: every transfer that started moving bytes ends with exactly one terminal event — `transfer` (`hsync_client/telemetry/progress.py::emit_completed_transfer`, carrying the **file** size; on every committed-upload path incl. no-op 200/409/"already present", because a relay drop after commit lands on them), `transfer_deferred`, or `transfer_failed` (`hsync_client/telemetry/progress.py::emit_failed_transfer`). All retries of one logical transfer share a `transfer_id` (`hsync_client/telemetry/progress.py::transfer_attempt`); `.hsynckeep` is skipped at the source. `op` is the *local* direction (a serving master reports `upload`).
+- **The sender always reports its own progress counter; the receiver's echo is an accuracy upgrade, never a dependency** (control WS may not exist on a first-cycle upload; delta-apply has no echo). While echoes arrive the local counter stands down; the hold **expires** (`hsync_client/telemetry/progress.py::DELIVERY_HOLD_SECONDS`) so a silent echo can't freeze the row. A serve registry keyed `(rel, cid)` stops stale/other peers' frames from driving a row.
+- `progress` samples use a lock-free non-blocking write (`hsync_client/telemetry/events.py::EventEmitter.emit_progress`, dropped on `EAGAIN`) so a stalled consumer never blocks the data plane; structured events keep the lossless blocking path.
+- Bandwidth caps pace a per-direction timeline shared by all transfers (`hsync_client/utils/throttle.py::get_throttle_delay`).
+
+### Deletions & trash
+- Every local deletion (cycle, realtime, directory tree) is moved into the device-local trash first (`hsync_client/sync/trash.py::TrashStore.move`, ADR 0056); if the store can't take it, the unlink still runs (an aborted deletion would resurrect on every cycle). The store refuses a root inside the synced folder (it would upload its bytes to every peer) and never opens the state DB (no second writer).
+- `DELETION_POLICY=keep` (`hsync_client/config/model.py::deletions_are_kept`) is read by **every** delete path: no inbound or outbound deletion, no marker minting, no `delete_remote` (a historical marker must not delete the surviving peer copy), `DELETE` refused `409` in the p2p endpoint, and `hsync trash add` refuses.
+- **Offline-deletion minting** uses the ignore-agnostic `_existing_file_paths` snapshot only: "exclude protects, it doesn't delete". No separate syncable key set — it would race mid-scan deletions and resurrect them. Paths are normalized with `relpath_in_bucket` first. The marker inherits the peer's advertised clock only when that copy is byte-identical to the base and the base has no foreign component; otherwise add-wins (ADR-0003). The serving role mints with no remote listing, gated on `bucket_availability`.
+- **Empty-folder guard** (ADR-0015): a folder that tracks files while its disk holds none is suspect — nothing minted, `sync_paused(side="remote")`, bases kept. Only the operator override `hsync_client/sync/deletions.py::allow_empty_folder_deletion_once` passes it, consumed by the pass it unblocks. `_mass_deletion_blocked` (`side`, `emptied_only`) guards bulk deletes; offline, an edit is indistinguishable from a removal, so thresholds apply to the incoming side only.
+- The directory sweep acts only after a successful peer dir listing (`None` = unreachable → no removal); skipped for dot-dirs, keep policy, upload-only, dry-run and outside `FILTER_PATH`.
+- Applied `delete_remote` is best-effort per cycle and retried because the tombstone stays in the local store.
+- Preview plans with the markers the cycle would reach (`simulate_cycle_tombstones`) and reports `to_delete_remote` separately from `to_delete` (only the latter is restorable from this device's trash); keep-policy drops and guard trips are explicit `preview_skipped`/`preview_warning` events, never inferred from absence (ADR 0043).
+
+### Renames
+- `split_rename_pairs` is the single pairing definition (tombstone-confirmed delete + transfer with equal `(sha256, size)`), shared by preview and cycle so plan and execution cannot disagree (ADR-0043).
+- Inbound shortcut: local `os.replace`; on failure both halves fall back to ordinary delete + download. Both pair paths are resolved against `LOCAL_BUCKET` first (vacated path absolute, remote-derived relative).
+- Outbound shortcut (`hsync_client/transfer/upload.py::rename_file_remote`, `PATCH …/files?src&dst`, ADR-0044): the local file is **re-hashed before the call** (the listing predates transfers) and `expected_sha256` makes the peer verify; any refusal/transport error returns False and falls back to delete + upload.
+- Inbound `renamed` events: a move that would rebase a link outside the bucket is skipped (`hsync-common/hsync_common/path_validation.py::links_stay_confined`); the `rename` UI event is emitted **after** the local rename. The sender emits `rename` with absolute paths too (so UIs don't double-count a renamed-then-edited file).
+- Rename and delete invalidate the dedup caches for the source path (otherwise a re-created path with identical stat/hash is skipped as unchanged).
+
+### Events
+- **Echo suppression** (inbound apply): `_mark`/`_unmark` bracket the write; a directory event never recreates a removed tree — a `modified` never materialises a directory (`create=` only for `added`), and an open recursive `delete` window drops any materialising event inside it (`hsync-common/hsync_common/deletions.py::covered_by_tree_delete`). The sender can't guarantee this (encrypted `$HOME` delivers `IN_ATTRIB` of a move-out while the path is still `stat`-able).
+- Recursive inbound delete records the root (`record_inbound_delete`, 10 s TTL, exact + descendant) because the mark covers only the root and `rmtree` fires per-descendant `deleted`.
+- Inbound symlink apply is marked **and** idempotent (same target → skip before any mutation): the mark covers only the syscall instant while watchdog events arrive later, so without idempotency peers ping-pong forever. Remote mode has no mark callbacks (the server never echoes to the sender).
+- A directory the apply created is handed to `EventDispatchContext.settle_inbound_dir` so the transport creates its sentinel/announces it on the apply path; the mkdir's own watcher event is dropped as an echo and can't do it. File applies drop the parent's stale `.hsynckeep` (the echo mark suppresses the watcher prune).
+- Directory dedup: converged no-op degradation (`Dir.get` snapshot) then `_DirDedup` keyed on the **absolute** path, recorded before acting, invalidated on delete/rename; context is per connection (`hsync_client/p2p/ws/client.py::_build_p2p_dispatch_ctx`), remote uses `hsync_client/remote/websocket.py::REMOTE_DISPATCH_CTX`.
+- A `deleted` for an already-absent path is DEBUG, not WARNING (echo suppression legitimately misses without `P2P_KEY`).
+- **Inbound path gate**: every present path key is validated (`validate_remote_relpath`, `hsync_common.wire_relpaths`) → `security_rejected`; delete/rename/symlink targets are additionally confined with `resolve_within(resolve_final=False)` (a link inside the bucket may point out; operations act on the link entry, dangling links included).
+- **Inbound queue** (`hsync_client/sync/inbound_queue.py::InboundEventQueue`): mutations on the same path never interleave (a rename occupies src and dst, `hsync_client/sync/event_dispatch.py::event_path_keys`); the per-path wait happens **before** taking a concurrency slot (avoids deadlock); distinct paths run concurrently (log order ≠ wire order); a raising mutation is logged and the stream continues; `drain` before reconnect so the full sync never races a half-applied tree.
+- **Outbound dedup** (`_process_file_ready`): stat pre-check `(mtime, size, mode)` then content hash — not a time debounce (it would suppress the real safe-save rename and keep the preceding no-op close). Mode/mtime baselines (`_last_mode`/`_last_mtime`) are deliberately **separate** from `_last_broadcast_stat`: seeding it with a first-observed stat made `on_closed` skip a fast write as unchanged and lose the upload. Touch propagates only while bytes still match the version peers hold (`hsync_client/sync/file_event_handler.py::content_unchanged`), with a 0.5 s fold window.
+- Delete coalescing: duplicate `(path, is_directory)` pairs are rejected (`IN_DELETE` + `IN_DELETE_SELF`); at flush, stale deletes for re-created paths are dropped (`hsync_client/sync/file_event_handler.py::split_stale_deletes`) — otherwise the peer removes the live file and its echo wipes the source. Covered-by-pending-delete modifies of an `rmtree` are suppressed.
+- Directory modify/create events are deduped on stat recorded **before** the broadcast (mkdir fires `IN_ATTRIB` bursts ~1 ms apart); a directory modify carries only a mode change, so same-mode events are not broadcast.
+- A symlink escaping `LOCAL_BUCKET` is never broadcast (`BaseFileEventHandler.on_created`).
+- Log labels come from `hsync-common/hsync_common/labels.py::resolve_label`; prefix is origin-aware (`REMOTE ` when `_origin_cid` attributes the event to a peer, else `LOCAL `).
+- **Outbound queue**: `hsync_client/sync/event_queue.py::_send_event` serializes before sending; unserializable payloads are permanent (dropped, next full sync repairs) to avoid head-of-line blocking. `_await_event` always cancels-and-awaits its waiters, including on cancellation in the same tick as `stop()`, or GC logs "Task was destroyed but it is pending!".
+- **Warnings** (`hsync_client/telemetry/events.py::emit_warning`) are never errors: deduped per `(source, message)` in a window, `transient` marks self-healing conditions, and a persistent condition is retracted with `emit_warning_cleared` only on the transition (the emitter drops retractions never raised; `note_condition_standing` for producers with bespoke events). A primary device that is simply gone (p2p `refused`) is **not** an error event (`hsync_client/sync/cycle.py::_primary_gone`); a missing bucket is `BucketMissingError` (`share_missing`), never created implicitly.
+- Link `status` is published through `set_link_status`, which drops repeats (the desktop starts a preview on `connected`).
+
+## Cross-repo contracts
+
+- `hsync-common` owns the wire protocol, event vocabulary (`UiEventName`, `WarningSource`, `WarningReason`), `resolve_three_way`, `hsync-common/hsync_common/models/arbitration.py::decide_arbitration`, path validation, sidecar naming and fs helpers; clients bind them (`hsync_client/sync/arbitration.py`, server `hsync-server/hsync_server/arbitration.py`). No node is authoritative; tie-break is deterministic (highest SHA-256).
+- The rename (`PATCH …/files?src&dst`), permissions-only PATCH, `/symlinks` and `/dirs` surfaces are identical on the central server and the p2p master; `hsync-server/hsync_server/api/files/permissions.py::patch_file_permissions` records the corrected mtime for clock-free clients.
+- `hsync-desktop` consumes the structured events (`sync_complete` counters, `dir_status`, `preview_*`, `warning`, terminal transfer events, `ALLOW_EMPTY_FOLDER_DELETION` stdin command) — changing them needs a desktop update.
+- Parsable log rows: `hsync-common/docs/log-labels.md`.
+
+## See also
+
+- [../../docs/internal/architecture.md](../../docs/internal/architecture.md), [../../docs/internal/testing.md](../../docs/internal/testing.md), [../../docs/troubleshooting.md](../../docs/troubleshooting.md)
+- [../decisions.md](../decisions.md) (ADRs), [remote-mode.md](remote-mode.md), [p2p-mode.md](p2p-mode.md)

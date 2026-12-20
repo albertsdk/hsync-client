@@ -1,68 +1,48 @@
 # Sync Modes — Server Mode
 
-HSYNC supports two operating topologies. This page covers **Server Mode**.
-
 > For p2p mode, see [Sync Modes — p2p Mode](sync-modes-p2p.md).
 
-## Server Mode
-
-In Server Mode, a central HSYNC Server relays sync between devices and keeps a
-copy of each bucket's content on disk.
-Every client connects to the server, authenticates with an API key, and
-synchronizes files through it.
+In Server Mode, a central HSYNC server relays sync between devices and keeps a
+copy of each bucket on disk. Every client authenticates with an API key and
+synchronizes through the server.
 
 ```bash
 hsync server --server-url server.example.com -b mybucket -p ~/Sync
 ```
 
-### How it works
+## How it works
 
-1. The client connects to the server over HTTPS/WSS.
-2. Authenticates with `HSYNC_API_KEY`.
-3. Performs an initial full sync (bidirectional by default).
-4. Enters continuous mode: monitors the local folder and receives real-time
-   events from the server via WebSocket. If the server is unreachable at
-   startup, it keeps retrying forever (like p2p mode) instead of exiting.
+1. The client connects over HTTPS and authenticates with `HSYNC_API_KEY`.
+2. It performs an initial full sync (bidirectional by default).
+3. It then keeps running: local changes are uploaded and remote changes arrive
+   in real time. If the server is unreachable at startup, it keeps retrying.
 
-### Sync Directions
+## Sync Directions
 
 | Direction | CLI Flag | Description |
 |---|---|---|
-| **Bidirectional** (default) | `--sync-direction bidirectional` | Send local changes to server AND receive remote changes. |
-| **Upload-only** | `--sync-direction upload-only` | Send local changes (deletions included, unless they are kept), ignore remote. |
-| **Download-only** | `--sync-direction download-only` | Receive remote changes, ignore local. |
+| **Bidirectional** (default) | `--sync-direction bidirectional` | Send local changes to the server and receive remote changes. |
+| **Upload-only** | `--sync-direction upload-only` | Send local changes (deletions included, unless they are kept); ignore remote ones. |
+| **Download-only** | `--sync-direction download-only` | Receive remote changes; ignore local ones. |
 
-### Continuous / daemon mode
+## Continuous mode
 
-Continuous mode is the **default**. The client runs as a daemon:
+The default. The client watches the local folder (create, modify, delete,
+rename), uploads changes immediately, and receives remote changes in real time.
 
-- It monitors the local folder for changes (create, modify, delete, rename).
-- Changes are immediately uploaded to the server.
-- The WebSocket pushes remote changes to the client in real time.
-- If the server is unreachable, it retries the connection indefinitely
-  instead of exiting — matching p2p mode.
+## Single sync (one-shot)
 
-```bash
-hsync server --server-url server.example.com -b mybucket -p ~/Sync
-```
-
-### Single Sync (one-shot)
-
-Pass `--once` to run **one full sync cycle** and exit. It compares local and
-remote files, uploads changes, downloads updates, deletes obsolete files
-(unless `--deletion-policy keep` is set), then shuts down. If the server is
-unreachable, it exits non-zero after the startup retries.
-
-This is ideal for:
-- **Cron jobs** — schedule periodic sync with `cron` or systemd timers
-- **CI/CD pipelines** — sync build artifacts after a deployment
-- **Manual "sync now"** — run on demand without a persistent process
+`--once` runs **one full sync cycle** and exits: it compares local and remote
+files, uploads, downloads, and deletes obsolete files (unless
+`--deletion-policy keep` is set). If the server is unreachable, it exits
+non-zero after the startup retries. Use it for cron jobs, CI/CD pipelines or a
+manual "sync now".
 
 ```bash
 hsync server --server-url server.example.com --once -b mybucket -p ~/Sync
 ```
 
-### Dry Run
+## Dry run
 
 Preview what would change without modifying files:
 
@@ -73,27 +53,20 @@ hsync server --server-url server.example.com -n -b mybucket -p ~/Sync
 The plan lists one line per pending action and a closing summary; `-v` also
 lists the files already in sync.
 
-### Conflict Handling
+## Conflict handling
 
-The server is a **transport hub, not an authority**: it never decides conflicts
-by role. Every peer resolves causally with the same vector-clock matrix:
+The server only relays: it does not favor any device. When two devices change
+the same file at the same time, the most recent change keeps the original name
+(if the edit times differ by more than one second; otherwise one version is
+picked deterministically). The other version is **never lost**: it is saved as
+`filename_conflicted_copy_<timestamp>_<cid>.<ext>`.
 
-1. Content identity (SHA-256) is checked first; causal dominance then decides
-   the direction.
-2. On a true concurrent divergence, the later `corrected_mtime` keeps the
-   original path when the two differ by more than one second (ADR-0023). If that
-   field is missing, within one second, or tied, the highest
-   SHA-256 wins.
-3. The losing content is preserved as
-   `filename_conflicted_copy_<timestamp>_<cid>.<ext>`, by whichever side lost
-   (the reconciling client or the upload arbitration on the server).
+An outdated upload (based on an older version of the file) is rejected with
+`409` and nothing is created. Details: [Conflict
+Resolution](internal/conflict-resolution.md).
 
-Stale uploads (causally dominated) are rejected with `409` and no copy is
-created — nothing is lost. See [Conflict Resolution](conflict-resolution.md)
-for the full algorithm.
-
-### Further Reading
+## Further reading
 
 - [Server Mode Guide](server-mode.md) — detailed walkthrough
-- [Configuration — Server Mode](configuration-server.md) — all server-mode CLI options
-- [Authentication — Client-Side](authentication.md) — auth flow diagrams
+- [Configuration — Server Mode](configuration-server.md) — all options
+- [Authentication — Client-Side](authentication.md) — how the client authenticates

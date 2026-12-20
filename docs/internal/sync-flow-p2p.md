@@ -28,21 +28,21 @@ The master runs a WebSocket hub on the same TLS port as the REST data plane
 (`/api/v1/buckets/{bucket}/events/{cid}`) and broadcasts file change events to
 all connected slaves.
 
-### Auth Flow (with P2P_KEY)
+### Auth Flow (with a shared secret)
 
 ```text
 Slave                              Master
   │── WSS connect ───────────────────▶│
   │◀── {"type": "auth_required"} ─────│
   │── {"type": "auth",                │
-  │    "token": "<P2P_KEY>",          │
+  │    "token": "<group key>",        │
   │    "cid": "<CID>"} ──────────────▶│
   │◀── {"type": "auth", "ok"} ────────│
   │◀── file change events ────────────│
   │── upload/delete/rename (HTTPS) ──▶│
 ```
 
-### Hello Handshake (without P2P_KEY)
+### Hello Handshake (without a shared secret)
 
 ```text
 Slave                              Master
@@ -73,7 +73,7 @@ uploaded:
 3. When broadcasting, the CID is substituted into the event
 4. The originator recognizes its own CID and discards the echo
 
-Without `P2P_KEY`, the declared CID is **unauthenticated** and cannot be used
+Without a shared secret (`HSYNC_P2P_PASSPHRASE`/`HSYNC_P2P_KEY`), the declared CID is **unauthenticated** and cannot be used
 for echo suppression — the master's own CID is used instead.
 
 ## 5. Slave Upload Cycle

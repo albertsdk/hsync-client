@@ -1,7 +1,7 @@
 .\" Man page for HSYNC - file synchronization client
 .\" =====================================================================
 
-.TH HSYNC 1 "2026-12-20" "hsync 1.2.6" "User Commands"
+.TH HSYNC 1 "2026-12-21" "hsync 1.2.6" "User Commands"
 .
 .\" ---------------------------------------------------------------------
 .SH NAME
@@ -11,7 +11,7 @@ hsync \- file synchronization client (Server and P2P modes)
 .SH SYNOPSIS
 .SY hsync
 .B server
-.OP \-b NAME
+.BI \-b " NAME"
 .OP \-\-server\-url URL
 .OP \-p DIR
 .RI [ OPTIONS ]
@@ -19,14 +19,21 @@ hsync \- file synchronization client (Server and P2P modes)
 .
 .SY hsync
 .B p2p
-.OP \-b NAME
+.BI \-b " NAME"
 .OP \-p DIR
 .RI [ OPTIONS ]
 .YS
 .
 .SY hsync
 .B trust
-.BI peer | rendezvous\-server | server
+.BR peer | rendezvous\-server | server
+.I COMMAND
+.RI [ ARGS ]
+.YS
+.
+.SY hsync
+.B trash
+.BR list | add | restore | empty | stats | prune
 .RI [ OPTIONS ]
 .YS
 .
@@ -147,6 +154,8 @@ refused. Implies
 .TP
 .BR \-\-server\-trust =\fIPOLICY\fP
 Sync\-server TLS trust policy:
+.B auto
+(stored pin, else standard CA validation when valid, else pin the first sighting),
 .BR chain
 (default: standard CA validation),
 .BR ask
@@ -418,6 +427,9 @@ trust policy.
 Rendezvous-server TLS trust policy. One of:
 .RS
 .TP
+.I auto
+Use the stored pin; without one, pin the first sighting.
+.TP
 .I ask
 (default) Prompt on a terminal to accept an unknown fingerprint, then remember
 it; refuse a changed one. Without a terminal the client fails closed.
@@ -433,9 +445,14 @@ Require a pin (same as
 .I none
 No verification (loopback/tests only; same as an unpinned insecure link).
 .RE
+.IP
+An accepted fingerprint is stored in the known-hosts store (see
+.BR HSYNC_RENDEZVOUS_SERVER_TRUST_FILE );
+manage it with
+.BR "hsync trust rendezvous\-server" .
 .TP
 .BI \-\-rendezvous\-transport\fP= auto|quic|tcp
-Transport used to reach every rendezvous server. One of:
+Transport used to reach every discovery server. One of:
 .RS
 .TP
 .I auto
@@ -454,11 +471,7 @@ Use TLS/TCP only.
 .IP
 Also readable from
 .BR HSYNC_RENDEZVOUS_TRANSPORT .
-.IP
-The decision is remembered in the known-hosts store (see
-.BR HSYNC_RENDEZVOUS_SERVER_TRUST_FILE );
-manage it with
-.BR "hsync trust rendezvous\-server" .
+.TP
 .BR \-\-peer\-rendezvous\-timeout =\fISEC\fP
 Time to wait for initial p2p peer rendezvous
 (default:
@@ -519,6 +532,9 @@ in normal P2P mode.
 .BI \-\-p2p\-trust\fP= POLICY
 Trust policy for the elected p2p master. One of:
 .RS
+.TP
+.I auto
+Use the stored pin; without one, pin the first sighting.
 .TP
 .I ask
 (default) Prompt on a terminal to accept a master seen for the first time, then
@@ -627,32 +643,36 @@ All three are managed through one
 .B hsync trust
 namespace; verify a fingerprint out of band before pinning it.
 .TP
-.B "hsync trust peer {list,add,remove} [\-\-json]"
+.B "hsync trust peer {list,add,remove}"
 Manage the p2p known-peers store (identities are
 .IR device-id|bucket ).
 .TP
-.B "hsync trust rendezvous\-server {list,show,add,remove,fingerprint} [\-\-json]"
+.B "hsync trust rendezvous\-server {list,show,add,remove,fingerprint}"
 Manage the rendezvous known-hosts store.
 .B fingerprint
 prints a node's certificate fingerprint without trusting it.
 .TP
-.B "hsync trust server {list,show,add,remove,fingerprint} [\-\-json]"
+.B "hsync trust server {list,show,add,remove,fingerprint}"
 Manage the sync-server known-hosts store.
 .B fingerprint
 prints a server's certificate fingerprint without trusting it.
 .TP
-.BR "hsync trust \fISTORE\fP add \fIid fingerprint\fP [\-\-bucket NAME]"
+.BI "hsync trust peer add " "CID FINGERPRINT" " \-b " NAME
+.TQ
+.BI "hsync trust " "{rendezvous\-server|server}" " add " "HOST[:PORT] FINGERPRINT"
 Pin a fingerprint (accepts
 .I sha256:<hex>
 or bare hex; exits non-zero on an invalid fingerprint).
 .TP
-.BR "hsync trust \fISTORE\fP remove \fIid\fP [\-\-bucket NAME]"
+.BI "hsync trust peer remove " CID " \-b " NAME
+.TQ
+.BI "hsync trust " "{rendezvous\-server|server}" " remove " HOST[:PORT]
 Forget a pin (like
 .BR "ssh\-keygen \-R" ).
 .PP
 .B list
 prints one entry per line;
-.B \-\-json
+.B list \-\-json
 emits objects with
 .IR host ", " port ", " fingerprint ", " source ", " first_seen " and " updated_at
 (or
@@ -848,7 +868,7 @@ on both sides.
 .P
 Cross-network rendezvous through a
 .B rdv/1
-rendezvous node uses the same group key when the node gates access: the client
+discovery server (an hsync-rendezvous node) uses the same group key when the node gates access: the client
 derives a bucket token from it and presents the token to a protected bucket or
 a private node, so the derived key must match the key configured on the node.
 Use
@@ -885,7 +905,7 @@ Sync\-server TLS trust policy:
 Equivalent to
 .BR \-\-server\-trust .
 .TP
-.B HSYNC_SERVER_FINGERPRINT
+.B HSYNC_SERVER_FINGERPRINTS
 Comma-separated sync\-server certificate fingerprint(s) to pin (up to two,
 .I sha256:<hex>
 or bare hex). Equivalent to
@@ -989,9 +1009,8 @@ Optional rendezvous endpoint for cross-network rendezvous: a bare hostname/IPv4,
 pair, or a bracketed IPv6 literal (optionally
 .RI [ IPv6 ]: port ).
 No scheme or path. Unset keeps rendezvous on mDNS only. The QUIC port defaults to
-443; an explicit
-.B \-\-port
-overrides a port embedded here.
+443. Equivalent to
+.BR \-\-rendezvous\-server .
 .TP
 .B HSYNC_RENDEZVOUS_SERVER_EXTRA_PORTS
 Comma-separated, ordered extra UDP ports to try for the
@@ -1018,6 +1037,12 @@ Rendezvous TLS trust policy:
 .IR auto ", " ask " (default), " accept-new ", " strict " or " none .
 Equivalent to
 .BR \-\-rendezvous\-server\-trust .
+.TP
+.B HSYNC_RENDEZVOUS_TRANSPORT
+Transport used to reach the rendezvous servers:
+.IR auto " (default), " quic " or " tcp .
+Equivalent to
+.BR \-\-rendezvous\-transport .
 .TP
 .B HSYNC_RENDEZVOUS_SERVER_TRUST_FILE
 File storing the trusted rendezvous fingerprints (default:
@@ -1428,8 +1453,8 @@ hsync derive\-group\-key
 .EE
 .RE
 .
-.SS Rendezvous rendezvous
-Discover peers across networks through a rdv/1 rendezvous node. The first
+.SS Cross-network rendezvous
+Discover peers across networks through a rdv/1 discovery server (an hsync-rendezvous node). The first
 contact shows the certificate fingerprint and asks for confirmation (like
 .BR ssh (1)),
 then remembers it:

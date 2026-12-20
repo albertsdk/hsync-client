@@ -24,12 +24,12 @@ to the **latest stable** release; to pin a version, use
 
 ## Run as a boot service (systemd)
 
-The `.deb` ships a systemd unit that starts `hsync` automatically at boot.
+The `.deb` ships a systemd unit; it does not start until you enable it (below).
 Configuration is read from `/etc/hsync/hsync.conf` (an environment file loaded
 by the unit). By default the service runs in **p2p mode** with continuous watch
 as the `_hsync` system user.
 
-> ⚠️ The service runs non-interactively (`--allow-deletions`) with bidirectional
+> ⚠️ The service runs non-interactively with bidirectional
 > sync, so a shared secret (`HSYNC_P2P_PASSPHRASE` or the raw `HSYNC_P2P_KEY`)
 > **must be set** in `/etc/hsync/hsync.conf` before
 > enabling it — otherwise the client aborts with `[AUTH REQUIRED]` (a keyless

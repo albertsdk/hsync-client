@@ -375,7 +375,7 @@ To opt in:
 HSYNC_BB_SERVER=1 .venv/bin/python -m pytest tests/test_bb_server_*
 ```
 
-### p2p‑mode Black‑Box tests
+### p2p-mode Black-Box tests
 
 Tests the p2p peer‑to‑peer sync use case: two real client instances that
 discover each other via mDNS/zeroconf, elect a master, and sync over
@@ -1159,4 +1159,4 @@ compression tests.
 
 - [CONTRIBUTING.md](../../CONTRIBUTING.md) — development setup and workflow.
 - [Developer Guide](developer.md) — internal implementation details.
-- [Sync Flow](../sync-flow.md) — client-side sync flow.
+- [Sync Flow](sync-flow.md) — client-side sync flow.

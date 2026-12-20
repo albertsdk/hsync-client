@@ -1,46 +1,43 @@
 # Configuration — Server Mode
 
-Server-mode configuration for connecting to a central HSYNC Server.
+Options for connecting to a central HSYNC Server.
 
-> For shared options (sync, compression, delta, logging), see [Configuration](configuration.md).
-> For p2p options, see [Configuration — p2p Mode](configuration-p2p.md).
+> Shared options (sync, compression, delta, logging): [Configuration](configuration.md).
+> p2p options: [Configuration — p2p Mode](configuration-p2p.md).
 
 ## Server Connection Options
 
 | Option | Description | Default |
 |---|---|---|
-| `--server-url` | Sync-server URL: a full `https://…[/path]` URL or a bare `HOST[:PORT]` (HTTPS implied, default port `9753`); required in server mode unless `HSYNC_SERVER_URL` is set | `HSYNC_SERVER_URL` |
+| `--server-url` | Server URL: `https://…[/path]` or a bare `HOST[:PORT]` (HTTPS implied, port `9753`); required unless `HSYNC_SERVER_URL` is set | `HSYNC_SERVER_URL` |
 | `-b, --bucket` | Bucket name | (required; CLI only) |
-| `--ca-cert` | Path to CA certificate for self-signed server certs; it replaces the system CA store for both the API requests and the event WebSocket | — |
-| `--server-trust` | TLS trust policy: `auto`, `chain` (default), `ask`, `accept-new`, `strict`, `none` | `chain` |
-| `--server-fingerprint` | Pin the server certificate fingerprint (`sha256:<hex>` or bare hex; repeat up to two for a rotation window) | — |
-| `--server-tofu` | Trust the server certificate on first use (TOFU) | `false` |
-| `--insecure` | Skip SSL certificate verification | `false` |
+| `--ca-cert` | CA certificate for a self-signed server; replaces the system CA store | — |
+| `--server-trust` | TLS trust policy: `auto`, `chain`, `ask`, `accept-new`, `strict`, `none` | `chain` |
+| `--server-fingerprint` | Pin the server certificate fingerprint (`sha256:<hex>` or bare hex; up to two for a rotation) | — |
+| `--server-tofu` | Trust the server certificate on first use | `false` |
+| `--insecure` | Skip SSL certificate verification (**insecure**) | `false` |
 
-There is **no** `--api-key` flag. The account token is read from the
-`HSYNC_API_KEY` environment variable. The desktop GUI (and other parent
-processes) may pass it on a pipe with the hidden `--api-key-fd` flag; that
-option is not part of the interactive CLI. The fd form is POSIX-oriented; on
-Windows set `HSYNC_API_KEY` or load an `--env-file` instead.
+There is no `--api-key` flag: the account token comes from `HSYNC_API_KEY`,
+set directly or loaded with `--env-file`.
 
 ## Server certificate trust
 
-By default the client validates the server certificate with the standard CA
-chain (`chain`); a reverse proxy with a public-CA certificate works with no extra
-configuration. For a self-signed server (the `hsync-server` built-in TLS, common
-on a LAN) choose one of the SSH-style policies:
+By default the client validates the certificate with the standard CA chain, so
+a reverse proxy with a public certificate needs no extra setup. For a
+self-signed server (the built-in TLS of `hsync-server`, common on a LAN) pick
+one of these policies:
 
 | Policy | Behaviour |
 |---|---|
 | `auto` | Stored pin, else standard CA validation when valid, else pin the first sighting (Desktop default) |
-| `chain` | Standard CA validation; no fingerprint pinning (default) |
+| `chain` | Standard CA validation, no pinning (default) |
 | `ask` | Show the fingerprint and ask on first contact; fail closed without a terminal |
-| `accept-new` | Pin the first sighting silently (Trust-On-First-Use) |
+| `accept-new` | Pin the first sighting silently (trust on first use) |
 | `strict` | Require an out-of-band pin; refuse an unknown or changed certificate |
-| `none` | No verification (`--insecure`; loopback/tests only) |
+| `none` | No verification (`--insecure`; loopback and tests only) |
 
-A changed fingerprint is always refused as a possible man-in-the-middle. Pins
-live in the known-hosts store and are managed like the rendezvous store:
+A changed fingerprint is always refused as a possible man-in-the-middle. Manage
+pins with:
 
 ```bash
 hsync trust server fingerprint server.example.com
@@ -49,45 +46,39 @@ hsync trust server list
 hsync trust server remove server.example.com
 ```
 
-`sudo hsync-server admin tls fingerprint` on the server host prints its own
+`sudo hsync-server admin tls fingerprint` on the server host prints its
 fingerprint for the out-of-band step.
 
 ## Environment Variables — Server Mode
 
 | Variable | Description | Default |
 |---|---|---|
-| `HSYNC_SERVER_URL` | Sync-server URL: bare `host`, `host:port`, `[IPv6]`, `[IPv6]:port`, or a full `https://…[/path]` URL (same as `--server-url`) | (required or pass `--server-url`) |
-| `HSYNC_API_KEY` | Account token (`hs_<id>_<secret>`) | (required in server mode) |
-| `HSYNC_SERVER_TRUST` | TLS trust policy (`auto`/`chain`/`ask`/`accept-new`/`strict`/`none`) | `chain` |
-| `HSYNC_SERVER_FINGERPRINT` | Certificate fingerprint(s) to pin (up to two) | — |
+| `HSYNC_SERVER_URL` | Server URL, same forms as `--server-url` (also `[IPv6]`, `[IPv6]:port`) | (required, or pass `--server-url`) |
+| `HSYNC_API_KEY` | Account token (`hs_<id>_<secret>`) | (required) |
+| `HSYNC_SERVER_TRUST` | TLS trust policy (same values as `--server-trust`) | `chain` |
+| `HSYNC_SERVER_FINGERPRINTS` | Certificate fingerprint(s) to pin (up to two) | — |
 | `HSYNC_SERVER_TOFU` | Trust the certificate on first use | `false` |
-| `HSYNC_SERVER_TRUST_FILE` | File storing the trusted server fingerprints | `$HSYNC_STATE_DIR/server_known_hosts.json`; the XDG/local-state path when the state dir is unset |
-| `HSYNC_DELTA_MIN_FILE_SIZE` | Min file size for delta transfer in server mode | `262144` (256 KB) |
+| `HSYNC_SERVER_TRUST_FILE` | File storing the trusted server fingerprints | `$HSYNC_STATE_DIR/server_known_hosts.json` (default state dir if unset) |
+| `HSYNC_DELTA_MIN_FILE_SIZE` | Minimum file size for delta transfer | `262144` (256 KiB) |
 
-Bucket, local path, sync mode (`--once`), and sync direction are **CLI flags**, not
-environment variables. Putting `HSYNC_BUCKET` in an env file has no effect.
+Bucket, local path, `--once` and sync direction are CLI flags only
+(`HSYNC_BUCKET` has no effect).
 
 ## Environment files
 
-The client does **not** load `./.env` by itself. Pass a file explicitly:
+Pass the file explicitly; `./.env` is not loaded:
 
 ```bash
 export HSYNC_API_KEY="hs_ACCOUNT_ID_ACCOUNT_SECRET"
 hsync server --env-file ./hsync.env -b documents -p "$HOME/Documents"
 ```
 
-With no `--server-url` on the command line the client reads the server URL from
-`HSYNC_SERVER_URL` (set it in the env file, or `export` it in the shell). If
-neither is provided, the client exits immediately with a usage error rather
-than starting a connection attempt.
-
-`--env-file` only applies `HSYNC_*` keys recognised by the client settings
-model (for server mode: `HSYNC_SERVER_URL`, `HSYNC_API_KEY`, plus the shared
-keys in [Configuration](configuration.md)). Alternatively, `export` the
-variables in the shell (or `source` a file) before running `hsync`.
+Without `--server-url` the client reads `HSYNC_SERVER_URL`; if neither is set
+it exits with a usage error. See [Configuration](configuration.md#environment-files)
+for what `--env-file` loads.
 
 ## See also
 
-- [Configuration](configuration.md) — shared options (sync, compression, delta, ignore, logging)
+- [Configuration](configuration.md) — shared options
 - [Server Mode Guide](server-mode.md) — detailed walkthrough
-- [Authentication — Client-Side](authentication.md) — auth flow diagrams
+- [Authentication — Client-Side](authentication.md) — auth flow

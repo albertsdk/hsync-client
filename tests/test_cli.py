@@ -1341,6 +1341,18 @@ class TestRendezvousTrustCommands:
         ]
 
 
+@pytest.mark.parametrize("store", ["rendezvous-server", "server"])
+@pytest.mark.parametrize("verb", ["show", "add", "remove", "fingerprint"])
+def test_trust_host_argument_help_matches_behaviour(store, verb):
+    """The host is required: the help must not offer an env-var fallback."""
+    result = runner.invoke(app, ["trust", store, verb, "--help"], env={"COLUMNS": "200"})
+    assert result.exit_code == 0
+    assert "HSYNC_SERVER_URL" not in result.output
+    assert "Omit" not in result.output
+    missing = runner.invoke(app, ["trust", store, verb])
+    assert missing.exit_code != 0
+
+
 class TestPeerTrustCommands:
     """``hsync trust peer`` manages the known-peers store (mirrors rendezvous trust)."""
 

@@ -26,7 +26,7 @@ Download and verify the installer before running it:
 ```bash
 curl -fLO "https://github.com/albertsdk/hsync-client/releases/latest/download/install.sh"
 curl -fLO "https://github.com/albertsdk/hsync-client/releases/latest/download/SHA256SUMS"
-sha256sum -c SHA256SUMS --ignore-missing
+sha256sum -c SHA256SUMS --ignore-missing   # macOS: shasum -a 256 -c SHA256SUMS --ignore-missing
 chmod 700 install.sh
 ./install.sh
 ```

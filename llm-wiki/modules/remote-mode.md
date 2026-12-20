@@ -1,162 +1,50 @@
 # HSYNC Client — Remote (server) mode
 
-Default mode: the client syncs a local dir to an `hsync-server` bucket over REST
-(transfers) + WebSocket (event propagation). Server REST/WS contract:
-[hsync-server wiki](https://github.com/albertsdk/hsync-server/blob/main/llm-wiki/README.md).
+Default mode: sync a local dir to an `hsync-server` bucket over REST (transfers) and WebSocket (event propagation). Server-side contract: [hsync-server wiki](https://github.com/albertsdk/hsync-server/blob/main/llm-wiki/README.md).
 
-## Lifecycle (`remote_websocket.py`)
+## Map
 
-| Symbol | Location | Role |
-| ------ | -------- | ---- |
-| `remote_events` | `hsync_client/remote/websocket.py::remote_events` | WS connect + auth handshake + watchdog watcher, then the inbound processing loop. **Readiness threshold**: after `observer.start()` it logs `[READY] Client ready for sync — watching …` (`hsync_client/remote/websocket.py::remote_events`) — the observable marker that the watcher is live and the WS is authenticated |
-| `remote_connect` | `hsync_client/remote/websocket.py::remote_connect` | top-level: initial full sync + optional `resync` task + `remote_events`; reconnect loop with `RECONNECT_DELAY` |
-| `_process_remote_events` | `hsync_client/remote/websocket.py::_process_remote_events` | own the connection's `InboundEventQueue` (`inbound_queue.py`, see [sync-core.md](sync-core.md#inbound_queuepy--scheduling-inbound-mutations)): read inbound frames (`_read_remote_events`, `hsync_client/remote/websocket.py::_read_remote_events`), validate the frame type and bucket, and `submit` each accepted event — the loop never waits for the transfer an event triggers, so a large download leaves the events behind it (an instant delete included) free to apply. `drain` runs in its `finally`, so the reconnect's full sync starts on a settled tree. Per-message isolation: a malformed JSON frame is dropped (`JSONDecodeError` caught per frame) and a failing mutation is logged — neither kills the connection loop. Frame validation accepts `added`/`modified`/`renamed`/`deleted`/`symlink`: symlink events are propagated by the server (`handle_symlink_event` returns the Event and `ConnectionManager.send_message` broadcasts it to every peer except the sender), so remote-mode clients replicate symlinks in real time (parity with p2p mode) instead of waiting for the next full sync. Dispatch config: `REMOTE_DISPATCH_CTX` (`hsync_client/remote/websocket.py::REMOTE_DISPATCH_CTX`, `recover_on_missing_rename_src=True`) |
-| `resync` | `hsync_client/remote/websocket.py::resync` | delegates to `sync.periodic_resync(p2p_mode=False)` |
-| `RemoteFileEventHandler` | `hsync_client/remote/websocket.py::RemoteFileEventHandler` | watchdog → `upload_file` (threads `from_closed`); realtime uploads run on a process-wide bounded pool (`hsync_client/remote/websocket.py::_get_remote_upload_executor`, `REALTIME_UPLOAD_MAX_WORKERS`; lazy singleton from the shared `hsync_client.runtime.pools.get_singleton_executor`) rather than inline on the watchdog dispatch thread, so a large upload does not block the processing of subsequent events |
+| Component | Entry points | Role |
+| --- | --- | --- |
+| Reconnect loop | `hsync_client/remote/websocket.py::remote_connect` | infinite loop: refresh tuning → full `sync()` → `remote_events` → backoff |
+| WS session | `hsync_client/remote/websocket.py::remote_events` | connect + auth handshake + watcher; logs `[READY]` once watcher is live and WS authenticated |
+| Inbound loop | `hsync_client/remote/websocket.py::_process_remote_events`, `hsync_client/remote/websocket.py::_read_remote_events` | validates frames and submits to the `InboundEventQueue` |
+| Watcher uploads | `hsync_client/remote/websocket.py::RemoteFileEventHandler`, `hsync_client/transfer/upload_scheduler.py::PerPathUploadScheduler`, `hsync_client/transfer/upload.py::upload_file` | realtime uploads on a bounded pool |
+| Backoff waker | `hsync_client/remote/websocket.py::_ReconnectWaker` | network-monitor wake-up for the backoff (see [net-watch.md](net-watch.md)) |
+| REST session | `hsync_client/utils/http.py::get_http_session`, `hsync_client/utils/http.py::_dispatch`, `hsync_client/utils/http.py::remote_get` | single configured session; defaults applied in one place |
+| Server trust | `hsync_client/trust/server_resolution.py::_evaluate_server_trust`, `hsync_client/remote/websocket.py::_server_wss_ssl_context` | resolves pin/CA policy, applied to REST and WSS |
+| Startup health | `hsync_client/main_logic.py::_check_server_connectivity` | backoff probe before the loop |
 
-## WS handshake (shared SSOT)
+## Invariants & gotchas
 
-The WS auth frame is built from `hsync_common.protocol.handshake`
-(`build_ws_auth_request`): sends `protocol_version` (`PROTOCOL_VERSION_WS`),
-`app_version`, `capabilities`, `token`. A `protocol_version` mismatch is a hard
-fail (disconnect). Server side: [websocket.md](https://github.com/albertsdk/hsync-server/blob/main/llm-wiki/modules/websocket.md).
+**Handshake / protocol**
+- WS auth frame is built by `hsync-common/hsync_common/protocol/handshake.py::build_ws_auth_request`; a `protocol_version` mismatch is a hard disconnect. REST carries `X-Protocol-Version`; the server answers 426 on mismatch.
+- Bearer API key via `hsync_client/config/model.py::get_api_key`; a missing key in server mode fails fast in `run_sync`.
 
-## REST transport (`utils/http.py`)
+**Inbound events**
+- The loop never waits for the transfer an event triggers (a large download must not block an instant delete). `drain` runs in `finally`, so the reconnect full sync starts on a settled tree.
+- Per-message isolation: a malformed frame is dropped and a failing mutation logged; neither kills the loop. Symlink events are broadcast by the server, so clients replicate symlinks in real time (parity with p2p).
+- Realtime uploads never run inline on the watchdog thread.
 
-All REST calls go through a single pinned/configured `requests.Session`:
+**Trust / TLS (ADR-0036)**
+- Default anchor is the standard chain (`chain`); SSH-style pinning (`ask`/`accept-new`/`strict`/`none`) is opt-in; `auto` = stored pin, else `chain` if CA-valid, else `accept-new`. Policy SSOT is `hsync-common/hsync_common/protocol/tls_trust.py::evaluate_tls_trust`; store is `hsync_client/trust/server.py::ServerTrustStore`.
+- `fetch_server_fingerprint` returns the presented certificate but never trusts it; only `probe_server_trust` (verified handshake) feeds `auto`.
+- Once a pin is set (`CONFIG["SERVER_CERT_FINGERPRINT"]`), `get_ssl_verify` returns `False` and the session mounts `FingerprintHTTPAdapter`; the WSS context follows the same policy: pin, else `--insecure`, else verified with `--ca-cert` as the only anchor.
+- `_dispatch` refuses `verify=False` on `https://` unless a fingerprint is pinned or `--insecure`/`NO_VERIFY_SSL` was explicit. Unlike the p2p session (`trust_env = False`), the REST session honours environment proxies.
+- A trust refusal logs the SSH-style `trust_messages.server_*` guidance and emits `pairing_needed`/`fingerprint_changed` with `scope="server"`.
 
-| Symbol | Location | Role |
-| ------ | -------- | ---- |
-| `get_http_session` | `hsync_client/utils/http.py::get_http_session` | shared session (keep-alive, TLS verify); honours the environment proxies — unlike the fingerprint-pinned p2p session, which sets `trust_env = False` |
-| `http_get/post/delete/patch` | `hsync_client/utils/http.py::http_get`–`hsync_client/utils/http.py::http_patch` | thin verbs over the session; the pinning rule (which session, and the `_CONFIG_FINGERPRINT` default) lives once in `_dispatch` (`hsync_client/utils/http.py::_dispatch`) |
-| `_dispatch` TLS guard | `hsync_client/utils/http.py::_dispatch` | refuses `verify=False` on an `https://` URL unless a certificate fingerprint is pinned or `NO_VERIFY_SSL`/`--insecure` was explicitly selected; plain `http://` is unaffected |
-| `remote_get/remote_post` | `hsync_client/utils/http.py::remote_get` / `hsync_client/utils/http.py::remote_post` | sync-path wrappers that apply the shared request defaults (headers, TLS verify, HTTP timeout) in one place; a caller may override a default per request (`sync.py` uses them for every bucket/listing/tombstone call) |
-| `get_ssl_verify` | `hsync_client/utils/http.py::get_ssl_verify` | TLS verification policy |
-| `diagnose_connection_error` | `hsync_client/utils/http.py::diagnose_connection_error` | classify TLS/plaintext mismatches for clear errors |
-| `classify_connection_error` | `hsync_client/utils/http.py::classify_connection_error` | stable `ConnectionErrorCode` for a transport failure (chained cause or message text), attached to the connectivity `error` event |
+**Reconnect**
+- Never attempt-capped: the daemon never exits on connectivity. Backoff is full-jitter exponential (`remote_connect` → `_reconnect_delay`, base `RECONNECT_DELAY`, which autotune may rewrite) and **interruptible** by the network monitor, so a restored link retries immediately. The attempt counter resets after a healthy loop and as soon as `sync()` succeeds.
+- Each iteration re-measures RTT/bandwidth before `sync()`, so a cold start with a down server still tunes on real data (see [autotune.md](autotune.md)).
+- `WatcherStartError` has its own branch (same backoff, distinct log) so it is not mistaken for a transport failure.
+- The event channel owns the link state: `connected` only after auth + protocol check; any failure reports `waiting`; a refused handshake marks the channel not ready (`hsync_client/telemetry/events.py::set_event_channel_ready`) and raises `hsync_client/runtime/errors.py::WebSocketHandshakeError`. While not ready the REST round does not report `connected` (`hsync_client/sync/listings.py::_collect_listings`), avoiding flip-flop every cycle. `activity` is a separate axis.
+- Initial connectivity check: exponential backoff; one-shot exits non-zero on failure, continuous (default) warns and delegates to `remote_connect`.
 
-REST requests carry `X-Protocol-Version` (`PROTOCOL_VERSION_REST`); the server
-hard-fails 426 on mismatch (server `middleware.py`). Endpoints mirror the
-server API prefix `/api/v1` and are exercised by `sync.py` (list/tombstones) and
-`transfer.py` (upload/download).
+**Offline changes & crash safety**
+- The reconnect `sync()` reconciles changes made while the WS was down: offline deletions become tombstones from the merge base (no resurrection); offline renames are paired by `(sha256, size)` and applied with `PATCH …/files`, so the file is not re-uploaded (ADR-0044; same in p2p and preview).
+- Real-time transfers persist the merge base immediately (`_record_synced_base`); otherwise a kill between upload and cycle flush would lose the base and resurrect a file deleted while dead.
+- One in-flight upload per path, bursts coalesced to the newest. `upload_file` records the local edit *after* capturing the delta context and *before* advertising, so the causal clock descends from the stored base and the server accepts the delta instead of `superseded`/409.
 
-## Server certificate trust (ADR-0036)
+## See also
 
-The sync server authenticates with built-in TLS (self-signed) or a public-CA
-certificate behind a reverse proxy, so the standard chain is the default anchor
-(`chain`); the SSH-style pinning policies (`ask`/`accept-new`/`strict`/`none`)
-are opt-in, and `auto` picks the strongest available (stored pin, else `chain`
-when the certificate is CA-valid, else `accept-new`). The policy SSOT is
-`hsync_common.protocol.tls_trust` (`resolve_auto_policy`, then `evaluate_tls_trust`;
-`chain`/`none` → proceed); the store is `server_trust.py` (`ServerTrustStore`,
-`server_known_hosts.json`, `HSYNC_SERVER_TRUST_FILE`) over the shared
-`known_hosts.py` base; the probes are `fetch_server_fingerprint` (returns the
-certificate presented by `hsync-common/hsync_common/tls_context.py::fetch_peer_certificate`,
-never trusts it) and `probe_server_trust` (verified handshake returning
-`(fingerprint, chain_trusted)` for `auto`). At connect time
-`main_logic._evaluate_server_trust` resolves the pin (flags `--server-trust` /
-`--server-fingerprint` / `--server-tofu` / `--insecure`) and sets
-`CONFIG["SERVER_CERT_FINGERPRINT"]`; `utils.get_ssl_verify` returns `False` when
-it is set and `utils.get_http_session` mounts the same `FingerprintHTTPAdapter`;
-the WSS event stream pins the live connection via
-`remote_websocket._verify_server_wss_fingerprint`. Its TLS context
-(`hsync_client/remote/websocket.py::_server_wss_ssl_context`) follows the same policy as
-the HTTPS session: pin context, else `--insecure` (`hsync-common/hsync_common/tls_context.py::unverified_ssl_context`),
-else `hsync-common/hsync_common/tls_context.py::verified_ssl_context`, with `--ca-cert` as
-the only anchor. A refusal logs the SSH-style
-`trust_messages.server_*` guidance and emits
-`pairing_needed`/`fingerprint_changed` (`scope="server"`).
-
-## Reconnect & resilience
-
-- `remote_connect` (`hsync_client/remote/websocket.py::remote_connect`) is an infinite loop: each
-  iteration re-measures RTT and re-seeds bandwidth (`_refresh_network_tuning()`,
-  `hsync_client/remote/websocket.py::remote_connect`) and runs a full `sync()` before `remote_events`; on `ConnectionClosed`
-  or unexpected error it waits a **full-jitter exponential backoff**
-  (`_reconnect_delay`: `uniform(0, min(base*2**attempts, RECONNECT_DELAY_MAX))`,
-  base = `RECONNECT_DELAY`) and loops again. The wait is **interruptible**: the
-  loop holds a `hsync_client/remote/websocket.py::_ReconnectWaker`, which turns the shared
-  network monitor's "link is back" notification (`hsync_client/net/watch.py::NetworkChangeMonitor`,
-  see [net-watch.md](net-watch.md)) into an `asyncio.Event` the backoff waits on, so
-  a restored link is retried immediately instead of after up to
-  `RECONNECT_DELAY_MAX`; the waker clears a stale signal first and unsubscribes
-  when the loop ends. The attempt counter resets both after a healthy loop and as
-  soon as `sync()` succeeds (a completed round proves the link works), so an
-  unrelated later failure does not inherit the outage's delay. `WatcherStartError`
-  (local watcher refused even by the polling fallback — see
-  [modules/sync-core.md](sync-core.md), "Watcher lifecycle") has its own branch:
-  same exponential backoff, but a dedicated log line so the retry is not mistaken
-  for a transport failure. Not attempt-capped: the daemon never exits on
-  connectivity.
-  Autotune may rewrite `RECONNECT_DELAY` (the backoff base) from RTT. The
-  per-iteration refresh means the first sync after a cold start (startup
-  probes failed while the server was still down) also runs on freshly
-  measured RTT/bandwidth rather than the startup safe defaults.
-  Any failure of the event channel — `ConnectionClosed` or an unexpected
-  exception — reports `waiting` (`hsync_client/remote/websocket.py::remote_events`), so the
-  front-end never keeps claiming a live link while the loop is retrying. The
-  event channel owns the link state: `connected` is published only after the auth
-  handshake and its protocol-version check succeed, and a refused handshake
-  (certificate fingerprint, authentication or protocol version) publishes
-  `waiting`, marks the channel not ready (`hsync_client/telemetry/events.py::set_event_channel_ready`)
-  and raises `hsync_client/runtime/errors.py::WebSocketHandshakeError` so the loop backs off on
-  its own attempt counter. While the channel is not ready the REST round does
-  not report `connected` (`hsync_client/sync/listings.py::_collect_listings` consults
-  `hsync_client/telemetry/events.py::event_channel_ready`), so a refused channel keeps reading
-  `waiting` instead of flipping on every cycle. The data movement a cycle
-  performs is a different axis (`activity`, see
-  [`cli-config.md`](cli-config.md#ui-events-eventspy)): a link stays `connected`
-  while the cycle runs.
-- **Initial connectivity check** (`main_logic._check_server_connectivity`
-  `hsync_client/main_logic.py::_check_server_connectivity`) runs before the WS loop and uses exponential backoff
-  with **7 attempts, 1–30 s** (default: `CONNECTIVITY_RETRY_*` constants,
-  overridable via `HSYNC_CONNECTIVITY_RETRY_ATTEMPTS` /
-  `HSYNC_CONNECTIVITY_RETRY_MIN_WAIT` / `HSYNC_CONNECTIVITY_RETRY_MAX_WAIT`
-  environment variables). The backoff sequence is 1 s → 2 s → 4 s → 8 s → 16 s
-  (~31 s cumulative), covering a typical server restart window. Each retry logs
-  the attempt number (e.g. "attempt 2/5") so users can gauge progress. On
-  failure **one-shot mode exits non-zero**; **continuous mode (the default)**
-  logs a warning, keeps the client alive and delegates the infinite retry to
-  `remote_connect` — a startup outage never terminates the daemon (p2p parity).
-- Per-file transfers also use exponential backoff (`retry.py`);
-  outbound WS events use `EventQueue` (see [sync-core.md](sync-core.md)).
-- Transfers retry on transient errors (`hsync_client/runtime/retry.py::retry_on_transient_transfer_error`) and emit `transfer_failed`
-  on exhaustion; a download that stopped because the source holds another version
-  than the listing emits `transfer_deferred` and is retried in a scheduled window.
-- Periodic `resync` (`hsync_client/remote/websocket.py::resync`) and inotify-overflow handling force a full
-  reconcile while already connected (§13).
-- The reconnect `sync()` reconciles local changes made while the WS was down
-  (the watcher is stopped during the outage): creations/modifications are
-  uploaded, and deletions are detected by the offline-deletion tombstone
-  minting in `sync()` (a merge-base entry whose file is no longer on disk →
-  tombstone → `delete_remote`, no resurrection). **Renames made while
-  disconnected** are paired with the stale remote path by `(sha256, size)` and
-  applied with `PATCH …/files` — the server moves its own copy, so the file is
-  not re-uploaded (ADR-0044; the same pairing runs in p2p mode and in the
-  preview).
-- **Crash-safe merge base**: real-time transfers (watcher uploads / inbound
-  downloads) persist the merge base to the state DB immediately
-  (`_record_synced_base`, see [sync-core.md](sync-core.md)), so a process kill
-  between a watcher upload and the next cycle flush cannot lose the base —
-  otherwise a file deleted while the process was dead would be resurrected on
-  restart (no base to mint a tombstone from). Full-sync transfers defer to the
-  single end-of-cycle flush.
-- **Per-path upload scheduling**: `RemoteFileEventHandler` submits uploads through
-  `hsync_client/transfer/upload_scheduler.py::PerPathUploadScheduler` — one in-flight attempt per path,
-  with watcher bursts coalesced to the newest request (Syncthing-style). A slow
-  delta scan therefore cannot race a concurrent full upload for the same path
-  (which would move the server base and force a 409 fallback). `hsync_client/transfer/upload.py::upload_file`
-  self-records the local edit (`note_local_edit` + flush) **after** capturing the
-  delta context (which needs the old base for signatures) and before advertising,
-  so the advertised causal clock descends from the stored base and the server's
-  arbitration accepts the delta instead of returning `superseded`.
-
-## Auth & versioning
-
-- Bearer API key resolved via `config.get_api_key` (`hsync_client/config/model.py::get_api_key`); missing key
-  in server mode fails fast in `run_sync` (`main_logic.py`).
-- App + protocol versions come from `constants.py` and
-  `hsync_common.protocol.handshake`.
-
-> Human guides: `../../docs/getting-started-server.md`, `../../docs/usage.md`,
-> `../../docs/configuration-server.md`, `../../docs/configuration.md`.
+[sync-core.md](sync-core.md) · [net-watch.md](net-watch.md) · [autotune.md](autotune.md) · [cli-config.md](cli-config.md) · `../../docs/getting-started-server.md` · `../../docs/configuration-server.md`
