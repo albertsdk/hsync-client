@@ -390,7 +390,7 @@ happen once regardless of which option wins.
 
 | Step | Artifact | Notes |
 |---|---|---|
-| A1 | `hsync-common/hsync_common/protocol/rendezvous.py` | `rv/1` record: strict `TypedDict` + hand-written validators (same style as `protocol/rendezvous.py`, no pydantic), `derive_bucket_namespace`, `sign_record`, `verify_record`; the docstring must declare its consumers (public-API traceability rule) |
+| A1 | `hsync-common/hsync_common/protocol/rendezvous.py` | `rv/1` record: strict pydantic models (same style as the `rdv/1` frames in `protocol/rendezvous.py`), `derive_bucket_namespace`, `sign_record`, `verify_record`; the docstring must declare its consumers (public-API traceability rule) |
 | A2 | `hsync-common/tests/test_protocol_rendezvous.py` + `protocol/fixtures/rendezvous-*.json` | Golden fixtures; tampered signature, stale `seq`, expired `ttl`, foreign namespace |
 | A3 | `hsync-client/hsync_client/net/stun.py` | RFC 5389 binding client (replaces the ack-only path **for this backend**); keep `observed_address` for the rendezvous; `HSYNC_STUN_SERVERS` override |
 | A4 | `hsync-client/hsync_client/p2p_rendezvous_relay.py` | New `RendezvousPlan`: publish/refresh on the relay, subscribe/long-poll (or MQTT), verify → map via §8.1.2 → `PeerManager` |

@@ -11,18 +11,22 @@ leave/unmap on stop) are verified deterministically.
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from collections.abc import Callable
+from typing import Any
 
 import pytest
+from hsync_common.protocol.rdv_tokens import advertisement_mac, verify_advertisement_mac
 from hsync_common.protocol.rendezvous import (
-    advertisement_mac,
-    validate_rdv_frame,
-    validate_rdv_response,
-    verify_advertisement_mac,
+    RDV_FRAME_ADAPTER,
+    RDV_REPLY_ADAPTER,
+    RdvPeer,
+    RdvReply,
 )
 from hsync_common.stun import MappedAddress
+from pydantic import ValidationError
 
 from hsync_client.config.constants import (
     RDV_FAILURE_BACKOFF_BASE_S,
@@ -49,6 +53,7 @@ from hsync_client.p2p.rendezvous.rdv_client import (
     RendezvousNotTrusted,
     RendezvousRefused,
     RendezvousUnreachable,
+    frame_line,
 )
 
 CID = "A1b2C3d4E5f6G7h8I9j0K"
@@ -96,6 +101,7 @@ def relayed_peer(
         "group": "home",
         "version": "1.0.0",
         "capacity": capacity,
+        "connected": 0,
         "reachable": reachable,
         "server_ready": False,
         "epoch": 0,
@@ -153,26 +159,53 @@ RESPONSE = {
 }
 
 
+def node_reply(doc: dict[str, Any]) -> RdvReply:
+    """Parse a canned node reply exactly as the client does (strict, from JSON)."""
+    return RDV_REPLY_ADAPTER.validate_json(json.dumps(doc))
+
+
+def is_valid_request(frame: dict[str, Any]) -> bool:
+    """Whether a recorded wire frame is a valid ``rdv/1`` request."""
+    return RDV_FRAME_ADAPTER.validate_json(json.dumps(frame)) is not None
+
+
+def endpoint_wire(plan: RdvRendezvous) -> list[dict[str, Any]]:
+    """The register ``endpoints[]`` a plan publishes, as wire objects."""
+    return [endpoint.model_dump() for endpoint in plan._endpoint_wire(["192.0.2.10"])]
+
+
+def peer_from_wire(plan: RdvRendezvous, doc: dict[str, Any]) -> Peer | None:
+    """Map a relayed ``peers[]`` entry, parsed as the client parses it."""
+    return plan._peer_from_wire(RdvPeer.model_validate_json(json.dumps(doc)))
+
+
+def wire(frame) -> dict[str, Any]:
+    """The JSON object a request model puts on the wire."""
+    return json.loads(frame_line(frame))
+
+
 class FakeClient:
+    """Records each request as the JSON object the real client would send."""
+
     def __init__(self, *args, group_key=None, **kwargs):
         self.calls: list[tuple[str, dict]] = []
         self.group_key = group_key
 
     def register(self, frame):
-        self.calls.append(("register", frame))
-        return dict(ACK)
+        self.calls.append(("register", wire(frame)))
+        return node_reply(ACK)
 
     def refresh(self, frame):
-        self.calls.append(("refresh", frame))
-        return dict(ACK)
+        self.calls.append(("refresh", wire(frame)))
+        return node_reply(ACK)
 
     def leave(self, frame):
-        self.calls.append(("leave", frame))
+        self.calls.append(("leave", wire(frame)))
         return None
 
     def query(self, frame):
-        self.calls.append(("query", frame))
-        return validate_rdv_response(dict(RESPONSE))
+        self.calls.append(("query", wire(frame)))
+        return node_reply(RESPONSE)
 
 
 class FakeUpnp:
@@ -317,7 +350,7 @@ class TestLease:
         assert kind == "register"
         assert frame["endpoints"] == []
         assert frame["capacity"] == 0
-        assert validate_rdv_frame(frame) is not None
+        assert is_valid_request(frame)
         assert plan._observed == MappedAddress(host="203.0.113.9", port=51000)
 
     def test_withdrawn_master_candidacy_is_advertised(self):
@@ -341,7 +374,7 @@ class TestLease:
         assert frame["endpoints"], "the second register must publish endpoints"
         assert frame["inbound"] is True
         assert plan._inbound is True
-        assert validate_rdv_frame(frame) is not None
+        assert is_valid_request(frame)
 
     def test_publish_endpoint_without_mapping_leaves_inbound_false(self):
         """No confirmed external port means relay-only: do not claim inbound."""
@@ -417,7 +450,7 @@ class TestEndpointPublication:
         assert frame["endpoints"] == []
         assert frame["capacity"] == 0
         assert frame["inbound"] is False
-        assert validate_rdv_frame(frame) is not None
+        assert is_valid_request(frame)
         assert plan._published_endpoints is False
         assert plan.endpoint_published() is False
         assert fake_upnp.unmapped is True, "the mapping pointed at a port nothing serves"
@@ -493,8 +526,8 @@ class TestPeerFeed:
         plan._query_peers()
         peers = manager.get_alive_peers()
         assert [p.cid for p in peers] == [OTHER, UDP_ONLY]
-        udp_only = plan._peer_from_wire(
-            relayed_peer(UDP_ONLY, ip="203.0.113.11", port=60000, proto="udp")
+        udp_only = peer_from_wire(
+            plan, relayed_peer(UDP_ONLY, ip="203.0.113.11", port=60000, proto="udp")
         )
         assert udp_only is not None
         assert udp_only.endpoints == (CandidateEndpoint("udp", "203.0.113.11", 60000),)
@@ -544,7 +577,7 @@ class TestPeerFeed:
                 {"proto": "tcp", "host": "192.168.1.42", "port": 8443},
             ],
         )
-        peer = plan._peer_from_wire(public_first)
+        peer = peer_from_wire(plan, public_first)
         assert peer is not None
         assert (peer.address, peer.port) == ("192.168.1.42", 8443)
         assert peer.endpoints == (
@@ -572,22 +605,22 @@ class TestPeerFeed:
                 {"proto": "tcp", "host": "192.168.1.42", "port": 8443},
             ],
         )
-        peer = plan._peer_from_wire(remote)
+        peer = peer_from_wire(plan, remote)
         assert peer is not None
         assert (peer.address, peer.port) == ("203.0.113.10", 8443)
 
     def test_relayed_connected_count_is_mapped(self):
         """The relayed connected count feeds the slave's presence display."""
         plan, _ = make_plan()
-        peer = plan._peer_from_wire(relayed_peer(OTHER, ip="203.0.113.10", port=8443, connected=2))
+        peer = peer_from_wire(plan, relayed_peer(OTHER, ip="203.0.113.10", port=8443, connected=2))
         assert peer is not None
         assert peer.connected == 2
 
-    def test_missing_relayed_connected_count_defaults_to_zero(self):
-        plan, _ = make_plan()
-        peer = plan._peer_from_wire(relayed_peer(OTHER, ip="203.0.113.10", port=8443))
-        assert peer is not None
-        assert peer.connected == 0
+    def test_a_relayed_peer_without_its_connected_count_is_malformed(self):
+        doc = relayed_peer(OTHER, ip="203.0.113.10", port=8443)
+        del doc["connected"]
+        with pytest.raises(ValidationError):
+            RdvPeer.model_validate_json(json.dumps(doc))
 
 
 class TestAdvertisement:
@@ -605,7 +638,7 @@ class TestAdvertisement:
         assert frame["prefer_master"] is True
         assert frame["never_master"] is False
         assert frame["sync_direction"] == "upload-only"
-        assert validate_rdv_frame(frame) is not None
+        assert is_valid_request(frame)
 
     def test_update_server_ready_marks_the_local_incumbency(self):
         """A serving master must win its own election (regression).
@@ -787,7 +820,7 @@ class TestAdvertisement:
 
         def refused_query(frame):
             queries.append(frame)
-            return validate_rdv_response(dict(refused))
+            return node_reply(dict(refused))
 
         plan._client.query = refused_query
         plan._next_query_at = 0.0  # bypass the cadence gate; exercise the refusal
@@ -818,7 +851,7 @@ class TestAdvertisement:
         }
 
         def refused_query(frame):
-            return validate_rdv_response(dict(refused))
+            return node_reply(dict(refused))
 
         plan._client.query = refused_query
         plan._next_query_at = 0.0  # bypass the cadence gate; exercise the refusal
@@ -840,8 +873,8 @@ class TestQueryBudget:
         manager = PeerManager(local_cid=CID, bucket="shared", group="home")
         plan._peer_manager = manager
         plan._burst_left = 0
-        master = plan._peer_from_wire(
-            relayed_peer(OTHER, ip="203.0.113.10", port=8443, server_ready=True, connected=2)
+        master = peer_from_wire(
+            plan, relayed_peer(OTHER, ip="203.0.113.10", port=8443, server_ready=True, connected=2)
         )
         assert master is not None
         manager.add_peer(master)
@@ -854,8 +887,8 @@ class TestQueryBudget:
         manager = PeerManager(local_cid=CID, bucket="shared", group="home")
         plan._peer_manager = manager
         plan._burst_left = 0
-        master = plan._peer_from_wire(
-            relayed_peer(OTHER, ip="203.0.113.10", port=8443, server_ready=True, connected=1)
+        master = peer_from_wire(
+            plan, relayed_peer(OTHER, ip="203.0.113.10", port=8443, server_ready=True, connected=1)
         )
         assert master is not None
         manager.add_peer(master)
@@ -886,7 +919,7 @@ class TestQueryBudget:
         manager = PeerManager(local_cid=CID, bucket="shared", group="home")
         plan._peer_manager = manager
         plan._burst_left = 0
-        plan._client.query = lambda frame: validate_rdv_response(
+        plan._client.query = lambda frame: node_reply(
             {
                 "protocol_version": "rdv/1",
                 "type": "response",
@@ -909,7 +942,7 @@ class TestQueryBudget:
         assert plan._unpublished_retries == RENDEZVOUS_UNPUBLISHED_SAMPLE_RETRIES
         assert plan._query_interval() == RENDEZVOUS_QUERY_ACTIVE_INTERVAL
         # The retries stop as soon as a sample draws no unpublished peer.
-        plan._client.query = lambda frame: validate_rdv_response(
+        plan._client.query = lambda frame: node_reply(
             {
                 "protocol_version": "rdv/1",
                 "type": "response",
@@ -1110,7 +1143,7 @@ class TestWaitForRendezvous:
         plan, _ = make_plan()
         manager = PeerManager(local_cid=CID, bucket="shared", group="home")
         plan._peer_manager = manager
-        manager.add_peer(plan._peer_from_wire(RESPONSE["peers"][0]))
+        manager.add_peer(peer_from_wire(plan, RESPONSE["peers"][0]))
         start = time.monotonic()
         plan.wait_for_rendezvous(timeout=5.0)
         assert time.monotonic() - start < 1.0, "must wake on the peer-change event"
@@ -1127,7 +1160,9 @@ class TestRendezvousClockEcho:
 
         plan, _ = make_plan()
         now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-        monkeypatch.setattr(plan._client, "register", lambda frame: dict(ACK, server_time=now))
+        monkeypatch.setattr(
+            plan._client, "register", lambda frame: node_reply(dict(ACK, server_time=now))
+        )
         assert plan._register(publish_endpoint=False) is True
         assert offset_store.is_trusted() is True
         assert abs(offset_store.get()) < 5.0
@@ -1140,7 +1175,9 @@ class TestRendezvousClockEcho:
         offset_store.record_measured(0.5, rtt=0.02, source=ClockSource.NTP)
         plan, _ = make_plan()
         now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-        monkeypatch.setattr(plan._client, "register", lambda frame: dict(ACK, server_time=now))
+        monkeypatch.setattr(
+            plan._client, "register", lambda frame: node_reply(dict(ACK, server_time=now))
+        )
         assert plan._register(publish_endpoint=False) is True
         assert offset_store.get() == 0.5
 
@@ -1544,7 +1581,7 @@ class TestUdpCandidatePublication:
         assert fake_udp.observations == 1
         _kind, frame = plan._client.calls[-1]
         assert frame["endpoints"][0] == {"proto": "udp", "host": "203.0.113.9", "port": 51820}
-        assert validate_rdv_frame(frame) is not None
+        assert is_valid_request(frame)
 
     def test_an_unanswered_probe_publishes_only_the_lan_udp_candidate(self):
         """A node without STUN (or a firewall) degrades to the LAN candidates."""
@@ -1559,7 +1596,7 @@ class TestUdpCandidatePublication:
         assert len(udp) == 1
         assert udp[0]["port"] == 51820
         assert udp[0]["host"] != "203.0.113.9", "no public endpoint was learned"
-        assert validate_rdv_frame(frame) is not None
+        assert is_valid_request(frame)
 
     def test_no_socket_means_no_udp_candidate(self):
         plan, _ = make_plan(fake_udp=FakeUdpSocket(port=None, external=None))
@@ -1569,7 +1606,7 @@ class TestUdpCandidatePublication:
 
         _kind, frame = plan._client.calls[-1]
         assert all(endpoint["proto"] == "tcp" for endpoint in frame["endpoints"])
-        assert validate_rdv_frame(frame) is not None
+        assert is_valid_request(frame)
 
     def test_the_kill_switch_publishes_no_udp_candidate(self):
         """``--no-p2p-quic``: no probe, no udp candidate, the other tiers intact."""
@@ -1582,7 +1619,7 @@ class TestUdpCandidatePublication:
         assert fake_udp.observations == 0, "a disabled tier must not probe"
         _kind, frame = plan._client.calls[-1]
         assert all(endpoint["proto"] == "tcp" for endpoint in frame["endpoints"])
-        assert validate_rdv_frame(frame) is not None
+        assert is_valid_request(frame)
 
     def test_a_network_change_forgets_the_udp_observation(self, monkeypatch):
         fake_udp = FakeUdpSocket(port=51820, external=MappedAddress("203.0.113.9", 51820))
@@ -1749,7 +1786,7 @@ class TestAdvertisedEndpointsOverride:
         monkeypatch.delenv(_TEST_ADVERTISED_ENDPOINTS_ENV, raising=False)
         plan, _ = make_plan()
         plan._observed = MappedAddress(host="203.0.113.9", port=51000)
-        assert plan._endpoint_wire(["192.0.2.10"]) == [
+        assert endpoint_wire(plan) == [
             {"proto": "tcp", "host": "203.0.113.9", "port": 8443},
             {"proto": "tcp", "host": "192.0.2.10", "port": 8443},
             {"proto": "udp", "host": "192.0.2.10", "port": 51820},
@@ -1759,7 +1796,7 @@ class TestAdvertisedEndpointsOverride:
         monkeypatch.setenv(_TEST_ADVERTISED_ENDPOINTS_ENV, "198.51.100.7:8443,198.51.100.8:8443")
         plan, _ = make_plan()
         plan._observed = MappedAddress(host="203.0.113.9", port=51000)
-        assert plan._endpoint_wire(["192.0.2.10"]) == [
+        assert endpoint_wire(plan) == [
             {"proto": "tcp", "host": "198.51.100.7", "port": 8443},
             {"proto": "tcp", "host": "198.51.100.8", "port": 8443},
         ]
@@ -1776,14 +1813,12 @@ class TestAdvertisedEndpointsOverride:
             {"proto": "udp", "host": "198.51.100.7", "port": 51820},
             {"proto": "tcp", "host": "198.51.100.7", "port": 8443},
         ]
-        assert validate_rdv_frame(frame) is not None
+        assert is_valid_request(frame)
 
     def test_an_entry_without_a_prefix_is_tcp(self, monkeypatch):
         monkeypatch.setenv(_TEST_ADVERTISED_ENDPOINTS_ENV, "198.51.100.9:8443")
         plan, _ = make_plan()
-        assert plan._endpoint_wire(["192.0.2.10"]) == [
-            {"proto": "tcp", "host": "198.51.100.9", "port": 8443}
-        ]
+        assert endpoint_wire(plan) == [{"proto": "tcp", "host": "198.51.100.9", "port": 8443}]
 
     def test_a_malformed_override_is_rejected(self, monkeypatch):
         monkeypatch.setenv(_TEST_ADVERTISED_ENDPOINTS_ENV, "udp:198.51.100.7")
@@ -1801,20 +1836,20 @@ class TestAdvertisedEndpointsOverride:
             {"proto": "tcp", "host": "198.51.100.7", "port": 8443},
             {"proto": "tcp", "host": "198.51.100.8", "port": 8443},
         ]
-        assert validate_rdv_frame(frame) is not None
+        assert is_valid_request(frame)
 
     def test_non_routable_override_candidates_are_dropped(self, monkeypatch):
         """A loopback/link-local candidate must not invalidate the whole register."""
         monkeypatch.setenv(_TEST_ADVERTISED_ENDPOINTS_ENV, "127.0.0.1:8443,198.51.100.7:8443")
         plan, _ = make_plan()
-        assert plan._endpoint_wire(["192.0.2.10"]) == [
+        assert endpoint_wire(plan) == [
             {"proto": "tcp", "host": "198.51.100.7", "port": 8443},
         ]
 
     def test_all_non_routable_candidates_yield_an_endpointless_register(self, monkeypatch):
         monkeypatch.setenv(_TEST_ADVERTISED_ENDPOINTS_ENV, "127.0.0.1:8443")
         plan, _ = make_plan()
-        assert plan._endpoint_wire(["192.0.2.10"]) == []
+        assert endpoint_wire(plan) == []
 
     def test_malformed_override_fails_fast(self, monkeypatch):
         monkeypatch.setenv(_TEST_ADVERTISED_ENDPOINTS_ENV, "not-an-endpoint")
@@ -1829,7 +1864,7 @@ class TestAdvertisedEndpointsOverride:
         monkeypatch.setenv(_TEST_ADVERTISED_ENDPOINTS_FILE_ENV, str(seam))
         monkeypatch.delenv(_TEST_ADVERTISED_ENDPOINTS_ENV, raising=False)
         plan, _ = make_plan()
-        assert plan._endpoint_wire(["192.0.2.10"]) == [
+        assert endpoint_wire(plan) == [
             {"proto": "tcp", "host": "198.51.100.7", "port": 8443},
             {"proto": "tcp", "host": "198.51.100.8", "port": 8443},
         ]
@@ -1906,7 +1941,7 @@ class TestAdvertisementMac:
         plan, _ = make_plan(prefer_master=True, sync_direction="upload-only")
         plan._register(publish_endpoint=False)
         _, frame = plan._client.calls[-1]
-        assert validate_rdv_frame(frame) is not None
+        assert is_valid_request(frame)
         fields = {
             key: frame.get(key)
             for key in (
@@ -1936,7 +1971,7 @@ class TestAdvertisementMac:
         wire = relayed_peer(OTHER, ip="203.0.113.10", port=8443, signed=False, **self._FORGED)
         if mac is not None:
             wire["adv_mac"] = mac
-        peer = plan._peer_from_wire(wire)
+        peer = peer_from_wire(plan, wire)
         assert peer is not None  # still a visible peer (presence, seeding)
         assert (peer.server_ready, peer.prefer_master, peer.inbound) == (False, False, False)
         assert peer.never_master is True
@@ -1950,10 +1985,10 @@ class TestAdvertisementMac:
             {"proto": "udp", "host": "192.0.2.50", "port": 53},
         ]
         wire = relayed_peer(OTHER, ip="203.0.113.10", port=8443, endpoints=endpoints, signed=False)
-        peer = plan._peer_from_wire(wire)
+        peer = peer_from_wire(plan, wire)
         assert [c.proto for c in peer.endpoints] == ["tcp"]
-        signed = plan._peer_from_wire(
-            relayed_peer(OTHER, ip="203.0.113.10", port=8443, endpoints=endpoints)
+        signed = peer_from_wire(
+            plan, relayed_peer(OTHER, ip="203.0.113.10", port=8443, endpoints=endpoints)
         )
         assert [c.proto for c in signed.endpoints] == ["tcp", "udp"]
 
@@ -1961,19 +1996,19 @@ class TestAdvertisementMac:
         plan, _ = make_plan()
         wire = relayed_peer(OTHER, ip="203.0.113.10", port=8443, epoch=4)
         wire["epoch"] = 2**53  # replayed MAC, inflated term
-        assert plan._peer_from_wire(wire).epoch == 0
+        assert peer_from_wire(plan, wire).epoch == 0
 
     def test_a_signed_claim_is_kept(self):
         plan, _ = make_plan()
-        peer = plan._peer_from_wire(
-            relayed_peer(OTHER, ip="203.0.113.10", port=8443, **self._FORGED)
+        peer = peer_from_wire(
+            plan, relayed_peer(OTHER, ip="203.0.113.10", port=8443, **self._FORGED)
         )
         assert (peer.server_ready, peer.epoch, peer.never_master) == (True, 2**53, False)
 
     def test_without_a_key_the_relayed_claim_is_taken_as_is(self):
         plan, _ = make_plan(p2p_key=None)
         wire = relayed_peer(OTHER, ip="203.0.113.10", port=8443, signed=False, **self._FORGED)
-        peer = plan._peer_from_wire(wire)
+        peer = peer_from_wire(plan, wire)
         assert (peer.server_ready, peer.epoch) == (True, 2**53)
 
     def test_a_forged_register_cannot_unseat_the_serving_master(self):
@@ -1983,8 +2018,8 @@ class TestAdvertisementMac:
         plan._peer_manager = manager
         manager.set_local_server_ready(True)
         assert manager.is_master() is True
-        forged = plan._peer_from_wire(
-            relayed_peer(OTHER, ip="203.0.113.10", port=8443, signed=False, **self._FORGED)
+        forged = peer_from_wire(
+            plan, relayed_peer(OTHER, ip="203.0.113.10", port=8443, signed=False, **self._FORGED)
         )
         manager.add_peer(forged)
         assert manager.is_master() is True

@@ -15,16 +15,19 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 from collections.abc import AsyncIterator
 from typing import Any
 
 from aioquic.asyncio import connect
 from hsync_common.protocol.rendezvous import (
-    validate_rdv_relay_error,
-    validate_rdv_relay_ok,
+    RDV_REPLY_ADAPTER,
+    RdvRelayConnect,
+    RdvRelayError,
+    RdvRelayOk,
+    RdvReply,
 )
 from loguru import logger as log
+from pydantic import ValidationError
 
 from hsync_client.p2p.rendezvous.rdv_client import (
     RendezvousClient,
@@ -34,36 +37,16 @@ from hsync_client.p2p.rendezvous.rdv_client import (
 from hsync_client.p2p.transport.tunnel import TunnelSession, close_writer
 
 
-def refusal_code(raw: bytes) -> str | None:
-    """Return the uniform refusal code carried by a ``relay_error`` line."""
+def relay_reply(raw: bytes) -> RdvReply | None:
+    """Parse the node's reply line on a relay stream; ``None`` when outside the contract."""
     try:
-        decoded = json.loads(raw)
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        return "relay_unavailable"
-    refusal = validate_rdv_relay_error(decoded)
-    return None if refusal is None else str(refusal["error"])
-
-
-def refusal_retry_after(raw: bytes) -> int | None:
-    """Return the ``retry_after`` a ``relay_error`` line carries, if any.
-
-    The node answers ``rate_limited`` with the wait it wants: honouring it is what
-    keeps a client from deepening its own refusal, and it is the only signal that
-    the ``relay_connect`` budget is spent.
-    """
-    try:
-        decoded = json.loads(raw)
-    except (json.JSONDecodeError, UnicodeDecodeError):
+        return RDV_REPLY_ADAPTER.validate_json(raw)
+    except ValidationError:
         return None
-    refusal = validate_rdv_relay_error(decoded)
-    if refusal is None:
-        return None
-    retry_after = refusal.get("retry_after")
-    return retry_after if isinstance(retry_after, int) else None
 
 
 async def _probe_relay_connect(
-    session: _RelaySession, frame: dict[str, object], timeout: float
+    session: _RelaySession, frame: RdvRelayConnect, timeout: float
 ) -> tuple:
     """Pair the tunnel's relay session and return ``(reader, writer, refusal, retry_after)``.
 
@@ -72,7 +55,9 @@ async def _probe_relay_connect(
     ``relay_connect`` is spent beyond one per tunnel. On refusal, protocol error
     or transport error the stream is closed and ``(None, None, code, retry_after)``
     is returned, so the caller can tell a node without the relay from a torn
-    connection and can honour the wait a rate limit asked for.
+    connection and can honour the wait a rate limit asked for: the node answers
+    ``rate_limited`` with the wait it wants, the only signal that the
+    ``relay_connect`` budget is spent.
     """
     try:
         stream_reader, stream_writer = await session.open_stream()
@@ -86,11 +71,13 @@ async def _probe_relay_connect(
         close_writer(stream_writer)
         return None, None, "relay_unavailable", None
     raw = bytes(reply).rstrip(b"\n")
-    refusal = refusal_code(raw)
-    if refusal is not None or (raw and validate_rdv_relay_ok(json.loads(raw)) is None):
-        close_writer(stream_writer)
-        return None, None, refusal or "relay_protocol", refusal_retry_after(raw)
-    return stream_reader, stream_writer, None, None
+    parsed = relay_reply(raw) if raw else None
+    if isinstance(parsed, RdvRelayOk):
+        return stream_reader, stream_writer, None, None
+    close_writer(stream_writer)
+    if isinstance(parsed, RdvRelayError):
+        return None, None, parsed.error, parsed.retry_after
+    return None, None, "relay_protocol" if raw else "relay_unavailable", None
 
 
 # The relay flavours implement the tunnel's own session contract, so the tunnel

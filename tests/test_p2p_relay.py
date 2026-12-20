@@ -17,6 +17,7 @@ import time
 
 import pytest
 from loguru import logger as log
+from pydantic import ValidationError
 
 import hsync_client.p2p.transport.master_connect as p2p_master_connect
 
@@ -37,14 +38,15 @@ def _reset_relay_state() -> None:
 
 from hsync_client.config.constants import RELAY_SESSION_WAIT_S
 from hsync_client.p2p.rendezvous.base import RendezvousPlanState
-from hsync_client.p2p.rendezvous.rdv_client import RendezvousProtocolError, frame_line
+from hsync_client.p2p.rendezvous.rdv_client import frame_line
+from hsync_client.p2p.rendezvous.rdv_frames import build_relay_connect_frame, build_relay_ping_frame
 from hsync_client.p2p.transport.master_connect import _close_relay_dialer, _relay_master_endpoint
 from hsync_client.p2p.transport.relay import (
     FailoverRelayDialer,
     GroupRelayAcceptor,
     RelayDialer,
 )
-from hsync_client.p2p.transport.relay_transport import refusal_code
+from hsync_client.p2p.transport.relay_transport import _probe_relay_connect
 
 
 class _Peers:
@@ -596,22 +598,50 @@ def test_an_adopted_tunnel_marks_its_target_alive() -> None:
     assert _PEERS.relay == {_Master.cid: False}
 
 
+class _ReplySession:
+    """A relay session whose single stream answers ``relay_connect`` with ``reply``."""
+
+    def __init__(self, reply: bytes) -> None:
+        self.reply = reply
+        self.writer = _FakeWriter()
+
+    async def open_stream(self):
+        reader = asyncio.StreamReader()
+        reader.feed_data(self.reply)
+        reader.feed_eof()
+        return reader, self.writer
+
+
+def _probe(reply: bytes) -> tuple:
+    frame = build_relay_connect_frame(cid=_Master.cid, bucket="b", target_cid=_Master.cid)
+    return asyncio.run(_probe_relay_connect(_ReplySession(reply), frame, 1.0))
+
+
+def _relay_line(**fields: object) -> bytes:
+    return json.dumps({"protocol_version": "rdv/1", **fields}).encode() + b"\n"
+
+
 def test_a_relay_error_line_reports_its_uniform_code() -> None:
     """The refusal code is read from the validated frame, never guessed."""
-    assert (
-        refusal_code(
-            json.dumps(
-                {
-                    "protocol_version": "rdv/1",
-                    "type": "relay_error",
-                    "error": "relay_unavailable",
-                }
-            ).encode()
-        )
-        == "relay_unavailable"
+    reader, writer, refusal, retry_after = _probe(
+        _relay_line(type="relay_error", error="relay_unavailable", retry_after=None)
     )
-    assert refusal_code(b"not-json") == "relay_unavailable"
-    assert refusal_code(b"") == "relay_unavailable"
+    assert (reader, writer, refusal, retry_after) == (None, None, "relay_unavailable", None)
+
+
+def test_a_closed_stream_is_an_unavailable_relay() -> None:
+    assert _probe(b"")[2] == "relay_unavailable"
+
+
+def test_a_reply_outside_the_contract_is_a_protocol_failure() -> None:
+    assert _probe(b"not-json\n")[2] == "relay_protocol"
+    assert _probe(_relay_line(type="relay_error", error="nope"))[2] == "relay_protocol"
+
+
+def test_a_relay_ok_keeps_the_stream_as_the_data_plane() -> None:
+    reader, writer, refusal, _ = _probe(_relay_line(type="relay_ok", relay_id="ab" * 16))
+    assert refusal is None
+    assert reader is not None and writer is not None
 
 
 def test_the_dialer_keepalive_keeps_the_tunnel_alive(monkeypatch) -> None:
@@ -651,14 +681,12 @@ def test_the_dialer_keepalive_keeps_the_tunnel_alive(monkeypatch) -> None:
     assert frame["bucket"] == "b"
 
 
-def test_frame_line_validates_before_sending() -> None:
+def test_a_malformed_relay_frame_cannot_be_built() -> None:
     """A malformed relay frame fails locally instead of being dropped remotely."""
-    line = frame_line(
-        {"protocol_version": "rdv/1", "type": "relay_ping", "cid": _Master.cid, "bucket": "b"}
-    )
+    line = frame_line(build_relay_ping_frame(cid=_Master.cid, bucket="b"))
     assert line.endswith(b"\n")
-    with pytest.raises(RendezvousProtocolError):
-        frame_line({"protocol_version": "rdv/1", "type": "relay_ping", "cid": "short"})
+    with pytest.raises(ValidationError):
+        build_relay_ping_frame(cid="short", bucket="b")
 
 
 class _BudgetDialer:
@@ -751,21 +779,10 @@ def test_the_acceptor_reports_success_when_any_server_registers() -> None:
 def test_a_refusal_carries_the_wait_the_node_asked_for() -> None:
     """``rate_limited`` names the wait, and it is the only signal that the
     ``relay_connect`` budget is spent: the tunnel must honour it."""
-    from hsync_client.p2p.transport.relay_transport import refusal_retry_after
-
-    raw = json.dumps(
-        {
-            "protocol_version": "rdv/1",
-            "type": "relay_error",
-            "error": "rate_limited",
-            "retry_after": 30,
-        }
-    ).encode()
-
-    assert refusal_retry_after(raw) == 30
-    assert refusal_code(raw) == "rate_limited"
-    assert refusal_retry_after(b"not-json") is None
-    assert refusal_retry_after(b"") is None
+    _reader, _writer, refusal, retry_after = _probe(
+        _relay_line(type="relay_error", error="rate_limited", retry_after=30)
+    )
+    assert (refusal, retry_after) == ("rate_limited", 30)
 
 
 def test_a_failover_dialer_needs_at_least_one_server() -> None:

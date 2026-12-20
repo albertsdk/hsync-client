@@ -81,8 +81,8 @@ def _register(client: RendezvousClient, cid: str) -> None:
 def _peers(client: RendezvousClient) -> set[str]:
     response = client.query(build_query_frame(bucket=BUCKET, limit=20))
     assert response is not None, "query was dropped"
-    assert not response.get("error"), response.get("error")
-    return {str(peer["cid"]) for peer in response["peers"]}
+    assert response.error is None, response.error
+    return {peer.cid for peer in response.peers}
 
 
 def test_each_node_only_knows_its_own_peers(tmp_path):

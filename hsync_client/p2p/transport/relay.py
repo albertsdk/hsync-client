@@ -33,15 +33,16 @@ Consumers: ``hsync-client`` (``p2p_handler`` through the rendezvous plan), tests
 from __future__ import annotations
 
 import asyncio
-import json
 import threading
 import time
 from collections.abc import Sequence
 from typing import Any
 
 from hsync_common.protocol.rendezvous import (
-    validate_rdv_relay_incoming,
-    validate_rdv_relay_listening,
+    RdvRelayConnect,
+    RdvRelayError,
+    RdvRelayIncoming,
+    RdvRelayListening,
 )
 from loguru import logger as log
 
@@ -61,7 +62,7 @@ from hsync_client.p2p.transport.relay_transport import (
     _probe_relay_connect,
     _relay_session,
     _RelaySession,
-    refusal_code,
+    relay_reply,
 )
 from hsync_client.p2p.transport.tunnel import (
     LoopbackDialer,
@@ -323,7 +324,7 @@ class RelayDialer(_RelayEndpoint, LoopbackDialer):
         """Keep the QUIC connection (and thus the loopback tunnel) alive."""
         await _write_keepalives(writer, self._cid, self._bucket)
 
-    def _connect_frame(self) -> dict[str, object]:
+    def _connect_frame(self) -> RdvRelayConnect:
         """The ``relay_connect`` frame for this tunnel's target (token per session)."""
         return build_relay_connect_frame(
             cid=self._cid,
@@ -401,13 +402,16 @@ class RelayAcceptor(_RelayEndpoint):
                 await writer.drain()
                 reply = await asyncio.wait_for(reader.readline(), self._client.timeout)
                 raw = bytes(reply).rstrip(b"\n")
-                refusal = refusal_code(raw)
-                if refusal == "token_required":
-                    self._client.note_token_required()
-                if refusal is not None:
-                    log.debug(f"Relay listener refused by the node: {refusal}")
+                if not raw:
+                    log.debug("Relay listener dropped by the node")
                     return
-                if raw and validate_rdv_relay_listening(json.loads(raw)) is None:
+                listening = relay_reply(raw)
+                if isinstance(listening, RdvRelayError):
+                    if listening.error == "token_required":
+                        self._client.note_token_required()
+                    log.debug(f"Relay listener refused by the node: {listening.error}")
+                    return
+                if not isinstance(listening, RdvRelayListening):
                     raise RendezvousProtocolError("expected a 'relay_listening' frame")
                 self._registered = True
                 self._ready.set()
@@ -445,13 +449,10 @@ class RelayAcceptor(_RelayEndpoint):
                 return
             if not line:
                 return
-            try:
-                frame = validate_rdv_relay_incoming(json.loads(bytes(line).rstrip(b"\n")))
-            except (json.JSONDecodeError, UnicodeDecodeError):
+            incoming = relay_reply(bytes(line).rstrip(b"\n"))
+            if not isinstance(incoming, RdvRelayIncoming):
                 return
-            if frame is None:
-                return
-            task = asyncio.create_task(self._serve_session(session, str(frame["relay_id"])))
+            task = asyncio.create_task(self._serve_session(session, incoming.relay_id))
             sessions.add(task)
             task.add_done_callback(sessions.discard)
 

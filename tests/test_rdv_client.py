@@ -3,9 +3,9 @@
 
 """Unit tests for the ``rdv/1`` QUIC client and the STUN-echo extraction.
 
-These tests never open a socket: they cover the frame builders (validated
-against the ``hsync-common`` mirror), the fail-fast refusal of an invalid frame
-before any connection, the QUIC configuration (ALPN, verification mode) and the
+These tests never open a socket: they cover the frame builders (the strict
+``hsync-common`` models), the fail-fast refusal of an invalid frame before any
+connection, the QUIC configuration (ALPN, verification mode) and the
 server-reflexive address extraction from a validated ``ack``.
 """
 
@@ -19,17 +19,17 @@ import pytest
 from cryptography import x509
 from cryptography.x509.oid import NameOID
 from hsync_common import ssl_utils
+from hsync_common.protocol.rdv_tokens import derive_bucket_token
 from hsync_common.protocol.rendezvous import (
     CAPACITY_MAX,
     RDV_ALPN,
     RDV_IDLE_TIMEOUT,
+    RDV_REPLY_ADAPTER,
     RdvAck,
-    derive_bucket_token,
-    validate_rdv_ack,
-    validate_rdv_frame,
 )
 from hsync_common.protocol.tls_trust import TrustPolicy
 from hsync_common.stun import MappedAddress
+from pydantic import ValidationError
 
 from hsync_client.config.constants import RDV_REPLY_TIMEOUT_S
 from hsync_client.net.stun import observed_address
@@ -40,6 +40,8 @@ from hsync_client.p2p.rendezvous.rdv_client import (
     RendezvousProtocolError,
     RendezvousRefused,
     RendezvousUnreachable,
+    frame_line,
+    parse_reply,
 )
 from hsync_client.p2p.rendezvous.rdv_frames import (
     build_leave_frame,
@@ -72,13 +74,12 @@ class TestFrameBuilders:
             endpoints=[{"proto": "tcp", "host": "198.51.100.7", "port": 8443}],
             connected=3,
         )
-        assert validate_rdv_frame(frame) is not None
-        assert frame["capacity"] == 5
+        assert frame.capacity == 5
         # The election advertisement is always part of the frame (defaults).
-        assert frame["server_ready"] is False
-        assert frame["prefer_master"] is False
-        assert frame["never_master"] is False
-        assert frame["sync_direction"] == "bidirectional"
+        assert frame.server_ready is False
+        assert frame.prefer_master is False
+        assert frame.never_master is False
+        assert frame.sync_direction == "bidirectional"
 
     def test_register_frame_carries_the_election_advertisement(self):
         frame = build_register_frame(
@@ -90,57 +91,52 @@ class TestFrameBuilders:
             never_master=True,
             sync_direction="upload-only",
         )
-        assert validate_rdv_frame(frame) is not None
-        assert frame["server_ready"] is True
-        assert frame["never_master"] is True
-        assert frame["sync_direction"] == "upload-only"
+        assert frame.server_ready is True
+        assert frame.never_master is True
+        assert frame.sync_direction == "upload-only"
 
     def test_refresh_frame_validates(self):
         frame = build_refresh_frame(cid=CID, bucket="shared", group="home", connected=2)
-        assert validate_rdv_frame(frame) is not None
-        assert "endpoints" not in frame  # refresh is TTL + connected only
+        assert "endpoints" not in type(frame).model_fields  # refresh is TTL + connected only
 
-    def test_leave_frame_validates(self):
+    def test_leave_frame_carries_the_token(self):
         frame = build_leave_frame(cid=CID, bucket="shared", bucket_token=TOKEN)
-        assert validate_rdv_frame(frame) is not None
+        assert frame.bucket_token == TOKEN
 
     def test_query_frame_validates(self):
         frame = build_query_frame(bucket="shared", group="home", limit=10)
-        assert validate_rdv_frame(frame) is not None
-        assert frame["limit"] == 10
+        assert frame.limit == 10
 
-    def test_optional_fields_omitted_when_none(self):
+    def test_absent_optional_fields_are_omitted_on_the_wire(self):
         frame = build_register_frame(
             cid=CID,
             bucket="shared",
             cert_fp="aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899",
             version="1.0.0",
         )
-        assert "group" not in frame
-        assert "bucket_token" not in frame
-        assert "connected" not in frame
-        assert frame["capacity"] == 0
-        assert frame["endpoints"] == []
+        wire = json.loads(frame_line(frame))
+        assert {"group", "bucket_token", "connected", "adv_mac"}.isdisjoint(wire)
+        assert wire["capacity"] == 0
+        assert wire["endpoints"] == []
 
 
 class TestFailFast:
-    def test_invalid_register_is_refused_before_connecting(self):
-        """An out-of-range capacity never reaches the network."""
-        client = RendezvousClient("127.0.0.1", 1)
-        frame = build_register_frame(
-            cid=CID,
-            bucket="shared",
-            cert_fp="aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899",
-            version="1.0.0",
-            capacity=CAPACITY_MAX + 1,
-        )
-        with pytest.raises(RendezvousProtocolError):
-            client.register(frame)
+    def test_invalid_register_cannot_be_built(self):
+        """An out-of-range capacity never becomes a frame, so it never reaches the network."""
+        with pytest.raises(ValidationError):
+            build_register_frame(
+                cid=CID,
+                bucket="shared",
+                cert_fp="aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899",
+                version="1.0.0",
+                capacity=CAPACITY_MAX + 1,
+            )
 
-    def test_unknown_frame_type_is_refused(self):
-        client = RendezvousClient("127.0.0.1", 1)
+    def test_a_reply_outside_the_contract_is_a_protocol_error(self):
         with pytest.raises(RendezvousProtocolError):
-            client._exchange({"protocol_version": "rdv/1", "type": "bogus"}, expect=None)
+            parse_reply(b'{"protocol_version": "rdv/1", "type": "bogus"}')
+        with pytest.raises(RendezvousProtocolError):
+            parse_reply(b"not-json")
 
 
 class TestUnreachableError:
@@ -222,7 +218,7 @@ class TestReplyBudget:
             )
         )
         assert ack is not None
-        assert ack["ttl"] == 60
+        assert ack.ttl == 60
 
     def test_a_reply_past_the_budget_names_the_missing_reply(self, monkeypatch):
         """The timeout message names the frame and carries an unprefixed detail."""
@@ -919,7 +915,7 @@ class TestRefusals:
 
     def _client_returning(self, monkeypatch, reply: dict) -> RendezvousClient:
         async def fake_exchange(self, frame, *, expect):
-            return reply
+            return parse_reply(json.dumps(reply).encode())
 
         # ``RendezvousClient`` is a frozen dataclass: patch the class, not the
         # instance (the network layer is what is being stubbed out).
@@ -1084,12 +1080,12 @@ class TestBucketTokenOnDemand:
         node = _GatingNode(_self_signed_der("gated.example"), gated=True)
         node.install(monkeypatch)
         client = RendezvousClient("127.0.0.1", 1, policy=TrustPolicy.none, group_key=node.key)
-        assert _register(client)["type"] == "ack"
+        assert isinstance(_register(client), RdvAck)
         assert "bucket_token" not in node.frames[0]
         assert node.frames[1]["bucket_token"] == node.expected_token("shared")
         # Once asked, the node gets the token up front: no second refusal.
         response = client.query(build_query_frame(bucket="shared"))
-        assert response is not None and "error" not in response
+        assert response is not None and response.error is None
         assert len(node.frames) == 3
         assert node.frames[2]["bucket_token"] == node.expected_token("shared")
 
@@ -1133,13 +1129,14 @@ class TestBucketTokenOnDemand:
 
 class TestStunEcho:
     def test_observed_address(self):
-        ack = validate_rdv_ack(ACK)
-        assert ack is not None
+        ack = RDV_REPLY_ADAPTER.validate_json(json.dumps(ACK))
+        assert isinstance(ack, RdvAck)
         assert observed_address(ack) == MappedAddress(host="198.51.100.7", port=54321)
 
-    def test_malformed_ack_is_rejected_by_the_mirror(self):
+    def test_malformed_ack_is_rejected(self):
         bad = {**ACK, "observed_endpoint": {"proto": "udp", "ip": "198.51.100.7"}}
-        assert validate_rdv_ack(bad) is None
+        with pytest.raises(RendezvousProtocolError):
+            parse_reply(json.dumps(bad).encode())
 
 
 class TestTcpConnectTimeout:

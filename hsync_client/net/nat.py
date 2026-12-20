@@ -18,6 +18,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from hsync_common.protocol.rendezvous import Endpoint
 from hsync_common.stun import MappedAddress
 
 from hsync_client.config.constants import MAX_ADVERTISED_ENDPOINTS
@@ -39,9 +40,13 @@ class CandidateEndpoint:
     host: str
     port: int
 
-    def as_wire(self) -> dict[str, object]:
-        """The ``endpoints[]`` element shape of a ``rdv/1`` register frame."""
-        return {"proto": self.proto, "host": self.host, "port": self.port}
+    def as_wire(self) -> Endpoint:
+        """The ``endpoints[]`` element of a ``rdv/1`` register frame.
+
+        Raises ``pydantic.ValidationError`` when the host is not one a remote
+        peer can dial.
+        """
+        return Endpoint(proto=self.proto, host=self.host, port=self.port)
 
 
 def candidate_endpoints(

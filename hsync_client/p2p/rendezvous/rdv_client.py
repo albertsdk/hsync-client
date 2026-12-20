@@ -3,8 +3,8 @@
 
 """Client for the ``rdv/1`` rendezvous protocol (QUIC via aioquic).
 
-Wire contract (SSOT: ``hsync-rendezvous/protocol-spec/rdv-1.md``, mirrored and
-validated in ``hsync_common.protocol.rendezvous``): one QUIC/TLS 1.3 connection
+Wire contract (the strict models of ``hsync_common.protocol.rendezvous``; the
+semantics in ``hsync-rendezvous/protocol-spec/rdv-1.md``): one QUIC/TLS 1.3 connection
 with ALPN ``hsync-rdv/1``; every bidirectional stream is one session; frames
 are newline-terminated JSON (NDJSON). A request writes one frame and reads the
 single response line (or ``None`` when the node silently drops it).
@@ -21,11 +21,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import ssl
 import sys
 import time
-from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Iterable
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
@@ -39,18 +38,21 @@ from hsync_common.constants import (
 )
 from hsync_common.endpoint import format_authority
 from hsync_common.protocol.pairing import fingerprint_matches
+from hsync_common.protocol.rdv_tokens import derive_bucket_token
 from hsync_common.protocol.rendezvous import (
     RDV_ALPN,
+    RDV_REPLY_ADAPTER,
     RdvAck,
     RdvLeave,
     RdvQuery,
     RdvRefresh,
     RdvRegister,
+    RdvRelayAttach,
+    RdvRelayConnect,
+    RdvRelayListen,
+    RdvRelayPing,
+    RdvReply,
     RdvResponse,
-    derive_bucket_token,
-    validate_rdv_ack,
-    validate_rdv_frame,
-    validate_rdv_response,
 )
 from hsync_common.protocol.tls_trust import (
     TrustAction,
@@ -59,9 +61,9 @@ from hsync_common.protocol.tls_trust import (
     resolve_auto_policy,
 )
 from hsync_common.ssl_utils import fingerprint_from_der
-from hsync_common.text import compact_json_bytes
 from hsync_common.tls_context import unverified_ssl_context
 from loguru import logger as log
+from pydantic import ValidationError
 
 from hsync_client.config.constants import RDV_REPLY_TIMEOUT_S, RELAY_IDLE_TIMEOUT_S
 from hsync_client.runtime.asyncio_utils import run_on_fresh_loop
@@ -77,6 +79,7 @@ from hsync_client.trust.rendezvous import RendezvousTrustStore, default_rendezvo
 
 __all__ = [
     "DEFAULT_QUIC_IDLE_TIMEOUT",
+    "RdvRequest",
     "RendezvousClient",
     "RendezvousError",
     "RendezvousFingerprintMismatch",
@@ -86,7 +89,21 @@ __all__ = [
     "RendezvousUnreachable",
     "TrustPrompt",
     "frame_line",
+    "parse_reply",
 ]
+
+# A request frame this client sends (``RDV_FRAME_ADAPTER`` without the
+# node-side union): every one is bucket-scoped.
+type RdvRequest = (
+    RdvRegister
+    | RdvRefresh
+    | RdvLeave
+    | RdvQuery
+    | RdvRelayListen
+    | RdvRelayPing
+    | RdvRelayConnect
+    | RdvRelayAttach
+)
 
 # QUIC idle timeout: a single request/response exchange is well under a second
 # on any usable link; the timeout bounds a stalled handshake, not throughput.
@@ -460,13 +477,11 @@ class RendezvousClient:
 
     def query(self, frame: RdvQuery) -> RdvResponse | None:
         """Ask for a random peer sample; return the ``response`` or ``None``."""
-        raw = self._exchange(frame, expect="response")
-        if raw is None:
+        reply = self._exchange(frame, expect="response")
+        if reply is None:
             return None
-        parsed = validate_rdv_response(raw)
-        if parsed is None:
-            raise RendezvousProtocolError("malformed response frame")
-        return parsed
+        assert isinstance(reply, RdvResponse)
+        return reply
 
     def fetch_fingerprint(self) -> str:
         """Return the peer certificate fingerprint without trusting or writing.
@@ -773,25 +788,24 @@ class RendezvousClient:
         return True
 
     def _ack_exchange(self, frame: RdvRegister | RdvRefresh) -> RdvAck | None:
-        raw = self._exchange(frame, expect="ack", refusal=True)
-        if raw is None:
+        reply = self._exchange(frame, expect="ack", refusal=True)
+        if reply is None:
             return None
-        if raw["type"] == "response":
+        if isinstance(reply, RdvResponse):
             # A uniform refusal (token / rate limit / capacity) is a valid rdv/1
             # answer to register/refresh — surface it instead of a contract error.
-            raise RendezvousRefused(raw["error"], raw.get("retry_after"))
-        parsed = validate_rdv_ack(raw)
-        if parsed is None:
-            raise RendezvousProtocolError("malformed ack frame")
-        return parsed
+            assert reply.error is not None
+            raise RendezvousRefused(reply.error, reply.retry_after)
+        assert isinstance(reply, RdvAck)
+        return reply
 
     def _exchange(
         self,
-        frame: Mapping[str, Any],
+        frame: RdvRequest,
         *,
         expect: str | None,
         refusal: bool = False,
-    ) -> dict | None:
+    ) -> RdvReply | None:
         """Run one request/response session on a fresh QUIC stream.
 
         ``refusal`` accepts the uniform ``response`` refusal frame the node uses
@@ -799,14 +813,9 @@ class RendezvousClient:
         (the caller maps it to :class:`RendezvousRefused`); any other unexpected
         reply type is still a contract violation.
         """
-        validated = validate_rdv_frame(frame)
-        if validated is None:
-            raise RendezvousProtocolError(
-                f"refusing to send an invalid {frame.get('type')!r} frame"
-            )
         tokened = self._gated[0]
         try:
-            raw = _run_on_fresh_loop(self._exchange_async(validated, expect=expect))
+            reply = _run_on_fresh_loop(self._exchange_async(frame, expect=expect))
         except RendezvousError:
             raise
         except OSError as exc:
@@ -815,45 +824,39 @@ class RendezvousClient:
             raise _unreachable(self.host, self.port, exc) from exc
         if (
             not tokened
-            and raw is not None
-            and raw.get("type") == "response"
-            and raw.get("error") == "token_required"
+            and isinstance(reply, RdvResponse)
+            and reply.error == "token_required"
             and self.note_token_required()
         ):
             # The node gates this bucket: answer it again, now with the token.
             return self._exchange(frame, expect=expect, refusal=refusal)
-        return self._check_reply(raw, expect=expect, refusal=refusal)
+        return self._check_reply(reply, expect=expect, refusal=refusal)
 
     @staticmethod
-    def _check_reply(raw: dict | None, *, expect: str | None, refusal: bool) -> dict | None:
+    def _check_reply(
+        reply: RdvReply | None, *, expect: str | None, refusal: bool
+    ) -> RdvReply | None:
         """Enforce the reply contract of one exchange (pure, no network).
 
         An unexpected reply type is a contract violation, with one exception: a
-        *validated* uniform refusal ``response``, which ``rdv/1`` also uses to
-        answer a rate-limited / token-refused ``register``/``refresh`` (the
-        caller maps it to :class:`RendezvousRefused`). A malformed ``response`` is
-        still rejected.
+        uniform refusal ``response`` (one carrying ``error``), which ``rdv/1``
+        also uses to answer a rate-limited / token-refused ``register``/``refresh``
+        (the caller maps it to :class:`RendezvousRefused`).
         """
-        if raw is None:
-            return None
-        reply_type = raw.get("type")
-        if reply_type != expect:
-            refusal_frame = (
-                validate_rdv_response(raw) if refusal and reply_type == "response" else None
-            )
-            if refusal_frame is None or "error" not in refusal_frame:
-                raise RendezvousProtocolError(f"expected a {expect!r} frame, got {reply_type!r}")
-            return refusal_frame
-        return raw
+        if reply is None or reply.type == expect:
+            return reply
+        if refusal and isinstance(reply, RdvResponse) and reply.error is not None:
+            return reply
+        raise RendezvousProtocolError(f"expected a {expect!r} frame, got {reply.type!r}")
 
-    async def _exchange_async(self, frame: Mapping[str, Any], *, expect: str | None) -> dict | None:
-        async def _run(dial: _Dial) -> dict | None:
+    async def _exchange_async(self, frame: RdvRequest, *, expect: str | None) -> RdvReply | None:
+        async def _run(dial: _Dial) -> RdvReply | None:
             # The token is derived only now: it is bound to the certificate this
             # connection verified, which is unknown before the dial.
-            token = self.bucket_token(str(frame["bucket"]), peer_cert_der=dial.peer_cert_der)
-            sealed = frame if token is None else {**frame, "bucket_token": token}
+            token = self.bucket_token(frame.bucket, peer_cert_der=dial.peer_cert_der)
+            sealed = frame if token is None else frame.model_copy(update={"bucket_token": token})
             writer = dial.writer
-            writer.write(compact_json_bytes(sealed) + b"\n")
+            writer.write(frame_line(sealed))
             await writer.drain()
             if expect is None:
                 # e.g. ``leave``: the spec defines no response frame, so the
@@ -863,13 +866,7 @@ class RendezvousClient:
             line = await asyncio.wait_for(_read_line(dial.reader), timeout=self.timeout)
             if line is None:
                 return None
-            try:
-                decoded = json.loads(line)
-            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-                raise RendezvousProtocolError("reply is not valid JSON") from exc
-            if not isinstance(decoded, dict):
-                raise RendezvousProtocolError("reply is not a JSON object")
-            return decoded
+            return parse_reply(line)
 
         return await self._with_connection(_run, what=expect or "reply")
 
@@ -1069,15 +1066,18 @@ async def _read_line(reader: Any) -> bytes | None:
     return bytes(line).rstrip(b"\n")
 
 
-def frame_line(frame: Mapping[str, Any]) -> bytes:
-    """Serialize one validated ``rdv/1`` frame as an NDJSON line.
+def frame_line(frame: RdvRequest) -> bytes:
+    """Serialize one ``rdv/1`` request as an NDJSON line, omitting absent values.
 
-    Validation runs before serialization, so a builder bug fails here instead of
-    making the node drop the frame silently (unknown fields are fatal on the
-    wire). Relay data streams reuse this for their single framed line; every
-    following byte on those streams is opaque TLS.
+    Relay data streams reuse this for their single framed line; every following
+    byte on those streams is opaque TLS.
     """
-    validated = validate_rdv_frame(frame)
-    if validated is None:
-        raise RendezvousProtocolError(f"refusing to send an invalid {frame.get('type')!r} frame")
-    return compact_json_bytes(validated) + b"\n"
+    return frame.model_dump_json(exclude_none=True).encode("utf-8") + b"\n"
+
+
+def parse_reply(line: bytes) -> RdvReply:
+    """Parse one node reply line; a reply outside the contract is a protocol error."""
+    try:
+        return RDV_REPLY_ADAPTER.validate_json(line)
+    except ValidationError as exc:
+        raise RendezvousProtocolError("malformed rendezvous reply") from exc

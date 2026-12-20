@@ -80,10 +80,12 @@ def test_session_loss_is_counted_once_per_episode():
 
 
 def test_the_connect_frame_names_the_target_and_bucket():
-    frame = _dialer()._connect_frame()
+    dialer = _dialer()
+    dialer._client.bucket_token.return_value = None
+    frame = dialer._connect_frame()
 
-    assert frame["target_cid"] == _TARGET
-    assert frame["bucket"] == "bucket"
+    assert frame.target_cid == _TARGET
+    assert frame.bucket == "bucket"
 
 
 @pytest.mark.asyncio
