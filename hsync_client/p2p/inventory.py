@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
 from types import MappingProxyType
-from typing import Any, Protocol, TypeIs
+from typing import TYPE_CHECKING, Any, Protocol
 
 from hsync_common.hashing import sha256_hex
 from hsync_common.ids import is_valid_cid
@@ -42,6 +42,12 @@ from hsync_common.protocol.peer_download import (
     validate_p2p_inventory_frame,
 )
 from loguru import logger as log
+
+if TYPE_CHECKING:
+    # ``TypeIs`` (PEP 742) exists from Python 3.13, while 3.12 is a supported
+    # runtime: the deferred annotations above keep the name out of the runtime
+    # import graph, so only the type checker needs it.
+    from typing import TypeIs
 
 P2P_INVENTORY_PER_CID_QUOTA = 2_000_000
 P2P_INVENTORY_GLOBAL_QUOTA = 20_000_000
