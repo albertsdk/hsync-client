@@ -30,7 +30,7 @@ from random import uniform
 from typing import Any, NoReturn, cast
 from urllib.parse import urlsplit
 
-from hsync_common.endpoint import HostPort, url_host_port
+from hsync_common.endpoint import url_host_port
 from hsync_common.models.event import Event, EventName
 from hsync_common.models.file import File
 from hsync_common.protocol.handshake import (
@@ -464,8 +464,7 @@ async def _refresh_network_tuning() -> None:
         )
 
         api_url = CONFIG["API"]["buckets"]
-        host_port = url_host_port(api_url) or HostPort("localhost", 443)
-        rtt_host, rtt_port = host_port.host, host_port.port
+        rtt_host, rtt_port = url_host_port(api_url) or ("localhost", 443)
 
         measured = measure_rtt_tuning(rtt_host, rtt_port, managed)
         if measured is None:

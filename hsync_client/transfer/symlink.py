@@ -71,7 +71,7 @@ def materialize_symlink_local(link: Symlink) -> bool:
     refused. Mirrors the inbound-event materialisation (event_dispatch._apply_symlink).
     """
     bucket = CONFIG.get("LOCAL_BUCKET", "")
-    if not bucket or not link.filepath:
+    if not bucket or not link.filepath or link.target is None:
         return False
     local = resolve_within(bucket, link.filepath, resolve_final=False)
     if local is None:

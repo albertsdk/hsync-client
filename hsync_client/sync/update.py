@@ -164,9 +164,14 @@ def update_dir(data: dict, *, create: bool = True) -> Dir | None:
     if dir:
         # Directory exists - check if permissions need updating
         dir_data = Dir.from_dict(data, paths.CONFIG["LOCAL_BUCKET"])
-        if dir.path and _directory_permissions_diverge(dir.permissions, dir_data.permissions):
-            dir.permissions = dir_data.permissions
-            set_permissions_on_dir(dir.path, dir.permissions)
+        remote_permissions = dir_data.permissions
+        if (
+            dir.path
+            and remote_permissions
+            and _directory_permissions_diverge(dir.permissions, remote_permissions)
+        ):
+            dir.permissions = remote_permissions
+            set_permissions_on_dir(dir.path, remote_permissions)
     else:
         if not create:
             log.debug(
@@ -312,7 +317,7 @@ def _converge_identical_content(
                 file.filepath,
                 apply_corrected=apply_corrected,
                 corrected_mtime=int(remote_corrected),
-                raw_mtime=int(file_data.mtime),
+                raw_mtime=int(file_data.mtime or 0),
             )
             sync_state.merge_and_record(file.filepath, file.sha256sum, remote_vclock)
             inventory_observer.upsert(file)

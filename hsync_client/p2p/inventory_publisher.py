@@ -122,6 +122,9 @@ class P2PInventoryPublisher:
     def _normalize_entry(
         self, value: File | Mapping[str, object]
     ) -> P2PInventoryUpsertEntry | None:
+        raw_path: object
+        digest: object
+        size: object
         if isinstance(value, File):
             raw_path = value.filepath
             digest = value.sha256sum
@@ -396,7 +399,7 @@ class P2PInventoryPublisher:
             yield []
 
     @staticmethod
-    def _serialize(frame: P2PInventoryFrame) -> str:
+    def _serialize(frame: P2PInventoryFrame | P2PFileProgressFrame) -> str:
         return compact_json_bytes(frame).decode("utf-8")
 
     async def _await_ack(self, frame: P2PInventoryFrame) -> P2PInventoryAckFrame | None:

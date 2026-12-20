@@ -11,7 +11,7 @@ from os import fsync, remove
 from pathlib import Path
 from time import monotonic
 from time import sleep as time_sleep
-from typing import Any, cast
+from typing import IO, Any, cast
 
 import zstandard as zstd
 from hsync_common.compression import (
@@ -231,7 +231,7 @@ def _discard_partial(path: str) -> bool:
     except FileNotFoundError:
         return True
     except OSError as exc:
-        log.error(f'{ActionLabel.CLEANUP} Could not remove partial file "{path}": {exc}')
+        log.error(f'{ActionLabel.DOWNLOAD} Could not remove partial file "{path}": {exc}')
         return False
     return True
 
@@ -349,11 +349,11 @@ def _build_download_request(
             resumed=resume_offset > 0,
             compression_enabled=CONFIG.get("COMPRESSION_ENABLED", True),
         )
-        params = {
-            "filename": normalized_path,
-            "sha256": file.sha256sum,
-            "cid": own_cid or "",
-        }
+        params = {"filename": normalized_path}
+        # ``requests`` drops a ``None`` query value: an unknown digest is omitted.
+        if file.sha256sum is not None:
+            params["sha256"] = file.sha256sum
+        params["cid"] = own_cid or ""
     if resume_offset > 0:
         headers["Range"] = f"bytes={resume_offset}-"
         headers["Accept-Encoding"] = "identity"
@@ -991,11 +991,13 @@ def _write_download_body(
     with _open_partial_no_follow(partial_file_path, write_mode) as output:
         if is_compressed:
             response.raw.decode_content = False
-            counter_holder[0] = _CountingReader(
+            counter = _CountingReader(
                 response.raw, bandwidth_limit=CONFIG.get("MAX_BANDWIDTH_DOWNLOAD")
             )
+            counter_holder[0] = counter
+            # Duck-typed ``IO[bytes]``: what it does not wrap is delegated to the stream.
             for chunk in decompress_stream(
-                counter_holder[0],
+                cast(IO[bytes], counter),
                 max_output_size=write_cap,
                 read_size=max(1, min(chunk_size, max(write_cap, 1))),
             ):

@@ -297,7 +297,7 @@ class BaseFileEventHandler(FileSystemEventHandler):
         #    editor safe-save rename). A hash match with a mode difference
         #    still propagates as a permission-only event.
         self._last_broadcast_stat: dict[str, tuple[int, int, int]] = {}
-        self._last_broadcast_hash: dict[str, str] = {}
+        self._last_broadcast_hash: dict[str, str | None] = {}
         # Per-path timestamp of the last propagated metadata-only touch, for the
         # file TOUCH fold window (a writer's burst of distinct mtimes would
         # otherwise log and push once per event). Kept beside the mode/mtime
@@ -494,7 +494,9 @@ class BaseFileEventHandler(FileSystemEventHandler):
                 log.info(touch_log_line(src_path, file_obj.size, self._cid_suffix(src_path)))
                 self._on_metadata_changed(file_obj, src_path)
 
-    def _record_broadcast(self, src_path: str, stat: tuple[int, int, int], sha256: str) -> None:
+    def _record_broadcast(
+        self, src_path: str, stat: tuple[int, int, int], sha256: str | None
+    ) -> None:
         """Record a broadcast for content dedup, evicting oldest if at capacity.
 
         Both ``_last_broadcast_stat`` and ``_last_broadcast_hash`` are updated

@@ -8,7 +8,7 @@ import hmac
 import os
 from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from hsync_common.clock import (
     clamp_incoming_raw_mtime,
@@ -79,7 +79,7 @@ class _MutationEndpointBase(_HTTPTransportBase):
     def _send_json_response(
         self,
         status: int,
-        data: dict | list,
+        data: Mapping[str, Any] | list[Any],
         *,
         extra_headers: Mapping[str, str] | None = None,
     ) -> None: ...

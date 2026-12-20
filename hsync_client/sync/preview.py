@@ -14,7 +14,7 @@ from collections.abc import Callable, Coroutine
 from typing import Any, Literal
 
 from hsync_common.format import format_bytes
-from hsync_common.models.file import clear_sha256_cache
+from hsync_common.models.file import File, clear_sha256_cache
 from hsync_common.models.sync_action import SyncAction, SyncActionName
 from hsync_common.protocol.pairing import SYNC_DIRECTIONS, p2p_write_requires_key
 
@@ -31,7 +31,7 @@ from hsync_client.runtime.errors import (
 from hsync_client.state.backend import FolderAvailability
 from hsync_client.sync.empty_dirs import empty_dir_states, file_identities
 from hsync_client.telemetry.events import UiEventName, emit_event
-from hsync_client.telemetry.plan_events import emit_file_verdict
+from hsync_client.telemetry.plan_events import emit_file_verdict, transfer_size
 from hsync_client.telemetry.presence import reemit_presence
 
 _ACTIVE_PREVIEW_COMPARISON_ID: str | None = None
@@ -189,7 +189,7 @@ def _emit_blocked_transfers(blocked: list[SyncAction], log) -> None:
     (``preview_skipped``); only downloads/uploads reach here.
     """
     for action in blocked:
-        size = action.file.size or 0
+        size = transfer_size(action.file)
         if action.name in (SyncActionName.download, SyncActionName.download_symlink):
             state, label = "to_download_blocked", "not applied (upload-only)"
         else:
@@ -263,7 +263,7 @@ def _report_preview_deletions(
             comparison_id=_ACTIVE_PREVIEW_COMPARISON_ID,
             reason="deletion_policy",
             count=len(deletes),
-            size=sum(action.file.size or 0 for action in deletes),
+            size=sum(transfer_size(action.file) for action in deletes),
         )
         return []
     # The guard pauses only *unconfirmed* deletions (a tombstone proves the
@@ -379,14 +379,19 @@ def _run_preview(log) -> bool:
         renames: list[tuple] = []
         for new_actions, old_actions in ((downloads, deletes), (uploads, delete_remotes)):
             pairs, remaining_new, remaining_old = split_rename_pairs(
-                [action.file for action in new_actions],
-                [action.file for action in old_actions],
+                # Only content transfers pair up as renames; links never do.
+                [action.file for action in new_actions if isinstance(action.file, File)],
+                [action.file for action in old_actions if isinstance(action.file, File)],
             )
             renames.extend(pairs)
             keep_new = {id(file) for file in remaining_new}
             keep_old = {id(file) for file in remaining_old}
-            new_actions[:] = [a for a in new_actions if id(a.file) in keep_new]
-            old_actions[:] = [a for a in old_actions if id(a.file) in keep_old]
+            new_actions[:] = [
+                a for a in new_actions if not isinstance(a.file, File) or id(a.file) in keep_new
+            ]
+            old_actions[:] = [
+                a for a in old_actions if not isinstance(a.file, File) or id(a.file) in keep_old
+            ]
 
         deletes = _report_preview_deletions(deletes, local_files, remote_files)
 
@@ -397,7 +402,7 @@ def _run_preview(log) -> bool:
         # The event is emitted at every level: a front-end renders a row per file
         # from it, never from the text log.
         for action in synced:
-            size = action.file.size or 0
+            size = transfer_size(action.file)
             log.opt(lazy=True).debug(
                 "{}",
                 lambda a=action, s=size: (
@@ -416,7 +421,7 @@ def _run_preview(log) -> bool:
         ]
         for actions, label, verdict in action_rows:
             for action in actions:
-                size = action.file.size or 0
+                size = transfer_size(action.file)
                 log.info(f'{label} "{action.file.filepath}" ({format_bytes(size)})')
                 emit_file_verdict(
                     action.file,
@@ -427,7 +432,7 @@ def _run_preview(log) -> bool:
         # disappears is on the other side, and this device's trash cannot restore
         # it. The state tells a front-end where to say the removal happens.
         for action in delete_remotes:
-            size = action.file.size or 0
+            size = transfer_size(action.file)
             log.info(
                 f'{ActionLabel.TO_DELETE} "{action.file.filepath}" '
                 f"on other device ({format_bytes(size)})"

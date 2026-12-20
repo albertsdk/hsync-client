@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from hsync_common.disk import check_free_space
-from hsync_common.endpoint import HostPort, url_host_port
+from hsync_common.endpoint import url_host_port
 from hsync_common.exit_codes import ExitCode, exit_code_for_result
 from hsync_common.format import format_bytes
 from hsync_common.ignore import IgnoreMatcher, set_active_matcher
@@ -363,8 +363,7 @@ def _run_remote_mode(
     # Server TLS trust (ADR-0036): resolve the pin BEFORE the connectivity
     # probe so chain validation and the pinned fingerprint stay consistent.
     # chain/none -> no pin; a refusal is fatal (fail closed).
-    host_port = url_host_port(effective_server_url) or HostPort("", 443)
-    server_host, server_port = host_port.host, host_port.port
+    server_host, server_port = url_host_port(effective_server_url) or ("", 443)
     try:
         server_pin = _evaluate_server_trust(config, log, server_host, server_port)
     except ServerTrustError:

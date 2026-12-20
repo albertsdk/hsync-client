@@ -96,6 +96,10 @@ def _suppress_temporary_conflict(file: File) -> None:
         return
     if len(_TEMPORARY_CONFLICT_SUPPRESSED) >= _TEMPORARY_CONFLICT_SUPPRESSED_CAP:
         _TEMPORARY_CONFLICT_SUPPRESSED.clear()
+    if file.sha256sum is None:
+        # Nothing identifies the refused revision: suppress nothing.
+        _TEMPORARY_CONFLICT_SUPPRESSED.pop(file.filepath, None)
+        return
     _TEMPORARY_CONFLICT_SUPPRESSED[file.filepath] = file.sha256sum
 
 

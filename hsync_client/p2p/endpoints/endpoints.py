@@ -24,6 +24,8 @@ from hsync_common.ids import is_valid_cid
 from hsync_common.path_validation import resolve_within
 from hsync_common.protocol.peer_download import (
     P2P_SOURCES_MAX_BODY_BYTES,
+    P2PSourceFile,
+    P2PSourcesResponse,
     build_p2p_sources_response,
     validate_p2p_sources_request,
 )
@@ -139,13 +141,13 @@ class P2PEndpointMixin(
         self.log_message('"%s" %s %s', self.requestline, str(code), str(size))
 
     @staticmethod
-    def _encode_json_response(data: dict | list) -> bytes:
+    def _encode_json_response(data: Mapping[str, Any] | list[Any]) -> bytes:
         return compact_json_bytes(data)
 
     def _send_json_response(
         self,
         status: int,
-        data: dict | list,
+        data: Mapping[str, Any] | list[Any],
         *,
         extra_headers: Mapping[str, str] | None = None,
     ) -> None:
@@ -606,7 +608,7 @@ class P2PEndpointMixin(
         return False
 
     @staticmethod
-    def _empty_sources_response(files: list[dict]) -> Any:
+    def _empty_sources_response(files: list[P2PSourceFile]) -> P2PSourcesResponse:
         """Build the all-empty garbage-collection response for *files*."""
         return build_p2p_sources_response(
             files=[

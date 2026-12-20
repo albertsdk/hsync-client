@@ -54,7 +54,7 @@ def _in_subdir(abs_path: str, filter_path: str) -> bool:
     return _in_subdir_rel(rel, filter_path)
 
 
-def _permissions_diverge(local_permissions: str, remote_permissions: str) -> bool:
+def _permissions_diverge(local_permissions: str | None, remote_permissions: str | None) -> bool:
     """Whether a local/remote permission pair needs to be applied at all.
 
     A lossy host (NTFS carries only the owner-write bit) — or a pair where the
@@ -73,7 +73,9 @@ def _permissions_diverge(local_permissions: str, remote_permissions: str) -> boo
     return True
 
 
-def _directory_permissions_diverge(local_permissions: str, remote_permissions: str) -> bool:
+def _directory_permissions_diverge(
+    local_permissions: str | None, remote_permissions: str | None
+) -> bool:
     """Whether a directory permission difference needs to be applied.
 
     A lossy host (or a pair with a lossy peer) cannot represent a non-writable

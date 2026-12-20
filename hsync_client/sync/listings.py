@@ -9,11 +9,10 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from errno import EACCES, EBUSY, EIO, ENOENT
 from os import walk
 from pathlib import Path
+from typing import cast
 
 from hsync_common.listing import iter_bucket_entries
-from hsync_common.models.file import (
-    File,
-)
+from hsync_common.models.file import File
 from hsync_common.models.symlink import Symlink
 from hsync_common.models.tombstone import TombstoneEntry, relpath_in_bucket
 from hsync_common.path_validation import (
@@ -132,7 +131,8 @@ def _get_single_file_metadata(file_path: str) -> dict | None:
         try:
             file_obj = File.get(file_path)
             if file_obj:
-                return file_obj.to_dict()
+                # The listing is the untyped wire shape (``list[dict]``).
+                return cast(dict, file_obj.to_dict())
             # No coherent snapshot: gone, unreadable, or still being written
             # (``File.get`` never publishes a torn size/digest pair). The next
             # cycle or watcher event retries, so there is nothing to retry here.
@@ -170,7 +170,7 @@ def _cached_file_metadata(file_path: str) -> dict | None:
     if os.path.islink(file_path):
         return None
     hit = File.get_cached(file_path)
-    return hit.to_dict() if hit is not None else None
+    return cast(dict, hit.to_dict()) if hit is not None else None
 
 
 def _get_optimal_workers(file_count: int) -> int:

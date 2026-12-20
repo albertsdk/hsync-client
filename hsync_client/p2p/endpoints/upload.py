@@ -180,7 +180,7 @@ class _UploadEndpointBase(_HTTPTransportBase):
     def _send_json_response(
         self,
         status: int,
-        data: dict | list,
+        data: Mapping[str, Any] | list[Any],
         *,
         extra_headers: Mapping[str, str] | None = None,
     ) -> None: ...

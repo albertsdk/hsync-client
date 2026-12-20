@@ -26,7 +26,7 @@ from hsync_common.hashing import compute_sha256
 from hsync_common.models.file import File
 from hsync_common.models.symlink import Symlink
 from hsync_common.models.tombstone import relpath_in_bucket
-from hsync_common.models.version import parse_version_info
+from hsync_common.models.version import FileVersion, parse_version_info
 from hsync_common.path_validation import (
     is_safe_symlink_target,
 )
@@ -565,7 +565,7 @@ def _dispatch_upload(file: File, permissions_only: bool) -> bool:
     return True
 
 
-def _resolve_effective_version(file: File) -> dict | None:
+def _resolve_effective_version(file: File) -> FileVersion | None:
     """Return the effective local version dict for *file* (pure, no mutation).
 
     Used to record the merge base after a successful transfer. Mirrors

@@ -635,7 +635,7 @@ class P2PSourceResolver:
         return path, digest
 
     def _headers(self) -> dict[str, str]:
-        headers = {"Accept": CONTENT_TYPE_JSON, "Content-Type": CONTENT_TYPE_JSON}
+        headers: dict[str, str] = {"Accept": CONTENT_TYPE_JSON, "Content-Type": CONTENT_TYPE_JSON}
         if self._p2p_key:
             headers["Authorization"] = f"Bearer {self._p2p_key}"
         return headers

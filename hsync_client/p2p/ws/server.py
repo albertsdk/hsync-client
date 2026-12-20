@@ -853,7 +853,7 @@ class P2PWebSocketServer:
         )
         return websocket
 
-    async def broadcast(self, event_dict: dict) -> None:
+    async def broadcast(self, event_dict: Mapping[str, Any]) -> None:
         """Broadcast an event to all connected clients."""
         epoch = self._publish_epoch
         if not self._publishing or not self._clients:
@@ -885,7 +885,7 @@ class P2PWebSocketServer:
             with self._clients_lock:
                 self._clients.difference_update(disconnected)
 
-    def broadcast_sync(self, event_dict: dict) -> None:
+    def broadcast_sync(self, event_dict: Mapping[str, Any]) -> None:
         """Broadcast an event synchronously (from file watcher thread)."""
         if self._loop and self._running and self._publishing:
             asyncio.run_coroutine_threadsafe(self.broadcast(event_dict), self._loop)

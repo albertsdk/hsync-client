@@ -9,7 +9,7 @@ import time
 import uuid
 from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from hsync_common.listing import file_entry, iter_dir_entries, symlink_entry
 from hsync_common.models.file import File
@@ -61,7 +61,7 @@ class _AuxEndpointBase(_HTTPTransportBase):
     def _send_json_response(
         self,
         status: int,
-        data: dict | list,
+        data: Mapping[str, Any] | list[Any],
         *,
         extra_headers: Mapping[str, str] | None = None,
     ) -> None: ...

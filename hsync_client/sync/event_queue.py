@@ -28,7 +28,7 @@ from asyncio import (
     wait,
     wait_for,
 )
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from json import dumps
 from logging import getLogger
@@ -101,7 +101,7 @@ class QueuedEvent:
         next_retry_time: Unix timestamp when retry is allowed.
     """
 
-    data: dict[str, Any]
+    data: Mapping[str, Any]
     retry_count: int = 0
     next_retry_time: float = 0.0
 
@@ -153,7 +153,7 @@ class EventQueue:
         # sleeping until a retry deadline, so process() exits promptly.
         self._stop_event = Event()
 
-    async def enqueue(self, event_data: dict[str, Any]) -> None:
+    async def enqueue(self, event_data: Mapping[str, Any]) -> None:
         """Add an event to the queue, dropping it when the queue is full.
 
         ``put_nowait`` keeps the producer non-blocking: a bounded ``await
@@ -178,7 +178,7 @@ class EventQueue:
             return
         log.debug(f"Event queued: {event_data.get('name', 'unknown')}")
 
-    def _drop_event(self, event_data: dict[str, Any]) -> None:
+    def _drop_event(self, event_data: Mapping[str, Any]) -> None:
         """Count and (sparsely) log one event dropped by the overload policy."""
         self.dropped += 1
         # Powers of two: a sustained overload must not turn into unbounded log

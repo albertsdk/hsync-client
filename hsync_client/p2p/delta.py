@@ -32,9 +32,10 @@ import shutil
 import tempfile
 import threading
 import uuid
+from collections.abc import Mapping
 from email.message import Message
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 import zstandard as zstd
 from hsync_common.clock import clamp_incoming_raw_mtime
@@ -260,7 +261,7 @@ class _DeltaHandler(Protocol):
 
     def _send_error_response(self, status: int, message: str) -> None: ...
 
-    def _send_json_response(self, status: int, data: dict | list) -> None: ...
+    def _send_json_response(self, status: int, data: Mapping[str, Any] | list[Any]) -> None: ...
 
 
 def _delta_disabled(handler: _DeltaHandler) -> bool:

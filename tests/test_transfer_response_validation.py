@@ -10,6 +10,7 @@ from hsync_common.models.file import File
 from hsync_client.runtime.errors import RemoteVersionChangedError
 from hsync_client.transfer.download import (
     _accept_download_response,
+    _discard_partial,
     _RestartMasterDownload,
     _validate_download_headers,
 )
@@ -192,3 +193,11 @@ def test_a_master_body_that_changed_since_the_listing_is_deferred():
 
     with pytest.raises(RemoteVersionChangedError, match="no longer the version"):
         _validate(response)
+
+
+def test_an_undeletable_partial_is_reported_not_raised(tmp_path):
+    """Regression: a partial that cannot be removed returns False, never raises."""
+    partial = tmp_path / "file.bin.part"
+    partial.write_bytes(b"x")
+    with patch("hsync_client.transfer.download.remove", side_effect=PermissionError("denied")):
+        assert _discard_partial(str(partial)) is False

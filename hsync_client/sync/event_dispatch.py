@@ -567,7 +567,7 @@ async def _rename_path(
     dst_path: str | None,
     ctx: EventDispatchContext,
     is_directory: bool,
-    recover: Callable[[], None],
+    recover: Callable[[], object],
     origin_cid: object = None,
 ) -> None:
     """Rename ``src_path`` to ``dst_path``, with optional recovery on missing source."""

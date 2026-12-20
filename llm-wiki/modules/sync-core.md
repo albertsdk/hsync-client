@@ -202,7 +202,10 @@ end is guaranteed by `finally`. Deletes, renames and empty directories are not i
 the queue: they are applied inline with their own immediate events, and the
 complete action plan stays the preview contract. A cycle preceded by a preview
 re-announces the same rows idempotently. The per-file payload is the shared
-`hsync_client/telemetry/plan_events.py::emit_file_verdict` the preview uses too.
+`hsync_client/telemetry/plan_events.py::emit_file_verdict` the preview uses too. Its `size` comes from
+`hsync_client/telemetry/plan_events.py::transfer_size`: a symlink row (also a
+blocked `download_symlink`/`upload_symlink`) reports `0`, since a link is
+replicated structurally and has no byte size.
 
 An empty directory is synchronised as its internal `.hsynckeep` sentinel, which
 stays out of the plan (never user content). The directory itself is user

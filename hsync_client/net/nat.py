@@ -17,8 +17,9 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Final
 
-from hsync_common.protocol.rendezvous import Endpoint
+from hsync_common.protocol.rendezvous import BucketProto, Endpoint
 from hsync_common.stun import MappedAddress
 
 from hsync_client.config.constants import MAX_ADVERTISED_ENDPOINTS
@@ -28,15 +29,15 @@ __all__ = ["TCP_PROTO", "UDP_PROTO", "CandidateEndpoint", "candidate_endpoints"]
 # Wire ``proto`` values of the two direct data planes: the HTTPS/WSS listener
 # (``tcp``) and the QUIC socket the peers hole-punch to (``udp``). A candidate is
 # a dial path, so the same host:port over both protocols is two candidates.
-TCP_PROTO = "tcp"
-UDP_PROTO = "udp"
+TCP_PROTO: Final = "tcp"
+UDP_PROTO: Final = "udp"
 
 
 @dataclass(frozen=True, slots=True)
 class CandidateEndpoint:
     """One dialable data-plane endpoint advertised to the rendezvous."""
 
-    proto: str
+    proto: BucketProto
     host: str
     port: int
 

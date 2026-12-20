@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from hsync_common.endpoint import HostPort, server_fallback_url, url_host_port
+from hsync_common.endpoint import server_fallback_url, url_host_port
 from hsync_common.ids import mint_cid
 from hsync_common.protocol.rdv_tokens import (
     WeakGroupPassphrase,
@@ -266,8 +266,7 @@ def _resolve_autotune(
                 profile_transfer_queue,
             )
 
-            host_port = url_host_port(effective_server_url) or HostPort("localhost", 443)
-            rtt_host, rtt_port = host_port.host, host_port.port
+            rtt_host, rtt_port = url_host_port(effective_server_url) or ("localhost", 443)
 
             # P2P placeholder: no server to probe yet — defer RTT measurement
             # to the post-rendezvous refresh in p2p_handler (slave role only).

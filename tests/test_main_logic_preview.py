@@ -803,3 +803,17 @@ class TestUnavailableFolderPreview:
 
         assert available is False
         sentinel.assert_not_called()
+
+
+def test_a_blocked_symlink_is_reported_with_no_size():
+    """Regression: a symlink the direction refuses is reported, not a crash."""
+    from hsync_common.models.symlink import Symlink
+    from hsync_common.models.sync_action import SyncAction, SyncActionName
+
+    from hsync_client.sync.preview import _emit_blocked_transfers
+
+    link = Symlink("docs/latest", target="v2")
+    with patch("hsync_client.sync.preview.emit_event") as emit:
+        _emit_blocked_transfers([SyncAction(link, SyncActionName.download_symlink)], MagicMock())
+    assert emit.call_args.kwargs["file"] == "docs/latest"
+    assert emit.call_args.kwargs["size"] == 0

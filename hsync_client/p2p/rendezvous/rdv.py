@@ -31,12 +31,12 @@ import random
 import threading
 import time
 from collections.abc import Callable, Sequence
-from typing import Any
+from typing import Any, cast
 
 from hsync_common.constants import RDV_TRANSPORT_DEFAULT
 from hsync_common.endpoint import format_authority, is_valid_endpoint_host
 from hsync_common.protocol.rdv_tokens import verify_advertisement_mac
-from hsync_common.protocol.rendezvous import Endpoint, RdvPeer
+from hsync_common.protocol.rendezvous import BucketProto, Endpoint, RdvPeer, SyncDirection
 from hsync_common.protocol.tls_trust import TrustPolicy
 from hsync_common.stun import MappedAddress
 from loguru import logger as log
@@ -168,14 +168,14 @@ def _test_advertised_endpoints() -> list[CandidateEndpoint] | None:
     return endpoints or None
 
 
-def _parse_test_endpoint(part: str) -> tuple[str, str, int]:
+def _parse_test_endpoint(part: str) -> tuple[BucketProto, str, int]:
     """Parse one ``[proto:]host:port`` test entry, defaulting to ``tcp``."""
-    proto = TCP_PROTO
+    proto: BucketProto = TCP_PROTO
     prefix, sep, rest = part.partition(":")
     # Only the two real protocols are a prefix; anything else is part of the host
     # (an IPv6 literal is full of colons).
     if sep and prefix in (TCP_PROTO, UDP_PROTO) and rest:
-        proto, part = prefix, rest
+        proto, part = (TCP_PROTO if prefix == TCP_PROTO else UDP_PROTO), rest
     host, sep, port_text = part.rpartition(":")
     if not sep or not host:
         raise ValueError(
@@ -1164,7 +1164,9 @@ class RdvRendezvous(RendezvousPlanState):
                 never_master=self._never_master,
                 inbound=self._inbound,
                 epoch=peer_manager.epoch if peer_manager is not None else 0,
-                sync_direction=self._sync_direction,
+                # The client keeps the vocabulary as ``str``; the strict frame
+                # model rejects any value outside it.
+                sync_direction=cast(SyncDirection, self._sync_direction),
                 adv_key=self._adv_key,
             )
         )
