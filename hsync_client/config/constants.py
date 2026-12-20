@@ -177,8 +177,8 @@ MASS_DELETE_PERCENT_DEFAULT = _defaults.MASS_DELETE_PERCENT_DEFAULT
 # Server Connection
 # =============================================================================
 
-# Default HTTPS port of the remote hsync server when `hsync server HOSTNAME`
-# runs without `--port` (SSOT: ``hsync_common.constants.SERVER_DEFAULT_PORT``).
+# Default HTTPS port of the remote hsync server when `--server-url` names no
+# port (SSOT: ``hsync_common.constants.SERVER_DEFAULT_PORT``).
 SERVER_DEFAULT_PORT = _SERVER_DEFAULT_PORT
 
 # =============================================================================

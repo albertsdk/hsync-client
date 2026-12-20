@@ -40,7 +40,7 @@ HSYNC runs in two mutually exclusive modes, selected per invocation:
 | Mode | Topology | How to enable | Best for | Walkthrough |
 |------|----------|---------------|----------|-------------|
 | **p2p Mode** | Peer-to-peer (no server) | `hsync p2p` | Devices on the same network (mDNS), or across networks through an optional rendezvous | [Getting Started — p2p Mode](getting-started-p2p.md) |
-| **Server Mode** | Client ↔ central server | `hsync server <hostname>` (+ `HSYNC_API_KEY`) | Remote / internet sync, multiple sites | [Getting Started — Server Mode](getting-started-server.md) |
+| **Server Mode** | Client ↔ central server | `hsync server --server-url HOST` (+ `HSYNC_API_KEY`) | Remote / internet sync, multiple sites | [Getting Started — Server Mode](getting-started-server.md) |
 
 See [Sync Modes](sync-modes.md) for a full comparison of the two topologies.
 

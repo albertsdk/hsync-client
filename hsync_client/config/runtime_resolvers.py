@@ -122,7 +122,7 @@ def _resolve_endpoints(options: RunOptions, log) -> tuple[str, str, bool]:
 
     if not effective_server_url and not options.p2p.p2p_mode:
         _fatal_startup(
-            "Server URL is required (use 'hsync server HOSTNAME' or set HSYNC_SERVER_URL)",
+            "Server URL is required (pass --server-url or set HSYNC_SERVER_URL)",
             log=log,
         )
 

@@ -12,6 +12,7 @@ import typer
 from typer.testing import CliRunner
 
 from hsync_client.cli.app import app
+from hsync_client.cli.app import main as cli_main
 from hsync_client.cli.run_options import RunOptions
 from hsync_client.config.constants import RENDEZVOUS_DEFAULT_PORT
 from hsync_client.config.model import get_env_settings
@@ -970,9 +971,25 @@ class TestCLIValidation:
 
 
 class TestServerHostnameArgument:
-    """The bare-hostname form replaces the removed `-s URL`: https:// and the
-    default port are implied, and URL-like or otherwise hostile inputs are
-    rejected as usage errors before any sync starts."""
+    """`--server-url HOST[:PORT]` implies https:// and the default port, and
+    URL-like or otherwise hostile inputs are rejected as usage errors before any
+    sync starts."""
+
+    def test_documented_examples_parse(self):
+        """Every `hsync server` example in the CLI docstring is accepted as written.
+
+        Regression: the examples showed a positional hostname the CLI rejects.
+        """
+        examples = [
+            line.strip().removeprefix("$ ").split()
+            for line in (cli_main.__doc__ or "").splitlines()
+            if line.strip().startswith("$ hsync server")
+        ]
+        assert examples
+        for argv in examples:
+            with patch("hsync_client.main_logic.run_sync"):
+                result = runner.invoke(app, argv[1:])
+            assert result.exit_code == 0, (argv, result.output)
 
     @patch("hsync_client.main_logic.run_sync")
     def test_explicit_port_assembles_https_url(self, mock_run_sync):
@@ -999,7 +1016,7 @@ class TestServerHostnameArgument:
 
     @patch("hsync_client.main_logic.run_sync")
     def test_missing_hostname_resolves_from_env(self, mock_run_sync, monkeypatch):
-        """No HOSTNAME resolves the full URL from HSYNC_SERVER_URL."""
+        """No --server-url resolves the full URL from HSYNC_SERVER_URL."""
         monkeypatch.setenv("HSYNC_SERVER_URL", "https://env.example.com:9753")
         get_env_settings.cache_clear()
         try:
@@ -1029,7 +1046,7 @@ class TestServerHostnameArgument:
 
     @patch("hsync_client.main_logic.run_sync")
     def test_missing_hostname_without_server_fails_fast(self, mock_run_sync, monkeypatch):
-        """No HOSTNAME and no HSYNC_SERVER_URL is a usage error before run_sync."""
+        """No --server-url and no HSYNC_SERVER_URL is a usage error before run_sync."""
         monkeypatch.delenv("HSYNC_SERVER_URL", raising=False)
         get_env_settings.cache_clear()
         try:

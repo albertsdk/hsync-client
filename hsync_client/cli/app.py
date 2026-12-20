@@ -261,16 +261,16 @@ def main(
     [bold]Examples:[/bold]
 
         [dim]# Basic sync with a remote server (https:// and port 9753 are implied)[/dim]
-        $ hsync server server.example.com -b photos
+        $ hsync server --server-url server.example.com -b photos
 
         [dim]# Sync a specific local directory[/dim]
-        $ hsync server server.example.com -b documents -p ~/Documents
+        $ hsync server --server-url server.example.com -b documents -p ~/Documents
 
         [dim]# One-shot sync (single cycle, then exit)[/dim]
-        $ hsync server server.example.com -b projects --once
+        $ hsync server --server-url server.example.com -b projects --once
 
         [dim]# Dry run to see what would be synced[/dim]
-        $ hsync server server.example.com -b backup -n
+        $ hsync server --server-url server.example.com -b backup -n
 
         [dim]# P2P mode (no central server, peer-to-peer)[/dim]
         $ hsync p2p -b shared
@@ -280,7 +280,7 @@ def main(
 
     [bold]Environment Variables:[/bold]
 
-        HSYNC_SERVER_URL          Full server URL (alternative to the HOSTNAME argument)
+        HSYNC_SERVER_URL      Server URL (alternative to --server-url)
         HSYNC_API_KEY         API key for authentication
         HSYNC_P2P_PASSPHRASE  Shared password (>=12 chars, derived to the group key)
         HSYNC_P2P_KEY         Raw shared key (>=32 chars), used as-is
