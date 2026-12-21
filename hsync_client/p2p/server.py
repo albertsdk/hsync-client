@@ -56,6 +56,18 @@ from hsync_client.p2p.endpoints.transport import (
 _ADMISSION_RETRY_HEADERS = {"Retry-After": str(P2P_ADMISSION_RETRY_AFTER_S)}
 
 
+def p2p_server_ssl_context() -> ssl.SSLContext:
+    """The master's TLS context: TLS 1.3 only.
+
+    Every peer is an HSYNC client (Python on OpenSSL, Android 13+), all of
+    which speak TLS 1.3, so the listener offers nothing older: no CBC suites,
+    no non-forward-secret key exchange, and no renegotiation to negotiate down.
+    """
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    return context
+
+
 class P2PServer:
     """Unified HTTPS/WSS listener for the P2P serving role.
 
@@ -399,7 +411,7 @@ class P2PServer:
 
             ssl_context: ssl.SSLContext | None = None
             if self._use_https:
-                ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                ssl_context = p2p_server_ssl_context()
                 ssl_context.load_cert_chain(
                     self._cert_file,  # type: ignore[arg-type]
                     self._key_file,  # type: ignore[arg-type]

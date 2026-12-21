@@ -648,9 +648,28 @@ def p2p_bucket():
 # =============================================================================
 
 
-def _p2p_auth_headers() -> dict[str, str]:
-    """Authorization headers for the P2P master's REST surface (Bearer P2P key)."""
-    return {"Authorization": f"Bearer {_P2P_KEY}"}
+def _p2p_peer_token(base_url: str) -> str:
+    """The peer token a real peer presents to the master serving *base_url*.
+
+    Like a peer's TOFU pin, the master's certificate is read from the TLS
+    handshake and the token is bound to its fingerprint; the key never travels.
+    """
+    from urllib.parse import urlsplit
+
+    from hsync_common.protocol.peer_auth import derive_peer_token
+    from hsync_common.ssl_utils import fingerprint_from_der
+    from hsync_common.tls_context import fetch_peer_certificate, unverified_ssl_context
+
+    parts = urlsplit(base_url)
+    assert parts.hostname is not None and parts.port is not None, base_url
+    der = fetch_peer_certificate(parts.hostname, parts.port, unverified_ssl_context(), 10.0)
+    assert der is not None, f"no certificate presented by {base_url}"
+    return derive_peer_token(_P2P_KEY, fingerprint_from_der(der))
+
+
+def _p2p_auth_headers(base_url: str) -> dict[str, str]:
+    """Authorization headers for the P2P master serving *base_url* (Bearer peer token)."""
+    return {"Authorization": f"Bearer {_p2p_peer_token(base_url)}"}
 
 
 def _p2p_cid(tag: str) -> str:
@@ -734,7 +753,7 @@ def _p2p_download(base_url: str, bucket: str, filename: str) -> bytes:
     r = requests.get(
         f"{base_url}/api/v1/buckets/{bucket}/files/download",
         params={"filename": filename},
-        headers=_p2p_auth_headers(),
+        headers=_p2p_auth_headers(base_url),
         timeout=30.0,
         verify=False,
     )
@@ -748,7 +767,7 @@ def _p2p_files(base_url: str, bucket: str) -> set[str]:
 
     r = requests.get(
         f"{base_url}/api/v1/buckets/{bucket}/files",
-        headers=_p2p_auth_headers(),
+        headers=_p2p_auth_headers(base_url),
         timeout=30.0,
         verify=False,
     )
@@ -829,7 +848,7 @@ def _p2p_upload(
             version_id=version_id,
         ),
         files={"file": (filename, content, "application/octet-stream")},
-        headers=_p2p_auth_headers(),
+        headers=_p2p_auth_headers(base_url),
         timeout=30.0,
         verify=False,
     )

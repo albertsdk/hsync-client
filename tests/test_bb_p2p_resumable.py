@@ -44,7 +44,7 @@ def _p2p_upload_status(base_url: str, bucket: str, filename: str, sha: str, size
     r = requests.get(
         f"{base_url}/api/v1/buckets/{bucket}/files/upload-status",
         params={"filename": filename, "sha256sum": sha, "size": str(size)},
-        headers=_p2p_auth_headers(),
+        headers=_p2p_auth_headers(base_url),
         timeout=30.0,
         verify=False,
     )
@@ -143,7 +143,7 @@ class TestP2PDownloadRange:
             rr = requests.get(
                 f"{base}/api/v1/buckets/{p2p_bucket}/files/download",
                 params={"filename": sample.name},
-                headers={**_p2p_auth_headers(), "Range": f"bytes={offset}-"},
+                headers={**_p2p_auth_headers(base), "Range": f"bytes={offset}-"},
                 timeout=30.0,
                 verify=False,
             )
@@ -173,7 +173,7 @@ class TestP2PDownloadRange:
             rr = requests.get(
                 f"{base}/api/v1/buckets/{p2p_bucket}/files/download",
                 params={"filename": sample.name},
-                headers={**_p2p_auth_headers(), "Range": f"bytes={len(content)}-"},
+                headers={**_p2p_auth_headers(base), "Range": f"bytes={len(content)}-"},
                 timeout=30.0,
                 verify=False,
             )

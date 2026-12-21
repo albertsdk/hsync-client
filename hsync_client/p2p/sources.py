@@ -23,6 +23,7 @@ from hsync_common.hashing import is_sha256_hex
 from hsync_common.ids import is_valid_cid
 from hsync_common.models.file import File
 from hsync_common.protocol.p2p import P2P_FILES_SOURCES_SUFFIX
+from hsync_common.protocol.peer_auth import peer_bearer
 from hsync_common.protocol.peer_download import (
     P2P_SOURCES_MAX_BODY_BYTES,
     P2P_SOURCES_MAX_CANDIDATES,
@@ -635,9 +636,10 @@ class P2PSourceResolver:
         return path, digest
 
     def _headers(self) -> dict[str, str]:
+        """Headers of a source lookup on the master (peer token bound to its certificate)."""
         headers: dict[str, str] = {"Accept": CONTENT_TYPE_JSON, "Content-Type": CONTENT_TYPE_JSON}
         if self._p2p_key:
-            headers["Authorization"] = f"Bearer {self._p2p_key}"
+            headers["Authorization"] = peer_bearer(self._p2p_key, self._master_cert_fingerprint)
         return headers
 
     def _expire_candidate_cache_locked(self, now: float) -> None:
@@ -833,7 +835,7 @@ class P2PSourceResolver:
         """Build source-specific auth and identity/zstd negotiation headers."""
         headers: dict[str, str] = {}
         if self._p2p_key:
-            headers["Authorization"] = f"Bearer {self._p2p_key}"
+            headers["Authorization"] = peer_bearer(self._p2p_key, source.cert_fingerprint)
         headers["Accept-Encoding"] = (
             "zstd" if compression_enabled and source.compression and not resumed else "identity"
         )

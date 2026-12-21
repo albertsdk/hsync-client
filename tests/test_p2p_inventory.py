@@ -27,6 +27,7 @@ from hsync_client.p2p.inventory import P2PInventoryStore
 from hsync_client.p2p.inventory_publisher import P2PInventoryPublisher
 from hsync_client.p2p.server import P2PServer
 from hsync_client.p2p.ws.server import P2PWebSocketServer
+from tests.peer_token import device_peer_token
 
 CID_A = "A" * 21
 DIGEST_A = "a" * 64
@@ -556,7 +557,7 @@ async def test_master_wss_auth_path_rejects_inventory_when_slave_does_not_publis
                     await ws.send_str(
                         json.dumps(
                             build_p2p_auth(
-                                token="secret",
+                                token=device_peer_token("secret"),
                                 cid=CID_A,
                                 capabilities=["index", "peer_download"],
                             )

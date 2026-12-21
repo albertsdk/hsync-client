@@ -15,6 +15,7 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from hsync_common.protocol.peer_auth import peer_bearer
 from hsync_common.protocol.tls_trust import TrustPolicy
 
 from hsync_client.config.constants import HEARTBEAT_INTERVAL
@@ -838,7 +839,7 @@ class TestRunAsSlave:
 
         assert result == (False, 0)
         assert config["MASTER_CERT_FINGERPRINT"] == "f" * 64
-        assert config["REQUEST_HEADERS"]["Authorization"] == "Bearer secret"
+        assert config["REQUEST_HEADERS"]["Authorization"] == peer_bearer("secret", "f" * 64)
         assert config["SERVER_COMPRESSION_ENABLED"] is True
         assert config["API"]["events"]
 

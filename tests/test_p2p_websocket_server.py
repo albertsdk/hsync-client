@@ -20,9 +20,11 @@ from hsync_common.protocol.handshake import (
     build_p2p_auth,
     build_p2p_hello,
 )
+from hsync_common.protocol.peer_auth import derive_peer_token
 
 from hsync_client.p2p.server import P2PServer
 from hsync_client.p2p.ws.server import P2PWebSocketServer, SlaveCidRegistry
+from tests.peer_token import device_peer_token
 
 MASTER_CID = "m" * 21
 SLAVE_CID = "s" * 21
@@ -143,7 +145,11 @@ class TestHandshake:
                         assert greeting["type"] == "auth_required"
                         await ws.send_str(
                             json.dumps(
-                                build_p2p_auth(token="secret", cid=SLAVE_CID, capabilities=[])
+                                build_p2p_auth(
+                                    token=device_peer_token("secret"),
+                                    cid=SLAVE_CID,
+                                    capabilities=[],
+                                )
                             )
                         )
                         reply = await _recv_json(ws)
@@ -152,7 +158,12 @@ class TestHandshake:
         finally:
             server.stop()
 
-    async def test_auth_bad_token(self):
+    @pytest.mark.parametrize(
+        "token",
+        ["wrong", "secret", derive_peer_token("secret", "cd" * 32)],
+        ids=["wrong", "raw-group-key", "token-for-another-certificate"],
+    )
+    async def test_auth_bad_token(self, token):
         server, _ws = _start(key="secret")
         try:
             with (
@@ -165,9 +176,7 @@ class TestHandshake:
                     async with session.ws_connect(_url(server)) as ws:
                         assert (await _recv_json(ws))["type"] == "auth_required"
                         await ws.send_str(
-                            json.dumps(
-                                build_p2p_auth(token="wrong", cid=SLAVE_CID, capabilities=[])
-                            )
+                            json.dumps(build_p2p_auth(token=token, cid=SLAVE_CID, capabilities=[]))
                         )
                         reply = await _recv_json(ws)
                         assert reply["status"] == "failed"
@@ -187,7 +196,9 @@ class TestHandshake:
                 async with aiohttp.ClientSession() as session:
                     async with session.ws_connect(_url(server)) as ws:
                         assert (await _recv_json(ws))["type"] == "auth_required"
-                        frame = build_p2p_auth(token="secret", cid=SLAVE_CID, capabilities=[])
+                        frame = build_p2p_auth(
+                            token=device_peer_token("secret"), cid=SLAVE_CID, capabilities=[]
+                        )
                         frame["protocol_version"] = "lan/999"
                         await ws.send_str(json.dumps(frame))
                         reply = await _recv_json(ws)
@@ -207,7 +218,9 @@ class TestHandshake:
                 async with aiohttp.ClientSession() as session:
                     async with session.ws_connect(_url(server, cid="nope")) as ws:
                         assert (await _recv_json(ws))["type"] == "auth_required"
-                        frame = build_p2p_auth(token="secret", cid="nope", capabilities=[])
+                        frame = build_p2p_auth(
+                            token=device_peer_token("secret"), cid="nope", capabilities=[]
+                        )
                         await ws.send_str(json.dumps(frame))
                         reply = await _recv_json(ws)
                         assert reply["reason"] == "invalid_cid"
@@ -228,7 +241,11 @@ class TestHandshake:
                         assert (await _recv_json(ws))["type"] == "auth_required"
                         await ws.send_str(
                             json.dumps(
-                                build_p2p_auth(token="secret", cid=MASTER_CID, capabilities=[])
+                                build_p2p_auth(
+                                    token=device_peer_token("secret"),
+                                    cid=MASTER_CID,
+                                    capabilities=[],
+                                )
                             )
                         )
                         reply = await _recv_json(ws)
@@ -280,7 +297,7 @@ class TestHandshake:
                         await ws.send_str(
                             json.dumps(
                                 build_p2p_auth(
-                                    token="secret",
+                                    token=device_peer_token("secret"),
                                     cid=SLAVE_CID,
                                     capabilities=[],
                                     serve_slots=5,

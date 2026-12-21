@@ -42,6 +42,7 @@ from typing import ClassVar
 
 from hsync_common.filelock import lock_path_for, try_lock, unlock
 from hsync_common.ids import is_valid_cid
+from hsync_common.protocol.peer_auth import verify_peer_token
 from hsync_common.state_paths import state_path
 from loguru import logger as log
 
@@ -69,6 +70,7 @@ __all__ = [
     "default_locks_dir",
     "load_or_create_device_identity",
     "reset_device_identity_cache",
+    "verify_presented_peer_token",
 ]
 
 
@@ -174,6 +176,19 @@ def load_or_create_device_identity() -> DeviceIdentity:
     cert_info = load_or_create_master_cert()
     _cached_identity = DeviceIdentity(device_id=device_id, cert_info=cert_info)
     return _cached_identity
+
+
+def verify_presented_peer_token(group_key: str, token: object) -> bool:
+    """True iff *token* is the group's peer token for this device's certificate.
+
+    The serving side of ``hsync_common.protocol.peer_auth``: a REST request or a
+    WSS ``auth`` frame is admitted only with the token minted for the
+    certificate this device serves, so a token captured by an impostor for its
+    own certificate is refused here. Consumers: the p2p REST endpoints and the
+    master's WSS handshake.
+    """
+    fingerprint = load_or_create_device_identity().cert_info.fingerprint
+    return verify_peer_token(group_key, fingerprint, token)
 
 
 class InstanceLockError(RuntimeError):

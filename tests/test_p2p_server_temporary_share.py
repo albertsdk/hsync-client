@@ -14,6 +14,7 @@ import pytest
 
 from hsync_client.p2p.peers import get_free_port
 from hsync_client.p2p.server import P2PServer
+from tests.peer_token import device_peer_auth
 from tests.sync_owner import patch_sync
 
 from .p2p_helpers import unauth_write_config
@@ -273,12 +274,12 @@ class TestProtectedTemporaryHost:
                 _upload_url(port),
                 files={"file": ("p.txt", content)},
                 data=_form("p.txt", content),
-                headers={"Authorization": "Bearer share-secret"},
+                headers=device_peer_auth("share-secret"),
             )
             forbidden = requests.get(
                 f"{_upload_url(port)}/download",
                 params={"filename": "p.txt", "sha256": "a" * 64, "cid": _CID},
-                headers={"Authorization": "Bearer share-secret"},
+                headers=device_peer_auth("share-secret"),
             )
         assert missing.status_code == 401
         assert allowed.status_code == 201

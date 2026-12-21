@@ -7,6 +7,7 @@ from unittest.mock import patch
 import pytest
 
 from hsync_client.p2p.server import P2PServer
+from tests.peer_token import device_peer_auth
 
 from .p2p_helpers import unauth_write_config
 
@@ -289,7 +290,7 @@ class TestLANUploadCidValidation:
                 "sha256sum": hashlib.sha256(content).hexdigest(),
             },
             files={"file": ("cid.bin", content)},
-            headers={"Authorization": "Bearer secret"},
+            headers=device_peer_auth("secret"),
             timeout=5,
         )
 

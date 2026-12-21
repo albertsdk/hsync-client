@@ -62,7 +62,11 @@ HSYNC Client                        HSYNC Server
 > the 64-hex key the client derives from `HSYNC_P2P_PASSPHRASE`.
 
 When a shared secret (`P2P_KEY`) is configured, the master authenticates every
-incoming slave connection. The slave must present the correct key and its CID.
+incoming slave connection. The slave presents its CID and a **peer token**: an
+HMAC of `P2P_KEY` over the master's pinned certificate fingerprint. The key
+itself never travels, and the token is valid only for that master's
+certificate. REST requests to the master carry the same token as
+`Authorization: Bearer`.
 
 ### Diagram
 
@@ -74,14 +78,14 @@ Slave                                Master
   │◀── {"type": "auth_required"} ─────────│
   │                                       │
   │── {"type": "auth",                    │
-  │    "token": "<P2P_KEY>",              │
+  │    "token": "<peer token>",           │
   │    "cid": "<CID>"} ─────────────v────▶│
   │                                       │── is_valid_cid(CID)?
   │                                       │   ├── ❌ → {"status": "failed",
   │                                       │   │          "reason": "invalid_cid"}
   │                                       │   │          → close
   │                                       │   └── ✅ → continue
-  │                                       │── hmac.compare_digest(token, P2P_KEY)?
+  │                                       │── token == peer token for my cert?
   │                                       │   ├── ❌ → {"status": "failed"}
   │                                       │   │          → close
   │                                       │   └── ✅ → {"status": "ok"}
@@ -210,8 +214,10 @@ identity** — it is not configurable via environment.
 When a shared secret (`HSYNC_P2P_PASSPHRASE` or `HSYNC_P2P_KEY`) is set and
 non-empty:
 - The **master** sends `{"type": "auth_required"}` to incoming slaves
-- The **slave** sends `{"type": "auth", "token": "<derived-group-key>", "cid": "<CID>"}`
-  (a passphrase is derived to the 64-hex group key before use)
+- The **slave** sends `{"type": "auth", "token": "<peer-token>", "cid": "<CID>"}`,
+  where the peer token is derived from the group key (a passphrase is first
+  derived to the 64-hex group key) and the master's pinned certificate
+  fingerprint
 
 When neither is set:
 - The **master** sends `{"type": "hello"}` to incoming slaves

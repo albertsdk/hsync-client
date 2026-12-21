@@ -48,7 +48,7 @@ def _manager() -> PeerManager:
             port=8443,
             group="home",
             use_https=True,
-            cert_fingerprint="aa:bb",
+            cert_fingerprint="ab" * 32,
             server_ready=True,
             prefer_master=True,
             connected=0,

@@ -47,7 +47,7 @@ def _delta_apply(base_url: str, bucket: str, path: str, metadata: dict, literals
         f"{base_url}/api/v1/buckets/{bucket}/files/delta/apply",
         data={"path": path, "metadata": json.dumps(metadata)},
         files={"file": ("literal", literals, "application/octet-stream")},
-        headers=_p2p_auth_headers(),
+        headers=_p2p_auth_headers(base_url),
         timeout=30.0,
         verify=False,
     )

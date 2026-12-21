@@ -129,7 +129,7 @@ def _post_signatures(base_url, bucket, filename, block_size, sigs):
             "block_size": block_size,
             "signatures": [s.to_dict() for s in sigs],
         },
-        headers=_p2p_auth_headers(),
+        headers=_p2p_auth_headers(base_url),
         timeout=30.0,
         verify=False,
     )
@@ -141,7 +141,7 @@ def _get_signatures(base_url, bucket, filename):
     return requests.get(
         f"{base_url}/api/v1/buckets/{bucket}/files/delta/signatures",
         params={"path": filename},
-        headers=_p2p_auth_headers(),
+        headers=_p2p_auth_headers(base_url),
         timeout=30.0,
         verify=False,
     )
@@ -152,7 +152,7 @@ def _get_data_url(base_url, data_url):
 
     return requests.get(
         f"{base_url}{data_url}",
-        headers=_p2p_auth_headers(),
+        headers=_p2p_auth_headers(base_url),
         timeout=30.0,
         verify=False,
     )

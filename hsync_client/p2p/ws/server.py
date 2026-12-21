@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hmac
 import json
 import threading
 from collections import deque
@@ -49,6 +48,7 @@ from hsync_client.p2p.ws import runtime
 from hsync_client.p2p.ws.events import _apply_slave_progress
 from hsync_client.p2p.ws.handlers import P2PMasterFileEventHandler
 from hsync_client.runtime.capabilities import local_capabilities
+from hsync_client.runtime.identity import verify_presented_peer_token
 from hsync_client.sync.watcher import WatcherManager
 from hsync_client.telemetry.events import UiEventName, emit_event
 
@@ -582,8 +582,8 @@ class P2PWebSocketServer:
                     f"{auth_data.get('protocol_version')!r}",
                 )
                 return False, client_cid, None, None
-            if auth_data.get("type") != "auth" or not (
-                isinstance(token, str) and hmac.compare_digest(token, str(p2p_key))
+            if auth_data.get("type") != "auth" or not verify_presented_peer_token(
+                str(p2p_key), token
             ):
                 await self._reject_auth(
                     websocket,

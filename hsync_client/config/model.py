@@ -1007,7 +1007,9 @@ RequestHeaders = TypedDict(
     "RequestHeaders",
     {
         "accept": str,
-        "Authorization": str,
+        # Server mode: the API key. P2P mode: the peer token for the connected
+        # master, set once its pinned certificate is known (absent before).
+        "Authorization": NotRequired[str],
         "X-Client-Name": str,
         "X-Client-Version": str,
         "X-Protocol-Version": str,
