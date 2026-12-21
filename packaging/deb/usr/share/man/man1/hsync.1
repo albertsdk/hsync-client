@@ -983,6 +983,17 @@ and this is unset, the timeout is derived from measured network latency.
 WebSocket reconnection delay in seconds (1\(en60). When auto-tuning is
 enabled and this is unset, the delay is derived from RTT.
 .TP
+.B HSYNC_CONNECTIVITY_RETRY_ATTEMPTS
+Startup connectivity retries for a
+.B \-\-once
+run (1\(en20, default 7); continuous mode retries forever.
+.TP
+.B HSYNC_CONNECTIVITY_RETRY_MIN_WAIT
+Minimum wait between connectivity retries, in seconds (default 1).
+.TP
+.B HSYNC_CONNECTIVITY_RETRY_MAX_WAIT
+Maximum wait between connectivity retries, in seconds (default 30).
+.TP
 .B HSYNC_TRANSFER_RETRY_MIN_WAIT
 Minimum per-file retry wait in seconds (exponential backoff floor).
 When auto-tuning is enabled and this is unset, the value is derived

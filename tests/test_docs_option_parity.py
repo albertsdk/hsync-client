@@ -114,6 +114,25 @@ def test_every_option_is_documented_in_the_user_docs() -> None:
     assert not missing, f"options missing from docs/: {missing}"
 
 
+def _env_var_names() -> list[str]:
+    """``HSYNC_*`` names of every client setting (``EnvSettings`` fields)."""
+    from hsync_client.config.model import EnvSettings
+
+    return [f"HSYNC_{field.upper()}" for field in EnvSettings.model_fields]
+
+
+def test_every_env_var_is_documented_in_the_user_docs() -> None:
+    docs = _user_docs_text()
+    missing = [name for name in _env_var_names() if not re.search(rf"\b{name}\b", docs)]
+    assert not missing, f"HSYNC_* variables missing from docs/: {missing}"
+
+
+def test_every_env_var_is_in_the_man_page() -> None:
+    man = _man_text()
+    missing = [name for name in _env_var_names() if not re.search(rf"\b{name}\b", man)]
+    assert not missing, f"HSYNC_* variables missing from hsync.1: {missing}"
+
+
 # The passphrase env var and the key-derivation command are not CLI options, so
 # the option contract above cannot see them. They are the only way a terminal
 # user can avoid the 32-character raw key, so pin their presence in every

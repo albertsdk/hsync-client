@@ -38,16 +38,16 @@ informed of remediation progress.
   rendezvous node by certificate fingerprint: on a terminal the first contact is
   SSH-like (the client shows the fingerprint and asks to confirm it once, then
   remembers it). A run without a terminal must decide explicitly — pin it with
-  `--rendezvous-fingerprint` (or `HSYNC_RENDEZVOUS_FINGERPRINT`) or trust the first
-  sighting with `--rendezvous-tofu`; a changed fingerprint is always refused.
+  `--rendezvous-server-fingerprint` (or `HSYNC_RENDEZVOUS_SERVER_FINGERPRINTS`) or trust the first
+  sighting with `--rendezvous-server-tofu`; a changed fingerprint is always refused.
   `--insecure` skips verification and is for loopback/testing only.
 - **Integrity** — transfers are verified with SHA-256 checksums.
 
 ## Hardening Recommendations
 
 - Prefer HTTPS endpoints and avoid `--insecure` outside testing.
-- Pin the rendezvous fingerprint (`--rendezvous-fingerprint`) on every device instead
-  of accepting it at the prompt (`ask`) or with `--rendezvous-tofu`.
+- Pin the rendezvous fingerprint (`--rendezvous-server-fingerprint`) on every device instead
+  of accepting it at the prompt (`ask`) or with `--rendezvous-server-tofu`.
 - Set a shared secret (`HSYNC_P2P_PASSPHRASE`, or the raw `HSYNC_P2P_KEY`) when
   using p2p mode on shared networks.
 - Keep your API key out of shell history and logs.
