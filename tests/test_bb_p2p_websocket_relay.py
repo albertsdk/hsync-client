@@ -23,8 +23,8 @@ from hsync_common.protocol.handshake import PROTOCOL_VERSION_P2P, build_p2p_auth
 from websockets.exceptions import ConnectionClosed
 
 from .p2p_helpers import (
-    _p2p_auth_headers,
     _p2p_cid,
+    _p2p_peer_token,
     _p2p_serving_master,
     _p2p_start,
     _p2p_ws_url,
@@ -50,9 +50,9 @@ def _p2p_ws_ssl_ctx() -> ssl.SSLContext:
     return ctx
 
 
-def _p2p_token() -> str:
-    """The shared P2P key a real peer sends as the auth token."""
-    return _p2p_auth_headers()["Authorization"][len("Bearer ") :]
+def _p2p_token(port: int) -> str:
+    """The peer token a real peer sends to the master on *port*."""
+    return _p2p_peer_token(f"https://127.0.0.1:{port}")
 
 
 async def _recv_auth_reply(ws, timeout: float = 10.0) -> dict:
@@ -77,7 +77,9 @@ class TestP2PWsHandshakeNegative:
                 greeting = json.loads(await asyncio.wait_for(ws.recv(), timeout=10))
                 assert greeting["type"] == "auth_required"
                 assert greeting["protocol_version"] == PROTOCOL_VERSION_P2P
-                frame = build_p2p_auth(token=_p2p_token(), cid=_p2p_cid("proto"), capabilities=[])
+                frame = build_p2p_auth(
+                    token=_p2p_token(p2p_listen_port), cid=_p2p_cid("proto"), capabilities=[]
+                )
                 frame["protocol_version"] = "lan/999"
                 try:
                     await ws.send(json.dumps(frame))

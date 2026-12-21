@@ -10,10 +10,12 @@ from http.client import HTTPConnection
 from unittest.mock import patch
 
 import pytest
+from hsync_common.protocol.peer_auth import peer_bearer
 
 from hsync_client.p2p.peers import get_free_port
 from hsync_client.p2p.server import P2PServer
 from hsync_client.p2p.ws.server import SlaveCidRegistry
+from tests.peer_token import device_peer_auth
 
 from .p2p_helpers import unauth_write_config
 
@@ -66,17 +68,23 @@ class TestLANRequestHandler:
 
             # With correct auth - should succeed
             conn = HTTPConnection("localhost", port, timeout=5)
-            conn.request("GET", "/api/v1/health", headers={"Authorization": "Bearer secret123"})
+            conn.request("GET", "/api/v1/health", headers=device_peer_auth("secret123"))
             response = conn.getresponse()
             assert response.status == 200
             conn.close()
 
-            # With wrong auth - should fail
-            conn = HTTPConnection("localhost", port, timeout=5)
-            conn.request("GET", "/api/v1/health", headers={"Authorization": "Bearer wrongkey"})
-            response = conn.getresponse()
-            assert response.status == 401
-            conn.close()
+            # Wrong key, the raw group key, or the token minted for another
+            # certificate (what an impostor master collects) - all refused.
+            for header in (
+                "Bearer wrongkey",
+                "Bearer secret123",
+                peer_bearer("secret123", "cd" * 32),
+            ):
+                conn = HTTPConnection("localhost", port, timeout=5)
+                conn.request("GET", "/api/v1/health", headers={"Authorization": header})
+                response = conn.getresponse()
+                assert response.status == 401, header
+                conn.close()
 
     def test_no_key_reads_allowed_but_mutations_default_deny(self, server, tmp_path):
         """No-key mode is read-only unless the dangerous opt-in is explicit."""
@@ -253,7 +261,7 @@ class TestLANRequestHandler:
             assert response.status_code == 401
 
             # With auth - should succeed
-            headers = {"Authorization": "Bearer secret123"}
+            headers = device_peer_auth("secret123")
             response = requests.post(url, data=data, files=files, headers=headers, timeout=5)
             assert response.status_code == 201
 

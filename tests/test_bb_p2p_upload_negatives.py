@@ -51,7 +51,7 @@ def _upload_without_checksum(base_url: str, bucket: str, filename: str, content:
             "compressed": "false",
         },
         files={"file": (filename, content, "application/octet-stream")},
-        headers=_p2p_auth_headers(),
+        headers=_p2p_auth_headers(base_url),
         timeout=30.0,
         verify=False,
     )

@@ -279,11 +279,12 @@ def _build_config(
     # sends nothing extra (the server does not key on it).
     request_headers: RequestHeaders = {
         "accept": "application/json",
-        "Authorization": f"Bearer {resolved.p2p_key or '' if p2p.p2p_mode else resolved.api_key}",
         HEADER_CLIENT_NAME: CLIENT_NAME,
         HEADER_CLIENT_VERSION: HSYNC_VERSION,
         HEADER_PROTOCOL_VERSION: PROTOCOL_VERSION_REST,
     }
+    if not p2p.p2p_mode:
+        request_headers["Authorization"] = f"Bearer {resolved.api_key}"
     if p2p.p2p_mode and cid:
         request_headers[HEADER_CLIENT_ID] = cid
 

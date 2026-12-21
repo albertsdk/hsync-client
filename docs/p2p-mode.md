@@ -195,8 +195,10 @@ connection that carries the data.
 - **No setup required** — encryption is always on; you don't manage certificates.
 - **Optional shared secret** — set the same `HSYNC_P2P_PASSPHRASE` on every
   peer to require authentication. It must be at least 12 characters; the client
-  derives the 32-byte group key with scrypt (fixed, versioned salt) and sends the
-  result as a Bearer token over the encrypted channel. Use a password unique to
+  derives the 32-byte group key with scrypt (fixed, versioned salt). The key
+  never leaves the device: each request carries a token derived from it and
+  bound to the certificate of the peer it is sent to, so a device that
+  impersonates a peer learns nothing it can reuse. Use a password unique to
   this group:
 
   ```bash

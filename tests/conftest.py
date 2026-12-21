@@ -652,8 +652,7 @@ def _server_env(buckets_dir: str, state_dir: str) -> dict:
     ``HSYNC_STATE_DIR`` are pointed at per-test temp dirs so neither bucket
     content nor the shared ``state DB`` account store is reused across
     tests — a shared ``state DB`` caused startup ``SQLITE_BUSY`` / stale
-    schema collisions when several server modules ran in one session. The
-    scrypt cost is lowered to keep rendezvous fast.
+    schema collisions when several server modules ran in one session.
     """
     import os
 
@@ -661,8 +660,6 @@ def _server_env(buckets_dir: str, state_dir: str) -> dict:
     env.update(
         {
             "HSYNC_ADMIN_KEY": BB_ADMIN_SECRET,
-            "HSYNC_SCRYPT_N": "16",
-            "HSYNC_SCRYPT_MAXMEM": "33554432",
             "HSYNC_BUCKETS": buckets_dir,
             "HSYNC_STATE_DIR": state_dir,
             "HSYNC_RATE_LIMIT_DEFAULT": "1000000/minute",

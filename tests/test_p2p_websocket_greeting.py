@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from hsync_common.protocol.handshake import PROTOCOL_VERSION_P2P, Capability
+from hsync_common.protocol.peer_auth import derive_peer_token
 
 from hsync_client.p2p.ws import client as ws
 from hsync_client.p2p.ws import runtime as ws_runtime
@@ -33,9 +34,12 @@ def _greeting(kind: str, *, version: int = PROTOCOL_VERSION_P2P, caps=None) -> s
     )
 
 
+MASTER_FP = "ab" * 32
+
+
 @pytest.fixture
 def config(monkeypatch):
-    values = {"CID": "c" * 21, "P2P_KEY": "secret"}
+    values = {"CID": "c" * 21, "P2P_KEY": "secret", "MASTER_CERT_FINGERPRINT": MASTER_FP}
     monkeypatch.setattr(ws_runtime, "CONFIG", values)
     monkeypatch.setattr(ws, "local_capabilities", lambda: set())
     return values
@@ -95,6 +99,29 @@ async def test_auth_success_adopts_the_master_capabilities(config):
     resolver.set_authenticated_master_capability.assert_called_once_with(True)
     assert json.loads(socket.send.await_args.args[0])["serve_slots"] == 3
     emit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_the_auth_frame_carries_the_master_bound_token_never_the_key(config):
+    socket = _websocket(_greeting("auth_required"), json.dumps({"status": "ok"}))
+
+    with patch.object(ws, "adopt_remote_capabilities"):
+        await ws__ws_greeting_handshake(socket, "master", 0.0, None, None)
+
+    sent = socket.send.await_args.args[0]
+    assert json.loads(sent)["token"] == derive_peer_token("secret", MASTER_FP)
+    assert "secret" not in sent
+
+
+@pytest.mark.asyncio
+async def test_auth_is_refused_without_a_pinned_master_certificate(config):
+    config.pop("MASTER_CERT_FINGERPRINT")
+    socket = _websocket(_greeting("auth_required"))
+
+    admitted, _ = await ws__ws_greeting_handshake(socket, "master", 0.0, None, None)
+
+    assert admitted is False
+    socket.send.assert_not_awaited()
 
 
 @pytest.mark.asyncio

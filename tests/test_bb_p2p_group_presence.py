@@ -264,7 +264,7 @@ class TestPresenceBootstrap:
                     "protocol_version": "p2p/2",
                     "publishes_index": "1",
                 },
-                headers=_p2p_auth_headers(),
+                headers=_p2p_auth_headers(base),
                 timeout=30,
                 verify=False,
             )
@@ -289,7 +289,7 @@ class TestPresenceBootstrap:
                     "publishes_index": "1",
                     "token": token,
                 },
-                headers=_p2p_auth_headers(),
+                headers=_p2p_auth_headers(base),
                 timeout=30,
                 verify=False,
             )
@@ -304,7 +304,7 @@ class TestPresenceBootstrap:
                     "publishes_index": "1",
                     "token": "not-a-token",
                 },
-                headers=_p2p_auth_headers(),
+                headers=_p2p_auth_headers(base),
                 timeout=30,
                 verify=False,
             )
@@ -318,7 +318,7 @@ class TestPresenceBootstrap:
                     "publishes_index": "1",
                     "token": token,
                 },
-                headers=_p2p_auth_headers(),
+                headers=_p2p_auth_headers(base),
                 timeout=30,
                 verify=False,
             )
