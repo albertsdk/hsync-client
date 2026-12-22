@@ -79,7 +79,7 @@ def _make_master(**overrides: Any) -> MagicMock:
     master.cid = "master-1"
     master.server_ready = True
     master.use_https = True
-    master.cert_fingerprint = "a" * 40
+    master.cert_fingerprint = "a" * 64
     master.port = 9000
     master.address = "192.168.1.1"
     master.compression_enabled = False

@@ -23,6 +23,7 @@ from hsync_common.protocol.handshake import (
     decode_capabilities,
 )
 from hsync_common.protocol.p2p import P2P_WS_CLOSE_GOING_AWAY, p2p_ws_events_path
+from hsync_common.protocol.peer_auth import derive_peer_token
 from hsync_common.text import compact_json_str
 from loguru import logger as log
 
@@ -207,9 +208,13 @@ async def _ws_greeting_handshake(
         if not p2p_key:
             log.error("WebSocket authentication failed – server requires P2P key")
             return False, master_caps
+        master_fingerprint = runtime.CONFIG.get("MASTER_CERT_FINGERPRINT")
+        if not master_fingerprint:
+            log.error("WebSocket authentication refused – the master certificate is not pinned")
+            return False, master_caps
         auth_msg = compact_json_str(
             build_p2p_auth(
-                token=p2p_key,
+                token=derive_peer_token(p2p_key, master_fingerprint),
                 cid=runtime.CONFIG["CID"],
                 capabilities=local_capabilities(),
                 serve_slots=serving_slots,

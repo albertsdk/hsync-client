@@ -117,7 +117,7 @@ All p2p options and `HSYNC_*` variables are in
 
 ## Security & Pairing
 
-p2p mode is **HTTPS/WSS only**: every connection is encrypted, and you don't
+p2p mode is **HTTPS/WSS only** (TLS 1.3): every connection is encrypted, and you don't
 manage certificates. Trust is established the first time you connect
 (trust-on-first-use): the elected master presents a persistent self-signed
 certificate and peers pin its SHA-256 fingerprint.
@@ -125,7 +125,10 @@ certificate and peers pin its SHA-256 fingerprint.
 - **Shared secret** — set the same secret on every peer. It is given only
   through the environment, never as a flag: `HSYNC_P2P_PASSPHRASE` (at least 12
   characters, the usual choice) or `HSYNC_P2P_KEY` (a raw group key of at least
-  32 characters). Use a secret unique to this group:
+  32 characters). The key never leaves the device: each request carries a token
+  derived from it and bound to the certificate of the peer it is sent to, so a
+  device that impersonates a peer learns nothing it can reuse. Use a secret
+  unique to this group:
 
   ```bash
   # All peers must use the same password

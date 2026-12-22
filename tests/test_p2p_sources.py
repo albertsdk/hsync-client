@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from hsync_common.models.file import File
+from hsync_common.protocol.peer_auth import peer_bearer
 from hsync_common.protocol.peer_download import (
     P2P_SOURCES_MAX_BODY_BYTES,
     P2PSourceFile,
@@ -442,7 +443,7 @@ def test_requester_batches_once_per_500_and_pins_master_session(tmp_path: Path) 
         assert len(call.kwargs["data"]) <= P2P_SOURCES_MAX_BODY_BYTES
         assert "json" not in call.kwargs
         assert call.kwargs["cert_fingerprint"] == "f" * 64
-        assert call.kwargs["headers"]["Authorization"] == "Bearer shared-key"
+        assert call.kwargs["headers"]["Authorization"] == peer_bearer("shared-key", "f" * 64)
         assert call.kwargs["stream"] is True
 
 
@@ -663,12 +664,12 @@ def test_source_request_headers_never_leak_master_session_state(tmp_path: Path) 
         source,
         resumed=False,
         compression_enabled=True,
-    ) == {"Authorization": "Bearer shared-key", "Accept-Encoding": "zstd"}
+    ) == {"Authorization": peer_bearer("shared-key", "b" * 64), "Accept-Encoding": "zstd"}
     assert resolver.request_headers(
         source,
         resumed=True,
         compression_enabled=True,
-    ) == {"Authorization": "Bearer shared-key", "Accept-Encoding": "identity"}
+    ) == {"Authorization": peer_bearer("shared-key", "b" * 64), "Accept-Encoding": "identity"}
 
 
 def test_permanent_source_failure_lasts_for_role_session(tmp_path: Path) -> None:

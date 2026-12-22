@@ -41,13 +41,15 @@ If the key is valid, the server starts sending file change events.
 When a shared secret (`HSYNC_P2P_PASSPHRASE` or `HSYNC_P2P_KEY`) is set, the
 master asks every incoming slave to prove it knows the key. A slave with the
 wrong key is rejected and disconnected. All peers in a group must use the same
-secret. A passphrase is turned into the group key automatically.
+secret. A passphrase is turned into the group key automatically. The key itself
+never travels: the slave sends a token derived from it and bound to the
+master's certificate, so it is useless against any other device.
 
 ```text
 Slave                                Master
   │── connect ───────────────────────────▶│
   │◀── "authentication required" ─────────│
-  │── group key + device ID (CID) ───────▶│
+  │── token + device ID (CID) ───────────▶│
   │                                       │── check CID, then key
   │◀── ok (or failed → disconnect) ───────│
   │◀── file change events ────────────────│

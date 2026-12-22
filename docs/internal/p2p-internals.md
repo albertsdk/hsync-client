@@ -354,7 +354,9 @@ TOFU after source selection.
 ## API Endpoints
 
 The master exposes HTTP and WebSocket endpoints. All requests carry the shared
-secret (when configured) as a Bearer token: `Authorization: Bearer <key>`. With
+secret (when configured) as a peer token: `Authorization: Bearer <peer token>`,
+derived from the key and the master's certificate (the key itself is never
+sent). The listener accepts TLS 1.3 only. With
 no key, read endpoints remain available but filesystem mutations return `403`
 unless `HSYNC_P2P_ALLOW_UNAUTHENTICATED_WRITES=true` or the equivalent CLI
 opt-in was used. TTY state does not authorize writes.
@@ -390,7 +392,7 @@ REST data plane (single HTTPS/WSS listener):
 
 ```http
 GET /api/v1/buckets/photos/files HTTP/1.1
-Authorization: Bearer mySecretKey123
+Authorization: Bearer <peer token>
 ```
 
 **Response:**
@@ -412,7 +414,7 @@ Authorization: Bearer mySecretKey123
 
 ```http
 GET /api/v1/buckets/photos/files/download?filename=vacation/photo1.jpg HTTP/1.1
-Authorization: Bearer mySecretKey123
+Authorization: Bearer <peer token>
 ```
 
 > **Compression**: when compression is enabled, eligible files are served with
@@ -450,7 +452,7 @@ validated and confined to the bucket, and far-future mtimes are clamped.
 
 ```http
 POST /api/v1/buckets/photos/files HTTP/1.1
-Authorization: Bearer mySecretKey123
+Authorization: Bearer <peer token>
 Content-Type: multipart/form-data; boundary=...
 
 --boundary
@@ -483,14 +485,14 @@ The `cid` query parameter identifies the originating peer.
 
 ```http
 DELETE /api/v1/buckets/photos/files?path=vacation/photo2.jpg&cid=client123 HTTP/1.1
-Authorization: Bearer mySecretKey123
+Authorization: Bearer <peer token>
 ```
 
 To delete a directory, add `is_dir=true`:
 
 ```http
 DELETE /api/v1/buckets/photos/files?path=vacation&is_dir=true&cid=client123 HTTP/1.1
-Authorization: Bearer mySecretKey123
+Authorization: Bearer <peer token>
 ```
 
 ### Rename File or Directory
@@ -499,7 +501,7 @@ The `cid` query parameter identifies the originating peer.
 
 ```http
 PATCH /api/v1/buckets/photos/files?src=vacation/old.jpg&dst=vacation/new.jpg&cid=client123 HTTP/1.1
-Authorization: Bearer mySecretKey123
+Authorization: Bearer <peer token>
 ```
 
 ### WebSocket Event Payload

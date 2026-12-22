@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import hmac
 import json
 import os
 import ssl
@@ -36,6 +35,7 @@ from hsync_client.config.constants import ActionLabel
 from hsync_client.config.model import deletions_are_kept
 from hsync_client.p2p.endpoints import core
 from hsync_client.p2p.link import note_master_datapath_activity
+from hsync_client.runtime.identity import verify_presented_peer_token
 from hsync_client.sync.temporary import (
     OPERATION_CREATE_DIR,
     OPERATION_DELETE,
@@ -243,14 +243,12 @@ class P2PEndpointMixin(
             self._touch_presence_session()
             return True
 
-        # Check Authorization header. Use a constant-time comparison so the
-        # validity of the bearer token cannot be inferred from response timing.
         auth_header = self.headers.get("Authorization", "")
-        if auth_header.startswith("Bearer "):
-            token = auth_header[7:]
-            if hmac.compare_digest(token, str(p2p_key)):
-                self._touch_presence_session()
-                return True
+        if auth_header.startswith("Bearer ") and verify_presented_peer_token(
+            str(p2p_key), auth_header.removeprefix("Bearer ")
+        ):
+            self._touch_presence_session()
+            return True
 
         if self.headers.get("Content-Length") or self.headers.get("Transfer-Encoding"):
             self._reject_unread_body(core.HTTP_UNAUTHORIZED, "Unauthorized")

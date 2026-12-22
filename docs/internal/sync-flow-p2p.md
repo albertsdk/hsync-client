@@ -35,7 +35,7 @@ Slave                              Master
   │── WSS connect ───────────────────▶│
   │◀── {"type": "auth_required"} ─────│
   │── {"type": "auth",                │
-  │    "token": "<group key>",        │
+  │    "token": "<peer token>",       │
   │    "cid": "<CID>"} ──────────────▶│
   │◀── {"type": "auth", "ok"} ────────│
   │◀── file change events ────────────│

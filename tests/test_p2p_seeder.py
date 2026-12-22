@@ -13,6 +13,7 @@ from hsync_common.constants import HEADER_CHECKSUM_SHA256
 
 from hsync_client.p2p.endpoints.core import SEEDER_RETRY_AFTER_S, P2PServerMode
 from hsync_client.p2p.server import P2PServer
+from tests.peer_token import device_peer_auth
 
 
 def _free_port() -> int:
@@ -141,7 +142,7 @@ def test_key_authentication_applies_to_reads(seeder):
         allowed = requests.get(
             _url(port),
             params=_params("file.bin", content),
-            headers={"Authorization": "Bearer secret"},
+            headers=device_peer_auth("secret"),
             timeout=5,
         )
     assert denied.status_code == 401

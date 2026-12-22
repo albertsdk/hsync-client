@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from hsync_common.endpoint import format_authority
 from hsync_common.exit_codes import ExitCode, exit_code_for_result
 from hsync_common.protocol.p2p import P2P_WS_CLOSE_GOING_AWAY
+from hsync_common.protocol.peer_auth import peer_bearer
 from hsync_common.protocol.rest import http_to_ws, rest_buckets_url
 
 from hsync_client.config.constants import (
@@ -1278,7 +1279,11 @@ def _connect_to_master(
     config["API"]["events"] = rest_buckets_url(ws_master_url)
 
     if config["P2P_KEY"]:
-        config["REQUEST_HEADERS"]["Authorization"] = f"Bearer {config['P2P_KEY']}"
+        config["REQUEST_HEADERS"]["Authorization"] = peer_bearer(
+            config["P2P_KEY"], master.cert_fingerprint
+        )
+    else:
+        config["REQUEST_HEADERS"].pop("Authorization", None)
 
     # Set compression capability based on master peer
     config["SERVER_COMPRESSION_ENABLED"] = master.compression_enabled
