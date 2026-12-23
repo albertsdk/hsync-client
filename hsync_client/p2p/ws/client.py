@@ -225,26 +225,14 @@ async def _teardown_ws_client(
     # connection that is already tearing down.
     if network_waker is not None:
         network_waker.close()
-    if network_task is not None:
-        network_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await network_task
-    if endpoint_task is not None:
-        endpoint_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await endpoint_task
-    # Stop the periodic resync task before tearing down the watcher. CancelledError
-    # is a BaseException, so it must be suppressed explicitly.
-    if resync_task is not None:
-        resync_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await resync_task
-    if catchup_task is not None:
-        # A catch-up still comparing belongs to this link: it must not keep
-        # transferring after it.
-        catchup_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await catchup_task
+    # A catch-up still comparing belongs to this link: it must not keep
+    # transferring after it. A task that already failed must not skip the steps
+    # below, or the watcher of a dead link would keep running.
+    tasks = [t for t in (network_task, endpoint_task, resync_task, catchup_task) if t is not None]
+    for task in tasks:
+        task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await asyncio.gather(*tasks, return_exceptions=True)
     if inventory_publisher is not None:
         await inventory_publisher.stop()
     # Drain the pending inbound mutations before returning to the rendezvous loop:
