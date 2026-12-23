@@ -250,6 +250,9 @@ MASTER_REFUSAL_PROBE_TIMEOUT_S = 1.0
 MASTER_MUTATION_RETRY_ATTEMPTS = 5
 MASTER_MUTATION_RETRY_MIN_WAIT_S = 0.25
 MASTER_MUTATION_RETRY_MAX_WAIT_S = 2.0
+# A metadata change (touch) the master could not take even after those attempts
+# is re-sent at this cadence for as long as the session lasts.
+METADATA_RETRY_INTERVAL_S = 15.0
 
 # mDNS announce burst. A peer that is already running learns about this node only
 # from an announce, so a fresh record (process start, network change, recovered

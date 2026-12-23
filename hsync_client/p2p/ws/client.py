@@ -244,6 +244,7 @@ async def _teardown_ws_client(
         # Cancel any not-yet-fired on_created-deferred uploads first so they cannot
         # start new uploads during/after the wait.
         _slave_event_handler.cancel_all_create_timers()
+        _slave_event_handler.cancel_metadata_retries()
         _slave_event_handler.wait_pending(timeout=30.0)
     watcher.stop()
     _slave_event_handler = None

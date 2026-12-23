@@ -45,6 +45,7 @@ from hsync_client.config.constants import (
     MASTER_MUTATION_RETRY_ATTEMPTS,
     MASTER_MUTATION_RETRY_MAX_WAIT_S,
     MASTER_MUTATION_RETRY_MIN_WAIT_S,
+    METADATA_RETRY_INTERVAL_S,
     MIN_BANDWIDTH_BPS,
     STABILITY_DELAY_ON_CLOSED,
     ActionLabel,
@@ -447,6 +448,11 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         # otherwise log and PATCH once per event). Same lifecycle as the
         # mode/mtime baselines above.
         self._last_touch_ts: dict[str, float] = {}
+        # Touches the master could not take yet, re-sent together by one timer
+        # (see ``_defer_metadata``); ``None`` once the session is closing.
+        self._deferred_metadata: set[str] | None = set()
+        self._metadata_timer: threading.Timer | None = None
+        self._metadata_lock = threading.Lock()
         # Same dedup, for directories: a directory chmod fires only IN_ATTRIB
         # (no close, no content hash), so the mode is tracked separately and a
         # change triggers a /dirs call to the master (directory-permission
@@ -1197,13 +1203,58 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         """
         if runtime.CONFIG.get("SYNC_DIRECTION") == "download-only":
             return
-        try:
-            rel = self._rel_in_bucket(src_path)
-        except ValueError:
-            return
-        file_obj = File.get(src_path)
-        if not file_obj or not file_obj.sha256sum:
-            return
+        self._start_operation(target=self._send_metadata, args=(src_path,))
+
+    def _send_metadata(self, src_path: str) -> bool:
+        """Send the current metadata of *src_path*; ``False`` when it was deferred.
+
+        The state is read here, not at event time, so a deferred change always
+        carries the latest value, and is dropped when the content path took over
+        (an edit in the meantime travels with its own mtime).
+        """
+        from requests import RequestException
+
+        from hsync_client.state.sync_state import get_base_hash
+        from hsync_client.utils.http import http_patch
+        from hsync_client.utils.paths import path_lock
+
+        refusal = ""
+        with path_lock(src_path):
+            file_obj = File.get(src_path)
+            if (
+                file_obj is None
+                or not file_obj.sha256sum
+                or not content_unchanged(file_obj.sha256sum, get_base_hash(src_path))
+            ):
+                self._settle_metadata(src_path)
+                return True
+            params = self._metadata_params(src_path, file_obj)
+            if params is None:
+                return True
+            try:
+                response = self._call_master_retrying(
+                    http_patch, REST_FILES_PERMISSIONS_SUFFIX, params
+                )
+            except RequestException as exc:
+                refusal = type(exc).__name__
+            else:
+                code = response.status_code
+                if code >= 500 or code == 429:
+                    refusal = f"HTTP {code}"
+                elif code in (404, 409):
+                    # The master holds no such file, or other content: the
+                    # content sync decides, and its version carries the mtime.
+                    log.info(f'Metadata change not applied by the master ({code}): "{src_path}"')
+                elif code != 200:
+                    log.warning(f'Metadata change refused by the master ({code}): "{src_path}"')
+            if refusal:
+                self._defer_metadata(src_path, file_obj.sha256sum, refusal)
+                return False
+        self._settle_metadata(src_path)
+        return True
+
+    def _metadata_params(self, src_path: str, file_obj: File) -> dict[str, str] | None:
+        """Record the local touch and build its PATCH; None when it cannot be."""
         try:
             from hsync_client.state.sync_state import (
                 flush,
@@ -1211,21 +1262,24 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
                 resolve_upload_version_fields,
             )
 
+            rel = self._rel_in_bucket(src_path)
             # No ``touch`` mint here: the master applies the value below and its
             # own watcher re-broadcasts the ``modified`` event, minting the
             # master's version when it observes the change. A local mint would
             # only leave this replica causally ahead of that record.
-            note_local_edit(src_path, file_obj.sha256sum)
+            note_local_edit(src_path, file_obj.sha256sum or "")
             flush()
             vclock_json, version_id, corrected_mtime = resolve_upload_version_fields(file_obj)
         except Exception as e:  # pragma: no cover - bookkeeping must never break propagation
             log.debug(f"Could not self-record metadata edit for {src_path}: {e}")
-            return
-        from hsync_client.utils.http import http_patch
+            return None
 
         params = self._master_params(
             filename=rel,
             permissions=file_obj.permissions or "",
+            # The master may hold other bytes by the time a deferred change
+            # lands: this mtime belongs to these ones only.
+            expected_sha256=file_obj.sha256sum or "",
         )
         if corrected_mtime > 0:
             params["mtime"] = str(corrected_mtime)
@@ -1243,10 +1297,69 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
             params["vclock"] = vclock_json
         if version_id:
             params["version_id"] = version_id
-        self._start_operation(
-            target=self._call_master,
-            args=(http_patch, REST_FILES_PERMISSIONS_SUFFIX, params),
-        )
+        return params
+
+    def _defer_metadata(self, src_path: str, sha256sum: str, reason: str) -> None:
+        """Keep a touch the master could not take, and re-send it later.
+
+        The change is minted in the state store, which survives a restart: this
+        replica then dominates causally, so whichever comes first (the timer, a
+        reconnect, a resync) pushes the value. Without the mint a host with no
+        measured clock ties with the master and the greater mtime wins, which
+        would revert a touch into the past.
+        """
+        from hsync_client.state.sync_state import flush, note_local_edit
+
+        with self._metadata_lock:
+            pending = self._deferred_metadata
+            known = pending is not None and src_path in pending
+            if pending is not None:
+                pending.add(src_path)
+                self._arm_metadata_timer()
+        if known:
+            log.debug(f'Metadata change still not sent ({reason}): "{src_path}"')
+            return
+        log.warning(f'Metadata change not sent yet ({reason}), will retry: "{src_path}"')
+        note_local_edit(src_path, sha256sum, touch=True)
+        flush()
+
+    def _settle_metadata(self, src_path: str) -> None:
+        """Forget a deferred touch: it was sent, or it no longer applies."""
+        with self._metadata_lock:
+            if self._deferred_metadata is not None:
+                self._deferred_metadata.discard(src_path)
+
+    def _arm_metadata_timer(self) -> None:
+        """Schedule the next re-send (``_metadata_lock`` held)."""
+        if self._metadata_timer is None:
+            self._metadata_timer = threading.Timer(
+                METADATA_RETRY_INTERVAL_S,
+                self._start_operation,
+                args=(self._resend_deferred_metadata,),
+            )
+            self._metadata_timer.daemon = True
+            self._metadata_timer.start()
+
+    def _resend_deferred_metadata(self) -> None:
+        """Re-send the deferred touches one by one, up to the first new refusal.
+
+        Stopping there spares a master that is still shedding load; the refusal
+        has already armed the next round.
+        """
+        with self._metadata_lock:
+            self._metadata_timer = None
+            pending = sorted(self._deferred_metadata or ())
+        for src_path in pending:
+            if self._deferred_metadata is None or not self._send_metadata(src_path):
+                return
+
+    def cancel_metadata_retries(self) -> None:
+        """Stop re-sending (session end): the next session's sync takes over."""
+        with self._metadata_lock:
+            self._deferred_metadata = None
+            timer, self._metadata_timer = self._metadata_timer, None
+        if timer is not None:
+            timer.cancel()
 
     def on_closed(self, event: FileSystemEvent) -> None:
         """Handle file close events (Linux only)."""
