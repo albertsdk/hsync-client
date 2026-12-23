@@ -21,10 +21,13 @@ from hsync_common.protocol.rdv_tokens import (
     validate_group_passphrase,
 )
 from hsync_common.protocol.rest import http_to_ws, rest_health_url
+from hsync_common.protocol.tls_trust import TrustPolicy
+from hsync_common.tls_context import verified_ssl_context
 
 from hsync_client.cli.run_options import RunOptions
 from hsync_client.cli.startup_checks import _fatal_startup
 from hsync_client.config.build import (
+    _configured_server_trust,
     _get_http_timeout_value,
     _get_max_concurrent_transfers_value,
     _get_reconnect_delay_value,
@@ -47,6 +50,7 @@ from hsync_client.config.model import (
 )
 from hsync_client.telemetry.events import UiEventName, emit_event
 from hsync_client.telemetry.logger import set_client_id
+from hsync_client.utils.http import _suppress_insecure_warning
 
 _SERVER_PORT_PROBE_TIMEOUT_S = 3.0
 
@@ -65,29 +69,50 @@ def _read_secret_from_fd(fd: int | None) -> str | None:
         return None
 
 
-def _server_health_status(base_url: str, *, verify_ssl: bool, timeout: float) -> int:
+def _server_health_status(base_url: str, *, verify: bool | str, timeout: float) -> int:
     """GET the server health endpoint once and return the HTTP status code.
+
+    *verify* is the ``requests`` setting: a CA file, or whether to check the chain.
 
     Raises ``requests.RequestException`` on a transport failure; the callers
     differ only in how they react (single probe vs. retried connectivity check).
     """
     from requests import get as http_get
 
-    response = http_get(rest_health_url(base_url), timeout=timeout, verify=verify_ssl)
+    response = http_get(rest_health_url(base_url), timeout=timeout, verify=verify)
     return response.status_code
 
 
-def _probe_server_health(base_url: str, *, verify_ssl: bool, timeout: float) -> bool:
+def _probe_server_health(base_url: str, *, verify: bool | str, timeout: float) -> bool:
     """One-shot reachability probe (no retries) used to pick between ports."""
     from requests import RequestException
 
     try:
-        return _server_health_status(base_url, verify_ssl=verify_ssl, timeout=timeout) < 500
+        return _server_health_status(base_url, verify=verify, timeout=timeout) < 500
     except RequestException:
         return False
 
 
-def _resolve_server_port(server_url: str, *, verify_ssl: bool, log) -> str:
+def _port_probe_verify(options: RunOptions, log) -> bool | str:
+    """The ``requests`` *verify* setting for the port probe (no credentials sent).
+
+    Only the ``chain`` policy accepts a certificate through its issuer. Under the
+    other policies the pin is evaluated later, on the port chosen here, so a
+    certificate no CA vouches for must still count as an answer.
+    """
+    safety = options.safety
+    if safety.ca_cert and safety.verify_ssl:
+        try:
+            verified_ssl_context(safety.ca_cert)
+        except OSError as exc:  # ``ssl.SSLError`` included: not a PEM certificate
+            _fatal_startup(f"Cannot load --ca-cert '{safety.ca_cert}': {exc}", log=log)
+    if _configured_server_trust(safety) is TrustPolicy.chain:
+        return safety.ca_cert or True
+    _suppress_insecure_warning()
+    return False
+
+
+def _resolve_server_port(server_url: str, *, verify: bool | str, log) -> str:
     """Fall back to 443 when a server left on the default port does not answer.
 
     A bare address normalizes to ``https://host:9753`` (``SERVER_DEFAULT_PORT``),
@@ -99,13 +124,9 @@ def _resolve_server_port(server_url: str, *, verify_ssl: bool, log) -> str:
     fallback = server_fallback_url(server_url)
     if fallback is None:
         return server_url
-    if _probe_server_health(
-        server_url, verify_ssl=verify_ssl, timeout=_SERVER_PORT_PROBE_TIMEOUT_S
-    ):
+    if _probe_server_health(server_url, verify=verify, timeout=_SERVER_PORT_PROBE_TIMEOUT_S):
         return server_url
-    if not _probe_server_health(
-        fallback, verify_ssl=verify_ssl, timeout=_SERVER_PORT_PROBE_TIMEOUT_S
-    ):
+    if not _probe_server_health(fallback, verify=verify, timeout=_SERVER_PORT_PROBE_TIMEOUT_S):
         return server_url
     log.info(f"Server did not answer on the default port; using {fallback} (443)")
     return fallback
@@ -138,7 +159,7 @@ def _resolve_endpoints(options: RunOptions, log) -> tuple[str, str, bool]:
     assert effective_server_url is not None
     if not using_p2p_placeholder:
         effective_server_url = _resolve_server_port(
-            effective_server_url, verify_ssl=options.safety.verify_ssl, log=log
+            effective_server_url, verify=_port_probe_verify(options, log), log=log
         )
         emit_event(UiEventName.server, url=effective_server_url)
 

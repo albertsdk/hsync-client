@@ -284,7 +284,7 @@ class TestCheckServerConnectivity:
             result = _check_server_connectivity(
                 server_url="http://localhost:8000",
                 timeout=10,
-                verify_ssl=True,
+                verify=True,
                 logger=mock_logger,
             )
 
@@ -305,7 +305,7 @@ class TestCheckServerConnectivity:
             result = _check_server_connectivity(
                 server_url="http://localhost:8000",
                 timeout=10,
-                verify_ssl=True,
+                verify=True,
                 logger=mock_logger,
             )
 
@@ -322,7 +322,7 @@ class TestCheckServerConnectivity:
             result = _check_server_connectivity(
                 server_url="http://localhost:8000",
                 timeout=10,
-                verify_ssl=True,
+                verify=True,
                 logger=mock_logger,
             )
 
@@ -338,7 +338,7 @@ class TestCheckServerConnectivity:
             result = _check_server_connectivity(
                 server_url="http://localhost:8000",
                 timeout=10,
-                verify_ssl=True,
+                verify=True,
                 logger=mock_logger,
             )
 
@@ -356,7 +356,7 @@ class TestCheckServerConnectivity:
             result = _check_server_connectivity(
                 server_url="https://localhost:8000",
                 timeout=10,
-                verify_ssl=True,
+                verify=True,
                 logger=mock_logger,
             )
 
@@ -374,7 +374,7 @@ class TestCheckServerConnectivity:
             result = _check_server_connectivity(
                 server_url="https://localhost:8000",
                 timeout=5,
-                verify_ssl=False,
+                verify=False,
                 logger=mock_logger,
             )
 
@@ -394,7 +394,7 @@ class TestCheckServerConnectivity:
             result = _check_server_connectivity(
                 server_url="http://localhost:8000",
                 timeout=10,
-                verify_ssl=True,
+                verify=True,
                 logger=mock_logger,
             )
 

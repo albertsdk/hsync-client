@@ -16,10 +16,11 @@ from hsync_common.protocol.handshake import PROTOCOL_VERSION_REST
 from hsync_common.protocol.pairing import FingerprintPins
 from hsync_common.protocol.rest import rest_buckets_url
 from hsync_common.protocol.tls_trust import (
+    TrustPolicy,
     resolve_self_signed_policy,
 )
 
-from hsync_client.cli.run_options import RunOptions
+from hsync_client.cli.run_options import RunOptions, SafetyOptions
 from hsync_client.config.constants import (
     CLIENT_NAME,
     FILE_STABILITY_INTERVAL_DEFAULT,
@@ -198,6 +199,16 @@ class _ResolvedTuning:
     conn_retry_max: float
 
 
+def _configured_server_trust(safety: SafetyOptions) -> TrustPolicy:
+    """The server trust policy selected by the CLI flags and the environment."""
+    return _resolve_server_trust(
+        safety.server_trust,
+        safety.server_fingerprints or get_server_fingerprints(),
+        safety.server_tofu or get_env_settings().server_tofu,
+        safety.verify_ssl,
+    )
+
+
 def _build_config(
     options: RunOptions,
     resolved: _ResolvedSecrets,
@@ -338,12 +349,7 @@ def _build_config(
         "MASTER_CERT_FINGERPRINT": None,
         # Server TLS trust (ADR-0036): resolved from flags/env; the pin itself is
         # set at connect time by _evaluate_server_trust.
-        "SERVER_TRUST": _resolve_server_trust(
-            safety.server_trust,
-            safety.server_fingerprints or get_server_fingerprints(),
-            safety.server_tofu or env.server_tofu,
-            safety.verify_ssl,
-        ),
+        "SERVER_TRUST": _configured_server_trust(safety),
         "SERVER_FINGERPRINTS": safety.server_fingerprints or get_server_fingerprints(),
         "SERVER_CERT_FINGERPRINT": None,
         "DELETION_POLICY": resolve_deletion_policy(sync.deletion_policy),

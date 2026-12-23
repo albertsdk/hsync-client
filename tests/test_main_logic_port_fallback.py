@@ -26,7 +26,7 @@ class TestResolveServerPort:
         monkeypatch.setattr(resolvers, "_probe_server_health", probe)
 
         resolved = resolvers._resolve_server_port(
-            "https://h.example.com:9753", verify_ssl=True, log=_log()
+            "https://h.example.com:9753", verify=True, log=_log()
         )
 
         assert resolved == "https://h.example.com:9753"
@@ -43,7 +43,7 @@ class TestResolveServerPort:
         log = _log()
 
         resolved = resolvers._resolve_server_port(
-            "https://h.example.com:9753", verify_ssl=True, log=log
+            "https://h.example.com:9753", verify=True, log=log
         )
 
         assert resolved == "https://h.example.com:443"
@@ -54,7 +54,7 @@ class TestResolveServerPort:
         monkeypatch.setattr(resolvers, "_probe_server_health", lambda *_a, **_k: False)
 
         resolved = resolvers._resolve_server_port(
-            "https://h.example.com:9753", verify_ssl=True, log=_log()
+            "https://h.example.com:9753", verify=True, log=_log()
         )
 
         assert resolved == "https://h.example.com:9753"
@@ -67,7 +67,7 @@ class TestResolveServerPort:
         )
 
         resolved = resolvers._resolve_server_port(
-            "https://h.example.com:9000", verify_ssl=True, log=_log()
+            "https://h.example.com:9000", verify=True, log=_log()
         )
 
         assert resolved == "https://h.example.com:9000"

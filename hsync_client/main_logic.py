@@ -64,7 +64,11 @@ from hsync_client.trust.server_resolution import (
     ServerTrustError,
     _evaluate_server_trust,
 )
-from hsync_client.utils.http import _suppress_insecure_warning, diagnose_connection_error
+from hsync_client.utils.http import (
+    _suppress_insecure_warning,
+    diagnose_connection_error,
+    get_ssl_verify,
+)
 from hsync_client.utils.paths import ensure_str_path, is_valid_logfile
 from hsync_client.utils.throttle import reset_bandwidth_throttle
 
@@ -376,7 +380,7 @@ def _run_remote_mode(
     if not _check_server_connectivity(
         server_url=effective_server_url,
         timeout=min(config["HTTP_TIMEOUT"], 10),
-        verify_ssl=not config["NO_VERIFY_SSL"] and not server_pin,
+        verify=get_ssl_verify(),
         logger=log,
     ):
         if not continuous:
@@ -551,7 +555,7 @@ async def _run_with_stdin_commands(log) -> None:
 def _check_server_connectivity(
     server_url: str,
     timeout: float,
-    verify_ssl: bool,
+    verify: bool | str,
     logger,
 ) -> bool:
     """
@@ -564,7 +568,7 @@ def _check_server_connectivity(
     Args:
         server_url: Base URL of the server.
         timeout: Request timeout in seconds.
-        verify_ssl: Whether to verify SSL certificates.
+        verify: CA file, or whether to verify the certificate chain.
         logger: Logger instance for messages.
 
     Returns:
@@ -594,7 +598,7 @@ def _check_server_connectivity(
     )
     def _do_health_check() -> int:
         """Perform health check request (decorated with retry)."""
-        return _server_health_status(server_url, verify_ssl=verify_ssl, timeout=timeout)
+        return _server_health_status(server_url, verify=verify, timeout=timeout)
 
     logger.debug(f"Checking server connectivity: {server_url}")
     try:
