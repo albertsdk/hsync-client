@@ -156,7 +156,7 @@ that direction.
 
 | Variable | Description | Default |
 |---|---|---|
-| `HSYNC_IGNORE_PATTERNS` | Comma-separated extra gitignore-style patterns | `""` |
+| `HSYNC_IGNORE_PATTERNS` | Comma-separated extra gitignore-style patterns; `--ignore-pattern` replaces them | `""` |
 
 Create a `.hsyncignore` file in your bucket directory using gitignore syntax.
 Ignored files stop syncing from the next cycle, but copies already on other

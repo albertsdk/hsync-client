@@ -123,7 +123,6 @@ from hsync_client.cli.p2p_validation import (
 )
 from hsync_client.config.constants import (
     HSYNC_VERSION,
-    MASS_DELETE_GUARD_DEFAULT,
     MAX_INBOUND_SIZE_MB_DEFAULT,
     MAX_WAIT_TIMEOUT_DEFAULT,
     RENDEZVOUS_DEFAULT_PORT,
@@ -355,7 +354,7 @@ def p2p(
     delta_min_file_size_p2p: DeltaMinFileSizeP2POpt = None,
     max_concurrent_transfers: MaxConcurrentTransfersOpt = None,
     no_autotune: NoAutotuneOpt = False,
-    mass_delete_guard: MassDeleteGuardOpt = MASS_DELETE_GUARD_DEFAULT,
+    mass_delete_guard: MassDeleteGuardOpt = None,
     mass_delete_threshold: MassDeleteThresholdOpt = None,
     mass_delete_percent: MassDeletePercentOpt = None,
     min_free_disk_space: MinFreeDiskSpaceOpt = None,
@@ -821,7 +820,7 @@ def server(
     delta_min_file_size_p2p: DeltaMinFileSizeP2POpt = None,
     max_concurrent_transfers: MaxConcurrentTransfersOpt = None,
     no_autotune: NoAutotuneOpt = False,
-    mass_delete_guard: MassDeleteGuardOpt = MASS_DELETE_GUARD_DEFAULT,
+    mass_delete_guard: MassDeleteGuardOpt = None,
     mass_delete_threshold: MassDeleteThresholdOpt = None,
     mass_delete_percent: MassDeletePercentOpt = None,
     min_free_disk_space: MinFreeDiskSpaceOpt = None,

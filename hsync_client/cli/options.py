@@ -349,7 +349,8 @@ def _build_run_options(values: Mapping[str, Any], **overrides: Any) -> RunOption
             delta_min_file_size_p2p=values["delta_min_file_size_p2p"],
             min_free_disk_space=values["parsed_min_free_disk_space"],
             max_inbound_size=values["max_inbound_size"],
-            ignore_patterns=[p.strip() for p in (values["ignore_patterns"] or []) if p.strip()],
+            ignore_patterns=[p.strip() for p in (values["ignore_patterns"] or []) if p.strip()]
+            or None,
             mass_delete_guard=values["mass_delete_guard"],
             mass_delete_threshold=values["mass_delete_threshold"],
             mass_delete_percent=values["mass_delete_percent"],
@@ -844,10 +845,10 @@ IgnorePatternOpt = Annotated[
     ),
 ]
 MassDeleteGuardOpt = Annotated[
-    bool,
+    bool | None,
     typer.Option(
         "--mass-delete-guard/--no-mass-delete-guard",
-        help="Enable/disable the mass-deletion safety guard.",
+        help="Enable/disable the mass-deletion safety guard (default: enabled).",
         rich_help_panel="Sync",
     ),
 ]
