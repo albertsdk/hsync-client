@@ -97,26 +97,42 @@ class HsyncServiceListener(ServiceListener):
         self._local_ips = local_ips or _all_local_ips
         self._on_new_peer = on_new_peer
         self._pending_goodbyes: dict[str, threading.Timer] = {}
+        # Service name -> CID of the live records that belong to this share.
+        self._share_records: dict[str, str] = {}
         self._pending_lock = threading.Lock()
 
-    def _cancel_pending_goodbye(self, cid: str) -> None:
-        """Drop a delayed removal for *cid* (a fresh announce arrived)."""
+    def _admit_record(self, name: str, peer: Peer) -> bool:
+        """Hand *peer* to the manager; return whether it belongs to this share.
+
+        Only a record of this share is remembered and cancels a delayed removal:
+        the same device may announce other buckets, each with its own record.
+        """
         with self._pending_lock:
-            timer = self._pending_goodbyes.pop(cid, None)
+            member = self._peer_manager.add_peer(peer, source=HEARTBEAT_SOURCE)
+            if not member:
+                self._share_records.pop(name, None)
+                return False
+            self._share_records[name] = peer.cid
+            timer = self._pending_goodbyes.pop(peer.cid, None)
         if timer is not None:
             timer.cancel()
+        return True
 
     def _commit_goodbye(self, cid: str) -> None:
-        """Honour a goodbye after the grace window, unless WSS is still live."""
+        """Honour a goodbye after the grace window, unless the peer is still live."""
         with self._pending_lock:
             self._pending_goodbyes.pop(cid, None)
-        if self._peer_manager.is_wss_connected(cid):
-            log.debug(f"Ignoring expired goodbye for WSS-connected peer: {cid}")
-            return
-        try:
-            self._peer_manager.remove_peer(cid)
-        except Exception as e:
-            log.debug(f"Error removing peer after goodbye grace: {e}")
+            if cid in self._share_records.values():
+                # Re-announced in the meantime, possibly under another name.
+                log.debug(f"Ignoring goodbye for a peer that announced again: {cid}")
+                return
+            if self._peer_manager.is_wss_connected(cid):
+                log.debug(f"Ignoring expired goodbye for WSS-connected peer: {cid}")
+                return
+            try:
+                self._peer_manager.remove_peer(cid)
+            except Exception as e:
+                log.debug(f"Error removing peer after goodbye grace: {e}")
 
     def _schedule_goodbye(self, cid: str) -> None:
         """Delay *cid* removal so a heartbeat re-announce can cancel it."""
@@ -246,8 +262,7 @@ class HsyncServiceListener(ServiceListener):
                 sync_direction=sync_direction,
                 endpoints=endpoints,
             )
-            self._cancel_pending_goodbye(cid)
-            member = self._peer_manager.add_peer(peer, source=HEARTBEAT_SOURCE)
+            member = self._admit_record(info.name, peer)
             from hsync_client.p2p.presence import get_active
 
             coordinator = get_active()
@@ -306,21 +321,22 @@ class HsyncServiceListener(ServiceListener):
             self._register_peer_from_info(info)
 
     def remove_service(self, zc: Zeroconf, type_: str, name: str) -> None:
-        """Called when a service is removed."""
-        try:
-            parts = name.split(".")
-            if parts:
-                service_name = parts[0]
-                if "-" in service_name:
-                    cid = service_name.rsplit("-", 1)[-1]
-                    # Goodbye grace: Android NSD heartbeats re-announce as
-                    # unregister+register, so every interval broadcasts a
-                    # goodbye even for live slave<->slave peers (no WSS). A
-                    # live WSS link is still an immediate ignore; otherwise
-                    # delay the removal so a following add/update can cancel.
-                    if self._peer_manager.is_wss_connected(cid):
-                        log.debug(f"Ignoring goodbye for WSS-connected peer: {cid}")
-                        return
-                    self._schedule_goodbye(cid)
-        except Exception as e:
-            log.debug(f"Error parsing service name on removal: {e}")
+        """Called when a service is removed.
+
+        The record is matched by the name it was announced with, not by parsing
+        that name: the desktop client puts the bucket in it, Android does not.
+        """
+        with self._pending_lock:
+            cid = self._share_records.pop(name, None)
+        if cid is None:
+            log.debug(f"Ignoring goodbye of a record outside this share: {name}")
+            return
+        # Goodbye grace: Android NSD heartbeats re-announce as
+        # unregister+register, so every interval broadcasts a goodbye even for
+        # live slave<->slave peers (no WSS). A live WSS link is still an
+        # immediate ignore; otherwise delay the removal so a following
+        # add/update can cancel.
+        if self._peer_manager.is_wss_connected(cid):
+            log.debug(f"Ignoring goodbye for WSS-connected peer: {cid}")
+            return
+        self._schedule_goodbye(cid)
