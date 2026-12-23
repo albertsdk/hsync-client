@@ -1215,6 +1215,9 @@ def _park_into_trash(store, target_folder, raw: str) -> tuple[bool, str]:
     of every file the tree holds (ADR-0056) and remove it, exactly as a peer's
     recursive deletion does; a symlink is only ever removed, never followed, so
     its target is left untouched.
+
+    Only a path strictly inside the folder is accepted, and a tree is removed only
+    once every regular file in it was parked: this command promises a way back.
     """
     from shutil import rmtree
 
@@ -1226,12 +1229,32 @@ def _park_into_trash(store, target_folder, raw: str) -> tuple[bool, str]:
     candidate = Path(raw).expanduser()
     if not candidate.is_absolute():
         candidate = target_folder / candidate
+    # Resolve the parent only: a link is judged by where it lives, not by its target.
+    location = (
+        candidate.resolve()
+        if candidate.name == ".."
+        else candidate.parent.resolve() / candidate.name
+    )
+    if target_folder.resolve() not in location.parents:
+        return False, f'Cannot move "{raw}" to the trash: the path is not inside the folder.'
+    if candidate.is_dir() and not candidate.is_symlink():
+        if store.folder_id is None:
+            return False, (
+                f'Cannot move "{raw}" to the trash: the folder was never synced '
+                "(no .hsyncfolder marker)."
+            )
     if candidate.is_symlink() or candidate.is_dir():
         try:
             if candidate.is_symlink():
                 remove_with_retry(str(candidate))
                 return True, f'Removed "{raw}".'
             kept, left = delete_local_tree(store, candidate)
+            unparked = sum(1 for p in candidate.rglob("*") if p.is_file() and not p.is_symlink())
+            if unparked:
+                return False, (
+                    f'Cannot move all of "{raw}" to the trash: {kept} file(s) moved, '
+                    f"{unparked} left in place because no copy could be kept."
+                )
             rmtree(candidate)
             note = f", {left} kept no copy" if left else ""
             return True, f'Moved "{raw}" to the trash ({kept} file(s){note}).'

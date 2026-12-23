@@ -53,6 +53,7 @@ from hsync_client.p2p.sources import (
     PeerFailureKind,
 )
 from hsync_client.runtime.errors import (
+    DownloadNotCommittedError,
     PermanentDownloadError,
     RateLimitedError,
     RemoteVersionChangedError,
@@ -62,6 +63,11 @@ from hsync_client.runtime.errors import (
 from hsync_client.runtime.retry import (
     retry_on_transient_transfer_error,
     transfer_retry_params,
+)
+from hsync_client.state.local_plan import (
+    has_local_plan,
+    local_copy_changed,
+    plan_local_content,
 )
 from hsync_client.state.tombstones import deletion_marker_snapshot, destination_mutation_since
 from hsync_client.telemetry.events import (
@@ -257,8 +263,9 @@ def download_file(
         file: File object with remote metadata (filepath, sha256sum, etc.).
 
     Returns:
-        ``False`` when the download failed after retries; every other outcome
-        (completed, or skipped as an unsafe/vanished path) returns ``True``.
+        ``False`` when the file did not arrive: the retries were exhausted, the
+        source refused it, or the local copy changed meanwhile. ``True`` when it
+        did, or when the path was skipped (platform limit, local deletion).
     """
     if not file.filepath or not file.name:
         log.error("Invalid file metadata: missing filepath or name")
@@ -302,6 +309,9 @@ def download_file(
     )
     try:
         with transfer_attempt(), path_lock(dest):
+            if not has_local_plan(file):
+                local = File.get(dest)
+                plan_local_content(file, local.sha256sum if local else None)
             attempt(
                 file,
                 inventory_observer=inventory_observer,
@@ -317,6 +327,9 @@ def download_file(
             str(exc),
             transfer_id=getattr(exc, "transfer_id", None),
         )
+        return False
+    except DownloadNotCommittedError as exc:
+        log.warning(f'"{file.filepath}" was not downloaded: {exc}')
         return False
     return True
 
@@ -1185,13 +1198,15 @@ def _validate_and_commit_download(
         resume_offset=resume_offset,
         source=source,
     ):
-        return True
+        raise DownloadNotCommittedError("the received body failed verification")
     if destination_mutation_since(full_save_path, dest_existed, dest_marker):
         log.info(
             f'Not committing "{file.filepath}": the destination was deleted '
             "or renamed while downloading"
         )
         return True
+    if local_copy_changed(file, full_save_path):
+        raise DownloadNotCommittedError("the local file changed since it was compared")
     try:
         apply_remote_metadata(file, partial_file_path)
     except OSError as exc:
@@ -1253,7 +1268,7 @@ def _stream_download_body(
     try:
         plan = _validate_download_headers(response, file, source, headers)
         if plan is None:
-            return
+            raise DownloadNotCommittedError("the response headers were refused")
         content_length = plan.content_length
         expected_sha = plan.expected_sha
         server_sha256 = plan.server_sha256
@@ -1298,7 +1313,7 @@ def _stream_download_body(
             is_compressed=is_compressed,
         )
         if not ok:
-            return
+            raise DownloadNotCommittedError("the partial file changed")
         wire_bytes_holder[0] = _wire_bytes(counter_holder[0], wire_bytes_holder[0])
         body_seconds = monotonic() - body_started
 
@@ -1338,7 +1353,7 @@ def _stream_download_body(
         raise
     except PermissionError as exc:
         log.error(f'Permission denied saving "{file.filepath}": {exc}')
-        return
+        raise DownloadNotCommittedError(str(exc)) from exc
     except zstd.ZstdError as exc:
         if counter_holder[0] is not None:
             wire_bytes_holder[0] = counter_holder[0].bytes_read
@@ -1355,10 +1370,10 @@ def _stream_download_body(
                 discard_partial=True,
             ) from exc
         log.error(f'Decompression failed for "{file.filepath}": {exc}')
-        return
+        raise DownloadNotCommittedError(str(exc)) from exc
     except OSError as exc:
         log.error(f'Error saving file "{file.filepath}": {exc}')
-        return
+        raise DownloadNotCommittedError(str(exc)) from exc
     finally:
         response.close()
         _discard_partial_if(cleanup_partial, partial_file_path)
@@ -1390,7 +1405,8 @@ def _download_from_source_attempt(
 
     Transient failures are raised (``RequestException`` for connection-level
     errors, ``ServerError`` for 5xx) so the caller's retry policy can react;
-    permanent errors (4xx, checksum mismatch) are logged and swallowed.
+    permanent errors (4xx, checksum mismatch) are logged and raised as
+    ``DownloadNotCommittedError``, which is never retried.
 
     Args:
         file: File object with remote metadata (filepath, sha256sum, etc.).
@@ -1403,7 +1419,7 @@ def _download_from_source_attempt(
 
     target = _prepare_download_target(file)
     if target is None:
-        return True
+        raise DownloadNotCommittedError("unsafe path")
     full_save_path = target.full_save_path
     partial_file_path = target.partial_file_path
 
@@ -1417,10 +1433,10 @@ def _download_from_source_attempt(
 
     resume_offset = _resolve_resume_offset(file, partial_file_path, force_restart=force_restart)
     if resume_offset is None:
-        return True
+        raise DownloadNotCommittedError("the stale partial file could not be removed")
 
     if not _has_download_space(file, full_save_path, resume_offset):
-        return True
+        raise DownloadNotCommittedError("insufficient disk space")
 
     max_inbound_size = CONFIG.get("MAX_INBOUND_SIZE", 0)
     if max_inbound_size and file.size > max_inbound_size:
@@ -1436,7 +1452,7 @@ def _download_from_source_attempt(
         source_resolver=source_resolver,
     )
     if opened is None:
-        return True
+        raise DownloadNotCommittedError("the remote refused the request")
 
     _stream_download_body(
         file,

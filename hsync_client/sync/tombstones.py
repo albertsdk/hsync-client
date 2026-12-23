@@ -14,6 +14,7 @@ from hsync_client.config.constants import (
     ActionLabel,
 )
 from hsync_client.state import sync_state
+from hsync_client.state.local_plan import local_copy_changed
 from hsync_client.sync.collisions import _is_case_only_rename, _rename_abs_path, _replace_case_only
 from hsync_client.sync.paths import _parse_advertised_version
 from hsync_client.telemetry.events import (
@@ -93,6 +94,15 @@ def _apply_local_rename(old_file: File, new_file: File) -> bool:
         return False
     old_path = _rename_abs_path(old_path)
     new_path = _rename_abs_path(new_path)
+    # Same rule as the remote rename: the scan predates this move, so an edit made
+    # since then, on either path, sends the pair back to the ordinary actions.
+    source = File.get(old_path)
+    if source is None or source.sha256sum != new_file.sha256sum:
+        log.debug(f'[RENAME] "{old_path}" changed since the scan; downloading instead')
+        return False
+    if local_copy_changed(new_file, new_path):
+        log.debug(f'[RENAME] "{new_path}" changed since the scan; not replacing it')
+        return False
     try:
         Path(new_path).parent.mkdir(parents=True, exist_ok=True)
         if _is_case_only_rename(old_path, new_path):

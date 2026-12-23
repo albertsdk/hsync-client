@@ -25,7 +25,7 @@ from hsync_common.listing import file_entry
 from hsync_common.models.file import File
 from hsync_common.models.sentinel import prune_empty_ancestors
 from hsync_common.path_validation import links_stay_confined, resolve_within
-from hsync_common.symlink_fs import SymlinkResult, materialize_symlink
+from hsync_common.symlink_fs import SymlinkResult
 from hsync_common.time_utils import utc_now_epoch
 from loguru import logger as log
 
@@ -608,6 +608,8 @@ class _MutationEndpointsMixin(_EndpointHost):
 
         from hsync_common.path_validation import is_safe_symlink_target
 
+        from hsync_client.sync.update import materialize_symlink_preserving
+
         rel_path = _first(query, "path")
         target = _first(query, "target")
 
@@ -641,7 +643,7 @@ class _MutationEndpointsMixin(_EndpointHost):
             # the symlink event with the originator CID (echo suppression).
             self._mark_origin(query, full_path)
 
-            result = materialize_symlink(full_path, target, local_bucket)
+            result = materialize_symlink_preserving(full_path, target, local_bucket)
             if result is SymlinkResult.CREATED:
                 self._send_json_response(core.HTTP_CREATED, {"status": "created"})
             elif result is SymlinkResult.UNCHANGED:

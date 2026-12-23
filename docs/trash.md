@@ -29,9 +29,11 @@ propagates to every device.
 hsync trash add --folder SYNCED_FOLDER FILE_PATH
 ```
 
-A folder works too (one entry per file, then the folder is removed); symlinks
-are only removed, never followed. Pass
-several paths to delete a selection in one call:
+The path must be inside the shared folder. A folder works too (one entry per
+file), but it is removed only when every file reached the trash: files over the
+[per-removal limit](#what-is-covered) stay in place and the command fails.
+Symlinks are only removed, never followed. Pass several paths to delete a
+selection in one call:
 
 ```bash
 hsync trash add --folder SYNCED_FOLDER ONE_PATH ANOTHER_PATH

@@ -34,6 +34,7 @@ from hsync_client.config.constants import (
 )
 from hsync_client.config.model import deletions_are_kept
 from hsync_client.state import sync_state
+from hsync_client.state.local_plan import plan_local_content
 from hsync_client.sync import paths
 from hsync_client.sync.collisions import _raw_entry_relpath
 from hsync_client.sync.paths import (
@@ -345,6 +346,7 @@ def _actions_from_remote(
             # re-upload otherwise). Count it as remotely present instead.
             remote_filepaths.add(str(remote_file_info["filepath"]))
             continue
+        plan_local_content(remote_file, local_file.sha256sum if local_file else None)
 
         # Track remote paths for later comparison
         if remote_file.filepath:

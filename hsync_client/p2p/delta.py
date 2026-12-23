@@ -564,23 +564,32 @@ def _cleanup_delta_artifacts(
 
 
 def handle_delta_apply(handler: _DeltaHandler, form_fields: dict, literal_path: str) -> None:
-    """Apply a peer delta as one reported transfer attempt."""
-    with transfer_attempt():
-        _handle_delta_apply_impl(handler, form_fields, literal_path)
+    """Apply a peer delta as one reported transfer attempt.
+
+    Holds the destination lock the full uploads use, from the base check to the
+    commit: every apply of one path rebuilds into the same ``.delta.part``.
+    """
+    # Imported here: the endpoints package imports this module.
+    from hsync_client.p2p.endpoints.upload import _path_lock_for
+
+    if _delta_disabled(handler):
+        return
+    filepath = _resolve_servable(handler, form_fields.get("path", ""))
+    if filepath is None:
+        return
+    with transfer_attempt(), _path_lock_for(filepath):
+        _handle_delta_apply_impl(handler, form_fields, literal_path, filepath)
 
 
-def _handle_delta_apply_impl(handler: _DeltaHandler, form_fields: dict, literal_path: str) -> None:
+def _handle_delta_apply_impl(
+    handler: _DeltaHandler, form_fields: dict, literal_path: str, filepath: str
+) -> None:
     """Apply a slave-computed delta onto the master's base file.
 
     ``form_fields`` carries the multipart ``path`` and ``metadata`` (JSON)
     fields; ``literal_path`` is the temp file where the streamed literal
     payload was parked by the multipart parser.
     """
-    if _delta_disabled(handler):
-        return
-    filepath = _resolve_servable(handler, form_fields.get("path", ""))
-    if filepath is None:
-        return
     from hsync_client.state.tombstones import (
         deletion_marker_snapshot,
         destination_mutation_since,

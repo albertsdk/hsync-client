@@ -71,7 +71,7 @@ from hsync_common.transfer_paths import transfer_sidecar
 from loguru import logger as log
 
 from hsync_client.config.model import CONFIG, get_env_settings
-from hsync_client.runtime.errors import ServerError
+from hsync_client.runtime.errors import DownloadNotCommittedError, ServerError
 from hsync_client.state.sync_state import get_base_hash, resolve_upload_version_fields
 from hsync_client.telemetry.progress import ProgressReporter, progress_reporter
 from hsync_client.transfer.common import apply_remote_metadata
@@ -420,6 +420,15 @@ def _parse_delta_instructions(body: dict) -> tuple[str, int, list, str]:
     return new_sha256, new_size, ops, data_uri
 
 
+def _require_unchanged_base(ctx: DeltaDownloadContext) -> None:
+    """Refuse to replace a local file edited while its successor was rebuilt."""
+    current = File.get(ctx.local_path)
+    if current is None or current.sha256sum != ctx.local_sha256:
+        raise DownloadNotCommittedError(
+            f'Not replacing "{ctx.local_path}": it changed while downloading'
+        )
+
+
 def download_file_delta(file: File, ctx: DeltaDownloadContext) -> None:
     """Perform a download-delta, rebuilding the new file from the local base.
 
@@ -431,6 +440,7 @@ def download_file_delta(file: File, ctx: DeltaDownloadContext) -> None:
         DeltaTransferError: Recoverable condition → full-download fallback.
         RequestException: Connection-level failure (retryable by the caller).
         ServerError: Server-side 5xx (retryable by the caller).
+        DownloadNotCommittedError: The local file changed during the rebuild.
     """
     t0 = monotonic()
     headers = dict(cast(dict[str, str], CONFIG["REQUEST_HEADERS"]))
@@ -537,6 +547,7 @@ def download_file_delta(file: File, ctx: DeltaDownloadContext) -> None:
             except ReconstructionMismatch as mismatch:
                 raise DeltaTransferError(_reconstruction_error_message(mismatch)) from mismatch
 
+        _require_unchanged_base(ctx)
         # An OSError here reaches the caller's full-transfer fallback.
         apply_remote_metadata(file, part_path)
         replace(part_path, ctx.local_path)

@@ -444,7 +444,8 @@ class TestResync:
             nonlocal call_count
             call_count += 1
             if call_count >= 2:
-                raise _StopLoop("Stop after 2 calls")
+                # A failed cycle does not end the loop; only a cancellation does.
+                raise asyncio.CancelledError
 
         with (
             patch("hsync_client.remote.websocket.CONFIG", config),
@@ -452,7 +453,7 @@ class TestResync:
             patch_sync("CONFIG", config),
             patch_sync("sync", mock_sync),
         ):
-            with contextlib.suppress(_StopLoop):
+            with contextlib.suppress(asyncio.CancelledError):
                 await resync()
             assert call_count >= 2
 

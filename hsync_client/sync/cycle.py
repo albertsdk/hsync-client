@@ -145,17 +145,22 @@ async def periodic_resync(
                     emit_warning_cleared("sync")
                 continue
             log.info(f"{label} ({paths.CONFIG['RESYNC']} sec.)")
-            await sync(
-                p2p_mode=p2p_mode,
-                inventory_observer=inventory_observer,
-                source_resolver=source_resolver,
-            )
+            try:
+                await sync(
+                    p2p_mode=p2p_mode,
+                    inventory_observer=inventory_observer,
+                    source_resolver=source_resolver,
+                )
+            except Exception as e:
+                # The event channel can outlive a failed REST round, so nothing
+                # else would restart this loop: the next tick must still run.
+                log.warning(f"{label} failed, retrying in {interval}s: {e}")
+                continue
             # A cycle completed: the safety net is running again.
             emit_warning_cleared("sync")
     except asyncio.CancelledError:
+        log.debug(stop_msg)
         raise
-    except Exception as e:
-        log.debug(f"{stop_msg}: {e}")
 
 
 @dataclass(frozen=True)
@@ -508,6 +513,14 @@ async def sync(
         _retain_merge_bases(local_files, existing_paths)
 
         partition = _partition_sync_actions(sync_actions)
+
+        # Before the renames: a move can land on the very path whose local
+        # version lost the tie-break.
+        unsaved: list[File] = []
+        conflicts = _preserve_conflicts(sync_actions, inventory_observer, unsaved_out=unsaved)
+        partition.downloads = [
+            f for f in partition.downloads if not any(f is lost for lost in unsaved)
+        ]
         permission_uploads = partition.permission_uploads
         nothing = partition.nothing
 
@@ -537,15 +550,13 @@ async def sync(
             inventory_observer,
         )
 
-        conflicts = _preserve_conflicts(sync_actions, inventory_observer)
-
         _replicate_symlinks(
             partition.symlink_uploads, partition.symlink_downloads, inventory_observer
         )
 
         # Execute transfers in parallel using thread pool
         transfer_counters: dict[str, int] = {
-            "failed": 0,
+            "failed": len(unsaved),
             "downloaded": 0,
             "uploaded": 0,
         }

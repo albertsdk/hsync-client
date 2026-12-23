@@ -23,6 +23,7 @@ from hsync_client.config.constants import (
 )
 from hsync_client.config.model import deletions_are_kept
 from hsync_client.p2p.inventory import InventoryObserver
+from hsync_client.runtime.errors import ConflictCopyError
 from hsync_client.state import sync_state
 from hsync_client.sync import paths
 from hsync_client.sync.collisions import _raw_entry_relpath
@@ -559,6 +560,11 @@ def _apply_deletions(
         trash.prune_if_due()
     for file in deletes:
         if file.filepath and Path(file.filepath).exists():
+            current = File.get(file.filepath) if file.sha256sum else None
+            if current is not None and current.sha256sum != file.sha256sum:
+                # The deletion was decided for the scanned content, not this edit.
+                log.info(f'Not deleting "{file.filepath}": it changed since the scan')
+                continue
             try:
                 delete_local_file(trash, file.filepath)
                 deleted += 1
@@ -586,9 +592,16 @@ def _apply_deletions(
 
 
 def _preserve_conflicts(
-    sync_actions: list[SyncAction], inventory_observer: InventoryObserver
+    sync_actions: list[SyncAction],
+    inventory_observer: InventoryObserver,
+    *,
+    unsaved_out: list[File] | None = None,
 ) -> int:
-    """Save local copies of files a conflicting download is about to overwrite."""
+    """Save local copies of files a conflicting download is about to overwrite.
+
+    Returns the conflicts found. A file whose copy could not be stored is
+    appended to *unsaved_out*: the caller must not download over it.
+    """
     # Preserve locally-modified files before a conflicting download
     # overwrites them (concurrent clocks lost the causal tie-break —
     # there is never a wall-clock winner).
@@ -596,9 +609,15 @@ def _preserve_conflicts(
     for action in sync_actions:
         if action.name == SyncActionName.download and action.conflict:
             conflicts += 1
-            conflict_path = (
-                _save_conflict_copy(action.file) if isinstance(action.file, File) else None
-            )
+            if not isinstance(action.file, File):
+                continue
+            try:
+                conflict_path = _save_conflict_copy(action.file)
+            except ConflictCopyError as e:
+                log.error(f'Not downloading "{action.file.filepath}": {e}')
+                if unsaved_out is not None:
+                    unsaved_out.append(action.file)
+                continue
             if conflict_path:
                 conflict_file = File.get(conflict_path)
                 if conflict_file is not None:

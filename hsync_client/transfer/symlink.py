@@ -8,7 +8,7 @@ from hsync_common.models.symlink import Symlink
 from hsync_common.path_validation import (
     resolve_within,
 )
-from hsync_common.symlink_fs import SymlinkResult, materialize_symlink
+from hsync_common.symlink_fs import SymlinkResult
 from loguru import logger as log
 from requests import RequestException
 
@@ -62,8 +62,9 @@ def materialize_symlink_local(link: Symlink) -> bool:
 
     The link location is confined to LOCAL_BUCKET WITHOUT dereferencing the
     final component; the target must stay inside the bucket (``is_safe_symlink_target``).
-    An existing file/link at the path is replaced; a non-empty directory is
-    refused. Mirrors the inbound-event materialisation (event_dispatch._apply_symlink).
+    An existing link at the path is replaced, a regular file is preserved first
+    (``materialize_symlink_preserving``); a non-empty directory is refused.
+    Mirrors the inbound-event materialisation (event_dispatch._apply_symlink).
     """
     bucket = CONFIG.get("LOCAL_BUCKET", "")
     if not bucket or not link.filepath or link.target is None:
@@ -77,7 +78,10 @@ def materialize_symlink_local(link: Symlink) -> bool:
             f'{ActionLabel.SKIP} Path exceeds this platform limit; skipping symlink "{local}"'
         )
         return False
-    result = materialize_symlink(local, link.target, bucket)
+    # Imported here: the sync package imports the transfer layer.
+    from hsync_client.sync.update import materialize_symlink_preserving
+
+    result = materialize_symlink_preserving(str(local), link.target, bucket)
     if result is SymlinkResult.CREATED:
         log.info(f'{ActionLabel.SYMLINK} Created symlink: "{local}" -> "{link.target}"')
         return True

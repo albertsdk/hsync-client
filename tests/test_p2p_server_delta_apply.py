@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import pytest
@@ -171,3 +173,39 @@ def test_a_boolean_size_is_400(server, field):
 
     assert response.status_code == 400, response.text
     assert (root / "file.bin").read_bytes() == base
+
+
+def test_concurrent_applies_of_one_path_are_serialized(server):
+    """Regression: a second apply rebuilt into the first one's ``.delta.part``."""
+    from hsync_client.p2p import delta
+
+    port, root = server
+    base = _base()
+    first, second = b"X" * 8192, b"Y" * 5000
+    (root / "file.bin").write_bytes(base)
+    original = delta._mark_inbound_origin
+    first_verified, second_verified = threading.Event(), threading.Event()
+
+    def _hook(*args):
+        if first_verified.is_set():
+            second_verified.set()
+        else:
+            first_verified.set()
+            second_verified.wait(1)
+        return original(*args)
+
+    def _send(new: bytes):
+        metadata = _metadata(base, new, payload_size=len(new), ops=_data_op(len(new)))
+        return _apply(port, "file.bin", metadata, new)
+
+    with (
+        patch("hsync_client.p2p.delta._mark_inbound_origin", _hook),
+        ThreadPoolExecutor(2) as pool,
+    ):
+        winner = pool.submit(_send, first)
+        assert first_verified.wait(5)
+        loser = pool.submit(_send, second)
+        assert winner.result().status_code == 200
+        assert loser.result().status_code == 409
+
+    assert (root / "file.bin").read_bytes() == first

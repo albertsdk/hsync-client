@@ -1998,7 +1998,7 @@ class TestRenameShortcut:
 
         from hsync_client.sync.tombstones import _apply_local_rename
 
-        digest = "a" * 64
+        digest = hashlib.sha256(b"content").hexdigest()
         old_path = tmp_path / "x.jpg"
         old_path.write_bytes(b"content")
         new_path = tmp_path / "sub" / "x_2.jpg"

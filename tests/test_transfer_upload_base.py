@@ -251,7 +251,7 @@ class TestUploadFile:
             patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
             patch("hsync_client.transfer.upload._emit_transfer_failed") as failed,
         ):
-            assert upload_file(file, check_size=False) is True
+            assert upload_file(file, check_size=False) is False
 
         failed.assert_called_once_with(
             "upload", file.filepath, "the local file disappeared while uploading"
