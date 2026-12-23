@@ -6,9 +6,7 @@ from __future__ import annotations
 
 import hmac
 import os
-from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
 
 from hsync_common.clock import (
     clamp_incoming_raw_mtime,
@@ -33,67 +31,14 @@ from loguru import logger as log
 
 from hsync_client.config.constants import HSYNCKEEP_FILENAME, ActionLabel
 from hsync_client.p2p.endpoints import core
-from hsync_client.telemetry.events import UiEventName, emit_event
-
-if TYPE_CHECKING:
-    pass
-
-
-# Request Handler
-# =============================================================================
-
-if TYPE_CHECKING:
-    # At type-check time the mixin is treated as a BaseHTTPRequestHandler so the
-    # transport surface (``wfile``/``rfile``/``send_response``/...) is known to
-    # mypy; at runtime it is a plain mixin so the concrete transport (the aiohttp
-    # adapter) supplies its own surface.
-    from http.server import BaseHTTPRequestHandler as _HTTPTransportBase
-
-else:  # pragma: no cover - runtime shim, never instantiated on its own
-    _HTTPTransportBase = object
 from hsync_client.p2p.endpoints.core import (
+    _EndpointHost,
     _first,
 )
+from hsync_client.telemetry.events import UiEventName, emit_event
 
 
-class _MutationEndpointBase(_HTTPTransportBase):
-    """Shared surface the mutating endpoint group relies on."""
-
-    def _mark_origin(self, query: dict, *paths: str) -> str | None:
-        raise NotImplementedError
-
-    def _valid_origin(self, query: dict) -> str | None:
-        raise NotImplementedError
-
-    def _resolve_confined_path(
-        self, rel_path: str, *, resolve_final: bool = True
-    ) -> tuple[str, str] | None:
-        raise NotImplementedError
-
-    def _reject_duplicate_cid(self, origin_cid: str | None) -> bool:
-        raise NotImplementedError
-
-    def _require_bucket(self) -> str | None:
-        raise NotImplementedError
-
-    def _send_json_response(
-        self,
-        status: int,
-        data: Mapping[str, Any] | list[Any],
-        *,
-        extra_headers: Mapping[str, str] | None = None,
-    ) -> None: ...
-
-    def _send_error_response(
-        self,
-        status: int,
-        message: str,
-        *,
-        extra_headers: Mapping[str, str] | None = None,
-    ) -> None: ...
-
-
-class _MutationEndpointsMixin(_MutationEndpointBase):
+class _MutationEndpointsMixin(_EndpointHost):
     """Metadata, rename, delete, directory and symlink endpoints."""
 
     def _parse_optional_int_param(
@@ -223,7 +168,7 @@ class _MutationEndpointsMixin(_MutationEndpointBase):
             if origin_cid:
                 self._mark_origin(query, full_path)
 
-            from hsync_client.utils import set_permissions
+            from hsync_client.utils.permissions import set_permissions
 
             if permissions:
                 set_permissions(full_path, permissions)
@@ -384,7 +329,7 @@ class _MutationEndpointsMixin(_MutationEndpointBase):
             move_base(src_path, dst_path)
 
             if permissions:
-                from hsync_client.utils import set_permissions
+                from hsync_client.utils.permissions import set_permissions
 
                 set_permissions(dst_path, permissions)
             if mtime > 0 and not Path(dst_path).is_dir():
@@ -475,11 +420,9 @@ class _MutationEndpointsMixin(_MutationEndpointBase):
                     # Park what the tree holds first, so a folder a peer removed
                     # stays recoverable here (ADR-0056). Imported here because the
                     # sync engine is a lazy dependency of this module.
-                    from hsync_client.sync.trash import delete_local_tree, store_for_folder
+                    from hsync_client.sync.trash import delete_local_tree, store_for_local_bucket
 
-                    delete_local_tree(
-                        store_for_folder(str(core.CONFIG.get("LOCAL_BUCKET") or "")), full_path
-                    )
+                    delete_local_tree(store_for_local_bucket(core.CONFIG), full_path)
                     rmtree_converging(full_path)
                 finally:
                     end_tree_delete(full_path)
@@ -487,11 +430,9 @@ class _MutationEndpointsMixin(_MutationEndpointBase):
                 # The bytes go to this device's trash first (ADR-0056): a peer's
                 # deletion must stay as recoverable here as a local one. Imported
                 # here because the sync engine is a lazy dependency of this module.
-                from hsync_client.sync.trash import delete_local_file, store_for_folder
+                from hsync_client.sync.trash import delete_local_file, store_for_local_bucket
 
-                delete_local_file(
-                    store_for_folder(str(core.CONFIG.get("LOCAL_BUCKET") or "")), full_path
-                )
+                delete_local_file(store_for_local_bucket(core.CONFIG), full_path)
                 parent = str(Path(full_path).parent)
                 if Path(full_path).name == HSYNCKEEP_FILENAME:
                     # Sentinel removed — the directory is no longer an
@@ -636,7 +577,7 @@ class _MutationEndpointsMixin(_MutationEndpointBase):
             # ``000`` can never lock the master out of its own storage.
             permissions = _first(query, "permissions")
             if permissions:
-                from hsync_client.utils import set_permissions_on_dir
+                from hsync_client.utils.permissions import set_permissions_on_dir
 
                 set_permissions_on_dir(full_path, permissions)
 

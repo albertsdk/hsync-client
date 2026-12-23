@@ -127,7 +127,7 @@ class TestFileEventHandler:
 
         self.handler.on_deleted(FileDeletedEvent(str(marker)))
 
-        assert self.handler._pending_deletes == []
+        assert self.handler._deletes._pending == []
 
     def test_a_regular_file_delete_is_still_buffered(self, tmp_path):
         """The suppression is the marker's only: user files keep propagating."""
@@ -140,7 +140,7 @@ class TestFileEventHandler:
         ):
             self.handler.on_deleted(FileDeletedEvent(str(target)))
 
-        assert self.handler._pending_deletes == [(str(target), False)]
+        assert self.handler._deletes._pending == [(str(target), False)]
 
     # -- on_any_event --
 
@@ -253,7 +253,7 @@ class TestFileEventHandler:
         with (
             patch_sync("CONFIG", config),
             patch_sync("is_hidden_file", return_value=False),
-            patch("hsync_client.sync.file_event_handler.threading.Timer"),
+            patch("hsync_client.sync.delete_coalescer.threading.Timer"),
             patch("hsync_client.remote.websocket.run_coroutine_threadsafe") as mock_run,
             patch_sync("emit_event") as mock_emit,
         ):
@@ -974,7 +974,7 @@ class TestFileEventHandler:
             patch.object(self.handler, "_on_file_ready") as mock_ready,
             patch.object(self.handler, "_broadcast_event"),
             patch.object(self.handler, "_on_deleted"),
-            patch("hsync_client.sync.file_event_handler.threading.Timer"),
+            patch("hsync_client.sync.delete_coalescer.threading.Timer"),
             patch("hsync_client.remote.websocket.run_coroutine_threadsafe"),
         ):
             mock_path_cls.return_value.exists.return_value = True
@@ -1154,7 +1154,7 @@ class TestFileEventHandler:
         with (
             patch_sync("CONFIG", config),
             patch_sync("is_hidden_dir", return_value=False),
-            patch("hsync_client.sync.file_event_handler.threading.Timer"),
+            patch("hsync_client.sync.delete_coalescer.threading.Timer"),
             patch("hsync_client.remote.websocket.run_coroutine_threadsafe") as mock_run,
         ):
             self.handler.on_deleted(event)
@@ -1191,7 +1191,7 @@ class TestFileEventHandler:
             patch_sync("CONFIG", config),
             patch_sync("is_hidden_file", return_value=False),
             patch_sync("is_hidden_dir", return_value=False),
-            patch("hsync_client.sync.file_event_handler.threading.Timer"),
+            patch("hsync_client.sync.delete_coalescer.threading.Timer"),
             patch.object(self.handler, "_broadcast_event") as mock_broadcast,
             patch.object(self.handler, "_on_deleted"),
         ):
@@ -1228,7 +1228,7 @@ class TestFileEventHandler:
         with (
             patch_sync("CONFIG", config),
             patch_sync("is_hidden_file", return_value=False),
-            patch("hsync_client.sync.file_event_handler.threading.Timer"),
+            patch("hsync_client.sync.delete_coalescer.threading.Timer"),
             patch.object(self.handler, "_broadcast_event") as mock_broadcast,
             patch.object(self.handler, "_on_deleted"),
         ):
@@ -1263,7 +1263,7 @@ class TestFileEventHandler:
         with (
             patch_sync("CONFIG", config),
             patch_sync("is_hidden_file", return_value=False),
-            patch("hsync_client.sync.file_event_handler.threading.Timer"),
+            patch("hsync_client.sync.delete_coalescer.threading.Timer"),
             patch.object(self.handler, "_broadcast_event") as mock_broadcast,
             patch.object(self.handler, "_on_deleted") as mock_on_deleted,
         ):
@@ -1308,7 +1308,7 @@ class TestFileEventHandler:
             patch_sync("CONFIG", config),
             patch_sync("is_hidden_file", return_value=False),
             patch_sync("is_hidden_dir", return_value=False),
-            patch("hsync_client.sync.file_event_handler.threading.Timer"),
+            patch("hsync_client.sync.delete_coalescer.threading.Timer"),
             patch.object(self.handler, "_broadcast_event") as mock_broadcast,
             patch.object(self.handler, "_on_deleted"),
         ):
@@ -1345,7 +1345,7 @@ class TestFileEventHandler:
             patch_sync("CONFIG", config),
             patch_sync("is_hidden_file", return_value=False),
             patch_sync("is_hidden_dir", return_value=False),
-            patch("hsync_client.sync.file_event_handler.threading.Timer"),
+            patch("hsync_client.sync.delete_coalescer.threading.Timer"),
             patch.object(self.handler, "_broadcast_event"),
             patch.object(self.handler, "_on_deleted") as mock_on_deleted,
         ):
@@ -2010,7 +2010,7 @@ class TestFileEventHandler:
         with (
             patch_sync("CONFIG", config),
             patch_sync("is_hidden_dir", return_value=False),
-            patch("hsync_client.sync.file_event_handler.threading.Timer"),
+            patch("hsync_client.sync.delete_coalescer.threading.Timer"),
             patch.object(self.handler, "_broadcast_event") as mock_broadcast,
             patch.object(self.handler, "_on_deleted"),
         ):
@@ -2054,7 +2054,7 @@ class TestFileEventHandler:
             patch_sync("CONFIG", config),
             patch_sync("is_hidden_dir", return_value=False),
             patch_sync("is_same_paths", return_value=False),
-            patch("hsync_client.sync.file_event_handler.threading.Timer"),
+            patch("hsync_client.sync.delete_coalescer.threading.Timer"),
             patch.object(self.handler, "_broadcast_event") as mock_broadcast,
             patch.object(self.handler, "_on_deleted"),
         ):
@@ -2088,7 +2088,7 @@ class TestFileEventHandler:
             patch_sync("CONFIG", config),
             patch_sync("is_hidden_dir", return_value=False),
             patch_sync("is_same_paths", return_value=False),
-            patch("hsync_client.sync.file_event_handler.threading.Timer"),
+            patch("hsync_client.sync.delete_coalescer.threading.Timer"),
             patch.object(self.handler, "_broadcast_event") as mock_broadcast,
             patch.object(self.handler, "_on_deleted"),
         ):
@@ -2190,7 +2190,7 @@ class TestFileEventHandler:
             patch_sync("CONFIG", config),
             patch_sync("is_hidden_dir", return_value=False),
             patch_sync("is_same_paths", return_value=False),
-            patch("hsync_client.sync.file_event_handler.threading.Timer"),
+            patch("hsync_client.sync.delete_coalescer.threading.Timer"),
             patch.object(self.handler, "_broadcast_event") as mock_broadcast,
             patch.object(self.handler, "_on_deleted"),
         ):
@@ -2232,7 +2232,7 @@ class TestFileEventHandler:
             patch_sync("CONFIG", config),
             patch_sync("is_hidden_dir", return_value=False),
             patch_sync("is_same_paths", return_value=False),
-            patch("hsync_client.sync.file_event_handler.threading.Timer"),
+            patch("hsync_client.sync.delete_coalescer.threading.Timer"),
             patch.object(self.handler, "_broadcast_event") as mock_broadcast,
             patch.object(self.handler, "_on_deleted"),
         ):
@@ -2275,7 +2275,7 @@ class TestFileEventHandler:
             patch_sync("CONFIG", config),
             patch_sync("is_hidden_dir", return_value=False),
             patch_sync("is_same_paths", return_value=False),
-            patch("hsync_client.sync.file_event_handler.threading.Timer"),
+            patch("hsync_client.sync.delete_coalescer.threading.Timer"),
             patch("hsync_client.sync.file_event_handler.Dir.get", return_value=MagicMock()),
             patch_sync("Path") as mock_path_cls,
             patch.object(self.handler, "_broadcast_event") as mock_broadcast,
@@ -2356,7 +2356,7 @@ class TestRemoteModeOriginLabels:
         with (
             patch_sync("CONFIG", config),
             patch_sync("log") as mock_log,
-            patch("hsync_client.sync.file_event_handler.threading.Timer"),
+            patch("hsync_client.sync.delete_coalescer.threading.Timer"),
             patch.object(self.handler, "_broadcast_event"),
         ):
             self.handler.on_deleted(event)

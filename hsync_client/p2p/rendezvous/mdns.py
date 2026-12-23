@@ -18,7 +18,6 @@ from __future__ import annotations
 import socket
 import threading
 import time
-from collections.abc import Callable
 
 from hsync_common.permissions import local_permissions_are_lossy
 from hsync_common.protocol.handshake import PROTOCOL_VERSION_P2P
@@ -46,16 +45,13 @@ from hsync_client.net.utils import (
     get_local_ip,
 )
 from hsync_client.net.watch import (
-    NetworkChangeMonitor,
     NetworkSignature,
-    get_network_monitor,
     network_signature,
 )
 from hsync_client.p2p.peer_roles import serve_blocks
 from hsync_client.p2p.peers import (
     HSYNC_P2P_LISTEN_PORT,
     PeerManager,
-    get_free_port,
 )
 from hsync_client.p2p.rendezvous.base import RendezvousPlanState
 from hsync_client.p2p.rendezvous.mdns_listener import HsyncServiceListener
@@ -64,12 +60,6 @@ HSYNC_SERVICE_TYPE = "_hsync._tcp.local."
 
 # Rendezvous timeout in seconds.
 RENDEZVOUS_TIMEOUT = RENDEZVOUS_TIMEOUT_DEFAULT
-
-# Join/leave events can arrive in bursts (e.g. a slave reconnecting): instead
-# of re-registering the mDNS TXT record per event, a single refresh runs this
-# many seconds after the last change, so peers see a converged ``connected``
-# count without mDNS churn.
-PRESENCE_REFRESH_COALESCE_S = 2.0
 
 # Minimum spacing between two discovery-triggered re-announcements: a group
 # starting together must produce one extra announcement, not one per device.
@@ -137,7 +127,7 @@ class MdnsRendezvous(RendezvousPlanState):
         Args:
             cid: This client's unique identifier.
             bucket: The bucket name to sync.
-            port: Port to use when acting as master. Use 0 for random port.
+            port: Port to use when acting as master (the bound listener port).
             group: Optional group name for peer filtering.
             use_https: Whether to use HTTPS for communication.
             cert_fingerprint: SHA-256 fingerprint of the SSL certificate (if HTTPS).
@@ -167,8 +157,7 @@ class MdnsRendezvous(RendezvousPlanState):
         self._heartbeat_interval = heartbeat_interval
         # Announces left in the start-up burst (see ``_heartbeat_loop``).
         self._announce_burst = 0
-        # If port is 0, get a random free port
-        self._port = port if port != 0 else get_free_port()
+        self._port = port
         # The addresses this node advertises over mDNS: every active interface,
         # so a peer on any of its networks discovers it directly. Sampled once
         # here and refreshed by the network-change recovery below; the record is
@@ -180,33 +169,15 @@ class MdnsRendezvous(RendezvousPlanState):
         self._local_ip = (
             self._local_addresses.ipv4[0] if self._local_addresses.ipv4 else get_local_ip()
         )
-        self._network_monitor: NetworkChangeMonitor | None = None
         self._network_offline = False
 
         self._zeroconf: Zeroconf | None = None
         self._browser: ServiceBrowser | None = None
         self._service_info: ServiceInfo | None = None
-        self._peer_manager: PeerManager | None = None
-        self._running = False
-
         # Rendezvous logging state: the rendezvous loop polls continuously, so
         # these guards keep the "waiting"/result messages from being repeated
         # on every iteration once nothing relevant changes.
-        self._rendezvous_announced = False
         self._last_rendezvous_state: int | None = None
-
-        # Presence state: the number of WebSocket clients currently connected
-        # to this node (only meaningful while it serves as master) and the
-        # provider that exposes it (installed by the P2P handler once the
-        # WebSocket server is running).
-        self._connected_clients: int = 0
-        self._connected_clients_provider: Callable[[], int] | None = None
-
-        # Debounced record refresh: the TXT ``connected`` count changes on
-        # every slave join/leave, which can happen in bursts. Only the last
-        # change per coalescing window re-registers the record.
-        self._refresh_lock = threading.Lock()
-        self._refresh_timer: threading.Timer | None = None
 
         # Liveness heartbeat: a monotonic counter re-announced every
         # HEARTBEAT_INTERVAL so peers' staleness sweep sees a *changing* TXT
@@ -215,8 +186,6 @@ class MdnsRendezvous(RendezvousPlanState):
         # signal. Tracks the serving state so the heartbeat re-announces the
         # record exactly as it currently is.
         self._heartbeat_counter = 0
-        self._server_ready = False
-        self._endpoint_ready = False
         self._heartbeat_stop = threading.Event()
         self._heartbeat_thread: threading.Thread | None = None
 
@@ -314,8 +283,7 @@ class MdnsRendezvous(RendezvousPlanState):
         # React to address changes for the whole run: the rebuild below is what
         # turns a master stuck in the desktop's "waiting" state back into a
         # reachable one after the host loses and regains connectivity.
-        self._network_monitor = get_network_monitor()
-        self._network_monitor.subscribe(self._on_network_change)
+        self._watch_network()
 
         return self._peer_manager
 
@@ -399,8 +367,7 @@ class MdnsRendezvous(RendezvousPlanState):
         """Update the mDNS service's TXT record in place (no goodbye).
 
         Shared by :meth:`update_server_ready` (server just started),
-        :meth:`update_server_not_ready` (mastership yielded) and
-        :meth:`set_connected_clients` (presence count changed). The update
+        :meth:`update_server_not_ready` (mastership yielded). The update
         sets the local incumbent flag to ``server_ready``: a serving incumbent
         wins the election over newcomers (prevents takeover/split-brain), and a
         yielded node clears it so it is no longer ranked as an incumbent.
@@ -444,37 +411,12 @@ class MdnsRendezvous(RendezvousPlanState):
 
         The count feeds the rendezvous status log line only: the retired
         ``connected`` TXT value is no longer advertised (presence comes from the
-        authoritative group snapshot). A serving master re-registers its record
-        so peers observe the new election state on their next
-        mDNS heartbeat.
+        authoritative group snapshot), so the record needs no refresh.
         """
         count = max(count, 0)
         if count == self._connected_clients:
             return
         self._connected_clients = count
-        # Schedule one record refresh for the burst: rapid join/leave sequences
-        # coalesce into a single mDNS re-registration instead of flooding the
-        # network with one TXT update per event. The rendezvous loop always
-        # reads the live count immediately, so the delay only affects the
-        # record consumers on other peers (who poll mDNS anyway).
-        with self._refresh_lock:
-            if self._refresh_timer is not None:
-                self._refresh_timer.cancel()
-            if self._service_info is None:
-                self._refresh_timer = None
-                return
-            timer = threading.Timer(PRESENCE_REFRESH_COALESCE_S, self._refresh_after_coalesce)
-            self._refresh_timer = timer
-            timer.daemon = True
-            timer.start()
-
-    def _refresh_after_coalesce(self) -> None:
-        """Run the record refresh once the join/leave burst window elapsed."""
-        with self._refresh_lock:
-            self._refresh_timer = None
-            if self._service_info is None:
-                return
-        self._refresh_service(server_ready=self._server_ready, endpoint_ready=self._endpoint_ready)
 
     def _announce_for_new_peer(self) -> None:
         """Re-announce this node shortly after another device was discovered.
@@ -682,9 +624,7 @@ class MdnsRendezvous(RendezvousPlanState):
         # Stop reacting to network changes first: a rebuild that starts now
         # would race the teardown below and leave a fresh Zeroconf instance
         # behind. A callback already in flight bails out on ``_running``.
-        if self._network_monitor is not None:
-            self._network_monitor.unsubscribe(self._on_network_change)
-            self._network_monitor = None
+        self._unwatch_network()
 
         # Stop the heartbeat loop first and wait for a possibly in-flight
         # re-announce (bounded by the zeroconf update_service timeout) so it
@@ -693,12 +633,6 @@ class MdnsRendezvous(RendezvousPlanState):
         if self._heartbeat_thread is not None:
             self._heartbeat_thread.join(timeout=2.0)
             self._heartbeat_thread = None
-
-        # Cancel any pending debounced refresh before touching Zeroconf.
-        with self._refresh_lock:
-            if self._refresh_timer is not None:
-                self._refresh_timer.cancel()
-                self._refresh_timer = None
 
         # Freeze the lifecycle and take ownership of the live resources in one
         # critical section: after ``_running = False`` no rebuild can create a
@@ -781,8 +715,7 @@ class MdnsRendezvous(RendezvousPlanState):
         """
         # A record that announces readiness opens the term before it is
         # serialized, so the value it carries is the one this mandate owns.
-        # ``_peer_manager`` exists only once the plan has been started.
-        manager = getattr(self, "_peer_manager", None)
+        manager = self._peer_manager
         if server_ready and manager is not None:
             manager.note_serving()
         # The addresses advertised for this node (kept current by the
@@ -867,11 +800,7 @@ class MdnsRendezvous(RendezvousPlanState):
         Args:
             timeout: Time to wait for this rendezvous polling window in seconds.
         """
-        if not self._rendezvous_announced:
-            log.info(f"Waiting {timeout}s for peer rendezvous...")
-            self._rendezvous_announced = True
-        else:
-            log.debug(f"Waiting {timeout}s for peer rendezvous...")
+        self._announce_wait(timeout)
         # Wake on a rendezvous change (peer added/updated/removed, local
         # server_ready flip) instead of sleeping the full window: a peer that
         # is already advertising is detected in mDNS time, not after ``timeout``.

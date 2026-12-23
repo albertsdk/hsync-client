@@ -64,6 +64,11 @@ from hsync_client.p2p.ws.events import (
 from hsync_client.p2p.ws.runtime import _get_realtime_executor
 from hsync_client.runtime.errors import ServerBusyError
 from hsync_client.runtime.pools import log_future_error
+from hsync_client.sync.delete_coalescer import (
+    DeleteCoalescer,
+    covered_by_deleted_ancestor_fn,
+    split_stale_deletes,
+)
 from hsync_client.sync.file_event_handler import (
     MODIFIED_DEBOUNCE_INTERVAL,
     SUPPORTS_ON_CLOSED,
@@ -75,12 +80,9 @@ from hsync_client.sync.file_event_handler import (
 )
 from hsync_client.telemetry.events import UiEventName, emit_event
 from hsync_client.transfer.upload_scheduler import PerPathUploadScheduler
-from hsync_client.utils import (
-    cid_suffix,
-    consume_sync_made_dir,
-    ensure_str_path,
-    request_headers,
-)
+from hsync_client.utils.cid import cid_suffix
+from hsync_client.utils.http import request_headers
+from hsync_client.utils.paths import consume_sync_made_dir, ensure_str_path
 
 if TYPE_CHECKING:
     from hsync_client.p2p.ws.server import P2PWebSocketServer
@@ -507,12 +509,7 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         # with no writer fd to close (atomic rename / hard-link / mv-in).
         self._pending_create_timers: dict[str, threading.Timer] = {}
         self._pending_create_timers_lock = threading.Lock()
-        # Delete coalescing: buffered (path, is_directory) pairs pending a
-        # flush guarded by _delete_lock; _delete_timer is the pending Timer.
-        self._pending_deletes: list[tuple[str, bool]] = []
-        self._delete_timer: threading.Timer | None = None
-        self._delete_lock = threading.Lock()
-        self._DELETE_COALESCE_WINDOW_S: float = 0.2
+        self._deletes = DeleteCoalescer(self._flush_pending_deletes)
 
     def mark_receiving(self, filepath: str) -> None:
         """Mark a file as being received from master (to avoid upload echo)."""
@@ -796,7 +793,7 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         return params
 
     def _call_master(self, http_fn, suffix: str, params: dict[str, str]):
-        from hsync_client.utils import get_ssl_verify
+        from hsync_client.utils.http import get_ssl_verify
 
         return http_fn(
             self._master_url(suffix),
@@ -852,7 +849,8 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         master last and win. Serialised and read late, the last request sent
         always carries the directory's final mode.
         """
-        from hsync_client.utils import http_post, path_lock
+        from hsync_client.utils.http import http_post
+        from hsync_client.utils.paths import path_lock
 
         if runtime.CONFIG.get("SYNC_DIRECTION") == "download-only":
             return
@@ -897,12 +895,8 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         delete echo.
         """
         from hsync_client.state.tombstones import clear_deletion
-        from hsync_client.sync.file_event_handler import split_stale_deletes
 
-        with self._delete_lock:
-            pending = self._pending_deletes
-            self._pending_deletes = []
-            self._delete_timer = None
+        pending = self._deletes.drain()
         if not pending:
             return
 
@@ -918,11 +912,7 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         if not pending:
             return
 
-        deleted_dirs = [p for p, is_dir in pending if is_dir]
-
-        def covered_by_deleted_ancestor(path: str) -> bool:
-            prefix = path.rstrip("/") + "/"
-            return any(prefix.startswith(d.rstrip("/") + "/") and d != path for d in deleted_dirs)
+        covered_by_deleted_ancestor = covered_by_deleted_ancestor_fn(pending)
 
         for src_path, is_directory in pending:
             if covered_by_deleted_ancestor(src_path):
@@ -942,7 +932,7 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         deletion: one lost DELETE leaves the two sides diverged until the next
         reconcile, which then re-downloads what should have been removed.
         """
-        from hsync_client.utils import http_delete
+        from hsync_client.utils.http import http_delete
 
         try:
             params = self._master_params(
@@ -965,7 +955,7 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
 
     def _rename_on_master(self, src_path: str, dst_path: str) -> None:
         """Notify master about a file/directory rename."""
-        from hsync_client.utils import http_patch
+        from hsync_client.utils.http import http_patch
 
         try:
             params = self._master_params(
@@ -1231,7 +1221,7 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         except Exception as e:  # pragma: no cover - bookkeeping must never break propagation
             log.debug(f"Could not self-record metadata edit for {src_path}: {e}")
             return
-        from hsync_client.utils import http_patch
+        from hsync_client.utils.http import http_patch
 
         params = self._master_params(
             filename=rel,
@@ -1489,24 +1479,10 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         if not event.is_directory:
             _record_deletion_marker(src_path)
 
-        # Buffer the deletion instead of notifying immediately: the sibling
-        # descendant events (and the directory event itself) arrive within
-        # the coalescing window and fold into a single recursive DELETE.
-        # An identical buffered pair is a duplicate (a directory with its own
-        # watch fires both IN_DELETE, from the parent's watch, and
-        # IN_DELETE_SELF, from its own watch on the same path).
-        with self._delete_lock:
-            entry = (src_path, event.is_directory)
-            if entry in self._pending_deletes:
-                log.debug(f'Duplicate delete skipped (slave): "{src_path}"')
-            else:
-                self._pending_deletes.append(entry)
-            if self._delete_timer is None:
-                self._delete_timer = threading.Timer(
-                    self._DELETE_COALESCE_WINDOW_S, self._flush_pending_deletes
-                )
-                self._delete_timer.daemon = True
-                self._delete_timer.start()
+        # Buffer instead of notifying immediately: the sibling descendant events
+        # (and the directory event itself) arrive within the coalescing window
+        # and fold into a single recursive DELETE.
+        self._deletes.add(src_path, event.is_directory)
 
     def _handle_hidden_move(self, src_path: str, dest_path: str, event) -> bool:
         """Apply the hidden/visible rename rules; True when the move is handled.

@@ -33,7 +33,7 @@ from hsync_common.models.tombstone import (
     relpath_in_bucket,
 )
 
-from hsync_client.config.model import get_tombstone_ttl_days
+from hsync_client.config.model import get_env_settings
 from hsync_client.state.backend import bucket_dir, resolve_bucket_folder
 
 # Per-folder store cache, keyed by the folder UUID.
@@ -53,7 +53,7 @@ def _build_store(folder_id: str, db_path: str) -> TombstoneStore:
     store = TombstoneStore(
         db_path=db_path,
         folder_id=folder_id,
-        ttl_days=get_tombstone_ttl_days(),
+        ttl_days=get_env_settings().tombstone_ttl_days,
         canonical_path=bucket_dir(),
     )
     store.load()
@@ -65,7 +65,7 @@ def get_tombstone_store() -> TombstoneStore:
     """Return the cached store for the local bucket, loading/pruning on first use."""
     resolved = resolve_bucket_folder(bucket_dir())
     if resolved is None:
-        return TombstoneStore(ttl_days=get_tombstone_ttl_days())
+        return TombstoneStore(ttl_days=get_env_settings().tombstone_ttl_days)
     folder_id, db_path = resolved
     return _registry.get_or_create(folder_id, lambda: _build_store(folder_id, db_path))
 

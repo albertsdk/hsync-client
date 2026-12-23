@@ -104,7 +104,7 @@ not an authority: every node applies the same causal vector-clock arbitration
 - **Relay refusal is surfaced** once per master after every direct candidate failed (`_warn_relay_unavailable`, `relay_unavailable` usually from a node with `--no-relay`).
 - **Relay keepalive**: two pings (control stream at a third of the node's QUIC idle so one lost ping cannot idle-terminate the tunnel; data stream to keep the node's idle pump). TLS/TCP relay streams are pinned to one resolved IP so every attach reaches the node instance holding the `relay_id`.
 - **A relayed slave caps its transfer pool** (`MAX_CONCURRENT_TRANSFERS_RELAY`, restored on a direct path *before* the RTT refresh — autotune re-derives only keys it manages). Relayed peers all arrive from loopback, so admission buckets key on `relay:<cid>` (`hsync_client/p2p/endpoints/transport.py::_admission_key`).
-- **Network change closes the slave WSS** (`_NetworkCloseWaker`) and an advertised-endpoint change closes it too (`_MasterEndpointGuard`), so the loop re-selects instead of blackholing until keepalive timeout.
+- **Network change closes the slave WSS** (`NetworkWaker`) and an advertised-endpoint change closes it too (`_MasterEndpointGuard`), so the loop re-selects instead of blackholing until keepalive timeout.
 - The shared HTTP session retries a dropped connection for idempotent methods only (`hsync_client/utils/http.py::_retry_policy`); an upload is never replayed blindly.
 
 ### Master serving

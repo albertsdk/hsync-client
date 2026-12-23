@@ -8,7 +8,7 @@ two layers:
 
 * **decision leaves (pure, no I/O)** — ``_compare_files`` (the per-file causal
   matrix, one call per file present on both sides), ``_tombstone_clock_dominates``
-  / ``_tombstone_deletes_local`` (ADR-0003 deletion proof) and
+  (ADR-0003 deletion proof) and
   ``_parse_advertised_version`` (wire ``version`` decode).
 * **bulk diff (integration)** — ``get_sync_actions(..., persist_state=False)``
   over a synthetic steady-state listing (``in_sync`` on every file): the honest
@@ -51,7 +51,6 @@ from hsync_client.state.backend import reset_bucket_folder_cache
 from hsync_client.sync.paths import (
     _parse_advertised_version,
     _tombstone_clock_dominates,
-    _tombstone_deletes_local,
 )
 from hsync_client.sync.reconcile import _compare_files, get_sync_actions
 
@@ -196,12 +195,6 @@ def main() -> None:
         assert _tombstone_clock_dominates(tomb_bad, {cid_a: 1}) is False
         assert _tombstone_clock_dominates(tomb_empty, None) is False
 
-    def op_tomb_delete() -> None:
-        assert _tombstone_deletes_local(tomb_dom, {cid_a: 1}) is True
-
-    def op_tomb_keep() -> None:
-        assert _tombstone_deletes_local(tomb_sub, {cid_a: 3}) is False
-
     adv_valid = {
         "vclock": {cid_a: 1},
         "version_id": "deadbeef",
@@ -229,8 +222,6 @@ def main() -> None:
         measure("tombstone_clock_dominates(dom)", op_tomb_dominates, count=count),
         measure("tombstone_clock_dominates(sub)", op_tomb_not_dominates, count=count),
         measure("tombstone_clock_dominates(invalid)", op_tomb_invalid, count=count),
-        measure("tombstone_deletes_local(delete)", op_tomb_delete, count=count),
-        measure("tombstone_deletes_local(keep)", op_tomb_keep, count=count),
         measure("parse_advertised_version(valid)", op_parse_valid, count=count),
         measure("parse_advertised_version(absent)", op_parse_absent, count=count),
         measure("parse_advertised_version(malformed)", op_parse_malformed, count=count),

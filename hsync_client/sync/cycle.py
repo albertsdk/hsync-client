@@ -76,9 +76,7 @@ from hsync_client.telemetry.events import (
     end_activity,
 )
 from hsync_client.telemetry.plan_events import emit_sync_plan
-from hsync_client.utils import (
-    classify_connection_error,
-)
+from hsync_client.utils.http import classify_connection_error
 
 
 async def periodic_resync(
@@ -270,7 +268,7 @@ def _finalize_cycle(
         conflicts=conflicts,
         **send_report,
     )
-    from hsync_client.utils import _write_ready_file as _signal_ready
+    from hsync_client.utils.ready import _write_ready_file as _signal_ready
 
     _signal_ready()
     return SyncCycleResult(
@@ -416,10 +414,6 @@ async def sync(
     # Import here to avoid circular import
     from hsync_client.transfer.common import nothing_to_do
 
-    # Rebinding the cycle bookkeeping is module state, not a local: without the
-    # declaration Python would bind a local and the watchdog would always see
-    # None (i.e. silently report "idle" for a stuck cycle).
-
     inventory_observer = inventory_observer or NOOP_INVENTORY_OBSERVER
 
     # Check the bucket root and its marker before anything touches the state
@@ -514,18 +508,14 @@ async def sync(
         _retain_merge_bases(local_files, existing_paths)
 
         partition = _partition_sync_actions(sync_actions)
-        downloads = partition.downloads
-        uploads = partition.uploads
         permission_uploads = partition.permission_uploads
         nothing = partition.nothing
-        symlink_uploads = partition.symlink_uploads
-        symlink_downloads = partition.symlink_downloads
-        tombstone_deletes = partition.tombstone_deletes
-        guarded_deletes = partition.guarded_deletes
-        delete_remotes = partition.delete_remotes
 
         downloads, tombstone_deletes, uploads, delete_remotes, renamed = _apply_offline_renames(
-            downloads, tombstone_deletes, uploads, delete_remotes
+            partition.downloads,
+            partition.tombstone_deletes,
+            partition.uploads,
+            partition.delete_remotes,
         )
 
         # Log files that are already in sync (no I/O needed)
@@ -540,7 +530,7 @@ async def sync(
 
         deleted, guard_tripped = _apply_deletions(
             tombstone_deletes,
-            guarded_deletes,
+            partition.guarded_deletes,
             delete_remotes,
             local_files,
             remote_files,
@@ -549,7 +539,9 @@ async def sync(
 
         conflicts = _preserve_conflicts(sync_actions, inventory_observer)
 
-        _replicate_symlinks(symlink_uploads, symlink_downloads, inventory_observer)
+        _replicate_symlinks(
+            partition.symlink_uploads, partition.symlink_downloads, inventory_observer
+        )
 
         # Execute transfers in parallel using thread pool
         transfer_counters: dict[str, int] = {

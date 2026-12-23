@@ -65,18 +65,6 @@ if TYPE_CHECKING:
     from hsync_client.p2p.sources import P2PSourceService
 
 
-# Request Handler
-# =============================================================================
-
-if TYPE_CHECKING:
-    # At type-check time the mixin is treated as a BaseHTTPRequestHandler so the
-    # transport surface (``wfile``/``rfile``/``send_response``/...) is known to
-    # mypy; at runtime it is a plain mixin so the concrete transport (the aiohttp
-    # adapter) supplies its own surface.
-    from http.server import BaseHTTPRequestHandler as _HTTPTransportBase
-
-else:  # pragma: no cover - runtime shim, never instantiated on its own
-    _HTTPTransportBase = object
 from hsync_client.p2p.endpoints.auxiliary import _AuxEndpointsMixin
 from hsync_client.p2p.endpoints.core import (
     P2PServerMode,
@@ -102,27 +90,6 @@ class P2PEndpointMixin(
     ``client_address``, ``close_connection`` and the ``server`` context. This
     is what lets the data plane run unchanged on the unified aiohttp listener.
     """
-
-    # HTTP/1.1 keep-alive: connections are reused across requests instead of
-    # paying a TCP+TLS handshake per request (the dominant per-file cost for
-    # many-small-files P2P syncs). Every response path MUST frame its body
-    # with an accurate Content-Length (or close the connection) to stay
-    # persistent-connection compliant — _send_json_response always sets it.
-    # Idle connections are reaped by ``timeout`` below.
-    protocol_version = "HTTP/1.1"
-
-    # TCP_NODELAY on every accepted connection: with keep-alive the response
-    # body is a second small write on a socket whose header segment is not
-    # yet ACKed, so Nagle would park it behind the peer's delayed ACK — a
-    # ~40 ms stall on EVERY small response (measured by
-    # scripts/dev/benchmark_p2p_transfers.py: 24 req/s with Nagle vs hundreds
-    # without). HTTP/1.0's close-per-request masked this because each request
-    # started on a fresh socket with no unacknowledged data.
-    disable_nagle_algorithm = True
-
-    # Seconds of read-silence after which an idle keep-alive connection is
-    # closed (see P2P_HANDLER_IDLE_TIMEOUT_S).
-    timeout = core.P2P_HANDLER_IDLE_TIMEOUT_S
 
     def log_message(self, format: str, *args) -> None:
         """Override to use our logger instead of stderr."""
@@ -170,29 +137,6 @@ class P2PEndpointMixin(
     ) -> None:
         """Send an error response."""
         self._send_json_response(status, {"error": message}, extra_headers=extra_headers)
-
-    # -- Chunked streaming (for responses of unknown length) ----------------
-    #
-    # The listing endpoint cannot know its body size without materialising the
-    # whole array, so it streams instead. These helpers frame the body as
-    # ``Transfer-Encoding: chunked`` (valid for the HTTP/1.1 keep-alive the
-    # transport is built around); the aiohttp transport overrides them because
-    # its StreamResponse frames the body itself.
-
-    def _begin_chunked_json(self) -> None:
-        """Start a chunked ``application/json`` 200 response."""
-        self.send_response(core.HTTP_OK)
-        self.send_header("Content-Type", CONTENT_TYPE_JSON)
-        self.send_header("Transfer-Encoding", "chunked")
-        self.end_headers()
-
-    def _write_chunk(self, data: bytes) -> None:
-        """Write one chunk (hex length, CRLF, payload, CRLF)."""
-        self.wfile.write(b"%x\r\n" % len(data) + data + b"\r\n")
-
-    def _end_chunked(self) -> None:
-        """Write the terminating zero-length chunk."""
-        self.wfile.write(b"0\r\n\r\n")
 
     def _send_error_response_safe(self, status: int, message: str) -> None:
         """Send an error response, silently swallowing socket/SSL failures.
@@ -250,10 +194,7 @@ class P2PEndpointMixin(
             self._touch_presence_session()
             return True
 
-        if self.headers.get("Content-Length") or self.headers.get("Transfer-Encoding"):
-            self._reject_unread_body(core.HTTP_UNAUTHORIZED, "Unauthorized")
-        else:
-            self._send_error_response(core.HTTP_UNAUTHORIZED, "Unauthorized")
+        self._refuse(core.HTTP_UNAUTHORIZED, "Unauthorized")
         return False
 
     def _touch_presence_session(self) -> None:
@@ -274,15 +215,7 @@ class P2PEndpointMixin(
             return self._check_auth()
         if core.CONFIG.get("P2P_ALLOW_UNAUTHENTICATED_WRITES", False):
             return True
-        if self.headers.get("Content-Length") or self.headers.get("Transfer-Encoding"):
-            self._reject_unread_body(
-                core.HTTP_FORBIDDEN,
-                "Unauthenticated P2P writes are disabled",
-            )
-        else:
-            self._send_error_response(
-                core.HTTP_FORBIDDEN, "Unauthenticated P2P writes are disabled"
-            )
+        self._refuse(core.HTTP_FORBIDDEN, "Unauthenticated P2P writes are disabled")
         return False
 
     def _is_seeder(self) -> bool:
@@ -292,13 +225,9 @@ class P2PEndpointMixin(
         # Unsupported seeder requests are never parsed or drained. Closing the
         # connection prevents an unread mutation body becoming a second request.
         self.close_connection = True
-        body = compact_json_bytes({"error": "Method not allowed"})
-        self.send_response(core.HTTP_METHOD_NOT_ALLOWED)
-        self.send_header("Allow", "GET")
-        self.send_header("Content-Type", CONTENT_TYPE_JSON)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        self._send_error_response(
+            core.HTTP_METHOD_NOT_ALLOWED, "Method not allowed", extra_headers={"Allow": "GET"}
+        )
 
     def _reject_temporary_bucket(self, path: str, *, body: bool = False) -> bool:
         """A temporary host serves only the bucket it was started for.
@@ -322,11 +251,7 @@ class P2PEndpointMixin(
             f"{ActionLabel.SECURITY} Refused a temporary-share request for bucket "
             f"{bucket!r} (serving {expected!r})"
         )
-        message = "Bucket not found"
-        if body and (self.headers.get("Content-Length") or self.headers.get("Transfer-Encoding")):
-            self._reject_unread_body(core.HTTP_NOT_FOUND, message)
-        else:
-            self._send_error_response(core.HTTP_NOT_FOUND, message)
+        self._refuse(core.HTTP_NOT_FOUND, "Bucket not found", body=body)
         return True
 
     def _temporary_route_known(self, path: str, method: str) -> bool:
@@ -384,11 +309,9 @@ class P2PEndpointMixin(
             f"{ActionLabel.SECURITY} Refused {operation!r} on a temporary share "
             f"serving direction={direction}"
         )
-        message = "Operation not allowed in this temporary share"
-        if body and (self.headers.get("Content-Length") or self.headers.get("Transfer-Encoding")):
-            self._reject_unread_body(core.HTTP_FORBIDDEN, message)
-        else:
-            self._send_error_response(core.HTTP_FORBIDDEN, message)
+        self._refuse(
+            core.HTTP_FORBIDDEN, "Operation not allowed in this temporary share", body=body
+        )
         return True
 
     def _begin_mutation(self) -> tuple[str, dict] | None:
@@ -691,6 +614,19 @@ class P2PEndpointMixin(
                 return
         self._send_json_response(core.HTTP_OK, response)
 
+    def _refuse(self, status: int, message: str, *, body: bool = True) -> None:
+        """Answer a gate refusal, dropping the connection when a body is pending.
+
+        A request that announces a body (``Content-Length``/``Transfer-Encoding``)
+        was refused before it was read, so it is rejected through
+        :meth:`_reject_unread_body`; otherwise a plain error response suffices.
+        ``body=False`` skips the check for verbs that never carry one.
+        """
+        if body and (self.headers.get("Content-Length") or self.headers.get("Transfer-Encoding")):
+            self._reject_unread_body(status, message)
+        else:
+            self._send_error_response(status, message)
+
     def _reject_unread_body(self, status: int, message: str) -> None:
         """Reject a request before reading its body and disable connection reuse."""
         self.close_connection = True
@@ -897,12 +833,7 @@ class P2PEndpointMixin(
         try:
             form_fields, file_meta = parser.parse(_file_open)
             if raw_file is not None:
-                try:
-                    raw_file.flush()
-                    os.fsync(raw_file.fileno())
-                except OSError:
-                    pass
-                raw_file.close()
+                core._sync_and_close(raw_file)
                 raw_file = None
 
             if file_meta is None or literal_path is None:

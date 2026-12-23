@@ -3,7 +3,8 @@
 """Offline deletion planning and application."""
 
 import threading
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
@@ -25,7 +26,7 @@ from hsync_client.p2p.inventory import InventoryObserver
 from hsync_client.state import sync_state
 from hsync_client.sync import paths
 from hsync_client.sync.collisions import _raw_entry_relpath
-from hsync_client.sync.failures import _download_deferred, _is_permanently_failed
+from hsync_client.sync.failures import should_skip_download
 from hsync_client.sync.listings import (
     _existing_file_paths,
     get_tombstones_remote,
@@ -37,7 +38,7 @@ from hsync_client.sync.tombstones import (
     _apply_remote_rename,
     split_rename_pairs,
 )
-from hsync_client.sync.trash import TrashStore, delete_local_file, store_for_folder
+from hsync_client.sync.trash import TrashStore, delete_local_file, store_for_local_bucket
 from hsync_client.sync.update import _save_conflict_copy
 from hsync_client.telemetry.events import (
     UiEventName,
@@ -341,10 +342,10 @@ def simulate_cycle_tombstones(
     """
     from hsync_common.models.tombstone_store import TombstoneStore
 
-    from hsync_client.config.model import get_tombstone_ttl_days
+    from hsync_client.config.model import get_env_settings
     from hsync_client.state.tombstones import get_payload
 
-    store = TombstoneStore(ttl_days=get_tombstone_ttl_days())
+    store = TombstoneStore(ttl_days=get_env_settings().tombstone_ttl_days)
     store.merge(get_payload())
     store.merge(cast("dict[str, TombstoneEntry]", remote_tombstones))
     if plan.entries and not guard_tripped and not deletions_are_kept(paths.CONFIG):
@@ -396,74 +397,71 @@ def _reconcile_tombstones(
     return existing_paths, tombstones, guard_tripped
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class _SyncPartition:
     """One-pass buckets of the sync actions, ready for execution."""
 
-    downloads: list
-    uploads: list
-    permission_uploads: list
-    nothing: list
-    symlink_uploads: list
-    symlink_downloads: list
-    tombstone_deletes: list
-    guarded_deletes: list
-    delete_remotes: list
+    downloads: list = field(default_factory=list)
+    uploads: list = field(default_factory=list)
+    permission_uploads: list = field(default_factory=list)
+    nothing: list = field(default_factory=list)
+    symlink_uploads: list = field(default_factory=list)
+    symlink_downloads: list = field(default_factory=list)
+    tombstone_deletes: list = field(default_factory=list)
+    guarded_deletes: list = field(default_factory=list)
+    delete_remotes: list = field(default_factory=list)
 
 
 def _partition_sync_actions(sync_actions: list[SyncAction]) -> _SyncPartition:
     """Bucket actions by type in a single pass; drop permanently-failed downloads."""
     # No raw ``deletes`` bucket: the value execution consumes is rebuilt after
     # the mass-deletion guard as ``tombstone_deletes + guarded_deletes``.
-    downloads: list = []
-    uploads: list = []
-    permission_uploads: list = []
-    nothing: list = []
-    symlink_uploads: list = []
-    symlink_downloads: list = []
-    tombstone_deletes: list = []
-    guarded_deletes: list = []
-    delete_remotes: list = []
+    part = _SyncPartition()
     for a in sync_actions:
         match a.name:
             case SyncActionName.download:
-                downloads.append(a.file)
+                part.downloads.append(a.file)
             case SyncActionName.upload:
-                if a.permissions_only:
-                    permission_uploads.append(a.file)
-                else:
-                    uploads.append(a.file)
+                (part.permission_uploads if a.permissions_only else part.uploads).append(a.file)
             case SyncActionName.delete:
-                if a.tombstone_confirmed:
-                    tombstone_deletes.append(a.file)
-                else:
-                    guarded_deletes.append(a.file)
+                (part.tombstone_deletes if a.tombstone_confirmed else part.guarded_deletes).append(
+                    a.file
+                )
             case SyncActionName.delete_remote:
-                delete_remotes.append(a.file)
+                part.delete_remotes.append(a.file)
             case SyncActionName.nothing:
-                nothing.append(a.file)
+                part.nothing.append(a.file)
             case SyncActionName.upload_symlink:
-                symlink_uploads.append(a.file)
+                part.symlink_uploads.append(a.file)
             case SyncActionName.download_symlink:
-                symlink_downloads.append(a.file)
+                part.symlink_downloads.append(a.file)
 
     # Drop downloads that already failed permanently earlier in this same
     # cycle (e.g. two sync_actions entries for the same file, or a real-time
     # event re-queuing it while the full sync is running).
-    downloads = [
-        f for f in downloads if not _is_permanently_failed(f) and not _download_deferred(f)
-    ]
-    return _SyncPartition(
-        downloads=downloads,
-        uploads=uploads,
-        permission_uploads=permission_uploads,
-        nothing=nothing,
-        symlink_uploads=symlink_uploads,
-        symlink_downloads=symlink_downloads,
-        tombstone_deletes=tombstone_deletes,
-        guarded_deletes=guarded_deletes,
-        delete_remotes=delete_remotes,
-    )
+    part.downloads = [f for f in part.downloads if not should_skip_download(f)]
+    return part
+
+
+def _apply_renames(
+    new_entries: list[File],
+    old_entries: list[File],
+    apply: Callable[[File, File], bool],
+) -> tuple[list[File], list[File], int]:
+    """Pair identical-content new/old entries and move them with *apply*.
+
+    A failed move puts both halves back on the ordinary path. Returns the
+    remaining ``(new_entries, old_entries)`` and the number of moves applied.
+    """
+    pairs, new_entries, old_entries = split_rename_pairs(new_entries, old_entries)
+    renamed = 0
+    for old_file, new_file in pairs:
+        if apply(old_file, new_file):
+            renamed += 1
+        else:
+            old_entries.append(old_file)
+            new_entries.append(new_file)
+    return new_entries, old_entries, renamed
 
 
 def _apply_offline_renames(
@@ -475,30 +473,20 @@ def _apply_offline_renames(
     """Move tombstone-confirmed renames on both sides; return the mutated lists + count."""
     # A rename performed elsewhere arrives as a tombstone-confirmed delete
     # of the old path plus a download of the new one: move the file instead
-    # of deleting and re-transferring identical bytes. A failed move puts
-    # both halves back on the ordinary path.
-    rename_pairs, downloads, tombstone_deletes = split_rename_pairs(downloads, tombstone_deletes)
-    renamed = 0
-    for old_file, new_file in rename_pairs:
-        if _apply_local_rename(old_file, new_file):
-            renamed += 1
-        else:
-            tombstone_deletes.append(old_file)
-            downloads.append(new_file)
+    # of deleting and re-transferring identical bytes.
+    downloads, tombstone_deletes, renamed = _apply_renames(
+        downloads, tombstone_deletes, _apply_local_rename
+    )
 
     # The mirror case: a rename performed HERE while this peer was offline
     # arrives as a tombstone-confirmed delete of the stale remote old path
     # plus an upload of the new one. Both entries advertise the same
     # content, so moving the remote copy converges without re-sending the
-    # bytes. A refused move puts both halves back on the ordinary path.
-    remote_rename_pairs, uploads, delete_remotes = split_rename_pairs(uploads, delete_remotes)
-    for old_file, new_file in remote_rename_pairs:
-        if _apply_remote_rename(old_file, new_file):
-            renamed += 1
-        else:
-            delete_remotes.append(old_file)
-            uploads.append(new_file)
-    return downloads, tombstone_deletes, uploads, delete_remotes, renamed
+    # bytes.
+    uploads, delete_remotes, remote_renamed = _apply_renames(
+        uploads, delete_remotes, _apply_remote_rename
+    )
+    return downloads, tombstone_deletes, uploads, delete_remotes, renamed + remote_renamed
 
 
 def _trash_store_for_current_folder() -> TrashStore | None:
@@ -508,7 +496,7 @@ def _trash_store_for_current_folder() -> TrashStore | None:
     inside the shared tree — is shared with the realtime handlers through
     ``hsync_client/sync/trash.py::store_for_folder``.
     """
-    return store_for_folder(str(paths.CONFIG.get("LOCAL_BUCKET") or ""))
+    return store_for_local_bucket(paths.CONFIG)
 
 
 def _apply_deletions(

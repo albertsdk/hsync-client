@@ -50,7 +50,7 @@ from hsync_client.sync.maintenance import bucket_availability
 from hsync_client.sync.reconcile import get_sync_actions
 from hsync_client.sync.sentinels import ensure_hsynckeep_files
 from hsync_client.sync.tombstones import split_rename_pairs
-from hsync_client.utils import reset_bandwidth_throttle
+from hsync_client.utils.throttle import reset_bandwidth_throttle
 
 _BANDWIDTH_KEY = Literal["MAX_BANDWIDTH_UPLOAD", "MAX_BANDWIDTH_DOWNLOAD"]
 

@@ -27,7 +27,7 @@ from hsync_client.sync.deletions import (
     _consume_emptied_deletion_override as sync_module__consume_emptied_deletion_override,
 )
 from hsync_client.sync.listings import get_files_local, push_tombstones_remote
-from hsync_client.sync.paths import _tombstone_deletes_local
+from hsync_client.sync.paths import _tombstone_clock_dominates
 from hsync_client.sync.reconcile import get_sync_actions
 from hsync_client.sync.update import _save_conflict_copy
 from tests.sync_owner import patch_sync, sync_module_for
@@ -1060,42 +1060,42 @@ class TestSyncCycleFlag:
 
 
 class TestTombstoneDecision:
-    """Unit tests for the causal _tombstone_deletes_local rule (ADR-0003)."""
+    """Unit tests for the causal _tombstone_clock_dominates rule (ADR-0003)."""
 
     def test_tombstone_dominates_deletes(self):
         """A tombstone clock dominating the local clock is positive proof the
         local copy is a stale ancestor: delete (wall clock never consulted)."""
         entry = {"vclock": {"A": 3, "B": 1}, "ts": 1, "sha256": "abc"}
-        assert _tombstone_deletes_local(entry, {"A": 3}) is True
+        assert _tombstone_clock_dominates(entry, {"A": 3}) is True
 
     def test_equal_clock_keeps(self):
         """An equal clock carries no descent proof: never delete on its say-so."""
         entry = {"vclock": {"A": 3}, "ts": 999999, "sha256": "abc"}
-        assert _tombstone_deletes_local(entry, {"A": 3}) is False
+        assert _tombstone_clock_dominates(entry, {"A": 3}) is False
 
     def test_local_concurrent_edit_keeps(self):
         """A local edit concurrent with the deletion is an intentional
         re-creation: keep/upload regardless of timestamps."""
         entry = {"vclock": {"A": 2}, "ts": 5000, "sha256": "abc"}
-        assert _tombstone_deletes_local(entry, {"B": 2}) is False
+        assert _tombstone_clock_dominates(entry, {"B": 2}) is False
 
     def test_local_dominates_keeps(self):
         """A local clock dominating the tombstone means the re-creation
         happened after the deletion: keep."""
         entry = {"vclock": {"A": 2}, "ts": 5000, "sha256": "abc"}
-        assert _tombstone_deletes_local(entry, {"A": 3, "B": 1}) is False
+        assert _tombstone_clock_dominates(entry, {"A": 3, "B": 1}) is False
 
     def test_missing_vclock_keeps(self):
         """A marker without a valid causal clock carries no proof of deletion
         ancestry — never delete local data on its say-so."""
         entry = {"ts": 999999, "sha256": "abc"}
-        assert _tombstone_deletes_local(entry, None) is False
+        assert _tombstone_clock_dominates(entry, None) is False
 
     def test_empty_local_clock_is_dominated(self):
         """A local file with no recorded history is an ancestor of any
         non-empty tombstone clock: delete."""
         entry = {"vclock": {"A": 1}, "ts": 1, "sha256": "abc"}
-        assert _tombstone_deletes_local(entry, None) is True
+        assert _tombstone_clock_dominates(entry, None) is True
 
 
 class TestMassDeletionGuard:

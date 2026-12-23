@@ -6,12 +6,14 @@
 from __future__ import annotations
 
 import re
+from types import SimpleNamespace
 
 import pytest
 from hsync_common.protocol.tls_trust import TrustPolicy
 
 from hsync_client.config.model import EnvSettings
 from hsync_client.trust import server as server_trust
+from hsync_client.trust import server_resolution as trust_mod
 from hsync_client.trust.messages import (
     mismatch_guidance,
     server_mismatch_guidance,
@@ -22,7 +24,6 @@ from hsync_client.trust.server import (
     ServerTrustStore,
     default_server_trust_path,
     fetch_server_fingerprint,
-    resolve_server_trust,
 )
 
 _FP_A = "a" * 64
@@ -84,6 +85,12 @@ class TestServerTrustStore:
         assert default_server_trust_path() == target
 
 
+def _set_env_trust(monkeypatch, value: str | None) -> None:
+    """Make both ``HSYNC_*_TRUST`` env settings read as ``value``."""
+    settings = SimpleNamespace(server_trust=value, rendezvous_server_trust=value)
+    monkeypatch.setattr(trust_mod, "get_env_settings", lambda: settings)
+
+
 class TestResolveServerTrust:
     @pytest.mark.parametrize(
         ("policy", "fingerprints", "tofu", "verify_ssl", "expected"),
@@ -96,17 +103,13 @@ class TestResolveServerTrust:
             ("ask", (), False, True, TrustPolicy.ask),
         ],
     )
-    def test_precedence(self, policy, fingerprints, tofu, verify_ssl, expected):
-        assert (
-            resolve_server_trust(policy, fingerprints, tofu, verify_ssl, env_default=None)
-            is expected
-        )
+    def test_precedence(self, monkeypatch, policy, fingerprints, tofu, verify_ssl, expected):
+        _set_env_trust(monkeypatch, None)
+        assert trust_mod._resolve_server_trust(policy, fingerprints, tofu, verify_ssl) is expected
 
-    def test_env_default_is_used_when_no_flag(self):
-        assert (
-            resolve_server_trust(None, (), False, True, env_default="accept-new")
-            is TrustPolicy.accept_new
-        )
+    def test_env_default_is_used_when_no_flag(self, monkeypatch):
+        _set_env_trust(monkeypatch, "accept-new")
+        assert trust_mod._resolve_server_trust(None, (), False, True) is TrustPolicy.accept_new
 
 
 class TestTrustPolicyResolutionParity:
@@ -134,10 +137,7 @@ class TestTrustPolicyResolutionParity:
     def test_transports_agree(
         self, monkeypatch, policy, fingerprints, tofu, verify_ssl, env_default
     ):
-        from hsync_client.trust import server_resolution as trust_mod
-
-        monkeypatch.setattr(trust_mod, "get_rendezvous_server_trust", lambda: env_default)
-        monkeypatch.setattr(trust_mod, "get_server_trust", lambda: env_default)
+        _set_env_trust(monkeypatch, env_default)
 
         rendezvous = trust_mod._resolve_rendezvous_server_trust(
             policy, fingerprints, tofu, verify_ssl

@@ -806,14 +806,14 @@ class TestDownloadSizeCap:
         }
 
     def test_write_cap_disabled_uses_declared_only(self):
-        from hsync_client.utils import inbound_size_cap
+        from hsync_client.utils.paths import inbound_size_cap
 
         assert inbound_size_cap(100, 0) == 100
         assert inbound_size_cap(0, 0) is None
         assert inbound_size_cap(None, 0) is None
 
     def test_write_cap_enabled_bounds_declaration(self):
-        from hsync_client.utils import inbound_size_cap
+        from hsync_client.utils.paths import inbound_size_cap
 
         assert inbound_size_cap(100, 50) == 50  # min(declared, cap)
         assert inbound_size_cap(30, 50) == 30

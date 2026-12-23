@@ -5,6 +5,7 @@
 from pathlib import Path
 from shutil import copy2
 
+from hsync_common.models.arbitration import conflicted_copy_name
 from hsync_common.models.dir import Dir
 from hsync_common.models.file import (
     File,
@@ -16,7 +17,6 @@ from hsync_common.models.version import (
 )
 from hsync_common.path_validation import (
     resolve_within,
-    validate_remote_relpath,
 )
 from loguru import logger as log
 
@@ -33,10 +33,8 @@ from hsync_client.state import sync_state
 from hsync_client.sync import paths
 from hsync_client.sync.failures import (
     _clear_download_deferral,
-    _download_deferred,
-    _is_permanently_failed,
-    _record_download_deferral,
-    _record_permanent_download_failure,
+    record_download_error,
+    should_skip_download,
 )
 from hsync_client.sync.paths import (
     _directory_permissions_diverge,
@@ -52,12 +50,8 @@ from hsync_client.telemetry.events import (
     UiEventName,
     emit_event,
 )
-from hsync_client.utils import (
-    make_dirs_recorded,
-    set_permissions,
-    set_permissions_on_dir,
-)
-from hsync_client.utils.paths import absolute_path_length_ok
+from hsync_client.utils.paths import absolute_path_length_ok, make_dirs_recorded
+from hsync_client.utils.permissions import set_permissions, set_permissions_on_dir
 
 
 def _save_conflict_copy(file: File) -> str | None:
@@ -103,11 +97,7 @@ def _save_conflict_copy(file: File) -> str | None:
 
     if not src_path.exists():
         return None
-    from hsync_common.models.arbitration import conflicted_copy_name
-    from hsync_common.time_utils import conflict_timestamp
-
-    ts = conflict_timestamp()
-    conflict_path = conflicted_copy_name(str(src_path), paths.CONFIG.get("CID", ""), ts)
+    conflict_path = conflicted_copy_name(str(src_path), paths.CONFIG.get("CID", ""))
     try:
         copy2(str(src_path), conflict_path)
         log.warning(
@@ -144,17 +134,12 @@ def update_dir(data: dict, *, create: bool = True) -> Dir | None:
         Dir object representing the local directory, or None if invalid or
         absent while ``create`` is False.
     """
-    # Remote event data is untrusted input: refuse unsafe paths.
-    if validate_remote_relpath(str(data.get("path", ""))) is None:
-        log.warning(
-            f'{ActionLabel.SECURITY} Rejected unsafe remote directory: "{data.get("path")}"'
-        )
-        return None
-    # Lexical safety is not enough: a symlink *inside* the bucket could still
-    # redirect the mkdir/permission change outside it.
+    # Remote event data is untrusted input: ``resolve_within`` refuses unsafe
+    # relpaths and, beyond lexical safety, a symlink *inside* the bucket that
+    # could redirect the mkdir/permission change outside it.
     if resolve_within(paths.CONFIG["LOCAL_BUCKET"], str(data.get("path", ""))) is None:
         log.warning(
-            f'{ActionLabel.SECURITY} Rejected remote directory escaping bucket: "{data.get("path")}"'
+            f'{ActionLabel.SECURITY} Rejected unsafe remote directory: "{data.get("path")}"'
         )
         return None
 
@@ -206,11 +191,8 @@ def _download_remote_version(
     Skips a file that already failed permanently in this cycle (a realtime event
     re-queuing while the full sync runs) and records new permanent failures.
     """
-    if _is_permanently_failed(file_data):
-        log.debug('Skipping permanently-failed download: "{}"', file_data.filepath)
-        return False
-    if _download_deferred(file_data):
-        log.debug('Skipping deferred download: "{}"', file_data.filepath)
+    if should_skip_download(file_data):
+        log.debug('Skipping failed or deferred download: "{}"', file_data.filepath)
         return False
     # Import here to avoid circular import
     from hsync_client.transfer.download import download_file
@@ -222,11 +204,8 @@ def _download_remote_version(
             source_resolver=source_resolver,
             refresh_peer_sources=source_resolver is not None,
         )
-    except RemoteVersionChangedError as e:
-        _record_download_deferral(file_data, e)
-        return False
-    except PermanentDownloadError as e:
-        _record_permanent_download_failure(file_data, e)
+    except (RemoteVersionChangedError, PermanentDownloadError) as e:
+        record_download_error(file_data, e)
         return False
     _clear_download_deferral(file_data)
     return True
@@ -345,16 +324,11 @@ def update_file(
     Args:
         data: Dictionary with file metadata from remote event.
     """
-    # Remote event data is untrusted input: refuse unsafe paths.
-    if validate_remote_relpath(str(data.get("filepath", ""))) is None:
-        log.warning(f'{ActionLabel.SECURITY} Rejected unsafe remote file: "{data.get("filepath")}"')
-        return
-    # Lexical safety is not enough: a symlink *inside* the bucket could still
-    # redirect local metadata operations outside it.
+    # Remote event data is untrusted input: ``resolve_within`` refuses unsafe
+    # relpaths and, beyond lexical safety, a symlink *inside* the bucket that
+    # could redirect local metadata operations outside it.
     if resolve_within(paths.CONFIG["LOCAL_BUCKET"], str(data.get("filepath", ""))) is None:
-        log.warning(
-            f'{ActionLabel.SECURITY} Rejected remote file escaping bucket: "{data.get("filepath")}"'
-        )
+        log.warning(f'{ActionLabel.SECURITY} Rejected unsafe remote file: "{data.get("filepath")}"')
         return
 
     file_data = File.from_dict(data, paths.CONFIG["LOCAL_BUCKET"], False)

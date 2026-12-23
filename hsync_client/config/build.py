@@ -9,7 +9,6 @@ wiring (resolvers that produce the inputs and ``run_sync``) stays in
 ``hsync_client.main_logic``.
 """
 
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -41,41 +40,11 @@ from hsync_client.config.constants import (
 from hsync_client.config.model import (
     HsyncConfig,
     RequestHeaders,
-    get_compression_enabled,
-    get_delta_enabled,
-    get_heartbeat_interval,
+    get_env_settings,
     get_ignore_patterns,
-    get_map_data_port,
-    get_mass_delete_guard,
-    get_mass_delete_percent,
-    get_mass_delete_threshold,
-    get_max_concurrent_transfers,
-    get_mdns_enabled,
-    get_never_master,
-    get_p2p_fetch_from_peers,
-    get_p2p_group,
-    get_p2p_listen_port,
-    get_p2p_peer_read_cap,
-    get_p2p_peer_sources_max,
-    get_p2p_publish_inventory,
-    get_p2p_quic,
-    get_p2p_serve_blocks,
-    get_p2p_trust,
-    get_peer_rendezvous_timeout,
-    get_peer_timeout,
     get_rendezvous_server_extra_ports,
     get_rendezvous_server_pins,
-    get_rendezvous_server_refresh_interval,
-    get_rendezvous_server_tofu,
-    get_rendezvous_transport,
-    get_resync,
     get_server_fingerprints,
-    get_server_tofu,
-    get_stability_delay,
-    get_trash_dir,
-    get_trash_enabled,
-    get_trash_max_size,
-    get_trash_retention_days,
     resolve_deletion_policy,
 )
 from hsync_client.p2p.peer_roles import peer_role_capabilities
@@ -89,15 +58,6 @@ from hsync_client.trust.server_resolution import (
 # post-rendezvous refresh re-derives only autotune/default-sourced keys and never
 # clobbers explicit CLI/env overrides. Single encode site: the resolvers below.
 TuningSource = Literal["cli", "env", "autotune", "default"]
-
-
-def _first_defined[T](cli: T | None, env: T | None, default: T) -> T:
-    """CLI > env > default."""
-    if cli is not None:
-        return cli
-    if env is not None:
-        return env
-    return default
 
 
 def _resolve_with_provenance[T](
@@ -116,21 +76,35 @@ def _resolve_with_provenance[T](
     return default, "default"
 
 
+def _first_defined[T](cli: T | None, env: T | None, default: T) -> T:
+    """CLI > env > default."""
+    return _resolve_with_provenance(cli, env, default)[0]
+
+
+def _pick[T](value: T | None, fallback: T) -> T:
+    """``value`` unless it is ``None`` (``0`` and ``False`` are kept)."""
+    return fallback if value is None else value
+
+
 def _get_stability_delay_value(cli_value: int | None) -> int:
     """Priority: CLI argument > environment variable > default constant."""
-    return _first_defined(cli_value, get_stability_delay(), FILE_STABILITY_INTERVAL_DEFAULT)
+    return _first_defined(
+        cli_value, get_env_settings().stability_delay, FILE_STABILITY_INTERVAL_DEFAULT
+    )
 
 
 def _get_peer_rendezvous_timeout_value(cli_value: int | None) -> int:
     """Priority: CLI > env > default. ``0`` means wait indefinitely."""
-    return _first_defined(cli_value, get_peer_rendezvous_timeout(), RENDEZVOUS_TIMEOUT_DEFAULT)
+    return _first_defined(
+        cli_value, get_env_settings().peer_rendezvous_timeout, RENDEZVOUS_TIMEOUT_DEFAULT
+    )
 
 
 def _get_resync_value(cli_value: int | None) -> int | None:
     """Priority: CLI > env > default. Env ``0`` disables periodic resync."""
     if cli_value is not None:
         return cli_value
-    env_value = get_resync()
+    env_value = get_env_settings().resync
     if env_value is not None:
         return env_value or None
     return RESYNC_DEFAULT
@@ -143,7 +117,10 @@ def _get_max_concurrent_transfers_value(
     from hsync_client.config.constants import MAX_CONCURRENT_TRANSFERS_DEFAULT
 
     return _resolve_with_provenance(
-        cli_value, get_max_concurrent_transfers(), MAX_CONCURRENT_TRANSFERS_DEFAULT, autotune
+        cli_value,
+        get_env_settings().max_concurrent_transfers,
+        MAX_CONCURRENT_TRANSFERS_DEFAULT,
+        autotune,
     )
 
 
@@ -152,9 +129,10 @@ def _get_http_timeout_value(
 ) -> tuple[int, TuningSource]:
     """Priority: CLI > env > autotune > default."""
     from hsync_client.config.constants import HTTP_TIMEOUT_DEFAULT
-    from hsync_client.config.model import get_http_timeout
 
-    return _resolve_with_provenance(cli_value, get_http_timeout(), HTTP_TIMEOUT_DEFAULT, autotune)
+    return _resolve_with_provenance(
+        cli_value, get_env_settings().http_timeout, HTTP_TIMEOUT_DEFAULT, autotune
+    )
 
 
 def _get_reconnect_delay_value(
@@ -162,59 +140,34 @@ def _get_reconnect_delay_value(
 ) -> tuple[int, TuningSource]:
     """Priority: CLI > env > autotune > default."""
     from hsync_client.config.constants import RECONNECT_DELAY_DEFAULT
-    from hsync_client.config.model import get_reconnect_delay
 
     return _resolve_with_provenance(
-        cli_value, get_reconnect_delay(), RECONNECT_DELAY_DEFAULT, autotune
+        cli_value, get_env_settings().reconnect_delay, RECONNECT_DELAY_DEFAULT, autotune
     )
 
 
 def _resolve_env_only(
-    getter: Callable[[], int | float | None],
+    raw: int | float | None,
     default: int | float,
     autotune: int | None,
 ) -> tuple[float, TuningSource]:
     """Priority: env > autotune > default, for the knobs with no CLI flag."""
-    raw = getter()
     env: float | None = None if raw is None else float(raw)
-    tuned: float | None = autotune
-    value, source = _resolve_with_provenance(None, env, float(default), tuned)
-    return value, source
+    return _resolve_with_provenance(None, env, float(default), autotune)
 
 
 def _get_transfer_retry_min_wait_value(autotune: int | None = None) -> tuple[float, TuningSource]:
     """Priority: env > autotune > default (no CLI flag)."""
-    from hsync_client.config.model import get_transfer_retry_min_wait
-
-    return _resolve_env_only(get_transfer_retry_min_wait, TRANSFER_RETRY_MIN_WAIT_DEFAULT, autotune)
+    return _resolve_env_only(
+        get_env_settings().transfer_retry_min_wait, TRANSFER_RETRY_MIN_WAIT_DEFAULT, autotune
+    )
 
 
 def _get_transfer_retry_max_wait_value(autotune: int | None = None) -> tuple[float, TuningSource]:
     """Priority: env > autotune > default (no CLI flag)."""
-    from hsync_client.config.model import get_transfer_retry_max_wait
-
-    return _resolve_env_only(get_transfer_retry_max_wait, TRANSFER_RETRY_MAX_WAIT_DEFAULT, autotune)
-
-
-def _get_mass_delete_guard_value(cli_value: bool | None) -> bool:
-    """Priority: CLI > env > default."""
-    if cli_value is not None:
-        return cli_value
-    return get_mass_delete_guard()
-
-
-def _get_mass_delete_threshold_value(cli_value: int | None) -> int:
-    """Priority: CLI > env > default."""
-    if cli_value is not None:
-        return cli_value
-    return get_mass_delete_threshold()
-
-
-def _get_mass_delete_percent_value(cli_value: int | None) -> int:
-    """Priority: CLI > env > default."""
-    if cli_value is not None:
-        return cli_value
-    return get_mass_delete_percent()
+    return _resolve_env_only(
+        get_env_settings().transfer_retry_max_wait, TRANSFER_RETRY_MAX_WAIT_DEFAULT, autotune
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,7 +204,7 @@ def _build_config(
     cid: str,
     effective_server_url: str,
     ws_url: str,
-    _t: _ResolvedTuning,
+    t: _ResolvedTuning,
 ) -> HsyncConfig:
     """Resolve the TLS pins and build the global CONFIG payload."""
     endpoints = options.endpoints
@@ -259,8 +212,8 @@ def _build_config(
     sync = options.sync
     transfers = options.transfers
     p2p = options.p2p
+    env = get_env_settings()
     log_cfg = options.logging
-    t = _t
     role_serve_blocks, role_fetch_from_peers, role_publish_inventory = peer_role_capabilities(
         p2p.peer_role
     )
@@ -324,12 +277,12 @@ def _build_config(
         "HTTP_TIMEOUT": t.resolved_http_timeout,
         "MAX_WAIT_TIMEOUT": sync.max_wait_timeout,
         "P2P_MODE": p2p.p2p_mode,
-        "P2P_LISTEN_PORT": p2p.p2p_listen_port or get_p2p_listen_port() or 0,
+        "P2P_LISTEN_PORT": p2p.p2p_listen_port or env.p2p_listen_port or 0,
         "RENDEZVOUS_SERVER_ENDPOINTS": tuple(endpoints.rendezvous_server_endpoints),
         "RENDEZVOUS_SERVER_EXTRA_PORTS": get_rendezvous_server_extra_ports(),
         # Rendezvous-server transport selector: CLI override (``--rendezvous-transport``)
         # > the env value (``HSYNC_RENDEZVOUS_TRANSPORT``) > the ``auto`` default.
-        "RENDEZVOUS_TRANSPORT": endpoints.rendezvous_transport or get_rendezvous_transport(),
+        "RENDEZVOUS_TRANSPORT": endpoints.rendezvous_transport or env.rendezvous_transport,
         # Rendezvous-server TLS trust (ADR-0034): explicit fingerprints or opt-in TOFU.
         # Pins are keyed by endpoint: a pin only ever describes a server the
         # client dials, and two independent servers keep their own identity.
@@ -337,50 +290,48 @@ def _build_config(
         "RENDEZVOUS_SERVER_TRUST": _resolve_rendezvous_server_trust(
             p2p.rendezvous_server_trust,
             _flatten_pins(pins),
-            p2p.rendezvous_server_tofu or get_rendezvous_server_tofu(),
+            p2p.rendezvous_server_tofu or env.rendezvous_server_tofu,
             safety.verify_ssl,
         ),
-        "MAP_DATA_PORT": get_map_data_port()
-        if endpoints.map_data_port is None
-        else bool(endpoints.map_data_port),
-        "P2P_QUIC": get_p2p_quic() if endpoints.p2p_quic is None else bool(endpoints.p2p_quic),
+        "MAP_DATA_PORT": bool(_pick(endpoints.map_data_port, env.map_data_port)),
+        "P2P_QUIC": bool(_pick(endpoints.p2p_quic, env.p2p_quic)),
         # Discover peers over mDNS on the local network (False = discovery servers
         # only). Both the CLI flag/env and the RunOptions field can disable it.
-        "MDNS_ENABLED": p2p.mdns_enabled and get_mdns_enabled(),
+        "MDNS_ENABLED": p2p.mdns_enabled and env.mdns,
         "PEER_RENDEZVOUS_TIMEOUT": _get_peer_rendezvous_timeout_value(p2p.peer_rendezvous_timeout),
-        "HEARTBEAT_INTERVAL": get_heartbeat_interval() or HEARTBEAT_INTERVAL,
-        "RENDEZVOUS_SERVER_REFRESH_INTERVAL": get_rendezvous_server_refresh_interval()
+        "HEARTBEAT_INTERVAL": env.heartbeat_interval or HEARTBEAT_INTERVAL,
+        "RENDEZVOUS_SERVER_REFRESH_INTERVAL": env.rendezvous_server_refresh_interval
         or RENDEZVOUS_REFRESH_INTERVAL,
-        "PEER_TIMEOUT": get_peer_timeout() or PEER_TIMEOUT,
+        "PEER_TIMEOUT": env.peer_timeout or PEER_TIMEOUT,
         "P2P_KEY": resolved.p2p_key,
-        "P2P_GROUP": p2p.p2p_group or get_p2p_group(),
+        "P2P_GROUP": p2p.p2p_group or env.p2p_group,
         # One-shot is derived solely from --once: continuous is the default
         # and no env/flag knob for "persistence" exists.
         "ONE_SHOT": not sync.continuous,
         "P2P_PREFER_MASTER": p2p.prefer_master,
         # A temporary host must be able to win its own election; a joiner must
         # never win one.
-        "P2P_NEVER_MASTER": (False if temporary_host else p2p.never_master or get_never_master()),
+        "P2P_NEVER_MASTER": (False if temporary_host else p2p.never_master or env.never_master),
         "TEMPORARY_ACTIVE": temporary_mode,
         "TEMPORARY_HOST": temporary_host,
         "TEMPORARY_CREATOR_CID": temporary_creator_cid,
         "TEMPORARY_RENDEZVOUS": p2p.temporary_rendezvous,
         "P2P_ELIGIBLE_MASTER_CID": eligible_master_cid,
-        "P2P_TRUST": resolve_self_signed_policy(p2p.p2p_trust, env_default=get_p2p_trust()),
+        "P2P_TRUST": resolve_self_signed_policy(p2p.p2p_trust, env_default=env.p2p_trust),
         "P2P_SERVE_BLOCKS": (
-            not temporary_mode and role_serve_blocks and p2p.serve_blocks and get_p2p_serve_blocks()
+            not temporary_mode and role_serve_blocks and p2p.serve_blocks and env.p2p_serve_blocks
         ),
         "P2P_FETCH_FROM_PEERS": (
             not temporary_mode
             and role_fetch_from_peers
             and p2p.fetch_from_peers
-            and get_p2p_fetch_from_peers()
+            and env.p2p_fetch_from_peers
         ),
         "P2P_PUBLISH_INVENTORY": (
-            role_publish_inventory and p2p.publish_inventory and get_p2p_publish_inventory()
+            role_publish_inventory and p2p.publish_inventory and env.p2p_publish_inventory
         ),
-        "P2P_PEER_READ_CAP": get_p2p_peer_read_cap(),
-        "P2P_PEER_SOURCES_MAX": get_p2p_peer_sources_max(),
+        "P2P_PEER_READ_CAP": env.p2p_peer_read_cap,
+        "P2P_PEER_SOURCES_MAX": env.p2p_peer_sources_max,
         "P2P_ALLOW_UNAUTHENTICATED_WRITES": resolved.allow_unauthenticated_p2p_writes,
         "P2P_ALLOW_UNAUTHENTICATED": resolved.allow_unauthenticated_p2p,
         "ALLOW_DELETIONS": resolved.allow_deletions,
@@ -390,15 +341,15 @@ def _build_config(
         "SERVER_TRUST": _resolve_server_trust(
             safety.server_trust,
             safety.server_fingerprints or get_server_fingerprints(),
-            safety.server_tofu or get_server_tofu(),
+            safety.server_tofu or env.server_tofu,
             safety.verify_ssl,
         ),
         "SERVER_FINGERPRINTS": safety.server_fingerprints or get_server_fingerprints(),
         "SERVER_CERT_FINGERPRINT": None,
         "DELETION_POLICY": resolve_deletion_policy(sync.deletion_policy),
-        "COMPRESSION_ENABLED": transfers.compression_enabled and get_compression_enabled(),
+        "COMPRESSION_ENABLED": transfers.compression_enabled and env.compression_enabled,
         "SERVER_COMPRESSION_ENABLED": False,  # Set during WebSocket handshake
-        "DELTA_ENABLED": (not temporary_mode) and transfers.delta_enabled and get_delta_enabled(),
+        "DELTA_ENABLED": (not temporary_mode) and transfers.delta_enabled and env.delta_enabled,
         "SERVER_DELTA_ENABLED": False,  # Set during WebSocket handshake / master election
         "REMOTE_READONLY_PERMISSIONS": False,  # Set from the handshake / master election
         # CLI overrides for the delta size floor (None = use env settings)
@@ -414,25 +365,15 @@ def _build_config(
         "IGNORE_PATTERNS": transfers.ignore_patterns
         if transfers.ignore_patterns is not None
         else get_ignore_patterns(),
-        "MASS_DELETE_GUARD": _get_mass_delete_guard_value(transfers.mass_delete_guard),
-        "MASS_DELETE_THRESHOLD": _get_mass_delete_threshold_value(transfers.mass_delete_threshold),
-        "MASS_DELETE_PERCENT": _get_mass_delete_percent_value(transfers.mass_delete_percent),
+        "MASS_DELETE_GUARD": _pick(transfers.mass_delete_guard, env.mass_delete_guard),
+        "MASS_DELETE_THRESHOLD": _pick(transfers.mass_delete_threshold, env.mass_delete_threshold),
+        "MASS_DELETE_PERCENT": _pick(transfers.mass_delete_percent, env.mass_delete_percent),
         # Sync trash (ADR-0056): the store is device-local; these bound it.
         # None = the value came from the environment.
-        "TRASH_ENABLED": (
-            transfers.trash_enabled if transfers.trash_enabled is not None else get_trash_enabled()
-        ),
-        "TRASH_DIR": transfers.trash_dir or get_trash_dir(),
-        "TRASH_RETENTION_DAYS": (
-            transfers.trash_retention_days
-            if transfers.trash_retention_days is not None
-            else get_trash_retention_days()
-        ),
-        "TRASH_MAX_SIZE": (
-            transfers.parsed_trash_max_size
-            if transfers.parsed_trash_max_size is not None
-            else get_trash_max_size()
-        ),
+        "TRASH_ENABLED": _pick(transfers.trash_enabled, env.trash_enabled),
+        "TRASH_DIR": transfers.trash_dir or env.trash_dir,
+        "TRASH_RETENTION_DAYS": _pick(transfers.trash_retention_days, env.trash_retention_days),
+        "TRASH_MAX_SIZE": _pick(transfers.parsed_trash_max_size, env.trash_max_size),
         "MAX_CONCURRENT_TRANSFERS": t.resolved_max_concurrent,
         "TRANSFER_RETRY_ATTEMPTS": TRANSFER_RETRY_ATTEMPTS_DEFAULT,
         "TRANSFER_RETRY_MIN_WAIT": t.resolved_retry_min,

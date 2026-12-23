@@ -180,7 +180,7 @@ def _parse_and_validate_bandwidth(value: str | None, flag: str, label: str) -> i
     """
     if value is None:
         return None
-    from hsync_client.utils import parse_bandwidth
+    from hsync_client.utils.throttle import parse_bandwidth
 
     try:
         parsed = parse_bandwidth(value)
@@ -590,10 +590,12 @@ BucketOpt = Annotated[
         "--bucket",
         help="Remote bucket name.",
         metavar="NAME",
-        callback=lambda v: _validate_bucket(v),
+        callback=_validate_bucket,
         rich_help_panel="Required",
     ),
 ]
+JsonEntriesOpt = Annotated[bool, typer.Option("--json", help="Emit entries as JSON.")]
+JsonOutcomeOpt = Annotated[bool, typer.Option("--json", help="Emit the outcome as JSON.")]
 PathOpt = Annotated[
     str,
     typer.Option(

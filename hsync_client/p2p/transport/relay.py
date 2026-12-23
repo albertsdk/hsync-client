@@ -141,10 +141,9 @@ class RelayDialer(_RelayEndpoint, LoopbackDialer):
         # The loopback endpoint and its multiplexing are the transport-agnostic
         # tunnel core; this class adds the rendezvous pairing and its keepalive.
         self._tunnel = LoopbackTunnel()
-        # The session the tunnel bridges over right now, and the flag a caller
-        # waits on: the endpoint outlives the session (it is bound once), so a
-        # caller asks for a *live* session rather than for the tunnel's existence.
-        self._session: Any | None = None
+        # The flag a caller waits on: the endpoint outlives the session (it is
+        # bound once), so a caller asks for a *live* session rather than for the
+        # tunnel's existence.
         self._session_up = threading.Event()
         # The wait the node asked for when it refused the last pairing attempt
         # (``retry_after``), and how many sessions dropped since the last one was
@@ -284,7 +283,6 @@ class RelayDialer(_RelayEndpoint, LoopbackDialer):
             self._refusal = None
             self._retry_after = 0.0
             self._drops = 0
-            self._session = session
             self._session_up.set()
             if not self._announced:
                 log.info("Relay tunnel established with the master (via the discovery servers)")
@@ -316,7 +314,6 @@ class RelayDialer(_RelayEndpoint, LoopbackDialer):
                     self._note_session_lost()
             finally:
                 close_writer(control_writer)
-                self._session = None
                 self._session_up.clear()
         return True
 

@@ -32,9 +32,10 @@ import shutil
 import stat
 import time
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from hsync_common.constants import (
     TRASH_ENTRY_FILENAME,
@@ -93,6 +94,7 @@ __all__ = [
     "prune_store",
     "stats_store",
     "store_for_folder",
+    "store_for_local_bucket",
     "trash_settings",
 ]
 
@@ -170,6 +172,16 @@ def store_for_folder(folder: str | Path) -> TrashStore | None:
             )
         return None
     return store
+
+
+def store_for_local_bucket(config: Mapping[str, Any] | None = None) -> TrashStore | None:
+    """Return the trash store of ``LOCAL_BUCKET`` (see :func:`store_for_folder`).
+
+    *config* defaults to the process ``CONFIG``; callers pass their own binding
+    when tests patch it per module.
+    """
+    active = CONFIG if config is None else config
+    return store_for_folder(str(active.get("LOCAL_BUCKET") or ""))
 
 
 def delete_local_file(store: TrashStore | None, filepath: str | Path) -> bool:
@@ -351,10 +363,7 @@ class TrashStore:
         if folder_dir is None or not folder_dir.is_dir():
             return []
         items: list[TrashItem] = []
-        for directory in sorted(folder_dir.iterdir()):
-            if not directory.is_dir() or directory.name.endswith(TRASH_RESTORING_SUFFIX):
-                continue
-            entry = _read_entry(directory)
+        for directory, entry in _iter_entry_dirs(folder_dir):
             if entry is None:
                 continue
             relpath = str(entry["relpath"])
@@ -679,10 +688,7 @@ def stats_store(settings: TrashSettings) -> StoreStats:
     total = 0
     oldest = 0
     for folder_dir in folders:
-        for directory in folder_dir.iterdir():
-            if not directory.is_dir() or directory.name.endswith(TRASH_RESTORING_SUFFIX):
-                continue
-            entry = _read_entry(directory)
+        for _directory, entry in _iter_entry_dirs(folder_dir):
             if entry is None:
                 continue
             entries += 1
@@ -739,13 +745,10 @@ def prune_store(
     discarded = 0
     kept: list[tuple[TrashEntry, Path]] = []
     for folder_dir in _trash_folders(settings.root):
-        for directory in folder_dir.iterdir():
-            if not directory.is_dir() or directory.name.endswith(TRASH_RESTORING_SUFFIX):
-                continue
-            entry = _read_entry(directory)
+        for directory, entry in _iter_entry_dirs(folder_dir):
             if entry is None or not _payload_intact(directory, entry):
                 discarded += 1
-                _drop(directory, dry_run)
+                _discard(directory, dry_run)
                 continue
             kept.append((entry, directory))
     plan = plan_trash_sweep(
@@ -764,7 +767,7 @@ def prune_store(
     dropped = set(plan.expired) | set(plan.evicted)
     for _entry, directory in kept:
         if directory.name in dropped:
-            _drop(directory, dry_run)
+            _discard(directory, dry_run)
     return PruneReport(
         expired=len(plan.expired),
         evicted=len(plan.evicted),
@@ -807,18 +810,15 @@ def _discard_entries(
     removed = 0
     freed = 0
     for folder_dir in folder_dirs:
-        for directory in folder_dir.iterdir():
-            if not directory.is_dir() or directory.name.endswith(TRASH_RESTORING_SUFFIX):
-                continue
-            entry = _read_entry(directory)
+        for directory, entry in _iter_entry_dirs(folder_dir):
             if entry is None:
-                _drop(directory, dry_run)
+                _discard(directory, dry_run)
                 continue
             if cutoff is not None and entry["deleted_at"] >= cutoff:
                 continue
             removed += 1
             freed += entry["size"]
-            _drop(directory, dry_run)
+            _discard(directory, dry_run)
     return EmptyReport(removed=removed, freed=freed, dry_run=dry_run)
 
 
@@ -846,15 +846,24 @@ def _write_entry(directory: Path, entry: TrashEntry) -> None:
     write_json_record(directory, TRASH_ENTRY_FILENAME, entry)
 
 
-def _drop(directory: Path, dry_run: bool) -> None:
-    """Remove an entry directory, or leave it in place for a dry run."""
+def _iter_entry_dirs(folder_dir: Path) -> Iterator[tuple[Path, TrashEntry | None]]:
+    """Yield ``(directory, record)`` for each entry directory of *folder_dir*.
+
+    A ``.restoring`` directory is mid-restore and never an entry. *record* is
+    ``None`` when the directory has no usable ``entry.json``.
+    """
+    for directory in sorted(folder_dir.iterdir()):
+        if directory.is_dir() and not directory.name.endswith(TRASH_RESTORING_SUFFIX):
+            yield directory, _read_entry(directory)
+
+
+def _discard(directory: Path, dry_run: bool = False) -> None:
+    """Remove one entry directory, ignoring a race with the sweep.
+
+    With *dry_run* the directory is left in place.
+    """
     if not dry_run:
-        _discard(directory)
-
-
-def _discard(directory: Path) -> None:
-    """Remove one entry directory, ignoring a race with the sweep."""
-    shutil.rmtree(directory, ignore_errors=True)
+        shutil.rmtree(directory, ignore_errors=True)
 
 
 def _trash_folders(root: Path) -> list[Path]:

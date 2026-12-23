@@ -11,7 +11,7 @@ from __future__ import annotations
 import typer
 from hsync_common.endpoint import HostPort
 from hsync_common.ids import is_valid_cid
-from hsync_common.path_validation import is_valid_group_name
+from hsync_common.path_validation import INVALID_GROUP_NAME_MESSAGE, normalize_group_name
 from hsync_common.protocol.pairing import FingerprintPins
 from hsync_common.protocol.tls_trust import resolve_self_signed_policy
 
@@ -197,10 +197,11 @@ def normalize_group(p2p_group: str | None) -> str | None:
     """Return the stripped ``--group`` value, refusing an invalid name."""
     if p2p_group is None:
         return None
-    group = p2p_group.strip()
-    if not is_valid_group_name(group):
-        raise typer.BadParameter(
-            "invalid --group value: use letters, digits, '.', '_' and '-', "
-            "starting with a letter or digit"
-        )
+    try:
+        group = normalize_group_name(p2p_group)
+        if group is None:
+            # An explicit blank ``--group`` is a mistake, unlike a blank env value.
+            raise ValueError(INVALID_GROUP_NAME_MESSAGE)
+    except ValueError as exc:
+        raise typer.BadParameter(f"invalid --group value: {exc}") from exc
     return group

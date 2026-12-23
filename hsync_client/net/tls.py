@@ -28,6 +28,7 @@ from cryptography.x509.oid import NameOID
 from hsync_common.ssl_utils import (
     KEY_FILE_MODE,
     SERVICE_CERT_VALIDITY_DAYS,
+    fingerprint_from_der,
     load_or_create_service_identity,
     verify_cert_fingerprint,
 )
@@ -235,6 +236,21 @@ def verify_peer_cert_fingerprint(
     if not cert_der:
         return False
     return verify_cert_fingerprint(cert_der, expected_fingerprint)
+
+
+def pin_websocket_certificate(websocket: object, expected_fingerprint: str) -> tuple[bool, str]:
+    """Bind the certificate presented on a live WSS connection to a pin.
+
+    Chain validation is disabled on the pinned WSS contexts by design, so this
+    is what establishes trust. Returns ``(ok, observed)``: ``observed`` is the
+    fingerprint the peer actually presented, computed only on a mismatch (empty
+    when it presented no certificate, and on success).
+    """
+    ssl_object = websocket_ssl_object(websocket)
+    if verify_peer_cert_fingerprint(ssl_object, expected_fingerprint):
+        return True, ""
+    der = ssl_object.getpeercert(binary_form=True) if ssl_object is not None else None
+    return False, fingerprint_from_der(der) if der else ""
 
 
 def websocket_ssl_object(websocket: object) -> ssl.SSLObject | None:

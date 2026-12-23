@@ -68,16 +68,13 @@ from hsync_client.net.upnp import UpnpFailure, UpnpMapper
 from hsync_client.net.utils import get_local_ip
 from hsync_client.net.watch import (
     OFFLINE_SOURCE_IP,
-    NetworkChangeMonitor,
     NetworkSignature,
-    get_network_monitor,
 )
 from hsync_client.p2p.peers import (
     HSYNC_P2P_LISTEN_PORT,
     Peer,
     PeerManager,
     dial_candidates,
-    get_free_port,
 )
 from hsync_client.p2p.rendezvous.base import RendezvousPlanState
 from hsync_client.p2p.rendezvous.rdv_client import (
@@ -342,7 +339,7 @@ class RdvRendezvous(RendezvousPlanState):
         # serves no blocks advertises 0 so peers never queue on it.
         self._capacity = capacity if serve_blocks else 0
         self._local_ip = local_ip
-        self._port = port if port != 0 else get_free_port()
+        self._port = port
 
         self._client: Any = client_factory(
             rendezvous_host,
@@ -371,14 +368,11 @@ class RdvRendezvous(RendezvousPlanState):
         # verifies every relayed peer's (``adv_mac``).
         self._adv_key = p2p_key.encode("utf-8") if p2p_key else None
 
-        self._peer_manager: PeerManager | None = None
-        self._running = False
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
 
         self._observed: MappedAddress | None = None
-        self._endpoint_ready = False
         self._published_endpoints = False
         # Address carried by the last endpoint register. Only a full register
         # publishes endpoints (a refresh does not), so this is what detects that
@@ -407,12 +401,6 @@ class RdvRendezvous(RendezvousPlanState):
         # ``_record_lease_failure``.
         self._consecutive_failures = 0
         self._started_at = 0.0
-        self._network_monitor: NetworkChangeMonitor | None = None
-
-        self._server_ready = False
-        self._connected_clients = 0
-        self._connected_clients_provider: Callable[[], int] | None = None
-
         # Advertisement publication: ``register`` is the only frame carrying the
         # election advertisement (and the endpoint/capacity), so a role change
         # bumps the generation and the lease loop re-registers until the node
@@ -425,7 +413,6 @@ class RdvRendezvous(RendezvousPlanState):
         # so a persistent misconfiguration stays visible without spamming.
         self._refusals_logged: set[str] = set()
 
-        self._rendezvous_announced = False
         # Alive-peer count at the previous rendezvous window, so the "found N
         # peer(s)" line is emitted only when the count changes.
         self._last_peer_count = 0
@@ -485,8 +472,7 @@ class RdvRendezvous(RendezvousPlanState):
         self._thread.start()
         # Wake the lease loop on a network change so a changed address is
         # republished at once instead of after the next 30 s lease tick.
-        self._network_monitor = get_network_monitor()
-        self._network_monitor.subscribe(self._on_network_change)
+        self._watch_network()
         return manager
 
     def stop(self) -> None:
@@ -496,9 +482,7 @@ class RdvRendezvous(RendezvousPlanState):
         self._running = False
         self._stop.set()
         self._wake.set()
-        if self._network_monitor is not None:
-            self._network_monitor.unsubscribe(self._on_network_change)
-            self._network_monitor = None
+        self._unwatch_network()
         if self._thread is not None:
             self._thread.join(timeout=10.0)
             self._thread = None
@@ -1146,9 +1130,7 @@ class RdvRendezvous(RendezvousPlanState):
             else None
         )
         sent_at = time.time()
-        # Bind once: mypy cannot narrow two separate ``getattr`` calls, so the
-        # ``epoch`` below would read as ``Any | None`` and reject ``.epoch``.
-        peer_manager = getattr(self, "_peer_manager", None)
+        peer_manager = self._peer_manager
         ack = self._client.register(
             build_register_frame(
                 cid=self._cid,

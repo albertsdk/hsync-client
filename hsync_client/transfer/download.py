@@ -59,7 +59,10 @@ from hsync_client.runtime.errors import (
     ServerBusyError,
     ServerError,
 )
-from hsync_client.runtime.retry import retry_on_transient_transfer_error
+from hsync_client.runtime.retry import (
+    retry_on_transient_transfer_error,
+    transfer_retry_params,
+)
 from hsync_client.state.tombstones import deletion_marker_snapshot, destination_mutation_since
 from hsync_client.telemetry.events import (
     UiEventName,
@@ -75,7 +78,6 @@ from hsync_client.transfer.common import (
     _emit_auth_error,
     _emit_transfer_failed,
     _record_synced_base,
-    _transfer_retry_params,
     apply_remote_metadata,
     nothing_to_do,
 )
@@ -84,25 +86,19 @@ from hsync_client.transfer.delta import (
     download_file_delta,
     prepare_delta_download,
 )
-from hsync_client.utils import (
-    get_ssl_verify,
-    get_throttle_delay,
+from hsync_client.utils.fs_ops import clear_read_only, replace_with_retry
+from hsync_client.utils.http import bucket_uri, get_ssl_verify, parse_retry_after, request_headers
+from hsync_client.utils.http import http_get as get
+from hsync_client.utils.paths import (
+    local_path_length_ok,
     make_dirs_recorded,
     normalize_bucket_relpath,
     path_lock,
     register_inflight_partial,
-    request_headers,
     unregister_inflight_partial,
 )
-from hsync_client.utils import (
-    http_get as get,
-)
-from hsync_client.utils import (
-    open_partial_no_follow as _open_partial_no_follow,
-)
-from hsync_client.utils.fs_ops import clear_read_only, replace_with_retry
-from hsync_client.utils.http import parse_retry_after
-from hsync_client.utils.paths import local_path_length_ok
+from hsync_client.utils.paths import open_partial_no_follow as _open_partial_no_follow
+from hsync_client.utils.throttle import get_throttle_delay
 
 # =============================================================================
 # Download Operations
@@ -300,7 +296,7 @@ def download_file(
         )
         return False
 
-    max_attempts, min_wait, max_wait = _transfer_retry_params(CONFIG)
+    max_attempts, min_wait, max_wait = transfer_retry_params(CONFIG)
     attempt = retry_on_transient_transfer_error(max_attempts, min_wait, max_wait)(
         _download_file_attempt
     )
@@ -335,7 +331,7 @@ def _build_download_request(
 ) -> tuple[str, dict[str, str], dict[str, str]]:
     """Build ``(uri, headers, params)`` for a master or peer download."""
     if source is None:
-        uri = f"{CONFIG['API']['buckets']}/{CONFIG['REMOTE_BUCKET']}/files/download"
+        uri = bucket_uri(CONFIG, "files/download")
         headers: dict[str, str] = request_headers()
         params: dict[str, str] = {"filename": normalized_path}
         if own_cid:

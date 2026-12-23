@@ -7,9 +7,8 @@ from __future__ import annotations
 import hmac
 import os
 import stat as stat_module
-from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import zstandard as zstd
 from hsync_common.compression import (
@@ -35,6 +34,13 @@ from loguru import logger as log
 
 from hsync_client.config.constants import ActionLabel
 from hsync_client.p2p.endpoints import core
+from hsync_client.p2p.endpoints.core import (
+    _EndpointHost,
+    _first,
+    _open_regular_beneath,
+    _same_open_file,
+    _throttle_upload,
+)
 from hsync_client.telemetry.progress import (
     ProgressReporter,
     current_transfer_id,
@@ -44,33 +50,7 @@ from hsync_client.telemetry.progress import (
     progress_reporter,
     stop_serving,
 )
-from hsync_client.utils import (
-    cid_suffix,
-)
-
-if TYPE_CHECKING:
-    pass
-
-
-# Request Handler
-# =============================================================================
-
-if TYPE_CHECKING:
-    # At type-check time the mixin is treated as a BaseHTTPRequestHandler so the
-    # transport surface (``wfile``/``rfile``/``send_response``/...) is known to
-    # mypy; at runtime it is a plain mixin so the concrete transport (the aiohttp
-    # adapter) supplies its own surface.
-    from http.server import BaseHTTPRequestHandler as _HTTPTransportBase
-
-else:  # pragma: no cover - runtime shim, never instantiated on its own
-    _HTTPTransportBase = object
-from hsync_client.p2p.endpoints.core import (
-    _first,
-    _open_regular_beneath,
-    _same_open_file,
-    _ServingContext,
-    _throttle_upload,
-)
+from hsync_client.utils.cid import cid_suffix
 
 
 class _ServedFileChanged(Exception):
@@ -116,31 +96,7 @@ def _note_peer_transfer(cid: str | None, *, active: bool) -> None:
         coordinator.end_transfer(cid)
 
 
-class _DownloadEndpointBase(_HTTPTransportBase):
-    """Shared surface the download endpoint group relies on."""
-
-    server: _ServingContext  # type: ignore[assignment]
-
-    def _is_seeder(self) -> bool:
-        raise NotImplementedError
-
-    def _require_bucket(self) -> str | None:
-        raise NotImplementedError
-
-    def _send_error_response(
-        self,
-        status: int,
-        message: str,
-        *,
-        extra_headers: Mapping[str, str] | None = None,
-    ) -> None: ...
-
-    def _write_chunk(self, data: bytes) -> None: ...
-
-    def _end_chunked(self) -> None: ...
-
-
-class _DownloadEndpointsMixin(_DownloadEndpointBase):
+class _DownloadEndpointsMixin(_EndpointHost):
     """Download serving and range/compression framing."""
 
     def _send_serve_headers(self, *, checksum: str, permissions: str) -> None:

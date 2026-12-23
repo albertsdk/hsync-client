@@ -43,6 +43,20 @@ def _tx_bool(properties: Mapping[bytes, bytes | None], key: bytes) -> bool:
     return raw.decode("utf-8").lower() == "true" if raw else False
 
 
+def _tx_str(properties: Mapping[bytes, bytes | None], key: bytes, default: str = "") -> str:
+    """Read a TXT string value, or *default* when absent or empty."""
+    raw = properties.get(key)
+    return raw.decode("utf-8") if raw else default
+
+
+def _tx_int(properties: Mapping[bytes, bytes | None], key: bytes, default: int = 0) -> int:
+    """Read a TXT integer; an absent or malformed value yields *default*, never a crash."""
+    try:
+        return int(_tx_str(properties, key) or default)
+    except (UnicodeDecodeError, ValueError):
+        return default
+
+
 def _all_local_ips() -> list[str]:
     """The node's own addresses, both families (listener default provider)."""
     return list(get_local_addresses().all)
@@ -128,21 +142,17 @@ class HsyncServiceListener(ServiceListener):
         try:
             # Get properties from TXT record
             properties = info.properties
-            cid = (properties.get(b"cid") or b"").decode("utf-8")
-            bucket = (properties.get(b"bucket") or b"").decode("utf-8")
+            cid = _tx_str(properties, b"cid")
+            bucket = _tx_str(properties, b"bucket")
             # Version is optional - default to "0.0.0" for old clients
-            version_bytes = properties.get(b"version", b"")
-            version = version_bytes.decode("utf-8") if version_bytes else "0.0.0"
+            version = _tx_str(properties, b"version", "0.0.0")
             # Wire-protocol version: a mismatch is a hard failure (no legacy peers)
-            protocol_bytes = properties.get(b"protocol", b"")
-            protocol = protocol_bytes.decode("utf-8") if protocol_bytes else ""
+            protocol = _tx_str(properties, b"protocol")
             # Group is optional - empty string means no group
-            group_bytes = properties.get(b"group", b"")
-            group = group_bytes.decode("utf-8") if group_bytes else None
+            group = _tx_str(properties, b"group") or None
             # HTTPS info is optional
             use_https = _tx_bool(properties, b"https")
-            cert_fp_bytes = properties.get(b"cert_fp", b"")
-            cert_fingerprint = cert_fp_bytes.decode("utf-8") if cert_fp_bytes else None
+            cert_fingerprint = _tx_str(properties, b"cert_fp") or None
             compression_enabled = _tx_bool(properties, b"compression")
             delta_enabled = _tx_bool(properties, b"delta")
             serves_blocks = _tx_bool(properties, b"peer_download")
@@ -151,11 +161,7 @@ class HsyncServiceListener(ServiceListener):
             server_ready = _tx_bool(properties, b"server_ready")
             # Leadership term: a Lamport counter, 0 when the peer never
             # served. A malformed value advertises no mandate, never a crash.
-            epoch_bytes = properties.get(b"epoch", b"")
-            try:
-                epoch = int(epoch_bytes.decode("utf-8")) if epoch_bytes else 0
-            except (UnicodeDecodeError, ValueError):
-                epoch = 0
+            epoch = _tx_int(properties, b"epoch")
             # Prefer master flag (for master election)
             prefer_master = _tx_bool(properties, b"prefer_master")
             # Never-master flag (peer refuses to ever be master)
@@ -164,10 +170,7 @@ class HsyncServiceListener(ServiceListener):
             # (it can serve without the relay). Part of the election.
             inbound = _tx_bool(properties, b"inbound")
             # Sync direction for master election (bidirectional preferred)
-            sync_direction_bytes = properties.get(b"sync_direction", b"")
-            sync_direction = (
-                sync_direction_bytes.decode("utf-8") if sync_direction_bytes else "bidirectional"
-            )
+            sync_direction = _tx_str(properties, b"sync_direction", "bidirectional")
             if not cid or not bucket:
                 log.debug(f"Incomplete service info: cid={cid}, bucket={bucket}")
                 return False
@@ -252,7 +255,7 @@ class HsyncServiceListener(ServiceListener):
                 # Only a member of this share joins the roster: every other
                 # share announcing on the LAN would otherwise grow its
                 # denominator, one fresh CID per announcement.
-                coordinator.note_discovered(cid, label=getattr(peer, "label", None))
+                coordinator.note_discovered(cid)
             return cid != self._peer_manager.local_cid
 
         except Exception as e:

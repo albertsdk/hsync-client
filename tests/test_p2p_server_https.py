@@ -21,11 +21,6 @@ class TestLANServerHTTPS:
         with pytest.raises(ValueError, match="cert_file and key_file are required"):
             P2PServer(port=9999, use_https=True)
 
-    def test_server_https_property(self):
-        """Test use_https property."""
-        server = P2PServer(port=9999, use_https=False)
-        assert server.use_https is False
-
 
 def _handshake(server_ctx: ssl.SSLContext, client_ctx: ssl.SSLContext) -> str:
     """Run a TLS handshake over memory BIOs; return the negotiated version."""

@@ -15,6 +15,8 @@ from uuid import uuid4
 
 from hsync_common.clock import parse_incoming_corrected_mtime
 from hsync_common.compression import (
+    compress_to_temp_file,
+    compression_level,
     should_compress,
 )
 from hsync_common.constants import (
@@ -49,7 +51,10 @@ from hsync_client.runtime.errors import (
     RateLimitedError,
     ServerError,
 )
-from hsync_client.runtime.retry import retry_on_transient_transfer_error
+from hsync_client.runtime.retry import (
+    retry_on_transient_transfer_error,
+    transfer_retry_params,
+)
 from hsync_client.state.sync_state import (
     abs_in_bucket,
     get_sync_state_store,
@@ -73,13 +78,11 @@ from hsync_client.telemetry.progress import (
 from hsync_client.transfer.common import (
     _apply_stat_metadata,
     _build_multipart_streaming,
-    _compress_to_temp_file,
     _emit_auth_error,
     _emit_transfer_failed,
     _file_already_settled,
     _record_synced_base,
     _suppress_temporary_conflict,
-    _transfer_retry_params,
     is_file_stable,
 )
 from hsync_client.transfer.delta import (
@@ -88,23 +91,12 @@ from hsync_client.transfer.delta import (
     upload_file_delta,
 )
 from hsync_client.transfer.download import server_error
-from hsync_client.utils import (
-    get_ssl_verify,
-    path_lock,
-)
-from hsync_client.utils import (
-    http_get as get,
-)
-from hsync_client.utils import (
-    http_patch as patch,
-)
-from hsync_client.utils import (
-    http_post as post,
-)
-from hsync_client.utils import (
-    upload_timeout as _upload_timeout,
-)
-from hsync_client.utils.http import parse_retry_after
+from hsync_client.utils.http import bucket_uri, get_ssl_verify, parse_retry_after
+from hsync_client.utils.http import http_get as get
+from hsync_client.utils.http import http_patch as patch
+from hsync_client.utils.http import http_post as post
+from hsync_client.utils.http import upload_timeout as _upload_timeout
+from hsync_client.utils.paths import path_lock
 
 # Upload streaming chunk size (multipart bodies, plain and compressed spool).
 # Derived from the shared small tier so the client and the master never drift on
@@ -142,7 +134,7 @@ def _get_upload_status(filename: str, sha256sum: str, size: int) -> tuple[str, i
         - offset: Number of bytes already uploaded (0 if new)
     """
     try:
-        uri = f"{CONFIG['API']['buckets']}/{CONFIG['REMOTE_BUCKET']}/files/upload-status"
+        uri = bucket_uri(CONFIG, "files/upload-status")
 
         params: dict[str, str | int] = {
             "filename": filename,
@@ -323,9 +315,9 @@ def delete_file_remote(file: File) -> None:
         ServerError: On a server-side error response (except 404: the file is
             already gone, which is the desired end state).
     """
-    from hsync_client.utils import get_ssl_verify, http_delete
+    from hsync_client.utils.http import get_ssl_verify, http_delete
 
-    uri = f"{CONFIG['API']['buckets']}/{CONFIG['REMOTE_BUCKET']}/files"
+    uri = bucket_uri(CONFIG, "files")
     filename = wire_relpath(file)
 
     p2p_mode = bool(CONFIG.get("P2P_MODE", False))
@@ -379,7 +371,7 @@ def rename_file_remote(old_file: File, new_file: File) -> dict | None:
         NetworkError: On a connection-level error.
         ServerError: On any other unexpected response.
     """
-    uri = f"{CONFIG['API']['buckets']}/{CONFIG['REMOTE_BUCKET']}/files"
+    uri = bucket_uri(CONFIG, "files")
     params: dict[str, str] = {
         "src": wire_relpath(old_file),
         "dst": wire_relpath(new_file),
@@ -542,7 +534,7 @@ def _dispatch_upload(file: File, permissions_only: bool) -> bool:
     Returns ``False`` when the attempt fails after retries (the failure is also
     logged and surfaced as a ``transfer_failed`` event), ``True`` otherwise.
     """
-    max_attempts, min_wait, max_wait = _transfer_retry_params(CONFIG)
+    max_attempts, min_wait, max_wait = transfer_retry_params(CONFIG)
     attempt = retry_on_transient_transfer_error(max_attempts, min_wait, max_wait)(
         _upload_file_attempt
     )
@@ -660,7 +652,7 @@ def patch_permissions_remote(
     Returns:
         True when the remote applied the change, False otherwise.
     """
-    uri = f"{CONFIG['API']['buckets']}/{CONFIG['REMOTE_BUCKET']}/files/permissions"
+    uri = bucket_uri(CONFIG, "files/permissions")
     params: dict[str, str] = {"filename": filename, "permissions": permissions}
     if mtime > 0:
         params["mtime"] = str(mtime)
@@ -962,7 +954,9 @@ def _upload_compressed(file: File, data: dict, headers: dict, uri: str, t0: floa
     # Compress STREAMING to a temporary file (memory stays bounded by one chunk),
     # then send it as a regular file part: a real file object lets requests frame
     # the multipart body with an exact Content-Length while streaming from disk.
-    compressed_tmp = _compress_to_temp_file(file.filepath)
+    compressed_tmp = compress_to_temp_file(
+        file.filepath, level=compression_level(transfer_type="upload"), prefix="hsync-upload-"
+    )
     try:
         compressed_size = Path(compressed_tmp).stat().st_size
         if file.size and compressed_size >= file.size:
@@ -1086,7 +1080,7 @@ def _upload_file_attempt_inner(file: File, permissions_only: bool = False) -> No
     t0 = monotonic()
     try:
         # Prepare upload request
-        uri = f"{CONFIG['API']['buckets']}/{CONFIG['REMOTE_BUCKET']}/files"
+        uri = bucket_uri(CONFIG, "files")
         # Bucket-relative and POSIX-separated (the wire contract rejects
         # backslashes); ``path`` is the subdirectory, ``filename`` the full
         # relative path used by the status/delta probes.
@@ -1165,7 +1159,7 @@ def _upload_file_attempt_inner(file: File, permissions_only: bool = False) -> No
         log.debug(f"        URI: {uri}")
         # safe_json_for_log escapes loguru markup but does NOT redact secrets:
         # the Authorization header (API key / P2P key) must be masked.
-        from hsync_client.utils import redact_headers
+        from hsync_client.utils.http import redact_headers
 
         log.debug(f"     Header: {safe_json_for_log(redact_headers(CONFIG['REQUEST_HEADERS']))}")
         log.debug(f"       data: {safe_json_for_log(data)}")

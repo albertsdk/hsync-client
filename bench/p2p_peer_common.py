@@ -42,7 +42,6 @@ from common import BenchResult, scaled_warmup
 from hsync_common.models.file import File
 from requests import RequestException
 
-from hsync_client import utils as client_utils
 from hsync_client.config.model import CONFIG as GLOBAL_CONFIG
 from hsync_client.config.model import HsyncConfig, set_config
 from hsync_client.net.tls import load_or_create_master_cert
@@ -569,7 +568,7 @@ def peer_get(
     """
     started = perf_counter()
     try:
-        response = client_utils.http_get(
+        response = http_utils.http_get(
             uri,
             cert_fingerprint=cert_fingerprint,
             params=params,

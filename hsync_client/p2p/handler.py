@@ -852,7 +852,7 @@ def _run_as_master(  # noqa: C901
             deadline = time.monotonic() + READINESS_ENDPOINT_TIMEOUT_S
             while not p2p_sync.endpoint_published() and time.monotonic() < deadline:
                 time.sleep(0.1)
-        from hsync_client.utils import _write_ready_file as _signal_ready
+        from hsync_client.utils.ready import _write_ready_file as _signal_ready
 
         _signal_ready()
 

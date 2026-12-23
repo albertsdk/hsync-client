@@ -183,11 +183,11 @@ def _patch_authority(
         def _boom(*args, **kwargs):
             raise raises
 
-        monkeypatch.setattr("hsync_client.utils.http_get", _boom)
+        monkeypatch.setattr("hsync_client.utils.http.http_get", _boom)
         return
     if payload is not None:
         response = _FakeResponse(200, payload)
-    monkeypatch.setattr("hsync_client.utils.http_get", lambda url, **kwargs: response)
+    monkeypatch.setattr("hsync_client.utils.http.http_get", lambda url, **kwargs: response)
 
 
 @pytest.fixture(autouse=True)
@@ -373,7 +373,7 @@ class TestAuthorityClockOffset:
                 },
             )
 
-        monkeypatch.setattr("hsync_client.utils.http_get", _capture)
+        monkeypatch.setattr("hsync_client.utils.http.http_get", _capture)
 
         assert timesync.probe_authority_clock_offset(server_url="https://master") is True
         assert seen["headers"]["Authorization"] == "Bearer secret"

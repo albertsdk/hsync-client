@@ -10,7 +10,7 @@ handling transient network failures gracefully.
 
 import logging
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 from weakref import WeakKeyDictionary
 
@@ -49,6 +49,16 @@ from hsync_client.runtime.errors import (
 DEFAULT_MAX_ATTEMPTS = TRANSFER_RETRY_ATTEMPTS_DEFAULT
 DEFAULT_MIN_WAIT = TRANSFER_RETRY_MIN_WAIT_DEFAULT
 DEFAULT_MAX_WAIT = TRANSFER_RETRY_MAX_WAIT_DEFAULT
+
+
+def transfer_retry_params(config: Mapping[str, Any]) -> tuple[int, float, float]:
+    """Return ``(max_attempts, min_wait, max_wait)`` for per-file retries."""
+    return (
+        config.get("TRANSFER_RETRY_ATTEMPTS", TRANSFER_RETRY_ATTEMPTS_DEFAULT),
+        config.get("TRANSFER_RETRY_MIN_WAIT", TRANSFER_RETRY_MIN_WAIT_DEFAULT),
+        config.get("TRANSFER_RETRY_MAX_WAIT", TRANSFER_RETRY_MAX_WAIT_DEFAULT),
+    )
+
 
 # Route tenacity's before-sleep logs through the stdlib logger so they pass
 # the InterceptHandler, which neutralizes loguru markup (tenacity messages

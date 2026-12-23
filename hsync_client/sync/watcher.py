@@ -107,7 +107,7 @@ from hsync_client.config.constants import (
     ActionLabel,
 )
 from hsync_client.runtime.errors import WatcherStartError
-from hsync_client.utils import warn_if_inotify_watch_limit_low, warn_if_open_fds_high
+from hsync_client.utils.resources import warn_if_inotify_watch_limit_low, warn_if_open_fds_high
 
 
 class WatcherLimit(StrEnum):
@@ -447,7 +447,7 @@ class WatcherManager:
 
             if not _HAS_INOTIFY:
                 # Off Linux ``Observer`` is the platform-native watcher
-                # (WindowsApiObserver / FSEventsObserver / kqueue), whose
+                # (WindowsApiObserver, FSEventsObserver or kqueue), whose
                 # ``__init__`` has no ``generate_full_events`` parameter:
                 # passing it raises TypeError and aborts the watcher start
                 # (the OSError fallback in ``start`` does not catch TypeError).

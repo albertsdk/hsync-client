@@ -17,9 +17,10 @@ from types import MappingProxyType
 from typing import Protocol
 from urllib.parse import urlsplit
 
+from hsync_common.coercion import is_strict_int
 from hsync_common.constants import CONTENT_TYPE_JSON
 from hsync_common.endpoint import build_url
-from hsync_common.hashing import is_sha256_hex
+from hsync_common.hashing import is_lower_sha256_hex
 from hsync_common.ids import is_valid_cid
 from hsync_common.models.file import File
 from hsync_common.protocol.p2p import P2P_FILES_SOURCES_SUFFIX
@@ -50,7 +51,8 @@ from hsync_client.net.utils import same_subnet
 from hsync_client.p2p.inventory import P2PInventoryStore
 from hsync_client.trust.messages import peer_source_changed_line
 from hsync_client.trust.pinning import PinStore, PinStoreError, default_pin_store
-from hsync_client.utils import http_post, normalize_bucket_relpath
+from hsync_client.utils.http import http_post
+from hsync_client.utils.paths import normalize_bucket_relpath
 
 P2P_SOURCE_CACHE_TTL_S = 10 * 60.0
 
@@ -139,7 +141,7 @@ def _download_url_matches_bucket(download_url: str, bucket: str) -> bool:
 
 def build_peer_download_url(bucket: str, address: str, port: int) -> str:
     """Build a complete IPv4/IPv6-safe HTTPS seeder download endpoint."""
-    if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535:
+    if not is_strict_int(port, minimum=1, maximum=65535):
         raise ValueError("invalid peer port")
     if "%" in address:
         raise ValueError("IPv6 zone identifiers are unsupported")
@@ -200,9 +202,7 @@ class P2PSourceService:
             and is_valid_cid(peer.cid)
             and peer.use_https
             and peer.serves_blocks
-            and isinstance(peer.cert_fingerprint, str)
-            and is_sha256_hex(peer.cert_fingerprint)
-            and peer.cert_fingerprint == peer.cert_fingerprint.lower()
+            and is_lower_sha256_hex(peer.cert_fingerprint)
             and isinstance(peer.compression_enabled, bool)
         )
 
@@ -631,7 +631,7 @@ class P2PSourceResolver:
         """
         path = normalize_bucket_relpath(file.filepath or "", self._local_bucket)
         digest = file.sha256sum or ""
-        if path is None or not is_sha256_hex(digest) or digest != digest.lower():
+        if path is None or not is_lower_sha256_hex(digest):
             return None
         return path, digest
 

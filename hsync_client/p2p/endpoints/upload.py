@@ -4,16 +4,17 @@
 
 from __future__ import annotations
 
+import contextlib
 import hmac
 import os
 import stat as stat_module
 import threading
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO, TYPE_CHECKING, Any
+from typing import IO, Any
 
 from hsync_common.clock import (
     clamp_incoming_raw_mtime,
@@ -41,6 +42,10 @@ from loguru import logger as log
 
 from hsync_client.config.constants import ActionLabel
 from hsync_client.p2p.endpoints import core
+from hsync_client.p2p.endpoints.core import (
+    _EndpointHost,
+    _first,
+)
 from hsync_client.sync.arbitration import preserve_conflict_copy
 from hsync_client.sync.temporary import (
     temporary_host_direction,
@@ -56,33 +61,12 @@ from hsync_client.transfer.multipart import (
     _CappedBytesWriter,
     _StreamingMultipartParser,
 )
-from hsync_client.utils import (
+from hsync_client.utils.fs_ops import replace_with_retry
+from hsync_client.utils.paths import (
     inbound_size_cap,
     open_partial_no_follow,
     register_inflight_partial,
     unregister_inflight_partial,
-)
-from hsync_client.utils.fs_ops import replace_with_retry
-
-if TYPE_CHECKING:
-    pass
-
-
-# Request Handler
-# =============================================================================
-
-if TYPE_CHECKING:
-    # At type-check time the mixin is treated as a BaseHTTPRequestHandler so the
-    # transport surface (``wfile``/``rfile``/``send_response``/...) is known to
-    # mypy; at runtime it is a plain mixin so the concrete transport (the aiohttp
-    # adapter) supplies its own surface.
-    from http.server import BaseHTTPRequestHandler as _HTTPTransportBase
-
-else:  # pragma: no cover - runtime shim, never instantiated on its own
-    _HTTPTransportBase = object
-from hsync_client.p2p.endpoints.core import (
-    _first,
-    _ServingContext,
 )
 
 
@@ -158,45 +142,7 @@ def _path_lock_for(dest_path: str) -> threading.Lock:
         return lock
 
 
-class _UploadEndpointBase(_HTTPTransportBase):
-    """Shared surface the upload endpoint group relies on.
-
-    The real implementations stay on :class:`P2PEndpointMixin`; these stubs
-    keep the mixin type-checked without a circular reference to the composed
-    class.
-    """
-
-    server: _ServingContext  # type: ignore[assignment]
-
-    def _presence_client_ip(self) -> str:
-        raise NotImplementedError
-
-    def _reject_duplicate_cid(self, origin_cid: str | None) -> bool:
-        raise NotImplementedError
-
-    def _require_bucket(self) -> str | None:
-        raise NotImplementedError
-
-    def _send_json_response(
-        self,
-        status: int,
-        data: Mapping[str, Any] | list[Any],
-        *,
-        extra_headers: Mapping[str, str] | None = None,
-    ) -> None: ...
-
-    def _send_error_response(
-        self,
-        status: int,
-        message: str,
-        *,
-        extra_headers: Mapping[str, str] | None = None,
-    ) -> None: ...
-
-    def _send_error_response_safe(self, status: int, message: str) -> None: ...
-
-
-class _UploadEndpointsMixin(_UploadEndpointBase):
+class _UploadEndpointsMixin(_EndpointHost):
     """Upload, resumable-part and receive-only endpoint handlers."""
 
     def _handle_upload_status(self, query: dict) -> None:
@@ -490,12 +436,7 @@ class _UploadEndpointsMixin(_UploadEndpointBase):
                 out_file.close()
         finally:
             if raw_file is not None:
-                try:
-                    raw_file.flush()
-                    os.fsync(raw_file.fileno())
-                except OSError:
-                    pass
-                raw_file.close()
+                core._sync_and_close(raw_file)
         ctx.out_file = None
         ctx.raw_file = None
 
@@ -891,7 +832,7 @@ class _UploadEndpointsMixin(_UploadEndpointBase):
                 pass
 
         if permissions:
-            from hsync_client.utils import set_permissions
+            from hsync_client.utils.permissions import set_permissions
 
             set_permissions(dest_path, permissions)
 
@@ -1045,13 +986,9 @@ class _UploadEndpointsMixin(_UploadEndpointBase):
         double closes are swallowed.
         """
         if path and Path(path).exists():
-            try:
+            with contextlib.suppress(OSError):
                 os.remove(path)
-            except OSError:
-                pass
         for fh in files:
             if fh is not None:
-                try:
+                with contextlib.suppress(Exception):
                     fh.close()
-                except Exception:
-                    pass

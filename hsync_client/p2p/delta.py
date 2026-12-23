@@ -33,15 +33,17 @@ import tempfile
 import threading
 import uuid
 from collections.abc import Mapping
+from contextlib import suppress
 from email.message import Message
 from pathlib import Path
 from typing import Any, Protocol
 
 import zstandard as zstd
 from hsync_common.clock import clamp_incoming_raw_mtime
+from hsync_common.coercion import is_strict_int
 from hsync_common.compression import (
     CONTENT_ENCODING_ZSTD,
-    compress_file_to_file,
+    compress_to_temp_file,
     compression_level,
     decompress_stream,
     should_compress,
@@ -53,7 +55,6 @@ from hsync_common.constants import (
     PARTIAL_DELTA_SUFFIX,
 )
 from hsync_common.delta import (
-    MISMATCH_HASH,
     DeltaDownloadRefusal,
     DeltaTokenStore,
     ReconstructionMismatch,
@@ -139,9 +140,7 @@ def delta_metadata_payload_size(meta: object) -> int | None:
     if not isinstance(meta, dict):
         return None
     value = meta.get("payload_size")
-    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
-        return None
-    return value
+    return value if is_strict_int(value) else None
 
 
 # Cap on concurrently live download tokens. The TTL is the shared SSOT
@@ -278,10 +277,7 @@ def _resolve_servable(handler, relpath: str | None) -> str | None:
         handler._send_error_response(_HTTP_BAD_REQUEST, "Missing path parameter")
         return None
     filepath = resolve_within(CONFIG.get("LOCAL_BUCKET", ""), relpath)
-    if filepath is None:
-        handler._send_error_response(_HTTP_FORBIDDEN, "Access denied")
-        return None
-    if should_skip(filepath):
+    if filepath is None or should_skip(filepath):
         handler._send_error_response(_HTTP_FORBIDDEN, "Access denied")
         return None
     if not Path(filepath).is_file():
@@ -347,15 +343,16 @@ def _compress_delta_payload(
         and should_compress(filepath, literal_size, is_p2p=True)
     ):
         return literal_path, False
-    compressed_path = os.path.join(_get_payload_dir(), f"delta_literals_{uuid.uuid4().hex}.zst")
     try:
-        compress_file_to_file(literal_path, compressed_path, level=compression_level(is_p2p=True))
-    except Exception:
-        os.remove(literal_path)
-        if os.path.exists(compressed_path):
-            os.remove(compressed_path)
-        raise
-    os.remove(literal_path)
+        compressed_path = compress_to_temp_file(
+            literal_path,
+            level=compression_level(is_p2p=True),
+            prefix="delta_literals_",
+            directory=_get_payload_dir(),
+        )
+    finally:
+        with suppress(OSError):
+            os.remove(literal_path)
     return compressed_path, True
 
 
@@ -406,10 +403,8 @@ def handle_delta_signatures_post(handler: _DeltaHandler) -> None:
         compressed=compressed,
     )
     if token is None:
-        try:
+        with suppress(OSError):
             os.remove(payload_path)
-        except OSError:
-            pass
         handler._send_error_response(_HTTP_CONFLICT, "Too many active delta tokens")
         return
     handler._send_json_response(
@@ -487,8 +482,7 @@ def _rebuild_delta(
                 expected_size=new_size,
             )
         except ReconstructionMismatch as mismatch:
-            details = dict(mismatch.details)
-            reason = str(details.pop("reason", MISMATCH_HASH))
+            reason, details = mismatch.reason_and_details()
             handler._send_json_response(_HTTP_UNPROCESSABLE, {"detail": reason, **details})
             return None
 
@@ -539,7 +533,7 @@ def _apply_rebuilt_metadata(filepath: str, meta: dict) -> None:
             pass
     permissions = meta.get("permissions")
     if permissions:
-        from hsync_client.utils import set_permissions
+        from hsync_client.utils.permissions import set_permissions
 
         set_permissions(filepath, permissions)
 
@@ -564,10 +558,8 @@ def _cleanup_delta_artifacts(
     """Remove leftover rebuild artifacts and clear the inflight marker."""
     for leftover in (cleanup_path, decompressed_path):
         if leftover and Path(leftover).exists():
-            try:
+            with suppress(OSError):
                 os.remove(leftover)
-            except OSError:
-                pass
     unregister_inflight_partial(part_path)
 
 
@@ -736,7 +728,5 @@ def _handle_delta_data_impl(handler: _DeltaHandler, bucket: str, token: str) -> 
                 served_size = 0
             emit_completed_transfer("upload", served_path, served_size)
     finally:
-        try:
+        with suppress(OSError):
             os.remove(payload_file)
-        except OSError:
-            pass

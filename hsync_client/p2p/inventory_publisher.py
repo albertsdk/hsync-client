@@ -19,7 +19,8 @@ from pathlib import Path
 from time import monotonic
 from typing import Protocol
 
-from hsync_common.hashing import is_sha256_hex
+from hsync_common.coercion import is_strict_int
+from hsync_common.hashing import is_lower_sha256_hex
 from hsync_common.models.file import File
 from hsync_common.protocol.peer_download import (
     P2P_INVENTORY_MAX_ENTRIES,
@@ -40,7 +41,7 @@ from hsync_common.protocol.transfer_progress import (
 from hsync_common.text import compact_json_bytes
 from loguru import logger as log
 
-from hsync_client.utils import normalize_bucket_relpath
+from hsync_client.utils.paths import normalize_bucket_relpath
 
 P2P_INVENTORY_ACK_TIMEOUT_S = 15.0
 # After an ACK timeout the receiver is backlogged, not gone: retry a fresh
@@ -136,12 +137,8 @@ class P2PInventoryPublisher:
         path = self._normalize_path(raw_path)
         if (
             path is None
-            or not isinstance(digest, str)
-            or not is_sha256_hex(digest)
-            or digest != digest.lower()
-            or not isinstance(size, int)
-            or isinstance(size, bool)
-            or not 0 <= size <= P2P_WIRE_INT_MAX
+            or not is_lower_sha256_hex(digest)
+            or not is_strict_int(size, maximum=P2P_WIRE_INT_MAX)
         ):
             return None
 

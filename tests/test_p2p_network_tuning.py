@@ -21,6 +21,7 @@ from hsync_client.net.nat import TCP_PROTO, CandidateEndpoint
 from hsync_client.net.utils import LocalAddresses
 from hsync_client.p2p.peers import Peer
 from hsync_client.telemetry.events import UiEventName
+from tests.env_settings import patched_env_settings
 from tests.test_main_logic_sync import _default_run_sync_kwargs
 
 _ALL_TUNING_KEYS = [
@@ -302,7 +303,7 @@ class TestRunSyncLanPlaceholder:
 
     def test_placeholder_skips_rtt_probe_and_server_event(self, tmp_path):
         """No server URL: probe deferred, no placeholder URL leaks to the UI."""
-        with patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None):
+        with patched_env_settings(server_url=None):
             mock_p2p, mock_emit, mock_rtt = self._run_p2p(tmp_path, server_url=None, p2p_mode=True)
 
         mock_p2p.assert_called_once()
@@ -327,7 +328,7 @@ class TestRunSyncLanPlaceholder:
 
     def test_config_carries_autotune_managed_keys(self, tmp_path):
         """The P2P config handed to run_p2p_mode records autotune-managed keys."""
-        with patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None):
+        with patched_env_settings(server_url=None):
             mock_p2p, _, _ = self._run_p2p(
                 tmp_path,
                 server_url=None,
@@ -346,7 +347,7 @@ class TestRunSyncLanPlaceholder:
         admission control separate them even for requests without a ``cid``
         query parameter.
         """
-        with patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None):
+        with patched_env_settings(server_url=None):
             mock_p2p, _, _ = self._run_p2p(tmp_path, server_url=None, p2p_mode=True)
 
         config_arg = mock_p2p.call_args.args[0]
@@ -357,14 +358,13 @@ class TestRunSyncLanPlaceholder:
         itself has no size threshold, so eligibility is a runtime, capacity-driven
         decision (ADR-0030)."""
         with (
-            patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None),
-            patch("hsync_client.config.build.get_p2p_serve_blocks", return_value=True),
-            patch("hsync_client.config.build.get_p2p_fetch_from_peers", return_value=True),
-            patch("hsync_client.config.build.get_p2p_publish_inventory", return_value=True),
-            patch("hsync_client.config.build.get_p2p_peer_read_cap", return_value=7),
-            patch(
-                "hsync_client.config.runtime_resolvers.get_p2p_allow_unauthenticated_writes",
-                return_value=True,
+            patched_env_settings(
+                server_url=None,
+                p2p_serve_blocks=True,
+                p2p_fetch_from_peers=True,
+                p2p_publish_inventory=True,
+                p2p_peer_read_cap=7,
+                p2p_allow_unauthenticated_writes=True,
             ),
         ):
             mock_p2p, _, _ = self._run_p2p(
@@ -384,10 +384,12 @@ class TestRunSyncLanPlaceholder:
     def test_the_role_preset_sets_the_three_keys(self, tmp_path):
         """--peer-role expands to the three capabilities in one place."""
         with (
-            patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None),
-            patch("hsync_client.config.build.get_p2p_serve_blocks", return_value=True),
-            patch("hsync_client.config.build.get_p2p_fetch_from_peers", return_value=True),
-            patch("hsync_client.config.build.get_p2p_publish_inventory", return_value=True),
+            patched_env_settings(
+                server_url=None,
+                p2p_serve_blocks=True,
+                p2p_fetch_from_peers=True,
+                p2p_publish_inventory=True,
+            ),
         ):
             mock_p2p, _, _ = self._run_p2p(
                 tmp_path,
@@ -403,10 +405,7 @@ class TestRunSyncLanPlaceholder:
 
     def test_a_no_flag_wins_over_the_role_preset(self, tmp_path):
         """The preset names the defaults; an explicit --no-* is final."""
-        with (
-            patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None),
-            patch("hsync_client.config.build.get_p2p_fetch_from_peers", return_value=True),
-        ):
+        with patched_env_settings(server_url=None, p2p_fetch_from_peers=True):
             mock_p2p, _, _ = self._run_p2p(
                 tmp_path,
                 server_url=None,
@@ -422,10 +421,7 @@ class TestRunSyncLanPlaceholder:
 
     def test_cli_peer_role_opt_out_wins_over_environment(self, tmp_path):
         """--no-serve-peer-blocks is final even when the environment enables it."""
-        with (
-            patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None),
-            patch("hsync_client.config.build.get_p2p_serve_blocks", return_value=True),
-        ):
+        with patched_env_settings(server_url=None, p2p_serve_blocks=True):
             mock_p2p, _, _ = self._run_p2p(
                 tmp_path,
                 server_url=None,
@@ -437,7 +433,7 @@ class TestRunSyncLanPlaceholder:
 
     def test_cli_override_excluded_from_managed_keys(self, tmp_path):
         """--http-timeout 30 must survive the P2P refresh: not autotune-managed."""
-        with patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None):
+        with patched_env_settings(server_url=None):
             mock_p2p, _, _ = self._run_p2p(
                 tmp_path,
                 server_url=None,
@@ -452,10 +448,7 @@ class TestRunSyncLanPlaceholder:
 
     def test_env_override_excluded_from_managed_keys(self, tmp_path):
         """HSYNC_HTTP_TIMEOUT must survive the P2P refresh: not autotune-managed."""
-        with (
-            patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None),
-            patch("hsync_client.config.model.get_http_timeout", return_value=45),
-        ):
+        with patched_env_settings(server_url=None, http_timeout=45):
             mock_p2p, _, _ = self._run_p2p(
                 tmp_path,
                 server_url=None,

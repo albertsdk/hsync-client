@@ -8,11 +8,9 @@ This module provides WebSocket connection management and event handling
 for real-time synchronization with the server.
 """
 
-import asyncio
 import ssl
 import sys
 from asyncio import (
-    AbstractEventLoop,
     CancelledError,
     Task,
     create_task,
@@ -20,7 +18,6 @@ from asyncio import (
     run_coroutine_threadsafe,
     sleep,
     to_thread,
-    wait_for,
 )
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
@@ -50,11 +47,8 @@ from hsync_client.config.constants import (
     ActionLabel,
 )
 from hsync_client.config.model import CONFIG, get_api_key
-from hsync_client.net.watch import (
-    NetworkChangeMonitor,
-    NetworkSignature,
-    get_network_monitor,
-)
+from hsync_client.net.tls import pin_websocket_certificate
+from hsync_client.net.watch import NetworkWaker
 from hsync_client.runtime.capabilities import adopt_remote_capabilities, local_capabilities
 from hsync_client.runtime.errors import WatcherStartError, WebSocketHandshakeError
 from hsync_client.runtime.pools import log_future_error
@@ -119,18 +113,9 @@ def _verify_server_wss_fingerprint(websocket: Any, expected_fingerprint: str) ->
     emits a ``fingerprint_changed`` event (scope ``server``) so a GUI can prompt,
     and returns ``False`` — the caller then refuses the connection.
     """
-    from hsync_common.ssl_utils import fingerprint_from_der
-
-    from hsync_client.net.tls import verify_peer_cert_fingerprint, websocket_ssl_object
-
-    ssl_object = websocket_ssl_object(websocket)
-    if verify_peer_cert_fingerprint(ssl_object, expected_fingerprint):
+    ok, observed = pin_websocket_certificate(websocket, expected_fingerprint)
+    if ok:
         return True
-    observed = ""
-    if ssl_object is not None:
-        der = ssl_object.getpeercert(binary_form=True)
-        if der:
-            observed = fingerprint_from_der(der)
     log.error("Server WSS certificate fingerprint mismatch; refusing connection")
     emit_event(
         UiEventName.fingerprint_changed,
@@ -509,51 +494,8 @@ def _reconnect_delay(base: float, attempts: int) -> float:
     return uniform(0, max(cap, base))
 
 
-class _ReconnectWaker:
-    """Turn a network-change notification into an interruptible backoff sleep.
-
-    The reconnect loop sleeps up to ``RECONNECT_DELAY_MAX`` between attempts, but
-    a link that comes back is usually usable long before that window expires: the
-    monitor's notification ends the sleep at once. Subscribing in the constructor
-    and unsubscribing in :meth:`close` keeps the callback from outliving the loop
-    that owns the event.
-    """
-
-    def __init__(self, loop: AbstractEventLoop) -> None:
-        """Subscribe to the shared network monitor for *loop*."""
-        self._loop = loop
-        self._event = asyncio.Event()
-        self._monitor: NetworkChangeMonitor = get_network_monitor()
-        self._monitor.subscribe(self._on_change)
-
-    def _on_change(self, signature: NetworkSignature) -> None:
-        """Wake the loop when the link is back (runs on the monitor thread)."""
-        if not signature.online:
-            return
-        try:
-            self._loop.call_soon_threadsafe(self._event.set)
-        except RuntimeError:
-            # The loop is already shutting down: nothing left to wake.
-            return
-
-    async def wait(self, delay: float) -> bool:
-        """Wait up to *delay* seconds; ``True`` when a network change woke it."""
-        # Clear first: a change that arrived while the link was healthy must not
-        # cut the next backoff short for no reason.
-        self._event.clear()
-        try:
-            await wait_for(self._event.wait(), timeout=delay)
-        except TimeoutError:
-            return False
-        return True
-
-    def close(self) -> None:
-        """Unsubscribe from the monitor (idempotent)."""
-        self._monitor.unsubscribe(self._on_change)
-
-
 async def _reconnect_backoff(
-    attempts: int, *, log_msg: str, waker: _ReconnectWaker | None = None
+    attempts: int, *, log_msg: str, waker: NetworkWaker | None = None
 ) -> int:
     """Compute, log and wait the next reconnect delay; return the new attempts.
 
@@ -566,7 +508,7 @@ async def _reconnect_backoff(
     log.info(log_msg.format(delay=delay))
     if waker is None:
         await sleep(delay)
-    elif await waker.wait(delay):
+    elif await waker.wait(delay, fresh=True):
         log.info("Network link is back; retrying the server connection now")
     return attempts
 
@@ -584,7 +526,7 @@ async def remote_connect() -> None:
 
     # The backoff below is bounded by RECONNECT_DELAY_MAX, but a link that comes
     # back must be retried at once: the waker ends the sleep on a network change.
-    waker = _ReconnectWaker(get_running_loop())
+    waker = NetworkWaker(get_running_loop(), online_only=True)
 
     _attempts = 0
     # Handshake refusals accumulate their own backoff: a successful REST sync in

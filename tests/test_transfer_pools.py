@@ -2,15 +2,10 @@
 upload spool introduced to speed up transfers (keep-alive session reuse,
 bounded realtime parallelism, memory-bounded compression)."""
 
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import pytest
-from hsync_common.compression import decompress_data
-
 from hsync_client.remote import websocket as remote_websocket
-from hsync_client.transfer.common import _compress_to_temp_file
 from tests.sync_owner import sync_module_for
 
 
@@ -174,35 +169,3 @@ class TestPoolsFactory:
             log.remove(sink_id)
 
         assert messages == []
-
-
-class TestCompressToTempFile:
-    def test_roundtrip_and_cleanup(self, tmp_path):
-        src = tmp_path / "data.txt"
-        src.write_bytes(b"compress me please " * 10_000)
-
-        tmp = _compress_to_temp_file(str(src))
-        try:
-            assert Path(tmp).stat().st_size > 0
-            assert decompress_data(Path(tmp).read_bytes()) == src.read_bytes()
-        finally:
-            Path(tmp).unlink(missing_ok=True)
-
-    def test_temp_file_removed_on_compression_failure(self, tmp_path):
-        import tempfile
-
-        src = tmp_path / "data.txt"
-        src.write_bytes(b"irrelevant")
-
-        before = {p.name for p in Path(tempfile.gettempdir()).glob("hsync-upload-*")}
-        with (
-            patch(
-                "hsync_client.transfer.common.compress_file_to_file",
-                side_effect=OSError("boom"),
-            ),
-            pytest.raises(OSError),
-        ):
-            _compress_to_temp_file(str(src))
-        after = {p.name for p in Path(tempfile.gettempdir()).glob("hsync-upload-*")}
-
-        assert not (after - before)  # no temp file leaked

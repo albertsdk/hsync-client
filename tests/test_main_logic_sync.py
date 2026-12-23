@@ -46,6 +46,7 @@ from hsync_client.main_logic import (
 from hsync_client.runtime.identity import InstanceLockError
 from hsync_client.sync.cycle import SyncCycleResult
 from hsync_client.telemetry.events import get_emitter, init_emitter
+from tests.env_settings import patched_env_settings
 
 
 def _cycle(
@@ -407,7 +408,7 @@ class TestDiagnoseConnectionError:
     def test_plaintext_signature_returns_hint(self):
         from requests.exceptions import SSLError
 
-        from hsync_client.utils import diagnose_connection_error
+        from hsync_client.utils.http import diagnose_connection_error
 
         err = SSLError("[SSL: RECORD_LAYER_FAILURE] record layer failure")
         hint = diagnose_connection_error(err, "https://host:8000")
@@ -418,7 +419,7 @@ class TestDiagnoseConnectionError:
     def test_certificate_verify_failed_returns_ca_hint(self):
         from requests.exceptions import SSLError
 
-        from hsync_client.utils import diagnose_connection_error
+        from hsync_client.utils.http import diagnose_connection_error
 
         err = SSLError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed")
         hint = diagnose_connection_error(err, "https://host:8000")
@@ -428,14 +429,14 @@ class TestDiagnoseConnectionError:
     def test_non_ssl_error_returns_none(self):
         from requests import RequestException
 
-        from hsync_client.utils import diagnose_connection_error
+        from hsync_client.utils.http import diagnose_connection_error
 
         assert diagnose_connection_error(RequestException("refused"), "http://h") is None
 
     def test_unrecognized_ssl_error_returns_none(self):
         from requests.exceptions import SSLError
 
-        from hsync_client.utils import diagnose_connection_error
+        from hsync_client.utils.http import diagnose_connection_error
 
         assert diagnose_connection_error(SSLError("some other tls issue"), "https://h") is None
 
@@ -556,7 +557,7 @@ class TestRunSync:
 
         with (
             patch("hsync_client.main_logic.setup_logging") as mock_log_setup,
-            patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None),
+            patched_env_settings(server_url=None),
         ):
             mock_logger = MagicMock()
             mock_log_setup.return_value = mock_logger
@@ -591,7 +592,7 @@ class TestRunSync:
             kwargs = _default_run_sync_kwargs(tmp_path, server_url=None)
             with (
                 patch("hsync_client.main_logic.setup_logging", return_value=logger),
-                patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None),
+                patched_env_settings(server_url=None),
             ):
                 with pytest.raises(SystemExit) as exc_info:
                     run_sync(kwargs)
@@ -613,11 +614,11 @@ class TestRunSync:
 
         with (
             patch("hsync_client.main_logic.setup_logging") as mock_log_setup,
-            patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None),
             patch("hsync_client.p2p.handler.run_p2p_mode") as mock_p2p,
             patch("hsync_client.main_logic.set_config"),
             patch("hsync_client.main_logic.set_debug"),
             patch("hsync_client.cli.startup_checks.is_tty_interactive", return_value=True),
+            patched_env_settings(server_url=None),
         ):
             mock_p2p.return_value = 0
             mock_logger = MagicMock()
@@ -641,12 +642,11 @@ class TestRunSync:
 
         with (
             patch("hsync_client.main_logic.setup_logging") as mock_log_setup,
-            patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None),
-            patch("hsync_client.config.build.get_peer_rendezvous_timeout", return_value=None),
             patch("hsync_client.p2p.handler.run_p2p_mode") as mock_p2p,
             patch("hsync_client.main_logic.set_config"),
             patch("hsync_client.main_logic.set_debug"),
             patch("hsync_client.cli.startup_checks.is_tty_interactive", return_value=True),
+            patched_env_settings(server_url=None, peer_rendezvous_timeout=None),
         ):
             mock_p2p.return_value = 0
             mock_log_setup.return_value = MagicMock()
@@ -670,11 +670,11 @@ class TestRunSync:
             )
             with (
                 patch("hsync_client.main_logic.setup_logging") as mock_log_setup,
-                patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None),
                 patch("hsync_client.p2p.handler.run_p2p_mode") as mock_p2p,
                 patch("hsync_client.main_logic.set_config"),
                 patch("hsync_client.main_logic.set_debug"),
                 patch("hsync_client.cli.startup_checks.is_tty_interactive", return_value=True),
+                patched_env_settings(server_url=None),
             ):
                 mock_p2p.return_value = 0
                 mock_log_setup.return_value = MagicMock()
@@ -697,11 +697,11 @@ class TestRunSync:
 
         with (
             patch("hsync_client.main_logic.setup_logging") as mock_log_setup,
-            patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None),
             patch("hsync_client.p2p.handler.run_p2p_mode") as mock_p2p,
             patch("hsync_client.main_logic.set_config"),
             patch("hsync_client.main_logic.set_debug"),
             patch("hsync_client.cli.startup_checks.is_tty_interactive", return_value=True),
+            patched_env_settings(server_url=None),
         ):
             mock_p2p.return_value = 0
             mock_log_setup.return_value = MagicMock()
@@ -1360,7 +1360,7 @@ class TestStartupErrorVisibility:
         try:
             with (
                 patch("hsync_client.main_logic.setup_logging") as mock_log_setup,
-                patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None),
+                patched_env_settings(server_url=None),
             ):
                 mock_log_setup.return_value = MagicMock()
                 with pytest.raises(SystemExit) as exc_info:
@@ -1415,12 +1415,11 @@ class TestStartupErrorVisibility:
         try:
             with (
                 patch("hsync_client.main_logic.setup_logging") as mock_log_setup,
-                patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None),
-                patch("hsync_client.config.build.get_peer_rendezvous_timeout", return_value=None),
                 patch("hsync_client.p2p.handler.run_p2p_mode") as mock_p2p,
                 patch("hsync_client.main_logic.set_config"),
                 patch("hsync_client.main_logic.set_debug"),
                 patch("hsync_client.cli.startup_checks.is_tty_interactive", return_value=True),
+                patched_env_settings(server_url=None, peer_rendezvous_timeout=None),
             ):
                 mock_p2p.return_value = 0
                 mock_log_setup.return_value = MagicMock()
@@ -1462,8 +1461,6 @@ class TestStartupErrorVisibility:
         try:
             with (
                 patch("hsync_client.main_logic.setup_logging") as mock_log_setup,
-                patch("hsync_client.config.runtime_resolvers.get_server_url", return_value=None),
-                patch("hsync_client.config.build.get_peer_rendezvous_timeout", return_value=None),
                 patch("hsync_client.main_logic.set_config"),
                 patch("hsync_client.main_logic.set_debug"),
                 patch("hsync_client.cli.startup_checks.is_tty_interactive", return_value=True),
@@ -1471,6 +1468,7 @@ class TestStartupErrorVisibility:
                     "hsync_client.runtime.identity.InstanceLock.acquire",
                     side_effect=InstanceLockError(refusal),
                 ),
+                patched_env_settings(server_url=None, peer_rendezvous_timeout=None),
             ):
                 mock_log_setup.return_value = MagicMock()
                 with pytest.raises(SystemExit) as exc_info:
@@ -1505,7 +1503,6 @@ def test_autotune_startup_defers_the_bandwidth_probe_until_after_trust(tmp_path)
 
     options = _default_run_sync_kwargs(tmp_path)
     with (
-        patch("hsync_client.config.runtime_resolvers.get_autotune_enabled", return_value=True),
         patch("hsync_client.net.autotune.measure_rtt", return_value=None),
         patch(
             "hsync_client.net.autotune.detect_storage_type",
@@ -1513,6 +1510,7 @@ def test_autotune_startup_defers_the_bandwidth_probe_until_after_trust(tmp_path)
         ),
         patch("hsync_client.net.autotune.measure_bandwidth_active") as probe,
         patch.object(autotune_mod, "_bw_ema", None),
+        patched_env_settings(autotune=True),
     ):
         tuning = runtime_resolvers._resolve_autotune(
             options, MagicMock(), "https://198.51.100.7:9753", False

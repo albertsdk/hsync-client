@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import math
 import os
@@ -11,7 +12,7 @@ import stat as stat_module
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from enum import StrEnum
 from typing import IO, TYPE_CHECKING, Any, overload
@@ -40,9 +41,7 @@ from hsync_common.protocol.rest import (
 from loguru import logger as log
 
 from hsync_client.config.model import CONFIG
-from hsync_client.utils import (
-    get_throttle_delay,
-)
+from hsync_client.utils.throttle import get_throttle_delay
 
 if TYPE_CHECKING:
     from hsync_client.p2p.inventory import P2PInventoryStore
@@ -54,10 +53,10 @@ if TYPE_CHECKING:
 # =============================================================================
 
 if TYPE_CHECKING:
-    # At type-check time the mixin is treated as a BaseHTTPRequestHandler so the
-    # transport surface (``wfile``/``rfile``/``send_response``/...) is known to
-    # mypy; at runtime it is a plain mixin so the concrete transport (the aiohttp
-    # adapter) supplies its own surface.
+    # At type-check time the mixins are treated as a BaseHTTPRequestHandler so
+    # the transport surface (``wfile``/``rfile``/``send_response``/...) is known
+    # to mypy; at runtime they are plain mixins so the concrete transport (the
+    # aiohttp adapter) supplies its own surface.
     from http.server import BaseHTTPRequestHandler as _HTTPTransportBase
 
 else:  # pragma: no cover - runtime shim, never instantiated on its own
@@ -237,6 +236,55 @@ class _ServingContext:
         self.source_service = source_service
         self.inventory_store = inventory_store
         self.progress_echo = progress_echo
+
+
+class _EndpointHost(_HTTPTransportBase):
+    """Host surface every endpoint mixin relies on, declared once.
+
+    The implementations live on :class:`P2PEndpointMixin` (or the concrete
+    transport for the chunk methods); the declarations exist only for the type
+    checker, so they never shadow a real method in the runtime MRO.
+    """
+
+    server: _ServingContext  # type: ignore[assignment]
+
+    if TYPE_CHECKING:
+
+        def _is_seeder(self) -> bool: ...
+        def _presence_client_ip(self) -> str: ...
+        def _valid_origin(self, query: dict) -> str | None: ...
+        def _mark_origin(self, query: dict, *paths: str) -> str | None: ...
+        def _resolve_confined_path(
+            self, rel_path: str, *, resolve_final: bool = True
+        ) -> tuple[str, str] | None: ...
+        def _reject_duplicate_cid(self, origin_cid: str | None) -> bool: ...
+        def _require_bucket(self) -> str | None: ...
+        def _send_json_response(
+            self,
+            status: int,
+            data: Mapping[str, Any] | list[Any],
+            *,
+            extra_headers: Mapping[str, str] | None = None,
+        ) -> None: ...
+        def _send_error_response(
+            self,
+            status: int,
+            message: str,
+            *,
+            extra_headers: Mapping[str, str] | None = None,
+        ) -> None: ...
+        def _send_error_response_safe(self, status: int, message: str) -> None: ...
+        def _begin_chunked_json(self) -> None: ...
+        def _write_chunk(self, data: bytes) -> None: ...
+        def _end_chunked(self) -> None: ...
+
+
+def _sync_and_close(raw_file: IO[bytes]) -> None:
+    """Flush and fsync *raw_file* best-effort (durability before rename), then close it."""
+    with contextlib.suppress(OSError):
+        raw_file.flush()
+        os.fsync(raw_file.fileno())
+    raw_file.close()
 
 
 API_VERSION = "v1"

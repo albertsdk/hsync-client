@@ -23,9 +23,6 @@ from loguru import logger as log
 from requests import RequestException
 
 from hsync_client.config.constants import (
-    TRANSFER_RETRY_ATTEMPTS_DEFAULT,
-    TRANSFER_RETRY_MAX_WAIT_DEFAULT,
-    TRANSFER_RETRY_MIN_WAIT_DEFAULT,
     WORKER_MEMORY_BUDGET_BYTES,
 )
 from hsync_client.p2p.inventory import InventoryObserver
@@ -34,7 +31,7 @@ from hsync_client.runtime.errors import (
     NetworkError,
     ServerError,
 )
-from hsync_client.runtime.retry import retry_on_network_error
+from hsync_client.runtime.retry import retry_on_network_error, transfer_retry_params
 from hsync_client.state import sync_state
 from hsync_client.sync import paths
 from hsync_client.sync.folder_size import emit_folder_size
@@ -51,7 +48,7 @@ from hsync_client.telemetry.events import (
     event_channel_ready,
     set_link_status,
 )
-from hsync_client.utils.http import remote_get, remote_post
+from hsync_client.utils.http import bucket_uri, remote_get, remote_post
 
 
 def _collect_listings(
@@ -349,12 +346,10 @@ def get_files_remote() -> list[dict]:
         AuthenticationError: If authentication fails (401/403).
         ServerError: If server returns an error response.
     """
-    max_attempts = paths.CONFIG.get("TRANSFER_RETRY_ATTEMPTS", TRANSFER_RETRY_ATTEMPTS_DEFAULT)
-    min_wait = paths.CONFIG.get("TRANSFER_RETRY_MIN_WAIT", TRANSFER_RETRY_MIN_WAIT_DEFAULT)
-    max_wait = paths.CONFIG.get("TRANSFER_RETRY_MAX_WAIT", TRANSFER_RETRY_MAX_WAIT_DEFAULT)
+    max_attempts, min_wait, max_wait = transfer_retry_params(paths.CONFIG)
 
     def _attempt() -> list[dict]:
-        uri = f"{paths.CONFIG['API']['buckets']}/{paths.CONFIG['REMOTE_BUCKET']}/files"
+        uri = bucket_uri(paths.CONFIG, "files")
         try:
             # Build query parameters
             params: dict[str, str] = {}
@@ -434,12 +429,10 @@ def get_tombstones_remote() -> dict[str, dict]:
         NetworkError: If the request fails after retries.
         AuthenticationError: If authentication fails (401/403).
     """
-    max_attempts = paths.CONFIG.get("TRANSFER_RETRY_ATTEMPTS", TRANSFER_RETRY_ATTEMPTS_DEFAULT)
-    min_wait = paths.CONFIG.get("TRANSFER_RETRY_MIN_WAIT", TRANSFER_RETRY_MIN_WAIT_DEFAULT)
-    max_wait = paths.CONFIG.get("TRANSFER_RETRY_MAX_WAIT", TRANSFER_RETRY_MAX_WAIT_DEFAULT)
+    max_attempts, min_wait, max_wait = transfer_retry_params(paths.CONFIG)
 
     def _attempt() -> dict[str, dict]:
-        uri = f"{paths.CONFIG['API']['buckets']}/{paths.CONFIG['REMOTE_BUCKET']}/tombstones"
+        uri = bucket_uri(paths.CONFIG, "tombstones")
         try:
             response = remote_get(uri)
 
@@ -479,7 +472,7 @@ def push_tombstones_remote(payload: Mapping[str, TombstoneEntry]) -> None:
     if not payload:
         return
 
-    uri = f"{paths.CONFIG['API']['buckets']}/{paths.CONFIG['REMOTE_BUCKET']}/tombstones"
+    uri = bucket_uri(paths.CONFIG, "tombstones")
     try:
         remote_post(uri, json=dict(payload))
     except RequestException as e:
@@ -523,7 +516,7 @@ def get_dirs_remote() -> list[dict] | None:
     tree to a peer that cannot accept ``/dirs`` would be pointless noise.
     Mirrors the tombstone listing availability contract.
     """
-    uri = f"{paths.CONFIG['API']['buckets']}/{paths.CONFIG['REMOTE_BUCKET']}/dirs"
+    uri = bucket_uri(paths.CONFIG, "dirs")
     try:
         response = remote_get(uri)
     except RequestException as e:

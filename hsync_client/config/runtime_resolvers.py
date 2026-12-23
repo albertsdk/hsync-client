@@ -30,6 +30,7 @@ from hsync_client.config.build import (
     _get_reconnect_delay_value,
     _get_transfer_retry_max_wait_value,
     _get_transfer_retry_min_wait_value,
+    _pick,
     _ResolvedSecrets,
     _ResolvedTuning,
 )
@@ -39,17 +40,10 @@ from hsync_client.config.constants import (
     CONNECTIVITY_RETRY_MIN_WAIT_DEFAULT,
 )
 from hsync_client.config.model import (
-    get_allow_deletions,
     get_api_key,
-    get_autotune_enabled,
-    get_connectivity_retry_attempts,
-    get_connectivity_retry_max_wait,
-    get_connectivity_retry_min_wait,
-    get_p2p_allow_unauthenticated,
-    get_p2p_allow_unauthenticated_writes,
+    get_env_settings,
     get_p2p_key,
     get_p2p_passphrase,
-    get_server_url,
 )
 from hsync_client.telemetry.events import UiEventName, emit_event
 from hsync_client.telemetry.logger import set_client_id
@@ -71,14 +65,24 @@ def _read_secret_from_fd(fd: int | None) -> str | None:
         return None
 
 
+def _server_health_status(base_url: str, *, verify_ssl: bool, timeout: float) -> int:
+    """GET the server health endpoint once and return the HTTP status code.
+
+    Raises ``requests.RequestException`` on a transport failure; the callers
+    differ only in how they react (single probe vs. retried connectivity check).
+    """
+    from requests import get as http_get
+
+    response = http_get(rest_health_url(base_url), timeout=timeout, verify=verify_ssl)
+    return response.status_code
+
+
 def _probe_server_health(base_url: str, *, verify_ssl: bool, timeout: float) -> bool:
     """One-shot reachability probe (no retries) used to pick between ports."""
     from requests import RequestException
-    from requests import get as http_get
 
     try:
-        response = http_get(rest_health_url(base_url), timeout=timeout, verify=verify_ssl)
-        return response.status_code < 500
+        return _server_health_status(base_url, verify_ssl=verify_ssl, timeout=timeout) < 500
     except RequestException:
         return False
 
@@ -116,7 +120,7 @@ def _resolve_endpoints(options: RunOptions, log) -> tuple[str, str, bool]:
     placeholder would always fail with a spurious warning).
     """
     # Determine server URL (CLI argument takes precedence over env var)
-    effective_server_url = options.endpoints.server_url or get_server_url()
+    effective_server_url = options.endpoints.server_url or get_env_settings().server_url
 
     using_p2p_placeholder = options.p2p.p2p_mode and not effective_server_url
 
@@ -200,13 +204,14 @@ def _resolve_secrets(options: RunOptions, log, effective_server_url: str) -> _Re
             validate_group_key(resolved_p2p_key)
         except ValueError as exc:
             _fatal_startup(f"HSYNC_P2P_KEY is not acceptable: {exc}", log=log)
+    env = get_env_settings()
     allow_unauthenticated_p2p_writes = (
-        options.p2p.p2p_allow_unauthenticated_writes or get_p2p_allow_unauthenticated_writes()
+        options.p2p.p2p_allow_unauthenticated_writes or env.p2p_allow_unauthenticated_writes
     )
     allow_unauthenticated_p2p = (
-        options.p2p.p2p_allow_unauthenticated or get_p2p_allow_unauthenticated()
+        options.p2p.p2p_allow_unauthenticated or env.p2p_allow_unauthenticated
     )
-    allow_deletions = options.safety.allow_deletions or get_allow_deletions()
+    allow_deletions = options.safety.allow_deletions or env.allow_deletions
 
     # Fail fast on a missing API key: every authenticated server endpoint
     # requires a valid key, so an empty key can never sync. Reporting it here
@@ -251,7 +256,9 @@ def _resolve_autotune(
     max_concurrent_transfers = options.transfers.max_concurrent_transfers
     no_autotune = options.transfers.no_autotune
 
-    autotune_enabled = not no_autotune and (not dryrun or continuous) and get_autotune_enabled()
+    autotune_enabled = (
+        not no_autotune and (not dryrun or continuous) and get_env_settings().autotune
+    )
     tuning: Any = None  # TuningProfile | None
     if autotune_enabled:
         try:
@@ -348,15 +355,16 @@ def _resolve_autotune(
         log.info(f"autotune: user overrides in effect: {', '.join(_overrides)}")
 
     # Connectivity check retry (env var or default; not autotune-managed)
-    _conn_retry_attempts = get_connectivity_retry_attempts()
-    if _conn_retry_attempts is None:
-        _conn_retry_attempts = CONNECTIVITY_RETRY_ATTEMPTS_DEFAULT
-    _conn_retry_min = get_connectivity_retry_min_wait()
-    if _conn_retry_min is None:
-        _conn_retry_min = float(CONNECTIVITY_RETRY_MIN_WAIT_DEFAULT)
-    _conn_retry_max = get_connectivity_retry_max_wait()
-    if _conn_retry_max is None:
-        _conn_retry_max = float(CONNECTIVITY_RETRY_MAX_WAIT_DEFAULT)
+    env = get_env_settings()
+    _conn_retry_attempts = _pick(
+        env.connectivity_retry_attempts, CONNECTIVITY_RETRY_ATTEMPTS_DEFAULT
+    )
+    _conn_retry_min = _pick(
+        env.connectivity_retry_min_wait, float(CONNECTIVITY_RETRY_MIN_WAIT_DEFAULT)
+    )
+    _conn_retry_max = _pick(
+        env.connectivity_retry_max_wait, float(CONNECTIVITY_RETRY_MAX_WAIT_DEFAULT)
+    )
     return _ResolvedTuning(
         autotune_enabled=autotune_enabled,
         profile=tuning,

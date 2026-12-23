@@ -45,11 +45,8 @@ from hsync_client.sync.paths import (
     _raw_local_mtime_diverges,
     _remote_metadata_wins,
     _tombstone_clock_dominates,
-    _tombstone_deletes_local,
 )
-from hsync_client.utils import (
-    set_permissions,
-)
+from hsync_client.utils.permissions import set_permissions
 
 # ── Direction-filter exclusion sets (module-level, pre-computed once) ─────
 # A one-way direction refuses only the traffic that travels against it: a local
@@ -210,7 +207,9 @@ def _actions_from_local(
                     local_eff = sync_state.local_version_for_compare(
                         file.filepath or "", file.sha256sum
                     )
-                    if _tombstone_deletes_local(entry, local_eff["vclock"] if local_eff else None):
+                    if _tombstone_clock_dominates(
+                        entry, local_eff["vclock"] if local_eff else None
+                    ):
                         # The deletion provably descends from the common history:
                         # remove the local copy instead of resurrecting it.
                         log.info(
@@ -408,13 +407,12 @@ def _actions_from_remote(
                     remote_raw_mtime=int(remote_file.mtime or 0),
                 )
                 if adopt_remote:
-                    if local_file.filepath:
-                        _apply_decided_metadata(
-                            local_file.filepath,
-                            apply_corrected=apply_corrected,
-                            corrected_mtime=int(remote_corrected),
-                            raw_mtime=int(remote_file.mtime or 0),
-                        )
+                    _apply_decided_metadata(
+                        abs_local,
+                        apply_corrected=apply_corrected,
+                        corrected_mtime=int(remote_corrected),
+                        raw_mtime=int(remote_file.mtime or 0),
+                    )
                 elif adopt_remote is False:
                     # Local wins: push it as a metadata-only upload. It carries
                     # the corrected value when a clock was measured, else the raw

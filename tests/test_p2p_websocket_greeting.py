@@ -167,7 +167,7 @@ def test_a_matching_pin_accepts_the_connection():
 
 def test_a_mismatched_pin_refuses_the_connection():
     with (
-        patch("hsync_client.net.tls.websocket_ssl_object", return_value=object()),
+        patch("hsync_client.net.tls.websocket_ssl_object", return_value=None),
         patch("hsync_client.net.tls.verify_peer_cert_fingerprint", return_value=False),
     ):
         assert ws__pin_peer_certificate(object(), "aa" * 32) is False

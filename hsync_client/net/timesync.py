@@ -72,7 +72,7 @@ from hsync_common.time_utils import parse_iso_seconds
 from loguru import logger as log
 
 from hsync_client.telemetry.events import WarningReason, WarningSource, emit_warning
-from hsync_client.utils import get_ssl_verify
+from hsync_client.utils.http import get_ssl_verify
 
 # Retry floor for :func:`maybe_refresh_clock_offset`: an offline host must not
 # spawn one probe thread per maintenance tick.
@@ -408,7 +408,7 @@ def probe_authority_clock_offset(
     slower older request must not overwrite the fresher one.
     """
     from hsync_client.config.model import CONFIG
-    from hsync_client.utils import http_get
+    from hsync_client.utils.http import http_get
 
     global _last_authority_probe_monotonic
     time_url = _authority_time_url(server_url)

@@ -3,6 +3,7 @@
 """Directory reconciliation and permissions."""
 
 import os
+from contextlib import suppress
 from os import walk
 from pathlib import Path
 from typing import Any
@@ -24,9 +25,9 @@ from hsync_client.config.constants import (
 from hsync_client.config.model import deletions_are_kept
 from hsync_client.sync import paths
 from hsync_client.sync.paths import _directory_permissions_diverge, _in_subdir_rel
-from hsync_client.utils import set_permissions_on_dir
-from hsync_client.utils.http import remote_post
+from hsync_client.utils.http import bucket_uri, remote_post
 from hsync_client.utils.paths import absolute_path_length_ok
+from hsync_client.utils.permissions import set_permissions_on_dir
 
 # ── Directory permission converge (dir chmod) ─────────────────────────────
 # Directories carry no content hash and never appear in the /files listing, so
@@ -258,12 +259,10 @@ def _post_missing_remote_dirs(
         params: dict[str, str] = {"path": rel}
         if cid:
             params["cid"] = str(cid)
-        try:
-            # Canonical reader: on a lossy host the synthetic NTFS 666/777 must
-            # never reach a POSIX peer (it would chmod its tree to them).
+        # Canonical reader: on a lossy host the synthetic NTFS 666/777 must
+        # never reach a POSIX peer (it would chmod its tree to them).
+        with suppress(OSError):
             params["permissions"] = get_permissions(root)
-        except OSError:
-            pass
         try:
             response = remote_post(uri, params=params)
             if response.status_code not in (200, 201, 204):
@@ -299,7 +298,7 @@ def reconcile_directories(remote_dirs: list[dict], *, p2p_mode: bool) -> None:
     )
     if not p2p_mode or direction == "download-only":
         return
-    uri = f"{paths.CONFIG['API']['buckets']}/{paths.CONFIG['REMOTE_BUCKET']}/dirs"
+    uri = bucket_uri(paths.CONFIG, "dirs")
     _post_missing_remote_dirs(
         local_bucket,
         {p.rstrip("/") for p in remote_paths},

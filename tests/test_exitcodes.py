@@ -148,11 +148,11 @@ class TestParallelTransferFailureCounting:
                 patch("hsync_client.transfer.download.download_file") as mock_download,
                 patch("hsync_client.transfer.upload.upload_file"),
                 patch(
-                    "hsync_client.sync.transfers._is_permanently_failed",
+                    "hsync_client.sync.failures._is_permanently_failed",
                     return_value=skip_predicate == "_is_permanently_failed",
                 ),
                 patch(
-                    "hsync_client.sync.transfers._download_deferred",
+                    "hsync_client.sync.failures._download_deferred",
                     return_value=skip_predicate == "_download_deferred",
                 ),
             ):
@@ -181,7 +181,7 @@ class TestParallelTransferFailureCounting:
                 patch("hsync_client.transfer.download.download_file", side_effect=_changed),
                 patch("hsync_client.transfer.upload.upload_file"),
                 patch(
-                    "hsync_client.sync.transfers._record_download_deferral",
+                    "hsync_client.sync.failures._record_download_deferral",
                     return_value=escalates,
                 ) as mock_defer,
             ):
@@ -207,7 +207,7 @@ class TestParallelTransferFailureCounting:
             with (
                 patch("hsync_client.transfer.download.download_file", side_effect=_over_cap),
                 patch("hsync_client.transfer.upload.upload_file"),
-                patch("hsync_client.sync.transfers._record_permanent_download_failure") as record,
+                patch("hsync_client.sync.failures._record_permanent_download_failure") as record,
             ):
                 from hsync_client.sync.transfers import _execute_parallel_transfers
 

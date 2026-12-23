@@ -18,7 +18,6 @@ from hsync_common.endpoint import url_host_port
 from hsync_common.exit_codes import ExitCode, exit_code_for_result
 from hsync_common.format import format_bytes
 from hsync_common.ignore import IgnoreMatcher, set_active_matcher
-from hsync_common.protocol.rest import rest_health_url
 from hsync_common.runtime import runtime_summary
 
 from hsync_client.cli.run_options import RunOptions
@@ -52,6 +51,7 @@ from hsync_client.config.runtime_resolvers import (
     _resolve_endpoints,
     _resolve_identity,
     _resolve_secrets,
+    _server_health_status,
 )
 from hsync_client.runtime.asyncio_utils import is_event_loop_teardown_error
 from hsync_client.sync.cycle import sync
@@ -64,13 +64,9 @@ from hsync_client.trust.server_resolution import (
     ServerTrustError,
     _evaluate_server_trust,
 )
-from hsync_client.utils import (
-    _suppress_insecure_warning,
-    diagnose_connection_error,
-    ensure_str_path,
-    is_valid_logfile,
-    reset_bandwidth_throttle,
-)
+from hsync_client.utils.http import _suppress_insecure_warning, diagnose_connection_error
+from hsync_client.utils.paths import ensure_str_path, is_valid_logfile
+from hsync_client.utils.throttle import reset_bandwidth_throttle
 
 
 def _check_disk_space(local_path: str, min_free_bytes: int, logger: Any) -> None:
@@ -159,7 +155,7 @@ def _safe_config_for_log(config: HsyncConfig, env_file: str | None) -> dict[str,
     from hsync_common.models.folder import default_state_dir, state_db_override
 
     from hsync_client.runtime.identity import default_device_dir, default_locks_dir
-    from hsync_client.utils import redact_headers
+    from hsync_client.utils.http import redact_headers
 
     safe: dict[str, Any] = {**config}
     safe["REQUEST_HEADERS"] = redact_headers(config["REQUEST_HEADERS"])
@@ -575,7 +571,6 @@ def _check_server_connectivity(
         True if server is reachable, False otherwise.
     """
     from requests import RequestException
-    from requests import get as http_get
     from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
     max_attempts = int(
@@ -599,12 +594,7 @@ def _check_server_connectivity(
     )
     def _do_health_check() -> int:
         """Perform health check request (decorated with retry)."""
-        response = http_get(
-            rest_health_url(server_url),
-            timeout=timeout,
-            verify=verify_ssl,
-        )
-        return response.status_code
+        return _server_health_status(server_url, verify_ssl=verify_ssl, timeout=timeout)
 
     logger.debug(f"Checking server connectivity: {server_url}")
     try:

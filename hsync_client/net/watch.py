@@ -44,6 +44,7 @@ another thread that itself waits for the monitor.
 
 from __future__ import annotations
 
+import asyncio
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -290,3 +291,48 @@ def get_network_monitor() -> NetworkChangeMonitor:
             _monitor = NetworkChangeMonitor(quick_probe=network_probe)
             _monitor.start()
         return _monitor
+
+
+class NetworkWaker:
+    """Turn the monitor's thread-side notification into an awaitable event.
+
+    Subscribing in the constructor and unsubscribing in :meth:`close` keeps the
+    callback from outliving the event loop that owns the event. With
+    ``online_only`` a change that leaves the host offline is ignored, so only a
+    link that is back wakes the waiter.
+    """
+
+    def __init__(self, loop: asyncio.AbstractEventLoop, *, online_only: bool = False) -> None:
+        self._loop = loop
+        self._online_only = online_only
+        self._event = asyncio.Event()
+        self._monitor = get_network_monitor()
+        self._monitor.subscribe(self._on_change)
+
+    def _on_change(self, signature: NetworkSignature) -> None:
+        """Wake the loop (runs on the monitor thread)."""
+        if self._online_only and not signature.online:
+            return
+        try:
+            self._loop.call_soon_threadsafe(self._event.set)
+        except RuntimeError:
+            # The loop is already shutting down: nothing left to wake.
+            return
+
+    async def wait(self, timeout: float | None = None, *, fresh: bool = False) -> bool:
+        """Wait up to *timeout* seconds; ``True`` when a network change woke it.
+
+        ``fresh`` first drops a notification that arrived earlier, so only a
+        change observed during this wait counts.
+        """
+        if fresh:
+            self._event.clear()
+        try:
+            await asyncio.wait_for(self._event.wait(), timeout=timeout)
+        except TimeoutError:
+            return False
+        return True
+
+    def close(self) -> None:
+        """Unsubscribe from the monitor (idempotent)."""
+        self._monitor.unsubscribe(self._on_change)

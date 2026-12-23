@@ -92,7 +92,6 @@ requester (`download_file`, `P2PSourceResolver`, telemetry) and the peer seeder.
 | `conflicted_copy_name` | `hsync-common/hsync_common/models/arbitration.py::conflicted_copy_name` — ADR-0021 loser-path builder |
 | `compare_files(in_sync\|download\|upload\|conflict_*)` | `sync._compare_files` (`hsync_client/sync/reconcile.py::_compare_files`) — per-file causal decision over `resolve_three_way` |
 | `tombstone_clock_dominates(dom\|sub\|invalid)` | `sync._tombstone_clock_dominates` (`hsync_client/sync/paths.py::_tombstone_clock_dominates`) — deletion proof via `compare_vclocks` |
-| `tombstone_deletes_local(delete\|keep)` | `sync._tombstone_deletes_local` (`hsync_client/sync/paths.py::_tombstone_deletes_local`) |
 | `parse_advertised_version(valid\|absent\|malformed)` | `sync._parse_advertised_version` (`hsync_client/sync/paths.py::_parse_advertised_version`) — wire `version` decode |
 | `get_sync_actions(100 in_sync)` | `sync.get_sync_actions` (`hsync_client/sync/reconcile.py::get_sync_actions`, `persist_state=False`) — full steady-state diff (divisibile per 100 per il costo per-file) |
 | `identity(eligible_1KiB\|eligible_4KiB\|rejected_bad_hash)` | `p2p_sources.P2PSourceResolver._identity` (`hsync_client/p2p/sources.py::P2PSourceResolver._identity`) — the lookup gate; size is deliberately not part of it (ADR-0030), so a 1 KiB and a 4 KiB file take the same branch |
