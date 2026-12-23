@@ -391,11 +391,16 @@ class TestExecuteParallelTransfers:
 
     @pytest.mark.asyncio
     async def test_empty_lists_do_nothing(self):
-        """Empty download and upload lists complete without error."""
+        """Empty download and upload lists do not invoke any transfer."""
         from hsync_client.sync.transfers import _execute_parallel_transfers
 
-        # Should complete without error
-        await _execute_parallel_transfers([], [])
+        with (
+            patch("hsync_client.transfer.download.download_file") as mock_download,
+            patch("hsync_client.transfer.upload.upload_file") as mock_upload,
+        ):
+            assert await _execute_parallel_transfers([], []) is None
+        mock_download.assert_not_called()
+        mock_upload.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

@@ -54,11 +54,14 @@ class TestUploadFileMaxWaitTimeout:
                     "MAX_WAIT_TIMEOUT": 120,
                 },
             ),
-            patch("hsync_client.transfer.upload.is_file_stable", return_value=True),
-            patch("hsync_client.transfer.upload.post", return_value=mock_response),
+            patch("hsync_client.transfer.upload.is_file_stable", return_value=True) as stable,
+            patch("hsync_client.transfer.upload.post", return_value=mock_response) as mock_post,
             patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
         ):
             upload_file(file, check_size=True)
+
+        stable.assert_called_once()
+        mock_post.assert_called_once()
 
     def test_upload_reschedules_after_max_wait(self, tmp_path):
         """An unstable file is rescheduled (not force-uploaded) after timeout."""
@@ -162,7 +165,7 @@ class TestUploadFileMaxWaitTimeout:
         assert args[:3] == (file, None, False)
 
     def test_upload_uses_default_max_wait_timeout(self, tmp_path):
-        """Upload uses default timeout when not configured."""
+        """Without MAX_WAIT_TIMEOUT configured, the 120 s default bounds the poll."""
         test_file = tmp_path / "file.txt"
         test_file.write_text("test content")
 
@@ -175,10 +178,6 @@ class TestUploadFileMaxWaitTimeout:
             permissions="644",
         )
 
-        mock_response = MagicMock()
-        mock_response.status_code = 201
-
-        # CONFIG without MAX_WAIT_TIMEOUT should use default (120)
         with (
             patch(
                 "hsync_client.transfer.upload.CONFIG",
@@ -190,12 +189,21 @@ class TestUploadFileMaxWaitTimeout:
                     "CID": "test-client",
                 },
             ),
-            patch("hsync_client.transfer.upload.is_file_stable", return_value=True),
-            patch("hsync_client.transfer.upload.post", return_value=mock_response),
+            patch("hsync_client.transfer.upload.is_file_stable", return_value=False) as stable,
+            patch("hsync_client.transfer.upload.monotonic", side_effect=[0.0, 119.0, 120.0]),
+            patch("hsync_client.transfer.upload.time_sleep") as sleep,
+            patch("hsync_client.transfer.upload.post") as mock_post,
+            patch("hsync_client.transfer.upload._reschedule_upload") as mock_reschedule,
             patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
         ):
-            # Should not raise, uses default timeout
             upload_file(file, check_size=True)
+
+        # Polled again after the 119 s mark (the default deadline is 120 s), then
+        # gave up exactly at the deadline and deferred instead of uploading.
+        assert stable.call_count == 2
+        sleep.assert_called_once_with(1.0)
+        mock_post.assert_not_called()
+        mock_reschedule.assert_called_once()
 
 
 class TestRescheduleUpload:
@@ -654,5 +662,6 @@ class TestNothingToDo:
         from hsync_client.transfer.common import nothing_to_do
 
         file = File(filepath="/path/to/file.txt", sha256sum="abc123", size=100)
-        # Just verify it doesn't raise
-        nothing_to_do(file)
+        with patch("hsync_client.transfer.common.log") as mock_log:
+            nothing_to_do(file)
+        mock_log.debug.assert_called_once_with(f'"{file.filepath}"')

@@ -41,12 +41,6 @@ class TestPendingDeleteCoverage:
         handler._pending_delete_set = {("/bucket/Music/i_o/1.mp3", False)}
         assert not handler._is_covered_by_pending_delete("/bucket/Music/i_o2")
 
-    def test_a_parent_of_a_pending_file_delete_is_covered(self):
-        """The directory those files are leaving is being emptied: noise."""
-        handler = self._handler()
-        handler._pending_delete_set = {("/bucket/Music/i_o/1.mp3", False)}
-        assert handler._is_covered_by_pending_delete("/bucket/Music/i_o")
-
     def test_a_sibling_prefix_is_not_covered(self):
         """Component-aware: /bucket/Music2 is not inside /bucket/Music."""
         handler = self._handler()

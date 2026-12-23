@@ -59,15 +59,20 @@ class TestLANSync:
 
         lan = MdnsRendezvous(cid="test123", bucket="photos")
         lan.start(register_service=False)
+        assert lan._running is True
         lan.stop()
-        lan.stop()  # Should not raise
+        lan.stop()
+        assert lan._running is False
+        assert lan._zeroconf is None
 
     def test_p2p_sync_stop_without_start(self):
         """Test stopping without starting is safe."""
         from hsync_client.p2p.rendezvous.mdns import MdnsRendezvous
 
         lan = MdnsRendezvous(cid="test123", bucket="photos")
-        lan.stop()  # Should not raise
+        lan.stop()
+        assert lan._running is False
+        assert lan._zeroconf is None
 
     def test_wait_for_rendezvous_announces_waiting_once(self):
         """The "waiting" notice is logged once; later polls drop to debug."""

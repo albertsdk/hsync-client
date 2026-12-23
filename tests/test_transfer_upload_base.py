@@ -33,7 +33,7 @@ class TestUploadFile:
             mock_post.assert_not_called()
 
     def test_successful_upload_201(self, tmp_path):
-        """Successful upload returns 201."""
+        """Successful upload posts once and emits the completed transfer event."""
         test_file = tmp_path / "file.txt"
         test_file.write_text("test content")
 
@@ -60,13 +60,17 @@ class TestUploadFile:
                     "CID": "test-client",
                 },
             ),
-            patch("hsync_client.transfer.upload.post", return_value=mock_response),
+            patch("hsync_client.transfer.upload.post", return_value=mock_response) as mock_post,
             patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload.emit_completed_transfer") as completed,
         ):
-            upload_file(file, check_size=False)
+            assert upload_file(file, check_size=False) is True
+
+        mock_post.assert_called_once()
+        completed.assert_called_once_with("upload", file.filepath, file.size)
 
     def test_auth_error_401(self, tmp_path):
-        """401 response logs authentication error."""
+        """401 response reports an authentication failure and is not retried."""
         test_file = tmp_path / "file.txt"
         test_file.write_text("test content")
 
@@ -86,13 +90,19 @@ class TestUploadFile:
                     "CID": "test-client",
                 },
             ),
-            patch("hsync_client.transfer.upload.post", return_value=mock_response),
+            patch("hsync_client.transfer.upload.post", return_value=mock_response) as mock_post,
             patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload._emit_auth_error") as auth_error,
+            patch("hsync_client.transfer.upload._emit_transfer_failed") as failed,
         ):
             upload_file(file, check_size=False)
 
+        mock_post.assert_called_once()
+        auth_error.assert_called_once_with("Authentication failed", "uploading", file.filepath)
+        failed.assert_called_once_with("upload", file.filepath, "authentication failed")
+
     def test_access_denied_403(self, tmp_path):
-        """403 response logs access denied."""
+        """403 response reports access denied."""
         test_file = tmp_path / "file.txt"
         test_file.write_text("test content")
 
@@ -100,6 +110,8 @@ class TestUploadFile:
 
         mock_response = MagicMock()
         mock_response.status_code = 403
+        mock_response.json.return_value = {}
+        mock_response.text = ""
 
         with (
             patch(
@@ -112,10 +124,14 @@ class TestUploadFile:
                     "CID": "test-client",
                 },
             ),
-            patch("hsync_client.transfer.upload.post", return_value=mock_response),
+            patch("hsync_client.transfer.upload.post", return_value=mock_response) as mock_post,
             patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload._emit_transfer_failed") as failed,
         ):
             upload_file(file, check_size=False)
+
+        mock_post.assert_called_once()
+        failed.assert_called_once_with("upload", file.filepath, "access denied")
 
     def test_access_denied_403_reports_the_server_reason(self, tmp_path):
         """A quota refusal is surfaced as such, not as a bare "access denied"."""
@@ -152,7 +168,7 @@ class TestUploadFile:
         )
 
     def test_conflict_409_already_exists(self, tmp_path):
-        """409 response means file already exists."""
+        """409 with an unhelpful body treats the file as already stored."""
         test_file = tmp_path / "file.txt"
         test_file.write_text("test content")
 
@@ -160,6 +176,7 @@ class TestUploadFile:
 
         mock_response = MagicMock()
         mock_response.status_code = 409
+        mock_response.text = ""
 
         with (
             patch(
@@ -172,13 +189,17 @@ class TestUploadFile:
                     "CID": "test-client",
                 },
             ),
-            patch("hsync_client.transfer.upload.post", return_value=mock_response),
+            patch("hsync_client.transfer.upload.post", return_value=mock_response) as mock_post,
             patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload.emit_completed_transfer") as completed,
         ):
             upload_file(file, check_size=False)
 
+        mock_post.assert_called_once()
+        completed.assert_called_once_with("upload", file.filepath, file.size)
+
     def test_server_error_500(self, tmp_path):
-        """500 response logs server error."""
+        """500 response fails the upload after a single attempt and reports it."""
         test_file = tmp_path / "file.txt"
         test_file.write_text("test content")
 
@@ -186,6 +207,7 @@ class TestUploadFile:
 
         mock_response = MagicMock()
         mock_response.status_code = 500
+        mock_response.headers = {}
 
         with (
             patch(
@@ -200,13 +222,19 @@ class TestUploadFile:
                     "TRANSFER_RETRY_ATTEMPTS": 1,
                 },
             ),
-            patch("hsync_client.transfer.upload.post", return_value=mock_response),
+            patch("hsync_client.transfer.upload.post", return_value=mock_response) as mock_post,
             patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload._emit_transfer_failed") as failed,
         ):
-            upload_file(file, check_size=False)
+            assert upload_file(file, check_size=False) is False
+
+        mock_post.assert_called_once()
+        failed.assert_called_once()
+        assert failed.call_args.args[:2] == ("upload", file.filepath)
+        assert "500" in failed.call_args.args[2]
 
     def test_file_not_found(self, tmp_path):
-        """FileNotFoundError is caught and logged."""
+        """A missing local file is swallowed and reported as a failed transfer."""
         file = File(filepath="/nonexistent/file.txt", sha256sum="abc123", size=12)
 
         with (
@@ -221,8 +249,13 @@ class TestUploadFile:
                 },
             ),
             patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.upload._emit_transfer_failed") as failed,
         ):
-            upload_file(file, check_size=False)  # Should not raise
+            assert upload_file(file, check_size=False) is True
+
+        failed.assert_called_once_with(
+            "upload", file.filepath, "the local file disappeared while uploading"
+        )
 
     def test_network_error(self, tmp_path):
         """Network error is caught and logged."""

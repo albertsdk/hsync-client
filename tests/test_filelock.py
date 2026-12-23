@@ -43,11 +43,16 @@ class TestPosixBackend:
     def test_blocking_lock_then_unlock(self, tmp_path):
         path = tmp_path / "dir.lock"
         fd = _open(path)
+        second = _open(path)
         try:
             _filelock.lock_blocking(fd)
+            assert _filelock.try_lock(second) is False
             _filelock.unlock(fd)
+            assert _filelock.try_lock(second) is True
         finally:
+            _filelock.unlock(second)
             os.close(fd)
+            os.close(second)
 
     def test_unlock_is_best_effort(self):
         # A closed descriptor must never raise from the release path.

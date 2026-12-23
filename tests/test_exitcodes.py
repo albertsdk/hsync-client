@@ -138,19 +138,103 @@ class TestParallelTransferFailureCounting:
         assert counters["failed"] == 1
         assert counters["uploaded"] == 0
 
+    @pytest.mark.parametrize("skip_predicate", ["_is_permanently_failed", "_download_deferred"])
+    def test_downloads_already_marked_are_not_attempted(self, skip_predicate):
+        """A permanently failed or deferred download is dropped before transfer."""
+        counters: dict[str, int] = {"failed": 0}
+
+        async def _run() -> None:
+            with (
+                patch("hsync_client.transfer.download.download_file") as mock_download,
+                patch("hsync_client.transfer.upload.upload_file"),
+                patch(
+                    "hsync_client.sync.transfers._is_permanently_failed",
+                    return_value=skip_predicate == "_is_permanently_failed",
+                ),
+                patch(
+                    "hsync_client.sync.transfers._download_deferred",
+                    return_value=skip_predicate == "_download_deferred",
+                ),
+            ):
+                from hsync_client.sync.transfers import _execute_parallel_transfers
+
+                await _execute_parallel_transfers([self._file("a.txt")], [], counters)
+            mock_download.assert_not_called()
+
+        asyncio.run(_run())
+        assert counters["failed"] == 0
+
+    @pytest.mark.parametrize(("escalates", "expected_failed"), [(False, 0), (True, 1)])
+    def test_a_remote_version_change_counts_only_when_deferral_escalates(
+        self, escalates, expected_failed
+    ):
+        """A deferral is not a failure; spending the retry budget turns it into one."""
+        from hsync_client.runtime.errors import RemoteVersionChangedError
+
+        counters: dict[str, int] = {"failed": 0}
+
+        def _changed(file, **kwargs) -> None:
+            raise RemoteVersionChangedError("received more bytes than declared")
+
+        async def _run() -> None:
+            with (
+                patch("hsync_client.transfer.download.download_file", side_effect=_changed),
+                patch("hsync_client.transfer.upload.upload_file"),
+                patch(
+                    "hsync_client.sync.transfers._record_download_deferral",
+                    return_value=escalates,
+                ) as mock_defer,
+            ):
+                from hsync_client.sync.transfers import _execute_parallel_transfers
+
+                await _execute_parallel_transfers([self._file("stuck.bin")], [], counters)
+            mock_defer.assert_called_once()
+
+        asyncio.run(_run())
+        assert counters["failed"] == expected_failed
+
+    def test_a_permanent_download_failure_is_recorded_and_counted(self):
+        """An over-cap download lands in the skip-set and counts as a failure."""
+        from hsync_client.runtime.errors import PermanentDownloadError
+
+        counters: dict[str, int] = {"failed": 0}
+        f = self._file("huge.bin")
+
+        def _over_cap(file, **kwargs) -> None:
+            raise PermanentDownloadError("declared size exceeds cap")
+
+        async def _run() -> None:
+            with (
+                patch("hsync_client.transfer.download.download_file", side_effect=_over_cap),
+                patch("hsync_client.transfer.upload.upload_file"),
+                patch("hsync_client.sync.transfers._record_permanent_download_failure") as record,
+            ):
+                from hsync_client.sync.transfers import _execute_parallel_transfers
+
+                await _execute_parallel_transfers([f], [], counters)
+            record.assert_called_once()
+            recorded_file, recorded_error = record.call_args.args
+            assert recorded_file is f
+            assert isinstance(recorded_error, PermanentDownloadError)
+
+        asyncio.run(_run())
+        assert counters["failed"] == 1
+
     def test_counters_omitted_when_not_collecting(self):
         """Callers that do not need stats can omit the counters mapping."""
 
         async def _run() -> None:
             with (
-                patch("hsync_client.transfer.download.download_file"),
-                patch("hsync_client.transfer.upload.upload_file"),
+                patch("hsync_client.transfer.download.download_file") as mock_download,
+                patch("hsync_client.transfer.upload.upload_file") as mock_upload,
             ):
                 from hsync_client.sync.transfers import _execute_parallel_transfers
 
                 await _execute_parallel_transfers([self._file("a.txt")], [])
+            mock_download.assert_called_once()
+            mock_upload.assert_not_called()
 
-        asyncio.run(_run())  # must not raise
+        asyncio.run(_run())
 
 
 class TestOneShotExitCodeMapping:

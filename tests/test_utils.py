@@ -714,6 +714,13 @@ class TestParseBandwidth:
         with pytest.raises(ValueError, match="Invalid bandwidth"):
             parse_bandwidth(3.14)  # type: ignore[arg-type]
 
+    def test_bool_is_rejected_as_a_type(self):
+        """bool is an int subclass: True must not silently mean 1 byte/s."""
+        import pytest
+
+        with pytest.raises(ValueError, match="Invalid bandwidth type"):
+            parse_bandwidth(True)  # type: ignore[arg-type]
+
 
 class TestGetThrottleDelay:
     """Tests for get_throttle_delay function."""
@@ -854,12 +861,14 @@ class TestWarnIfInotifyWatchLimitLow:
         mock_warn.assert_not_called()
 
     def test_never_raises_on_error(self, tmp_path):
-        """A malformed limit file must not raise."""
+        """A malformed limit file is silently ignored (no budget, no warning)."""
         with (
             patch("hsync_client.utils.resources.Path.exists", return_value=True),
             patch("hsync_client.utils.resources.Path.read_text", return_value="not-a-number"),
+            patch("hsync_client.utils.resources.log.warning") as mock_warn,
         ):
-            warn_if_inotify_watch_limit_low(str(tmp_path))  # must not raise
+            assert warn_if_inotify_watch_limit_low(str(tmp_path)) is None
+        mock_warn.assert_not_called()
 
 
 class TestInotifyWatchBudget:

@@ -90,11 +90,16 @@ def test_the_connect_frame_names_the_target_and_bucket():
 
 @pytest.mark.asyncio
 async def test_sleep_or_stop_returns_immediately_when_stopped():
+    import time
+
     dialer = _dialer()
     dialer._stop = asyncio.Event()
     dialer._stop.set()
+    start = time.monotonic()
 
     await asyncio.wait_for(sleep_or_stop(dialer._stop, 60), timeout=1)
+
+    assert time.monotonic() - start < 0.5
 
 
 def test_an_acceptor_starts_inactive_and_stops_idempotently():

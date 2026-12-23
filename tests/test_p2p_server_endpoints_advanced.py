@@ -416,9 +416,12 @@ class TestLANServerEdgeCases:
         server.stop()
 
     def test_server_stop_not_running(self):
-        """Test stopping a not running server is safe."""
+        """Stopping an unstarted server leaves it stopped and unstarted."""
         server = P2PServer(port=9999)
-        server.stop()  # Should not raise
+
+        assert server.stop() is None
+        assert server._running is False
+        assert server._thread is None
 
 
 class TestLANRequestHandlerTombstones:

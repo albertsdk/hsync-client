@@ -61,18 +61,16 @@ class TestFilePermissions:
         assert actual == stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH
 
     def test_set_permissions_preserves_if_same(self, tmp_path):
-        """Test that setting same permissions is skipped."""
+        """Setting the mode a file already has leaves it unchanged."""
         from hsync_client.utils import set_permissions
 
         test_file = tmp_path / "perms.txt"
         test_file.write_text("test")
         test_file.chmod(stat.S_IRUSR | stat.S_IWUSR)
 
-        # Should not fail and should skip if same
         set_permissions(str(test_file), "600")
 
-        # Now try to set back (for cleanup)
-        test_file.chmod(stat.S_IRWXU)
+        assert stat.S_IMODE(test_file.stat().st_mode) == 0o600
 
 
 class TestSymlinks:
