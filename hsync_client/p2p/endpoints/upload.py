@@ -654,10 +654,18 @@ class _UploadEndpointsMixin(_EndpointHost):
         # accepted / accepted_conflict_won: commit the incoming bytes.
         if arb.outcome is ArbitrationOutcome.accepted_conflict_won and disk_hash is not None:
             # Preserve the displaced local content as a conflict copy
-            # before overwriting it with the incoming winner.
-            preserve_conflict_copy(
+            # before overwriting it with the incoming winner. Without that copy
+            # the upload is refused: the sender still has its version.
+            if not preserve_conflict_copy(
                 dest_path, dest_path, arb.loser_cid, side="local", ensure_parent=True
-            )
+            ):
+                self._send_error_response(
+                    core.HTTP_INTERNAL_ERROR,
+                    "Cannot keep the replaced version as a conflicted copy",
+                )
+                ctx.response_sent = True
+                ctx.fail_reason = "the local version could not be kept as a conflicted copy"
+                return
 
         self._commit_upload_result(
             ctx=ctx,

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2025 Alberto Basso
 
-"""A delta apply on the p2p master obeys the causal arbitration of a full upload."""
+"""Delta applies and full uploads obey the same causal arbitration on the p2p master."""
 
 import hashlib
 import json
@@ -173,3 +173,25 @@ def test_a_local_edit_during_the_rebuild_is_not_overwritten(master, monkeypatch)
     _delta(url, b"X" * 8192, {MASTER: 1, SLAVE: 1})
 
     assert b"LOCAL EDIT" in [(folder / name).read_bytes() for name in _names(folder)]
+
+
+def test_a_winning_upload_is_refused_when_the_local_version_cannot_be_kept(master, monkeypatch):
+    """Regression: the full upload replaced the local version even without its copy."""
+    folder, url = master
+    path = folder / "f.bin"
+    sync_state.merge_and_record(str(path), _sha(BASE), {MASTER: 1})
+    winner = _content_against_base(incoming_wins=True)
+
+    with monkeypatch.context() as broken:
+        broken.setattr(
+            "hsync_client.p2p.endpoints.upload.preserve_conflict_copy", lambda *a, **k: False
+        )
+        assert _upload(url, winner, {SLAVE: 1}).status_code == 500
+        assert path.read_bytes() == BASE
+        assert sync_state.get_base_hash(str(path)) == _sha(BASE)
+
+    # Once the copy can be stored again, the retry goes through.
+    assert _upload(url, winner, {SLAVE: 1}).status_code == 201
+    assert path.read_bytes() == winner
+    (copy,) = folder.glob("*_conflicted_copy_*")
+    assert copy.read_bytes() == BASE
