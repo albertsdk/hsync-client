@@ -1532,6 +1532,16 @@ def run() -> None:
         # surfaces here: a stop must be a clean exit, not a failed one.
         if exc.code != _INTERRUPTED_EXIT_CODE:
             raise
+    except Exception as exc:
+        # The settings are read lazily from many places, so an invalid HSYNC_*
+        # variable is reported here once for every command. The module is loaded
+        # whenever such an error exists, and stays lazy for the fast paths.
+        model = sys.modules.get("hsync_client.config.model")
+        reason = model.describe_settings_error(exc) if model is not None else None
+        if reason is None:
+            raise
+        typer.echo(f"Error: invalid configuration: {reason}", err=True)
+        sys.exit(int(ExitCode.FATAL))
     finally:
         # Process-level safety net for the asynchronous log sinks: whatever
         # exit path was taken (normal, SystemExit, unhandled error, SIGTERM),

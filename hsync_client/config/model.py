@@ -41,7 +41,7 @@ from hsync_common.protocol.pairing import (
 )
 from hsync_common.protocol.tls_trust import TrustPolicy
 from hsync_common.text import split_csv
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from hsync_client.config.constants import (
@@ -118,6 +118,9 @@ class EnvSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="HSYNC_",
         env_file_encoding="utf-8",
+        # The input of a model-level error is the raw environment, where the
+        # secrets are still plain strings.
+        hide_input_in_errors=True,
     )
 
     # Server Connection
@@ -559,6 +562,27 @@ class EnvSettings(BaseSettings):
 def get_env_settings() -> EnvSettings:
     """Get cached environment settings instance."""
     return EnvSettings()
+
+
+def describe_settings_error(exc: BaseException) -> str | None:
+    """Describe invalid ``HSYNC_*`` variables for the operator, without their values.
+
+    Args:
+        exc: The error that ended the command.
+
+    Returns:
+        One ``;``-separated reason per invalid setting, or ``None`` when *exc* is
+        not a settings error.
+    """
+    if not isinstance(exc, ValidationError) or exc.title != EnvSettings.__name__:
+        return None
+    reasons = []
+    for error in exc.errors(include_url=False, include_context=False, include_input=False):
+        reason = error["msg"].removeprefix("Value error, ")
+        if error["loc"]:
+            reason = f"HSYNC_{str(error['loc'][0]).upper()}: {reason}"
+        reasons.append(reason)
+    return "; ".join(reasons)
 
 
 # =============================================================================
