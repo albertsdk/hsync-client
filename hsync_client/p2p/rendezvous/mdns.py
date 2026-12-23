@@ -196,6 +196,12 @@ class MdnsRendezvous(RendezvousPlanState):
         # calls and ``_service_info`` assignments can interleave and leave the
         # published record inconsistent with the local state.
         self._record_lock = threading.Lock()
+        # One rebuild at a time: the network-monitor and heartbeat threads both
+        # start one. Always taken before ``_record_lock``.
+        self._rebuild_lock = threading.Lock()
+        # The last rebuild failed, so nothing is announced or browsed: the
+        # heartbeat retries it until it succeeds.
+        self._rebuild_pending = False
 
         # Discovery-triggered re-announce: a peer that just appeared cannot see
         # this node until its own browser answers, so one in-place announcement
@@ -381,7 +387,7 @@ class MdnsRendezvous(RendezvousPlanState):
         callback) and never a removal.
         """
         with self._record_lock:
-            if not self._zeroconf or not self._service_info or not self._running:
+            if not self._running:
                 log.warning("Cannot update service: not registered")
                 return
 
@@ -389,15 +395,21 @@ class MdnsRendezvous(RendezvousPlanState):
                 endpoint_ready = self._endpoint_ready
             if server_ready:
                 endpoint_ready = False
-            new_info = self._build_service_info(
-                server_ready=server_ready,
-                endpoint_ready=endpoint_ready,
-            )
-            # ``register_service`` sets the server hostname implicitly; an in-place
-            # ``update_service`` requires it explicitly so the registry key matches.
-            new_info.set_server_if_missing()
-            self._zeroconf.update_service(new_info)
-            self._service_info = new_info
+            if self._zeroconf and self._service_info:
+                new_info = self._build_service_info(
+                    server_ready=server_ready,
+                    endpoint_ready=endpoint_ready,
+                )
+                # ``register_service`` sets the server hostname implicitly; an
+                # in-place ``update_service`` requires it explicitly so the registry
+                # key matches.
+                new_info.set_server_if_missing()
+                self._zeroconf.update_service(new_info)
+                self._service_info = new_info
+            else:
+                # The record is being rebuilt: the callers report a state once, so
+                # it is kept here and the rebuilt record carries it.
+                log.debug("mDNS record not registered yet: the new state is published with it")
             self._server_ready = server_ready
             self._endpoint_ready = endpoint_ready
         # Notify outside the record lock: the peer manager takes its own locks
@@ -474,13 +486,16 @@ class MdnsRendezvous(RendezvousPlanState):
         interval = MDNS_ANNOUNCE_BURST_INTERVAL
         self._announce_burst = MDNS_ANNOUNCE_BURST_COUNT
         while not self._heartbeat_stop.wait(interval):
-            try:
-                self._heartbeat()
-            except Exception:
-                log.exception("Heartbeat re-announce failed")
-                # A failed announcement is how a bounced interface manifests:
-                # repair instead of staying silent until the process restarts.
-                self._recover_mdns()
+            if self._rebuild_pending:
+                self._rebuild_if_online()
+            else:
+                try:
+                    self._heartbeat()
+                except Exception:
+                    log.exception("Heartbeat re-announce failed")
+                    # A failed announcement is how a bounced interface manifests:
+                    # repair instead of staying silent until the process restarts.
+                    self._recover_mdns()
             if self._announce_burst > 0:
                 self._announce_burst -= 1
             interval = (
@@ -530,11 +545,15 @@ class MdnsRendezvous(RendezvousPlanState):
             zc.update_interfaces()
         except Exception as exc:
             log.warning(f"mDNS interface reconcile failed ({exc}); rebuilding rendezvous")
-            signature = network_signature()
-            if signature.online:
-                self._rebuild_mdns(signature.source_ip)
+            self._rebuild_if_online()
             return
         log.info("mDNS sockets reconciled after a failed announcement")
+
+    def _rebuild_if_online(self) -> None:
+        """Rebuild on the current address; without a link there is nothing to bind."""
+        signature = network_signature()
+        if signature.online:
+            self._rebuild_mdns(signature.source_ip)
 
     def _rebuild_mdns(self, local_ip: str) -> None:
         """Rebuild the Zeroconf stack on the recovered address and re-announce.
@@ -546,11 +565,29 @@ class MdnsRendezvous(RendezvousPlanState):
         advertised A records, so a DHCP reassignment stops pointing peers at the
         old address. *local_ip* is the recovered default-route address; every
         other live interface is advertised alongside it.
+
+        Never raises: a link that just returned can still refuse the sockets or
+        the registration, so a failure is left for the heartbeat to retry.
         """
+        with self._rebuild_lock:
+            previous_ip = self._local_ip
+            self._retire_mdns(local_ip)
+            try:
+                rebuilt = self._publish_mdns()
+            except Exception as exc:
+                level = "DEBUG" if self._rebuild_pending else "WARNING"
+                log.log(level, f"mDNS rebuild failed, retrying until it succeeds: {exc}")
+                self._rebuild_pending = True
+                return
+            self._rebuild_pending = False
+        if rebuilt:
+            log.info(f"mDNS discovery rebuilt after a network change: {previous_ip} -> {local_ip}")
+
+    def _retire_mdns(self, local_ip: str) -> None:
+        """Take the live stack out of service and adopt the recovered addresses."""
         with self._record_lock:
             if not self._running:
                 return
-            previous_ip = self._local_ip
             previous_zc = self._zeroconf
             previous_browser = self._browser
             previous_info = self._service_info
@@ -575,44 +612,54 @@ class MdnsRendezvous(RendezvousPlanState):
                     previous_zc.unregister_service(previous_info)
                 except Exception as exc:
                     log.debug(f"mDNS unregister during the rebuild failed: {exc}")
-            try:
-                previous_zc.close()
-            except Exception as exc:
-                log.debug(f"mDNS teardown during the rebuild failed: {exc}")
+            self._close_retired(previous_zc)
 
+    @staticmethod
+    def _close_retired(zc: Zeroconf) -> None:
+        """Close an instance that is no longer in service (best effort)."""
+        try:
+            zc.close()
+        except Exception as exc:
+            log.debug(f"mDNS teardown during the rebuild failed: {exc}")
+
+    def _publish_mdns(self) -> bool:
+        """Register and browse on a fresh instance; ``False`` when stopped meanwhile.
+
+        All or nothing: on a failure the new instance is closed and no part of it
+        stays in service, so a half-built stack never looks like a working one.
+        """
         zc = Zeroconf()
-        with self._record_lock:
-            if not self._running:
-                # stop() ran while the stack was being rebuilt: close the fresh
-                # instance instead of publishing after a teardown.
-                zc.close()
-                return
-            self._zeroconf = zc
-
-        self._register_service(server_ready=self._server_ready, endpoint_ready=self._endpoint_ready)
-        with self._record_lock:
-            if not self._running:
-                # A teardown that landed while the record was being registered
-                # owns the new instance: never start a browser on a closed one.
-                return
-            peer_manager = self._peer_manager
-            if peer_manager is not None:
-                # Creating the browser under the record lock closes the window
-                # between the ``_running`` check and the constructor: a
-                # concurrent stop() either lets the browser exist (and then
-                # cancels it) or has already frozen the lifecycle, never closing
-                # the instance this constructor needs.
-                self._browser = ServiceBrowser(
-                    zc,
-                    HSYNC_SERVICE_TYPE,
-                    HsyncServiceListener(
-                        peer_manager,
-                        local_ips=lambda: self._local_ips,
-                        on_new_peer=self._announce_for_new_peer,
-                    ),
-                )
-                peer_manager.set_local_addresses(self._local_ips)
-        log.info(f"mDNS discovery rebuilt after a network change: {previous_ip} -> {local_ip}")
+        try:
+            # One critical section: a concurrent stop() either ran before it, or
+            # finds a complete stack to tear down; a readiness change is either in
+            # the registered record or updates it afterwards.
+            with self._record_lock:
+                if self._running:
+                    self._zeroconf = zc
+                    try:
+                        self._register_record(self._server_ready, self._endpoint_ready)
+                        peer_manager = self._peer_manager
+                        if peer_manager is not None:
+                            self._browser = ServiceBrowser(
+                                zc,
+                                HSYNC_SERVICE_TYPE,
+                                HsyncServiceListener(
+                                    peer_manager,
+                                    local_ips=lambda: self._local_ips,
+                                    on_new_peer=self._announce_for_new_peer,
+                                ),
+                            )
+                            peer_manager.set_local_addresses(self._local_ips)
+                    except Exception:
+                        self._zeroconf = None
+                        self._service_info = None
+                        raise
+                    return True
+        except Exception:
+            self._close_retired(zc)
+            raise
+        self._close_retired(zc)
+        return False
 
     def stop(self) -> None:
         """Stop P2P rendezvous and unregister service."""
@@ -671,36 +718,39 @@ class MdnsRendezvous(RendezvousPlanState):
         Args:
             server_ready: If True, indicates the HTTP server is listening.
             endpoint_ready: If True, this slave's read-only seeder endpoint is
-                bound. The rebuild after a network change passes both flags so
-                the fresh record advertises exactly what the retired one did.
+                bound.
         """
         with self._record_lock:
-            if not self._zeroconf:
-                return
+            self._register_record(server_ready, endpoint_ready)
 
-            self._service_info = self._build_service_info(
-                server_ready=server_ready, endpoint_ready=endpoint_ready
-            )
+    def _register_record(self, server_ready: bool, endpoint_ready: bool) -> None:
+        """Build and register the record (``_record_lock`` held)."""
+        if not self._zeroconf:
+            return
 
-            # Register the service
-            try:
-                self._zeroconf.register_service(self._service_info)
-            except NonUniqueNameException:
-                # The service name is "{bucket}-{device_id}": a clash means another
-                # process presenting THIS device identity already announces THIS
-                # bucket on the network — almost always a second instance on this
-                # host sharing the same device directory.
-                raise RuntimeError(
-                    f"mDNS name clash: another hsync instance with the same device "
-                    f"identity already announces bucket '{self._bucket}' on this host. "
-                    "Instances syncing the same bucket on one host must run as distinct "
-                    "devices: set HSYNC_DEVICE_DIR to a separate directory for this "
-                    "instance. (Instances syncing different buckets can share one "
-                    "device identity.)"
-                ) from None
-            log.info(
-                f"Registered mDNS service: {self._service_info.name} at {self._local_ip}:{self._port}"
-            )
+        self._service_info = self._build_service_info(
+            server_ready=server_ready, endpoint_ready=endpoint_ready
+        )
+
+        # Register the service
+        try:
+            self._zeroconf.register_service(self._service_info)
+        except NonUniqueNameException:
+            # The service name is "{bucket}-{device_id}": a clash means another
+            # process presenting THIS device identity already announces THIS
+            # bucket on the network — almost always a second instance on this
+            # host sharing the same device directory.
+            raise RuntimeError(
+                f"mDNS name clash: another hsync instance with the same device "
+                f"identity already announces bucket '{self._bucket}' on this host. "
+                "Instances syncing the same bucket on one host must run as distinct "
+                "devices: set HSYNC_DEVICE_DIR to a separate directory for this "
+                "instance. (Instances syncing different buckets can share one "
+                "device identity.)"
+            ) from None
+        log.info(
+            f"Registered mDNS service: {self._service_info.name} at {self._local_ip}:{self._port}"
+        )
 
     def _build_service_info(
         self,
