@@ -119,10 +119,17 @@ class TestLocksDirResolution:
         monkeypatch.setenv(LOCKS_DIR_ENV, "/custom/locks")
         assert str(default_locks_dir()) == "/custom/locks"
 
-    def test_runtime_dir_default(self, monkeypatch):
+    def test_the_default_does_not_depend_on_how_the_process_started(self, monkeypatch, tmp_path):
+        """A login session sets variables that cron does not: the lock must match."""
         monkeypatch.delenv(LOCKS_DIR_ENV, raising=False)
-        monkeypatch.setenv("XDG_RUNTIME_DIR", "/run/user/1000")
-        assert str(default_locks_dir()) == os.path.join("/run/user/1000", "hsync", "locks")
+        monkeypatch.delenv(DEVICE_DIR_ENV, raising=False)
+        monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+        monkeypatch.setenv("HSYNC_STATE_DIR", str(tmp_path / "state"))
+        assert default_locks_dir() == tmp_path / "state" / "locks"
+
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))
+        monkeypatch.setenv(DEVICE_DIR_ENV, str(tmp_path / "other-identity"))
+        assert default_locks_dir() == tmp_path / "state" / "locks"
 
 
 class TestInstanceLock:
@@ -206,14 +213,14 @@ class TestInstanceLock:
         def _boom(_fd: int, _length: int) -> None:
             raise OSError(28, "No space left on device")
 
-        monkeypatch.setattr(identity.os, "ftruncate", _boom)
-        with pytest.raises(OSError):
-            InstanceLock.acquire(str(target))
+        with monkeypatch.context() as patched:
+            patched.setattr(identity.os, "ftruncate", _boom)
+            with pytest.raises(OSError):
+                InstanceLock.acquire(str(target))
         assert InstanceLock._held == {}
 
         # The OS lock really was released: restoring the write lets the same
         # directory be acquired again (a leaked fd would still hold it).
-        monkeypatch.undo()
         InstanceLock.acquire(str(target)).release()
 
     def test_release_all(self, tmp_path):

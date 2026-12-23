@@ -1287,9 +1287,8 @@ Directory holding the per-directory instance locks (one
 file per synced directory). Resolution order:
 .IR $HSYNC_LOCKS_DIR ,
 then
-.IR $XDG_RUNTIME_DIR/hsync/locks ,
-then
-.IR <device-dir>/locks .
+.IR <state-dir>/locks .
+Two clients refuse to share a folder only when they use the same directory.
 .TP
 .B HSYNC_P2P_PIN_FILE
 File storing the pinned fingerprints of known p2p peers (default:
@@ -1375,10 +1374,10 @@ bytes plus an
 .I entry.json
 record; nothing in it is ever propagated to a peer.
 .TP
-.IR $XDG_RUNTIME_DIR/hsync/locks
-(or
-.IR <device-dir>/locks
-without a runtime dir; override with
+.IR "$XDG_STATE_HOME/hsync/locks" " (or "
+.IR "~/.local/state/hsync/locks" " when "
+.I XDG_STATE_HOME
+is unset; override with
 .BR HSYNC_LOCKS_DIR ).
 Per-directory instance locks (one
 .IR <sha256>.lock

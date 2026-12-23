@@ -249,7 +249,7 @@ small `.hsyncfolder` marker.
 | Variable | Description | Default |
 |---|---|---|
 | `HSYNC_DEVICE_DIR` | Device identity and per-folder sync-state databases | `<state dir>/device` |
-| `HSYNC_STATE_DIR` | Parent of the device identity, trust stores and p2p pins | `$XDG_STATE_HOME/hsync` or `~/.local/state/hsync` |
+| `HSYNC_STATE_DIR` | Parent of the device identity, trust stores, p2p pins and instance locks | `$XDG_STATE_HOME/hsync` or `~/.local/state/hsync` |
 | `HSYNC_STATE_DB` | One explicit sync-state database for this process (overrides the per-folder layout) | unset |
 
 These paths are the **same on every platform**: on Windows

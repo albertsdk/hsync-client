@@ -106,7 +106,7 @@ deletions, renames or permission changes in any direction, and
 | `HSYNC_P2P_QUIC` | Use the direct UDP/QUIC data plane | `true` |
 | `HSYNC_MDNS` | Discover peers over mDNS; `false` needs `HSYNC_RENDEZVOUS_SERVER_ENDPOINTS` | `true` |
 | `HSYNC_NEVER_MASTER` | Never become master | `false` |
-| `HSYNC_LOCKS_DIR` | Instance-lock directory | `$XDG_RUNTIME_DIR/hsync/locks`, else `<device-dir>/locks` |
+| `HSYNC_LOCKS_DIR` | Instance-lock directory | `<state dir>/locks` |
 | `HSYNC_P2P_PIN_FILE` | Pinned fingerprints of known p2p peers | `$HSYNC_STATE_DIR/p2p_known_peers.json` (default state dir if unset) |
 | `HSYNC_RENDEZVOUS_SERVER_TRUST_FILE` | Trusted discovery-server fingerprints | `$HSYNC_STATE_DIR/rendezvous_server_known_hosts.json` (default state dir if unset) |
 | `HSYNC_P2P_TRUST` | Master trust policy (same values as `--p2p-trust`) | `ask` |

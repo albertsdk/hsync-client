@@ -53,8 +53,7 @@ from hsync_client.net.tls import CertificateInfo, load_or_create_master_cert
 DEVICE_DIR_ENV = "HSYNC_DEVICE_DIR"
 
 # Environment override for the directory holding per-path instance locks.
-# Defaults to ``$XDG_RUNTIME_DIR/hsync/locks`` (tmpfs, cleared at reboot —
-# the canonical location for advisory locks) or ``<device dir>/locks``.
+# Defaults to ``<state dir>/locks``.
 LOCKS_DIR_ENV = "HSYNC_LOCKS_DIR"
 
 _DEVICE_ID_FILENAME = "device_id"
@@ -85,21 +84,16 @@ def default_device_dir() -> Path:
     return state_path("device", override_env=DEVICE_DIR_ENV)
 
 
-def default_locks_dir(device_dir: Path | None = None) -> Path:
+def default_locks_dir() -> Path:
     """Resolve the instance-lock directory.
 
-    Prefers ``$HSYNC_LOCKS_DIR``, then ``$XDG_RUNTIME_DIR/hsync/locks``
-    (per-user tmpfs: stale lock *files* vanish at reboot, and the kernel
-    releases the lock itself at process death anyway). Without a runtime
-    dir (e.g. macOS), locks live under the device dir.
+    ``$HSYNC_LOCKS_DIR``, then ``<state dir>/locks``. Two processes exclude each
+    other only when both resolve the same directory, so it must not depend on
+    how a process was started: ``$XDG_RUNTIME_DIR`` exists in a login session
+    but not under cron, and ``$HSYNC_DEVICE_DIR`` may differ between two
+    identities that point at the same folder.
     """
-    override = os.environ.get(LOCKS_DIR_ENV)
-    if override:
-        return Path(override)
-    runtime = os.environ.get("XDG_RUNTIME_DIR")
-    if runtime:
-        return Path(runtime) / "hsync" / "locks"
-    return (device_dir or default_device_dir()) / "locks"
+    return state_path("locks", override_env=LOCKS_DIR_ENV)
 
 
 @dataclass

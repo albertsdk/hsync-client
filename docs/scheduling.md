@@ -72,8 +72,10 @@ hsync server --server-url server.example.com -b docs --once || echo "sync failed
    `--allow-deletions`.
 
 3. **Avoid overlapping jobs.** A second `hsync` on the same folder exits with
-   code `1` and changes nothing. A systemd timer never overlaps; with cron
-   pick an interval longer than the slowest cycle.
+   code `1` and changes nothing, also when the first one was started by the
+   desktop app. Both must run as the same user with the same `HSYNC_STATE_DIR`
+   (or share `HSYNC_LOCKS_DIR`). A systemd timer never overlaps; with cron pick
+   an interval longer than the slowest cycle.
 
 4. **Alert on the exit code.** cron mails anything printed to stderr; systemd
    offers `OnFailure=`.
