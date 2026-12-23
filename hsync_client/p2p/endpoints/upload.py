@@ -122,6 +122,30 @@ class _UploadContext:
     registered_partial: str | None = None
     # The declared total size (``0`` = undeclared), validated with the form.
     declared_size: int = 0
+    # The body can be continued by a later request (not compressed, not a
+    # receive-only submission), so an interrupted one keeps its ``.part``.
+    resumable: bool = False
+
+
+# ``.part`` path -> declared SHA-256 of the file its bytes belong to. A sender
+# whose file changed since the interruption must start over: appended to the
+# bytes of another version it could only fail the final checksum. In memory
+# only: the leftover sweep removes the parts of a previous process.
+_partial_digests: dict[str, str] = {}
+_partial_digests_guard = threading.Lock()
+
+
+def _set_partial_digest(part_path: str, sha256sum: str) -> None:
+    """Record which file version the bytes of *part_path* belong to."""
+    with _partial_digests_guard:
+        _partial_digests[part_path] = sha256sum.lower()
+
+
+def _holds_other_version(part_path: str, sha256sum: str) -> bool:
+    """Whether *part_path* is known to hold bytes of a different version."""
+    with _partial_digests_guard:
+        known = _partial_digests.get(part_path, "")
+    return bool(known and sha256sum) and known != sha256sum.lower()
 
 
 def _path_lock_for(dest_path: str) -> threading.Lock:
@@ -184,7 +208,10 @@ class _UploadEndpointsMixin(_EndpointHost):
                 sha256sum=sha256sum,
                 size=size,
                 hash_fn=compute_sha256,
-                resume_disabled=temporary_host_direction() == "download-only",
+                resume_disabled=temporary_host_direction() == "download-only"
+                or _holds_other_version(
+                    transfer_sidecar(file_path, PARTIAL_DOWNLOAD_SUFFIX), sha256sum
+                ),
             ),
         )
 
@@ -337,11 +364,16 @@ class _UploadEndpointsMixin(_EndpointHost):
         if temporary_receive_only:
             offset_val = 0
         is_resumable = offset_val > 0
+        ctx.resumable = not (temporary_receive_only or is_compressed_local)
+        incoming_sha = form_fields.get("sha256sum", "")
         if is_resumable and is_compressed_local:
             raise ValueError("Compressed uploads are not resumable")
         if is_resumable:
             tmp_exists = Path(ctx.tmp_path).exists()
             current_size = Path(ctx.tmp_path).stat().st_size if tmp_exists else 0
+            if _holds_other_version(ctx.tmp_path, incoming_sha):
+                # Bytes of another version: the peer must restart from zero.
+                current_size = 0
             if current_size != offset_val:
                 # The .part holds a different size than the offset the peer
                 # probed: a duplicate writer appended bytes, or the .part is
@@ -357,6 +389,8 @@ class _UploadEndpointsMixin(_EndpointHost):
             # O_NOFOLLOW where supported: a pre-existing/raced .part symlink
             # must not redirect the streamed write outside the bucket.
             raw = open_partial_no_follow(ctx.tmp_path, "wb")
+        if ctx.resync is None and ctx.resumable:
+            _set_partial_digest(ctx.tmp_path, incoming_sha)
         ctx.raw_file = raw
         # Cap the bytes landing on disk (decompression bomb containment
         # on the receiving side). The peer-declared size alone is not a
@@ -439,6 +473,32 @@ class _UploadEndpointsMixin(_EndpointHost):
                 core._sync_and_close(raw_file)
         ctx.out_file = None
         ctx.raw_file = None
+
+    def _keep_interrupted_partial(self, ctx: _UploadContext) -> None:
+        """Keep the ``.part`` of a body whose connection dropped or stalled.
+
+        What was received is a clean prefix of the file, so the peer's next
+        attempt resumes from it. Clearing ``ctx.tmp_path`` is what keeps the
+        artifact; every other case leaves it set and the caller discards it.
+        """
+        if ctx.tmp_path is None or not ctx.resumable:
+            return
+        if ctx.resync is not None:
+            # The body was being discarded: the stored bytes are untouched.
+            ctx.tmp_path = None
+            return
+        try:
+            self._close_upload_stream(ctx)
+            received = Path(ctx.tmp_path).stat().st_size
+        except OSError as exc:
+            log.debug(f"Cannot keep the interrupted upload {ctx.tmp_path}: {exc}")
+            return
+        if 0 < received < ctx.declared_size:
+            log.info(
+                f'Upload of "{ctx.dest_path}" interrupted; keeping '
+                f"{received}/{ctx.declared_size} bytes to resume"
+            )
+            ctx.tmp_path = None
 
     def _maybe_partial_upload_response(self, ctx: _UploadContext) -> bool:
         """Answer 202 with the new offset when the declared size is not reached."""
@@ -895,7 +955,13 @@ class _UploadEndpointsMixin(_EndpointHost):
             return self._open_upload_destination(ctx, form_fields, filename, local_bucket)
 
         try:
-            form_fields, file_meta = parser.parse(_make_writer)
+            try:
+                form_fields, file_meta = parser.parse(_make_writer)
+            except (ConnectionError, TimeoutError):
+                # Only while receiving: a connection lost later, while answering
+                # a rejection, must not save the bytes that were rejected.
+                self._keep_interrupted_partial(ctx)
+                raise
 
             if file_meta is None or ctx.out_file is None:
                 self._send_error_response(core.HTTP_BAD_REQUEST, "No file uploaded")
@@ -971,6 +1037,9 @@ class _UploadEndpointsMixin(_EndpointHost):
         a stale entry would make the sweep skip that path for the process lifetime.
         """
         if ctx.registered_partial:
+            if not Path(ctx.registered_partial).exists():
+                with _partial_digests_guard:
+                    _partial_digests.pop(ctx.registered_partial, None)
             unregister_inflight_partial(ctx.registered_partial)
             ctx.registered_partial = None
 
