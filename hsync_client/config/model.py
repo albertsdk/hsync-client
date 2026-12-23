@@ -40,6 +40,7 @@ from hsync_common.protocol.pairing import (
     parse_pin_map,
 )
 from hsync_common.protocol.tls_trust import TrustPolicy
+from hsync_common.text import split_csv
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -96,7 +97,7 @@ def _normalize_fingerprint_list(value: object, subject: str) -> str | None:
     """
     if value is None:
         return None
-    parts = [p.strip() for p in str(value).split(",") if p.strip()]
+    parts = split_csv(str(value))
     if not parts:
         return None
     if len(parts) > 2:
@@ -211,7 +212,7 @@ class EnvSettings(BaseSettings):
         return name
 
     p2p_listen_port: int | None = Field(
-        default=None, ge=1, le=65535, description="P2P master TCP listen port"
+        default=None, ge=1, le=hsync_defaults.TCP_PORT_MAX, description="P2P master TCP listen port"
     )
     rendezvous_server_endpoints: str | None = Field(
         default=None,
@@ -926,8 +927,7 @@ def get_ignore_patterns() -> list[str]:
     The env value is a comma-separated string; empty entries are
     dropped and surrounding whitespace is stripped.
     """
-    raw = get_env_settings().ignore_patterns or ""
-    return [p.strip() for p in raw.split(",") if p.strip()]
+    return split_csv(get_env_settings().ignore_patterns)
 
 
 def get_mass_delete_guard() -> bool:
