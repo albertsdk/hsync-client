@@ -3,6 +3,7 @@
 """Local/remote listings, dirs and tombstone transport."""
 
 import os
+import stat
 import time
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -159,14 +160,19 @@ def _cached_file_metadata(file_path: str) -> dict | None:
     """The metadata of a regular file whose digest the cache already holds.
 
     ``None`` sends the path to :func:`_get_single_file_metadata`, which owns the
-    symlink re-check, the hashing and the retries. A warm entry costs only the
-    ``lstat`` + ``stat`` that function would have spent on it, and answering it
-    on the calling thread spares a pool task: under the GIL, eight workers
-    contending over stat-sized tasks are several times slower than one thread.
+    symlink re-check, the hashing and the retries. A warm entry costs one
+    ``lstat`` (for a non-link it equals the ``stat`` the digest check needs, and
+    it never follows a link swapped in after the walk), and answering it on the
+    calling thread spares a pool task: under the GIL, eight workers contending
+    over stat-sized tasks are several times slower than one thread.
     """
-    if os.path.islink(file_path):
+    try:
+        file_stat = os.lstat(file_path)
+    except OSError:
         return None
-    hit = File.get_cached(file_path)
+    if stat.S_ISLNK(file_stat.st_mode):
+        return None
+    hit = File._cached_from_stat(file_path, file_stat)
     return cast(dict, hit.to_dict()) if hit is not None else None
 
 

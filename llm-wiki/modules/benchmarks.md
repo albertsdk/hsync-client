@@ -214,6 +214,17 @@ producing false positives. A scenario present in `before` but missing from
   `local_version_and_base` sit at the 1 µs floor (re-runs span 0.0018–0.0028 ms)
   — **no real regression**. Rendered messages are byte-identical (lazy loguru
   produces the same string), covered by the sync suite.
+* **Scan and prefix-strip syscalls (2026-12-23, 5000 warm files on `tmpfs`)** —
+  `hsync_client/sync/listings.py::_cached_file_metadata` took an `lstat`
+  (`islink`) and then a `stat` (`File.get_cached`) of the same path; one
+  `lstat` now serves both (for a non-link it is the `stat`), pinned by
+  `tests/test_sync_scan_cache.py`. `hsync-common/hsync_common/models/_util.py::_strip_prefix_components`
+  returns the tail of a path under an already-canonical root without splitting
+  and re-joining it (0.64 → 0.22 µs; a fuzz against the previous
+  implementation found no differing input). End to end, interleaved A/B:
+  `get_files_local` ~70 → ~56 ms, `get_sync_actions` ~80 → ~68 ms. What is left
+  per file is `File.from_dict`, `validate_remote_relpath`, the ignore matcher and
+  the `sync_state` read, each 0.1–2.7 µs.
 
 ## Reconcile core (`bench_reconcile.py`) — what the new coverage found
 
