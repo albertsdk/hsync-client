@@ -46,7 +46,7 @@ from hsync_client.p2p.endpoints.core import (
     _EndpointHost,
     _first,
 )
-from hsync_client.sync.arbitration import preserve_conflict_copy
+from hsync_client.sync.arbitration import preserve_conflict_copy, record_accepted_version
 from hsync_client.sync.temporary import (
     temporary_host_direction,
 )
@@ -801,21 +801,13 @@ class _UploadEndpointsMixin(_EndpointHost):
         commit()
         ctx.tmp_path = None
 
-        # Record the agreed version with the merged clock (ADR-0022 §5).
-        from hsync_common.models.tombstone import relpath_in_bucket
-
-        rel = relpath_in_bucket(dest_path, str(core.CONFIG.get("LOCAL_BUCKET", "")))
-        if rel:
-            from hsync_client.state.sync_state import get_sync_state_store
-
-            get_sync_state_store().record(
-                rel,
-                base_hash=expected_sha,
-                vclock=arb.record_vclock,
-                version_id=incoming_version_id or None,
-                origin_cid=cid if is_valid_cid(cid) else None,
-                corrected_mtime=arb.record_corrected_mtime,
-            )
+        record_accepted_version(
+            dest_path,
+            expected_sha,
+            arb,
+            version_id=incoming_version_id,
+            origin_cid=cid if is_valid_cid(cid) else None,
+        )
 
         if mtime or ctime:
             try:

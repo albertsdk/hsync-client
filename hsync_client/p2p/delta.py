@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 import zstandard as zstd
-from hsync_common.clock import clamp_incoming_raw_mtime
+from hsync_common.clock import clamp_incoming_raw_mtime, parse_incoming_corrected_mtime
 from hsync_common.coercion import is_strict_int
 from hsync_common.compression import (
     CONTENT_ENCODING_ZSTD,
@@ -65,6 +65,7 @@ from hsync_common.delta import (
     reconstruct_and_verify,
 )
 from hsync_common.hashing import compute_sha256
+from hsync_common.ids import is_valid_cid
 from hsync_common.ignore import should_skip
 from hsync_common.models.delta import (
     BlockSignature,
@@ -78,12 +79,20 @@ from hsync_common.models.delta import (
     validate_op_bounds,
 )
 from hsync_common.models.file import File
+from hsync_common.models.version import decode_wire_vclock
 from hsync_common.path_validation import resolve_within
 from hsync_common.protocol.rest import rest_delta_data_path
 from hsync_common.transfer_paths import transfer_sidecar
 from loguru import logger as log
 
 from hsync_client.config.model import CONFIG
+from hsync_client.sync.arbitration import (
+    ArbitrationOutcome,
+    ArbitrationResult,
+    arbitrate_upload,
+    preserve_conflict_copy,
+    record_accepted_version,
+)
 from hsync_client.telemetry.progress import (
     emit_completed_transfer,
     emit_failed_transfer,
@@ -104,6 +113,7 @@ _HTTP_NOT_FOUND = 404
 _HTTP_GONE = 410
 _HTTP_UNPROCESSABLE = 422
 _HTTP_CONFLICT = 409
+_HTTP_INTERNAL_ERROR = 500
 
 # Cap on the POST signatures JSON body (DoS guard).
 _MAX_SIG_BODY_BYTES = 50 * 1024 * 1024
@@ -514,8 +524,6 @@ def _mark_inbound_origin(filepath: str, meta: dict) -> None:
     cid = meta.get("cid", "")
     if not cid:
         return
-    from hsync_common.ids import is_valid_cid
-
     from hsync_client.p2p.ws.events import mark_inbound_origin
 
     if is_valid_cid(cid) and CONFIG.get("P2P_KEY"):
@@ -536,6 +544,36 @@ def _apply_rebuilt_metadata(filepath: str, meta: dict) -> None:
         from hsync_client.utils.permissions import set_permissions
 
         set_permissions(filepath, permissions)
+
+
+def _delta_origin_cid(meta: dict) -> str | None:
+    cid = meta.get("cid")
+    return cid if is_valid_cid(cid) else None
+
+
+def _arbitrate_delta(
+    handler: _DeltaHandler, filepath: str, meta: dict, new_sha256: str
+) -> ArbitrationResult | None:
+    """Arbitrate the rebuilt version (ADR-0022); None when a 409 was already sent.
+
+    Runs after the rebuild, against the content on disk now, so an edit made
+    meanwhile takes part too. A version that loses is only refused: the sender
+    falls back to the full upload, and that one stores the conflicted copy.
+    """
+    arbitration = arbitrate_upload(
+        abs_path=filepath,
+        incoming_hash=new_sha256,
+        incoming_vclock_raw=decode_wire_vclock(meta.get("vclock")),
+        incoming_version_id=str(meta.get("version_id") or ""),
+        incoming_origin_cid=_delta_origin_cid(meta),
+        disk_hash=_file_sha256(filepath) if Path(filepath).exists() else None,
+        incoming_corrected_mtime=parse_incoming_corrected_mtime(meta.get("corrected_mtime")),
+    )
+    if arbitration.outcome in (ArbitrationOutcome.superseded, ArbitrationOutcome.conflict_lost):
+        log.info(f'Delta for "{filepath}" refused: {arbitration.outcome.value}')
+        handler._send_json_response(_HTTP_CONFLICT, {"detail": arbitration.outcome.value})
+        return None
+    return arbitration
 
 
 def _send_destination_changed(handler, filepath: str) -> None:
@@ -645,6 +683,9 @@ def _handle_delta_apply_impl(
         )
         if rebuilt is None:
             return
+        arbitration = _arbitrate_delta(handler, filepath, meta, new_sha256)
+        if arbitration is None:
+            return
         # Mark the inbound origin *before* the atomic replace so the watcher
         # sees the marker ahead of the write event and does not echo the change
         # back to the peer that sent it.
@@ -652,8 +693,23 @@ def _handle_delta_apply_impl(
         if destination_mutation_since(filepath, dest_existed, dest_marker):
             _send_destination_changed(handler, filepath)
             return
+        if (
+            arbitration.outcome is ArbitrationOutcome.accepted_conflict_won
+            and not preserve_conflict_copy(filepath, filepath, arbitration.loser_cid, side="local")
+        ):
+            handler._send_error_response(
+                _HTTP_INTERNAL_ERROR, "Cannot keep the replaced version as a conflicted copy"
+            )
+            return
         replace_with_retry(part_path, filepath)
         cleanup_path = None
+        record_accepted_version(
+            filepath,
+            new_sha256,
+            arbitration,
+            version_id=str(meta.get("version_id") or ""),
+            origin_cid=_delta_origin_cid(meta),
+        )
 
         _apply_rebuilt_metadata(filepath, meta)
 
