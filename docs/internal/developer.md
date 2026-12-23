@@ -222,14 +222,16 @@ When the WebSocket connection drops in continuous mode, `remote_connect`
 loops forever: sleep a **full-jitter exponential backoff**, refresh autotune
 RTT, then run a full `sync()` and re-enter `remote_events`. There is no
 attempt cap and no fatal exit after N failures. The backoff is
-`random.uniform(0, min(RECONNECT_DELAY * 2**attempts, RECONNECT_DELAY_MAX))`
-and the attempt counter resets after a healthy loop, so an immediately
-available server is not missed while simultaneous daemons stay spread out
-(no thundering herd).
+`random.uniform(0, min(RECONNECT_DELAY * 2**attempts, RECONNECT_DELAY_MAX))`,
+so an immediately available server is not missed while simultaneous daemons
+stay spread out (no thundering herd). The REST sync and the event channel count
+their attempts separately: a successful `sync()` resets the first, and a channel
+session of at least 10 seconds resets the second. A channel that keeps closing
+right after authentication therefore waits longer each time.
 
 ```
 Connected ──(disconnect)──► sleep backoff(attempts++)
-                         ──► full sync() ──► Connected (attempts=0)
+                         ──► full sync() ──► Connected (attempts=0 after 10 s)
 ```
 
 `RECONNECT_DELAY` defaults to 5 seconds (range 1–60) and feeds the backoff
