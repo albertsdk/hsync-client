@@ -42,7 +42,10 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 _ENABLED = os.environ.get("HSYNC_BB_STRESS") == "1"
 _REASON = "Stress tests are opt-in; set HSYNC_BB_STRESS=1 to enable"
 
-pytestmark = pytest.mark.skipif(not _ENABLED, reason=_REASON)
+pytestmark = [
+    pytest.mark.skipif(not _ENABLED, reason=_REASON),
+    pytest.mark.usefixtures("drop_the_trees_of_a_passed_case"),
+]
 
 _K = stress_tree.stress_knobs("server")
 
