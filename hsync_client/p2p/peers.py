@@ -216,6 +216,10 @@ class PeerManager:
         # starts serving. Every rendezvous source advertises it through this one
         # manager, so both records always carry the same value.
         self._epoch = 0
+        # Highest term seen for the bucket. It outlives the peer that advertised
+        # it: a successor elected once the old master expired must still open a
+        # higher term, or the two would tie when the old one comes back.
+        self._highest_term = 0
         self._local_inbound = False
         self._master_candidacy = True
         self._on_master_change: Callable[[Peer | None], None] | None = None
@@ -241,7 +245,7 @@ class PeerManager:
             if self._local_server_ready == ready:
                 return
             if ready:
-                self._epoch = self._next_term_locked()
+                self._epoch = self._highest_term = self._next_term_locked()
             self._local_server_ready = ready
             self._elect_master()
             self._signal_change()
@@ -263,8 +267,7 @@ class PeerManager:
         Clamped at :data:`EPOCH_MAX`: a term past it would be refused by every
         validator, so this node could no longer advertise itself at all.
         """
-        seen = max([self._epoch, *(peer.epoch for peer in self._peers.values())])
-        return min(seen + 1, EPOCH_MAX)
+        return min(self._highest_term + 1, EPOCH_MAX)
 
     @property
     def epoch(self) -> int:
@@ -401,6 +404,9 @@ class PeerManager:
             if self._departure_quarantined(peer.cid):
                 log.debug(f"Ignoring peer {peer.cid} - it announced its departure")
                 return False
+            # The mDNS TXT value is free text: keep it inside the wire domain.
+            peer.epoch = min(max(peer.epoch, 0), EPOCH_MAX)
+            self._highest_term = max(self._highest_term, peer.epoch)
             existing = self._peers.get(peer.cid)
             if existing is not None:
                 # Only an election-relevant change can alter the master choice;
@@ -411,6 +417,7 @@ class PeerManager:
                 # master outcome, far less work.
                 election_changed = (
                     existing.server_ready != peer.server_ready
+                    or existing.epoch != peer.epoch
                     or existing.prefer_master != peer.prefer_master
                     or existing.never_master != peer.never_master
                     or existing.sync_direction != peer.sync_direction
@@ -468,6 +475,10 @@ class PeerManager:
                 if not existing.server_ready and peer.server_ready:
                     log.info(f"Peer {peer.cid} server is now ready")
                 existing.server_ready = peer.server_ready
+                # Overwritten, never merged with max(): a restarted peer really
+                # is back at a lower term, and ranking it by its former mandate
+                # would make each side yield to the other.
+                existing.epoch = peer.epoch
                 existing.connected = peer.connected
                 existing.prefer_master = peer.prefer_master
                 existing.never_master = peer.never_master
