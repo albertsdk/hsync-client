@@ -148,12 +148,12 @@ def validate_rendezvous_trust(
     rendezvous_server_fingerprint: list[str] | None,
     rendezvous_server_tofu: bool,
     rendezvous_transport: str | None,
-) -> FingerprintPins:
+) -> FingerprintPins | None:
     """Check the rendezvous-server TLS trust options (ADR-0034).
 
     Returns the per-endpoint pin map, bound to the configured endpoints so a
     pin for a server the client never dials is a usage error rather than a
-    silently ignored value.
+    silently ignored value (``None`` when the flag was not given).
     """
     # --ca-cert is a server-mode knob: refuse it rather than silently ignore it.
     if ca_cert:

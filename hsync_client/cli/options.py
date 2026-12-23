@@ -116,16 +116,17 @@ def _build_server_url(url: str | None) -> str | None:
 
 def _build_rendezvous_server_pins(
     values: list[str] | None, endpoints: tuple[HostPort, ...]
-) -> FingerprintPins:
+) -> FingerprintPins | None:
     """Resolve ``--rendezvous-server-fingerprint`` into a per-endpoint pin map.
 
     ``ENDPOINT=FINGERPRINT[|FINGERPRINT]`` binds a pin to the server it belongs
     to, which is the only safe form with several servers (a shared pin would tie
     unrelated identities together). A bare fingerprint is accepted only when the
     command configured exactly one endpoint, where it cannot be ambiguous.
+    ``None`` without the flag: the environment pins apply.
     """
     if not values:
-        return {}
+        return None
     if not endpoints:
         raise typer.BadParameter(
             "--rendezvous-server-fingerprint requires at least one --rendezvous-server endpoint."
