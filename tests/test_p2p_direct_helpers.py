@@ -222,6 +222,9 @@ def test_an_inactive_acceptor_punch_is_a_noop():
 
     acceptor.punch(CandidateEndpoint(UDP_PROTO, "127.0.0.1", 1))
 
+    assert acceptor.active is False
+    assert acceptor._thread is None
+
 
 def test_an_acceptor_stop_is_idempotent_without_a_thread():
     acceptor = DirectAcceptor(_udp(), local_port=9000)

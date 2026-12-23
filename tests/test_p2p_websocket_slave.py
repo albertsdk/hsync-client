@@ -803,9 +803,12 @@ class TestSlaveFileEventHandler:
         sentinel = test_dir / ".hsynckeep"
         assert not sentinel.exists()
 
-    def test_ensure_sentinel_os_error(self, handler):
-        """Test _ensure_sentinel returns on OSError (e.g., dir not found)."""
-        handler._ensure_sentinel("/nonexistent/path/xyz")  # no crash
+    def test_ensure_sentinel_os_error(self, handler, tmp_path):
+        """A missing directory is left uncreated when sentinel creation fails."""
+        missing = tmp_path / "missing" / "xyz"
+
+        assert handler._ensure_sentinel(str(missing)) is None
+        assert not missing.exists()
 
     def test_upload_to_master_success(self, handler):
         """Test _upload_to_master calls upload_file."""
@@ -861,8 +864,13 @@ class TestSlaveFileEventHandler:
         from hsync_common.models.file import File
 
         file_obj = File("/test/file.txt")
-        with patch("hsync_client.transfer.upload.upload_file", side_effect=Exception("fail")):
-            handler._upload_to_master(file_obj)  # should not raise
+        with (
+            patch("hsync_client.transfer.upload.upload_file", side_effect=Exception("fail")),
+            patch("hsync_client.p2p.ws.handlers.log") as mock_log,
+        ):
+            handler._upload_to_master(file_obj)
+        mock_log.error.assert_called_once()
+        assert "Failed to upload to master" in mock_log.error.call_args.args[0]
 
     def test_delete_on_master_success(self, handler):
         """Test _delete_on_master sends DELETE request."""
@@ -921,8 +929,11 @@ class TestSlaveFileEventHandler:
         with (
             patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch("hsync_client.utils.http_delete", side_effect=Exception("net err")),
+            patch("hsync_client.p2p.ws.handlers.log") as mock_log,
         ):
-            handler._delete_on_master("/bucket/file.txt")  # no raise
+            handler._delete_on_master("/bucket/file.txt")
+        mock_log.error.assert_called_once()
+        assert "Failed to delete on master" in mock_log.error.call_args.args[0]
 
     def test_rename_on_master_success(self, handler):
         """Test _rename_on_master sends PATCH request."""
@@ -1017,8 +1028,11 @@ class TestSlaveFileEventHandler:
         with (
             patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch("hsync_client.utils.http_patch", side_effect=Exception("fail")),
+            patch("hsync_client.p2p.ws.handlers.log") as mock_log,
         ):
-            handler._rename_on_master("/bucket/a", "/bucket/b")  # no raise
+            handler._rename_on_master("/bucket/a", "/bucket/b")
+        mock_log.error.assert_called_once()
+        assert "Failed to rename on master" in mock_log.error.call_args.args[0]
 
     def test_on_created_os_cache_dir_ignored(self, handler, tmp_path):
         """Test on_created ignores OS cache directories."""
@@ -1317,11 +1331,10 @@ class TestSlaveFileEventHandler:
         with (
             patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch("hsync_client.p2p.ws.handlers.SUPPORTS_ON_CLOSED", False),
-            patch("hsync_client.p2p.ws.handlers.File") as F,
-            patch.object(handler, "_upload_to_master"),
+            patch.object(handler, "_handle_file_upload") as mock_upload,
         ):
-            F.get.return_value = MagicMock()
             handler.on_modified(event)
+        mock_upload.assert_called_once_with(str(f))
 
     def test_on_closed_not_supported(self, handler, tmp_path):
         """Test on_closed returns immediately when not supported."""

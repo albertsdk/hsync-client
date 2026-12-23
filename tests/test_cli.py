@@ -123,7 +123,7 @@ class TestEntryPoints:
             patch("hsync_client.cli.app.app", side_effect=SystemExit(_INTERRUPTED_EXIT_CODE)),
             patch("hsync_client.telemetry.logger.shutdown_logging"),
         ):
-            run()  # returns normally, so the process exits 0
+            assert run() is None  # returns normally, so the process exits 0
 
     def test_run_keeps_every_other_exit_code(self):
         """Only the interruption code is remapped: real failures still exit."""
@@ -1549,7 +1549,12 @@ class TestForceUtf8Streams:
     def test_skips_streams_without_reconfigure(self, monkeypatch):
         from hsync_client import main as main_module
 
-        monkeypatch.setattr(main_module.sys, "stdout", None)
-        monkeypatch.setattr(main_module.sys, "stderr", object())
+        out = self._FakeStream()
+        raw_err = object()
+        monkeypatch.setattr(main_module.sys, "stdout", out)
+        monkeypatch.setattr(main_module.sys, "stderr", raw_err)
 
-        main_module._force_utf8_streams()  # must not raise
+        main_module._force_utf8_streams()
+
+        assert out.calls == [{"encoding": "utf-8", "errors": "replace"}]
+        assert main_module.sys.stderr is raw_err

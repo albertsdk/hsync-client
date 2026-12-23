@@ -53,7 +53,7 @@ class TestDownloadFile:
             mock_get.assert_called_once()
 
     def test_auth_error_401_returns(self, tmp_path):
-        """401 response returns without downloading."""
+        """401 response reports the auth error and downloads nothing."""
         file = File(filepath="path/to/file.txt", sha256sum="abc123", size=100)
 
         mock_response = MagicMock()
@@ -69,13 +69,19 @@ class TestDownloadFile:
                     "LOCAL_BUCKET": str(tmp_path),
                 },
             ),
-            patch("hsync_client.transfer.download.get", return_value=mock_response),
+            patch("hsync_client.transfer.download.get", return_value=mock_response) as mock_get,
             patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download._emit_auth_error") as auth_error,
         ):
             download_file(file)
 
+        mock_get.assert_called_once()
+        mock_response.close.assert_called_once()
+        auth_error.assert_called_once_with("Authentication failed", "downloading", file.filepath)
+        assert not (tmp_path / "path/to/file.txt").exists()
+
     def test_not_found_404_returns(self, tmp_path):
-        """404 response returns without downloading."""
+        """404 response closes the response and leaves no local file."""
         file = File(filepath="path/to/file.txt", sha256sum="abc123", size=100)
 
         mock_response = MagicMock()
@@ -91,17 +97,23 @@ class TestDownloadFile:
                     "LOCAL_BUCKET": str(tmp_path),
                 },
             ),
-            patch("hsync_client.transfer.download.get", return_value=mock_response),
+            patch("hsync_client.transfer.download.get", return_value=mock_response) as mock_get,
             patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
         ):
             download_file(file)
 
+        mock_get.assert_called_once()
+        mock_response.close.assert_called_once()
+        assert not (tmp_path / "path/to/file.txt").exists()
+
     def test_server_error_500_returns(self, tmp_path):
-        """500 response returns without downloading."""
+        """500 response fails the download after one attempt and reports it."""
         file = File(filepath="path/to/file.txt", sha256sum="abc123", size=100)
 
         mock_response = MagicMock()
         mock_response.status_code = 500
+        mock_response.headers = {}
+        mock_response.text = ""
 
         with (
             patch(
@@ -115,10 +127,17 @@ class TestDownloadFile:
                     "TRANSFER_RETRY_ATTEMPTS": 1,
                 },
             ),
-            patch("hsync_client.transfer.download.get", return_value=mock_response),
+            patch("hsync_client.transfer.download.get", return_value=mock_response) as mock_get,
             patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download._emit_transfer_failed") as failed,
         ):
-            download_file(file)
+            assert download_file(file) is False
+
+        mock_get.assert_called_once()
+        mock_response.close.assert_called_once()
+        failed.assert_called_once()
+        assert failed.call_args.args[:2] == ("download", file.filepath)
+        assert not (tmp_path / "path/to/file.txt").exists()
 
     def test_successful_download_with_sha256_verification(self, tmp_path):
         """Successful download verifies SHA-256 and moves file."""

@@ -1578,10 +1578,11 @@ class TestMasterElection:
         ):
             run_p2p_mode(config, mock_log)
 
-        # After transition to master, servers should have been stopped
-        # (since master takes over)
-        # Servers may be stopped on transition — verified by test_master_transition_from_slave
-        # which only checks that the outer loop completes without error
+        # Both election outcomes ran: the slave pass, then the master stint.
+        assert mock_peer_mgr.is_master.call_count >= 2
+        mock_p2p_server.configure_role.assert_called_once()
+        mock_p2p_sync.stop.assert_called_once()
+        mock_p2p_server.stop.assert_called_once()
 
 
 class TestMasterPinMessaging:

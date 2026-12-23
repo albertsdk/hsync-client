@@ -222,7 +222,9 @@ class TestInstanceLock:
         InstanceLock.acquire(str(target))
         InstanceLock.release_all()
         # Everything released: a fresh acquire succeeds immediately.
-        InstanceLock.acquire(str(target)).release()
+        lock = InstanceLock.acquire(str(target))
+        assert lock is not None
+        lock.release()
 
     def test_device_identity_type(self):
         identity = load_or_create_device_identity()

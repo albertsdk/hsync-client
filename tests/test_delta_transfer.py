@@ -394,19 +394,22 @@ class TestUploadDelta:
                 },
             ),
         )
-        monkeypatch.setattr(
-            dt,
-            "post",
-            lambda *a, **k: _response(
+        posts: list[object] = []
+
+        def _post_409(*args, **kwargs):
+            posts.append((args, kwargs))
+            return _response(
                 409,
                 {"detail": "base_file_changed", "actual_base_sha256": new_hash},
-            ),
-        )
+            )
+
+        monkeypatch.setattr(dt, "post", _post_409)
         f = File(filepath=abs_path, size=len(new), sha256sum=new_hash)
         ctx = dt.DeltaUploadContext(relpath="big.bin", base_hash=base_hash)
         # The server's current file already holds this delta's target content:
         # the idempotent conflict is a success, not a fallback/error.
-        upload_file_delta(f, ctx)
+        assert upload_file_delta(f, ctx) is None
+        assert len(posts) == 1
 
     def test_apply_5xx_raises_server_error(self, client_config, tmp_path, monkeypatch):
         from hsync_client.runtime.errors import ServerError

@@ -544,7 +544,9 @@ class TestThreadReader:
     def test_stop_thread_is_safe_without_a_reader(self):
         handler = StdinCommandHandler(MagicMock())
 
-        handler.stop_thread()  # must not raise
+        with patch("hsync_client.cli.stdin.os.write") as mock_write:
+            assert handler.stop_thread() is None
+        mock_write.assert_not_called()
 
     def test_the_thread_reader_dispatches_a_command_line(self):
         """The select loop still delivers a line written to stdin."""

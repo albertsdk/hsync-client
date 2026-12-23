@@ -1190,7 +1190,7 @@ class TestRendezvousClockEcho:
             raise RendezvousUnreachable("rendezvous rdv.example.net:443: ConnectionError")
 
         plan._client.query = boom
-        plan.wait_for_rendezvous(timeout=0.05)
+        assert plan.wait_for_rendezvous(timeout=0.05) is None
 
     def test_lease_loop_reports_an_unreachable_node_as_a_warning(self, monkeypatch):
         """A dead node is retried and reported after a run of failures, never disabled.

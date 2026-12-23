@@ -91,10 +91,11 @@ class TestDeleteFileRemote:
         with (
             patch("hsync_client.transfer.upload.CONFIG", _config(tmp_path, p2p_mode=True)),
             patch("hsync_client.transfer.upload.get_ssl_verify", return_value=True),
-            patch("hsync_client.utils.http_delete", return_value=mock_response),
+            patch("hsync_client.utils.http_delete", return_value=mock_response) as mock_delete,
         ):
-            # Must not raise.
-            delete_file_remote(file)
+            assert delete_file_remote(file) is None
+
+        mock_delete.assert_called_once()
 
     def test_server_error_raises(self, tmp_path):
         """A non-404 error response raises ServerError so the next cycle retries."""

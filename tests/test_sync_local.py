@@ -2387,9 +2387,11 @@ class TestPushTombstonesRemote:
             patch_sync("CONFIG", self._CONFIG),
             patch("hsync_client.utils.http.get_ssl_verify", return_value=True),
             patch_sync("remote_post", side_effect=RequestException("boom")),
+            patch("hsync_client.sync.listings.log") as mock_log,
         ):
-            # Must not raise.
-            push_tombstones_remote(payload)
+            assert push_tombstones_remote(payload) is None
+        mock_log.debug.assert_called_once()
+        assert "Tombstone push failed" in mock_log.debug.call_args.args[0]
 
 
 def _sha(text: str) -> str:

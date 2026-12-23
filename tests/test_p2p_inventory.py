@@ -723,6 +723,9 @@ class TestReportReceived:
         # No session loop: a best-effort hint is simply dropped.
         publisher.report_received("sub/f.bin", 40, 100)
 
+        assert publisher._progress_pending == {}
+        assert publisher._progress_inflight == set()
+
     @pytest.mark.asyncio
     async def test_a_failing_send_is_swallowed(self, tmp_path: Path) -> None:
         class _BoomWebSocket(SilentWebSocket):
@@ -733,5 +736,11 @@ class TestReportReceived:
         publisher._loop = asyncio.get_running_loop()
         publisher._websocket = _BoomWebSocket()
 
-        publisher.report_received("sub/f.bin", 40, 100)
-        await asyncio.sleep(0.01)  # a delivery hint must never surface an error
+        with patch("hsync_client.p2p.inventory_publisher.log") as mock_log:
+            publisher.report_received("sub/f.bin", 40, 100)
+            await asyncio.sleep(0.01)  # a delivery hint must never surface an error
+
+        mock_log.debug.assert_called()
+        assert "not delivered" in mock_log.debug.call_args.args[0]
+        assert publisher._progress_pending == {}
+        assert publisher._progress_inflight == set()

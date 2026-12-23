@@ -429,12 +429,22 @@ class TestHandshakeTimeouts:
 @pytest.mark.asyncio
 class TestBroadcast:
     async def test_broadcast_no_clients(self):
+        """With publishing enabled but no clients, broadcast returns early."""
         ws = P2PWebSocketServer(port=9999)
-        await ws.broadcast({"name": "test"})
+        ws.set_publishing(True)
+        with patch("hsync_client.p2p.ws.server.log") as mock_log:
+            await ws.broadcast({"name": "test"})
+        mock_log.debug.assert_not_called()
+        assert not ws._clients
 
     async def test_broadcast_sync_without_loop_is_noop(self):
+        """brodcast_sync without a running loop never schedules anything."""
         ws = P2PWebSocketServer(port=9999)
-        ws.broadcast_sync({"name": "test"})
+        ws._running = True
+        ws.set_publishing(True)
+        with patch("asyncio.run_coroutine_threadsafe") as schedule:
+            ws.broadcast_sync({"name": "test"})
+        schedule.assert_not_called()
 
 
 class TestSlaveCidRegistry:

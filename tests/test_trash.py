@@ -1183,4 +1183,6 @@ class TestStoreLocation:
         folder = tmp_path / "shared"
         folder.mkdir()
 
-        self._validate(self._frame(folder, str(tmp_path / "trash")))
+        result = self._validate(self._frame(folder, str(tmp_path / "trash")))
+        assert result[:2] == (None, None)
+        assert result[2] > 0

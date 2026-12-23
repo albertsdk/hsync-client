@@ -209,15 +209,12 @@ class TestSetupLogging:
         assert hasattr(result, "error")
         assert hasattr(result, "bind")
 
-    def test_setup_debug_mode(self):
-        """Test debug mode logging setup."""
-        # Should not raise
-        setup_logging(debug=True)
-
-    def test_setup_quiet_mode(self):
-        """Test quiet mode logging setup."""
-        # Should not raise
-        setup_logging(quiet=True)
+    def test_setup_debug_mode(self, capsys):
+        """debug=True installs a DEBUG sink so debug records are emitted."""
+        log = setup_logging(debug=True)
+        log.debug("debug-marker")
+        log.complete()
+        assert "debug-marker" in capsys.readouterr().out
 
     def test_setup_with_logfile(self):
         """Test logging setup with file output."""
@@ -278,12 +275,16 @@ class TestSetupLogging:
         finally:
             os.unlink(logfile)
 
-    def test_setup_color_never(self):
-        """Test logging setup with colors disabled."""
+    def test_setup_color_never(self, capsys):
+        """color=NEVER emits no ANSI escape sequences."""
         from hsync_common.runtime import ColorMode
 
-        # Should not raise
-        setup_logging(color=ColorMode.NEVER)
+        log = setup_logging(color=ColorMode.NEVER)
+        log.info("plain-marker")
+        log.complete()
+        out = capsys.readouterr().out
+        assert "plain-marker" in out
+        assert "\x1b[" not in out
 
     def test_stdlib_root_level_follows_the_resolved_level(self):
         """The stdlib root level must match what the sinks actually display.
@@ -357,11 +358,11 @@ class TestSetupLogging:
         from hsync_client.telemetry.logger import flush_logs
 
         # No handler configured for this sink, and a closed sink: still silent.
-        flush_logs()
+        assert flush_logs() is None
         with patch(
             "hsync_client.telemetry.logger.logger.complete", side_effect=RuntimeError("boom")
         ):
-            flush_logs()
+            assert flush_logs() is None
 
     def test_shutdown_logging_flushes_then_closes_every_sink(self):
         """``shutdown_logging`` delivers the last record and closes the handlers.
@@ -395,8 +396,8 @@ class TestSetupLogging:
         """Closing twice is silent: the exit path must never fail on cleanup."""
         from hsync_client.telemetry.logger import shutdown_logging
 
-        shutdown_logging()
-        shutdown_logging()
+        assert shutdown_logging() is None
+        assert shutdown_logging() is None
 
 
 class TestInterceptHandler:
@@ -409,6 +410,8 @@ class TestInterceptHandler:
 
     def test_emit_redirects_to_loguru(self):
         """emit() redirects standard log records to loguru."""
+        from loguru import logger as loguru_logger
+
         handler = InterceptHandler()
         record = logging.LogRecord(
             name="test",
@@ -419,8 +422,16 @@ class TestInterceptHandler:
             args=(),
             exc_info=None,
         )
-        # Should not raise
-        handler.emit(record)
+        seen: list[tuple[str, str]] = []
+        sink = loguru_logger.add(
+            lambda message: seen.append((message.record["level"].name, message.record["message"])),
+            level=0,
+        )
+        try:
+            handler.emit(record)
+        finally:
+            loguru_logger.remove(sink)
+        assert ("INFO", "test message") in seen
 
     @staticmethod
     def _emit_captured(name: str, level: int) -> tuple[str, str]:

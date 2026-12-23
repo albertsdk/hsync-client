@@ -25,15 +25,14 @@ class TestUploadCompressed:
     """Tests for compressed upload."""
 
     def test_upload_with_compression(self, tmp_path):
-        """Test upload uses compression when enabled."""
-
+        """When compression is enabled the upload carries the compressed flag."""
         test_file = tmp_path / "file.txt"
-        test_file.write_text("test content for compression")
+        test_file.write_text("test content for compression " * 40)
 
         file = File(
             filepath=str(test_file),
             sha256sum="abc123",
-            size=30,
+            size=test_file.stat().st_size,
             mtime=1000,
             ctime=1000,
             permissions="644",
@@ -41,6 +40,11 @@ class TestUploadCompressed:
 
         mock_response = MagicMock()
         mock_response.status_code = 201
+        captured: list[bytes] = []
+
+        def _capture_post(uri, *, headers, data, **kwargs):
+            captured.append(data if isinstance(data, bytes) else b"".join(data))
+            return mock_response
 
         with (
             patch(
@@ -55,12 +59,18 @@ class TestUploadCompressed:
                     "SERVER_COMPRESSION_ENABLED": True,
                 },
             ),
-            patch("hsync_client.transfer.upload.post", return_value=mock_response),
+            patch("hsync_client.transfer.upload.post", side_effect=_capture_post) as mock_post,
+            patch("hsync_client.transfer.upload.should_compress", return_value=True),
             patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
             patch("hsync_client.transfer.upload.is_file_stable", return_value=True),
             patch("hsync_client.transfer.upload.compute_sha256", return_value="abc123"),
         ):
             upload_file(file, check_size=False)
+
+        mock_post.assert_called_once()
+        body = captured[0]
+        assert b'name="compressed"\r\n\r\ntrue' in body
+        assert b'name="compressed_size"' in body
 
     def test_the_compressed_branch_reports_the_wire_total_in_p2p_mode(self, tmp_path):
         """A compressed upload reports its payload as a fallback.
@@ -412,7 +422,7 @@ class TestUploadCompressed:
             assert "compressed_size" not in captured_calls[-1]
 
     def test_upload_compression_skipped_when_resuming(self, tmp_path):
-        """Test compression is skipped when resuming."""
+        """A resumed upload sends an offset and never enters compression."""
         test_file = tmp_path / "file.txt"
         test_file.write_text("test content")
 
@@ -425,9 +435,13 @@ class TestUploadCompressed:
             permissions="644",
         )
 
-        # Mock _get_upload_status to return "resumable"
         mock_response = MagicMock()
         mock_response.status_code = 201
+        captured: list[bytes] = []
+
+        def _capture_post(uri, *, headers, data, **kwargs):
+            captured.append(data if isinstance(data, bytes) else b"".join(data))
+            return mock_response
 
         with (
             patch(
@@ -442,17 +456,21 @@ class TestUploadCompressed:
                     "SERVER_COMPRESSION_ENABLED": True,
                 },
             ),
+            patch("hsync_client.transfer.upload.UPLOAD_STATUS_PREFLIGHT_MIN_SIZE", 1),
             patch("hsync_client.transfer.upload._get_upload_status", return_value=("resumable", 5)),
-            patch("hsync_client.transfer.upload.post", return_value=mock_response),
+            patch("hsync_client.transfer.upload.post", side_effect=_capture_post) as mock_post,
+            patch("hsync_client.transfer.upload._compress_to_temp_file") as compress,
             patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
             patch("hsync_client.transfer.upload.is_file_stable", return_value=True),
             patch("hsync_client.transfer.upload.compute_sha256", return_value="abc123"),
         ):
             upload_file(file, check_size=False)
 
-
-class TestUploadResumable:
-    """Tests for resumable upload."""
+        compress.assert_not_called()
+        mock_post.assert_called_once()
+        body = captured[0]
+        assert b'name="offset"\r\n\r\n5\r\n' in body
+        assert b'name="compressed"' not in body
 
     def test_upload_partial_response_202_is_retried_then_terminated(self, tmp_path):
         """A 202 partial is a transient, resumable outcome, not a success.
@@ -614,7 +632,7 @@ class TestUploadEdgeCases:
     """Tests for upload edge cases."""
 
     def test_upload_permission_error(self, tmp_path):
-        """Test upload handles PermissionError."""
+        """A PermissionError is swallowed and reported as a failed transfer."""
         test_file = tmp_path / "file.txt"
         test_file.write_text("content")
 
@@ -643,9 +661,13 @@ class TestUploadEdgeCases:
             patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
             patch("hsync_client.transfer.upload.is_file_stable", return_value=True),
             patch("hsync_client.transfer.upload.compute_sha256", return_value="abc123"),
+            patch("hsync_client.transfer.upload._emit_transfer_failed") as failed,
         ):
-            # Should not raise
             upload_file(file, check_size=False)
+
+        failed.assert_called_once_with(
+            "upload", file.filepath, "permission denied reading the local file"
+        )
 
     def test_upload_file_complete_on_server(self, tmp_path):
         """Test upload skips when file is complete on server.
@@ -691,7 +713,7 @@ class TestUploadCompressedResponses:
 
     @pytest.mark.parametrize("status_code", [401, 403, 409, 500])
     def test_compressed_branch_handles_error_statuses(self, tmp_path, status_code):
-        """Non-201 responses on the compressed path are handled without raising."""
+        """Non-201 responses on the compressed path report the right outcome."""
         test_file = tmp_path / "file.txt"
         test_file.write_text("compress me " * 50)
 
@@ -706,6 +728,9 @@ class TestUploadCompressedResponses:
 
         mock_response = MagicMock()
         mock_response.status_code = status_code
+        mock_response.text = ""
+        mock_response.json.return_value = {}
+        mock_response.headers = {}
 
         config = {
             **_BASE_CONFIG,
@@ -718,15 +743,29 @@ class TestUploadCompressedResponses:
             patch("hsync_client.transfer.upload.CONFIG", config),
             patch("hsync_client.transfer.upload._get_upload_status", return_value=("new", 0)),
             patch("hsync_client.transfer.upload.should_compress", return_value=True),
-            patch("hsync_client.transfer.upload.post", return_value=mock_response),
+            patch("hsync_client.transfer.upload.post", return_value=mock_response) as mock_post,
             patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
             patch("hsync_client.transfer.upload.is_file_stable", return_value=True),
+            patch("hsync_client.transfer.upload._emit_auth_error") as auth_error,
+            patch("hsync_client.transfer.upload._emit_transfer_failed") as failed,
+            patch("hsync_client.transfer.upload.emit_completed_transfer") as completed,
         ):
-            upload_file(file, check_size=False)
+            result = upload_file(file, check_size=False)
 
-
-class TestUploadStatusBranches:
-    """Cover the early-status branches of upload_file."""
+        mock_post.assert_called_once()
+        if status_code == 401:
+            auth_error.assert_called_once_with("Authentication failed", "uploading", file.filepath)
+            failed.assert_called_once_with("upload", file.filepath, "authentication failed")
+        elif status_code == 403:
+            failed.assert_called_once_with("upload", file.filepath, "access denied")
+        elif status_code == 409:
+            completed.assert_called_once_with("upload", file.filepath, file.size)
+            assert result is True
+        else:
+            assert result is False
+            failed.assert_called_once()
+            assert failed.call_args.args[:2] == ("upload", file.filepath)
+            assert "500" in failed.call_args.args[2]
 
     def test_sha256sum_none_treated_as_new(self, tmp_path):
         """A file with no sha256sum skips the status check and uploads as new."""

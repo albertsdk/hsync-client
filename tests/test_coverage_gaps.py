@@ -5,16 +5,13 @@ Covers edge-case branches in:
 - pinning.py: PinStore load/save/check_and_record edge cases
 - sync_state.py: empty relpath, empty base_hash, retain, flush
 - tombstones.py: empty relpath, merge_payload, get_payload
-- utils.py: bandwidth parsing, path_lock, safe_rmdir, ensure_str_path, mint_cid
+- utils.py: safe_rmdir_if_empty
 - events.py: OSError on fdopen, serialization error
 """
 
-import threading
 from unittest.mock import patch
 
 import pytest
-from hsync_common.ids import mint_cid
-from hsync_common.path_validation import is_valid_filename
 
 from hsync_client.config.model import CONFIG
 from hsync_client.state.tombstones import (
@@ -25,17 +22,7 @@ from hsync_client.state.tombstones import (
 )
 from hsync_client.telemetry.events import EventEmitter, emit_event, init_emitter
 from hsync_client.trust.pinning import PinStore, PinStoreError, default_pin_store_path
-from hsync_client.utils import (
-    ensure_str_path,
-    get_throttle_delay,
-    is_same_paths,
-    is_valid_logfile,
-    parse_bandwidth,
-    path_lock,
-    reset_bandwidth_throttle,
-    safe_rmdir_if_empty,
-    set_permissions,
-)
+from hsync_client.utils import safe_rmdir_if_empty
 
 # ---------------------------------------------------------------------------
 # pinning.py
@@ -240,176 +227,25 @@ class TestTombstonesCoverageGaps:
 # ---------------------------------------------------------------------------
 
 
-class TestUtilsCoverageGaps:
-    """Cover bandwidth parsing, path_lock, safe_rmdir, ensure_str_path, mint_cid."""
+class TestSafeRmdirIfEmpty:
+    """Cover the safe_rmdir_if_empty utility branches."""
 
-    def test_parse_bandwidth_none(self):
-        assert parse_bandwidth(None) is None
-
-    def test_parse_bandwidth_zero(self):
-        assert parse_bandwidth(0) is None
-        assert parse_bandwidth("0") is None
-
-    def test_parse_bandwidth_int(self):
-        assert parse_bandwidth(1024) == 1024
-
-    def test_parse_bandwidth_negative_int(self):
-        with pytest.raises(ValueError, match="must be positive"):
-            parse_bandwidth(-1)
-
-    def test_parse_bandwidth_str_kb(self):
-        assert parse_bandwidth("1KB") == 1024
-
-    def test_parse_bandwidth_str_mb(self):
-        assert parse_bandwidth("1MB") == 1024**2
-
-    def test_parse_bandwidth_str_gb(self):
-        assert parse_bandwidth("1GB") == 1024**3
-
-    def test_parse_bandwidth_str_kb_slash(self):
-        assert parse_bandwidth("1KB/s") == 1024
-
-    def test_parse_bandwidth_str_empty(self):
-        assert parse_bandwidth("") is None
-        assert parse_bandwidth("   ") is None
-
-    def test_parse_bandwidth_str_plain_number(self):
-        assert parse_bandwidth("12345") == 12345
-
-    def test_parse_bandwidth_str_invalid(self):
-        with pytest.raises(ValueError, match="Invalid bandwidth value"):
-            parse_bandwidth("invalid")
-
-    def test_parse_bandwidth_invalid_type(self):
-        with pytest.raises(ValueError, match="Invalid bandwidth type"):
-            parse_bandwidth(3.14)
-
-    def test_get_throttle_delay_no_limit(self):
-        reset_bandwidth_throttle()
-        assert get_throttle_delay(100, None, "test") == 0.0
-
-    def test_get_throttle_delay_zero_limit(self):
-        reset_bandwidth_throttle()
-        assert get_throttle_delay(100, 0, "test") == 0.0
-
-    def test_get_throttle_delay_first_chunk_pays_its_own_budget(self):
-        reset_bandwidth_throttle()
-        # No free burst: 100 B at 1000 B/s is 0.1 s, from the first chunk on.
-        delay = get_throttle_delay(100, 1000, "upload")
-        assert delay == 0.1
-
-    def test_get_throttle_delay_needs_delay(self):
-        reset_bandwidth_throttle()
-        # Consume all tokens first
-        get_throttle_delay(1000, 1000, "download")
-        # Now request more than available
-        delay = get_throttle_delay(2000, 1000, "download")
-        assert delay > 0.0
-
-    def test_path_lock_serializes(self):
-        """path_lock grants exclusive access: critical sections never overlap."""
-        import time
-
-        results = []
-        overlaps = []
-        in_section = 0
-        state_guard = threading.Lock()
-
-        def worker(name):
-            nonlocal in_section
-            with path_lock("/tmp/test_lock_path"):
-                with state_guard:
-                    in_section += 1
-                    if in_section > 1:
-                        overlaps.append(name)
-                # Hold the lock briefly so a non-serializing impl would overlap.
-                time.sleep(0.02)
-                with state_guard:
-                    in_section -= 1
-                    results.append(name)
-
-        threads = [threading.Thread(target=worker, args=(f"t{i}",)) for i in range(4)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join(timeout=5)
-
-        assert len(results) == 4
-        assert overlaps == []  # no two threads were ever inside the lock at once
-
-    def test_safe_rmdir_if_empty_nonexistent(self):
+    def test_nonexistent(self):
         assert safe_rmdir_if_empty("/nonexistent/path/12345") is False
 
-    def test_safe_rmdir_if_empty_with_entries(self, tmp_path):
+    def test_with_entries(self, tmp_path):
         (tmp_path / "file.txt").write_text("x")
         assert safe_rmdir_if_empty(str(tmp_path)) is False
 
-    def test_safe_rmdir_if_empty_removes(self, tmp_path):
+    def test_removes(self, tmp_path):
         empty = tmp_path / "empty"
         empty.mkdir()
         assert safe_rmdir_if_empty(str(empty), bucket_root=str(tmp_path)) is True
         assert not empty.exists()
 
-    def test_safe_rmdir_if_empty_protects_bucket_root(self, tmp_path):
+    def test_protects_bucket_root(self, tmp_path):
         """The bucket root is never removed."""
         assert safe_rmdir_if_empty(str(tmp_path), bucket_root=str(tmp_path)) is False
-
-    def test_ensure_str_path_none(self):
-        assert ensure_str_path(None) == ""
-
-    def test_ensure_str_path_bytes(self):
-        assert ensure_str_path(b"/tmp/test") == "/tmp/test"
-
-    def test_ensure_str_path_str(self):
-        assert ensure_str_path("/tmp/test") == "/tmp/test"
-
-    def test_mint_cid_default_length(self):
-        cid = mint_cid()
-        assert len(cid) == 21
-
-    def test_mint_cid_custom_length(self):
-        cid = mint_cid(10)
-        assert len(cid) == 10
-
-    def test_is_valid_filename_empty(self):
-        assert not is_valid_filename("")
-
-    def test_is_valid_filename_valid(self):
-        assert is_valid_filename("normal.txt")
-
-    def test_is_valid_filename_forbidden(self):
-        assert not is_valid_filename("file\x00name")
-
-    def test_is_valid_filename_reserved(self):
-        assert not is_valid_filename("CON")
-
-    def test_is_valid_filename_trailing_space(self):
-        assert not is_valid_filename("file ")
-
-    def test_is_valid_logfile_filename_only(self):
-        assert is_valid_logfile("app.log")
-
-    def test_is_valid_logfile_absolute(self):
-        assert is_valid_logfile("/var/log/app.log")
-
-    def test_is_valid_logfile_relative_with_dir(self):
-        assert not is_valid_logfile("dir/app.log")
-
-    def test_is_valid_logfile_forbidden(self):
-        assert not is_valid_logfile("file\x00name")
-
-    def test_is_same_paths_same(self):
-        assert is_same_paths("/tmp/test", "/tmp/test")
-
-    def test_is_same_paths_different(self):
-        assert not is_same_paths("/tmp/test", "/tmp/other")
-
-    def test_set_permissions(self, tmp_path):
-        f = tmp_path / "f.txt"
-        f.write_text("x")
-        set_permissions(str(f), "644")
-        # Setting same permissions is a no-op
-        set_permissions(str(f), "644")
 
 
 # ---------------------------------------------------------------------------

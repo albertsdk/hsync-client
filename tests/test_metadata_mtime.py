@@ -44,7 +44,19 @@ class TestApplyLocalMtime:
         assert target.read_bytes() == b"content"
 
     def test_missing_file_is_ignored(self, tmp_path):
-        sync_mod__apply_local_mtime(str(tmp_path / "missing.bin"), 1_700_000_000)
+        """An OSError while applying the mtime is swallowed and debug-logged."""
+        missing = tmp_path / "missing.bin"
+        with (
+            patch(
+                "hsync_client.sync.paths.os.utime",
+                side_effect=FileNotFoundError("missing"),
+            ) as mock_utime,
+            patch("hsync_client.sync.paths.log") as mock_log,
+        ):
+            assert sync_mod__apply_local_mtime(str(missing), 1_700_000_000) is None
+        mock_utime.assert_called_once()
+        assert "Could not apply mtime" in mock_log.debug.call_args.args[0]
+        assert not missing.exists()
 
 
 def _config() -> dict:

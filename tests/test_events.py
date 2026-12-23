@@ -136,6 +136,7 @@ class TestEventEmitter:
         os.close(read_fd)  # reader gone -> next flush hits EPIPE
         emitter.emit(UiEventName.status, status="waiting")
         emitter.close()
+        assert not emitter.active
 
 
 class TestModuleSingleton:
@@ -446,6 +447,8 @@ class TestProgressChannel:
         init_emitter(None)
 
         emit_progress(UiEventName.progress, file="/b/f.bin", transferred=1, total=2, op="upload")
+
+        assert not get_emitter().active
 
 
 class TestLinkStatus:

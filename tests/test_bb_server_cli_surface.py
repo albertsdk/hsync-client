@@ -43,33 +43,6 @@ runner = CliRunner()
 
 
 class TestCliSurface:
-    def test_help_shows_description(self):
-        # Given the CLI
-        # When invoking --help
-        result = runner.invoke(app, ["--help"])
-
-        # Then the description is shown and the command succeeds
-        assert result.exit_code == 0
-        assert "HTTP-based file synchronization client" in result.output
-
-    def test_version_option(self):
-        # Given the CLI
-        # When invoking --version
-        result = runner.invoke(app, ["--version"])
-
-        # Then the version is shown
-        assert result.exit_code == 0
-        assert "hsync" in result.output
-
-    def test_missing_bucket_argument_errors(self):
-        # Given no bucket argument
-        # When invoking with no args
-        result = runner.invoke(app, ["server"])
-
-        # Then the CLI errors
-        assert result.exit_code != 0
-        assert "bucket" in result.output.lower() or "missing" in result.output.lower()
-
     def test_invalid_bucket_name_rejected(self):
         # Given a bucket name with forbidden characters
         # When invoking

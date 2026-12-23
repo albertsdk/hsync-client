@@ -2424,3 +2424,81 @@ class TestMetadataTouchLog:
             handler._on_metadata_changed.assert_called_once()
         finally:
             loop.close()
+
+
+class TestDirectoryCreateWatchScanning:
+    """A new directory is watched and its already-present files are processed.
+
+    watchdog only reports events that happen after the watch is active; a file
+    created between ``mkdir()`` and ``schedule_directory()`` would otherwise
+    wait for the next full sync, so the handler scans the directory once.
+    """
+
+    def setup_method(self):
+        self.loop = new_event_loop()
+        self.handler = RemoteFileEventHandler(MagicMock(), self.loop, MagicMock())
+
+    def teardown_method(self):
+        self.loop.close()
+
+    @staticmethod
+    def _dir_created(path):
+        from watchdog.events import DirCreatedEvent
+
+        return DirCreatedEvent(str(path))
+
+    def _config(self, tmp_path):
+        return {
+            "CID": "testcid",
+            "LOCAL_BUCKET": str(tmp_path),
+            "REMOTE_BUCKET": "mybucket",
+        }
+
+    def test_a_created_directory_is_watched_and_scanned(self, tmp_path):
+        created = tmp_path / "newdir"
+        created.mkdir()
+        visible = created / "a.txt"
+        visible.write_text("x")
+        (created / ".hidden").write_text("secret")
+        (created / "sub").mkdir()
+        watcher = MagicMock()
+
+        with (
+            patch_sync("CONFIG", self._config(tmp_path)),
+            patch_sync("is_hidden_dir", return_value=False),
+            patch(
+                "hsync_client.sync.file_event_handler.is_hidden_file",
+                side_effect=lambda p: str(p).endswith("/.hidden"),
+            ),
+            patch("hsync_client.sync.file_event_handler.Dir.get") as mock_get,
+            patch.object(self.handler, "_broadcast_event"),
+        ):
+            mock_get.return_value = MagicMock()
+            self.handler._watcher = watcher
+            with patch.object(self.handler, "_process_file_ready") as ready:
+                self.handler.on_created(self._dir_created(created))
+
+        watcher.schedule_directory.assert_called_once_with(self.handler, str(created))
+        ready.assert_called_once_with(str(visible))
+
+    def test_scan_ignores_an_unreadable_directory(self, tmp_path):
+        """A directory that vanished before the scan is not an error."""
+        with patch(
+            "hsync_client.sync.file_event_handler.os.listdir",
+            side_effect=OSError("directory gone"),
+        ):
+            assert self.handler._scan_existing_files(str(tmp_path)) is None
+
+    def test_a_directory_that_vanished_before_stat_is_skipped(self, tmp_path):
+        gone = tmp_path / "gone"
+
+        with (
+            patch_sync("CONFIG", self._config(tmp_path)),
+            patch_sync("is_hidden_dir", return_value=False),
+            patch("hsync_client.sync.file_event_handler.Dir.get") as mock_get,
+            patch.object(self.handler, "_broadcast_event") as broadcast,
+        ):
+            self.handler.on_created(self._dir_created(gone))
+
+        mock_get.assert_not_called()
+        broadcast.assert_not_called()

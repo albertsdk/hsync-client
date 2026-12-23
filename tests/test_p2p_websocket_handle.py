@@ -247,6 +247,8 @@ class TestHandleLanEvent:
             },
         }
 
+        keep = tmp_path / "keep.txt"
+        keep.write_text("untouched")
         config = {
             "LOCAL_BUCKET": str(tmp_path),
             "SYNC_DIRECTION": "bidirectional",
@@ -255,6 +257,8 @@ class TestHandleLanEvent:
 
         with patch_sync("CONFIG", config):
             await apply_inbound_event(event_data, _build_p2p_dispatch_ctx(None))
+        assert keep.exists()
+        assert not (tmp_path / "gone.txt").exists()
 
         # File should be deleted
         assert not test_file.exists()
@@ -407,6 +411,8 @@ class TestHandleLanEvent:
             # no "dst"
         }
 
+        old = tmp_path / "old.txt"
+        old.write_text("must stay")
         config = {
             "LOCAL_BUCKET": str(tmp_path),
             "SYNC_DIRECTION": "bidirectional",
@@ -414,7 +420,8 @@ class TestHandleLanEvent:
 
         with patch_sync("CONFIG", config):
             await apply_inbound_event(event_data, _build_p2p_dispatch_ctx(None))
-        # Should not crash – just logs a warning
+        assert old.exists()
+        assert old.read_text() == "must stay"
 
     @pytest.mark.asyncio
     async def test_handle_renamed_file_src_not_exists(self, tmp_path):
@@ -544,6 +551,8 @@ class TestHandleLanEvent:
             "src": {"path": "nonexistent", "permissions": "755"},
         }
 
+        keep = tmp_path / "keep.txt"
+        keep.write_text("untouched")
         config = {
             "LOCAL_BUCKET": str(tmp_path),
             "SYNC_DIRECTION": "bidirectional",
@@ -552,7 +561,8 @@ class TestHandleLanEvent:
 
         with patch_sync("CONFIG", config):
             await apply_inbound_event(event_data, _build_p2p_dispatch_ctx(None))
-        # Should not crash
+        assert keep.exists()
+        assert not (tmp_path / "nonexistent").exists()
 
     @pytest.mark.asyncio
     async def test_handle_renamed_records_inbound_rename(self, tmp_path):
@@ -616,6 +626,8 @@ class TestHandleLanEvent:
             },
         }
 
+        keep = tmp_path / "keep.txt"
+        keep.write_text("untouched")
         config = {
             "LOCAL_BUCKET": str(tmp_path),
             "SYNC_DIRECTION": "bidirectional",
@@ -624,7 +636,8 @@ class TestHandleLanEvent:
 
         with patch_sync("CONFIG", config):
             await apply_inbound_event(event_data, _build_p2p_dispatch_ctx(None))
-        # Should not crash
+        assert keep.exists()
+        assert not (tmp_path / "gone.txt").exists()
 
     @pytest.mark.asyncio
     async def test_handle_own_echo_ignored(self, tmp_path):

@@ -653,26 +653,33 @@ class TestLANFileEventHandler:
             ws_server.broadcast_sync.assert_called_once()
 
     def test_on_any_event_os_cache_dir_skipped(self, handler, tmp_path):
-        """Test on_any_event returns early for OS cache directory."""
+        """Hidden OS cache directories are logged as skipped."""
         cache = tmp_path / ".DS_Store"
         cache.mkdir()
         event = DirCreatedEvent(str(cache))
-        # Should not raise
-        handler.on_any_event(event)
+        with patch("hsync_client.sync.file_event_handler.log") as mock_log:
+            handler.on_any_event(event)
+        mock_log.debug.assert_called_once()
+        assert "Skip hidden" in mock_log.debug.call_args.args[0]
 
     def test_on_any_event_os_cache_file_skipped(self, handler, tmp_path):
-        """Test on_any_event returns early for OS cache file."""
+        """Hidden OS cache files are logged as skipped."""
         cache = tmp_path / "Thumbs.db"
         cache.write_text("x")
         event = FileCreatedEvent(str(cache))
-        handler.on_any_event(event)
+        with patch("hsync_client.sync.file_event_handler.log") as mock_log:
+            handler.on_any_event(event)
+        mock_log.debug.assert_called_once()
+        assert "Skip hidden" in mock_log.debug.call_args.args[0]
 
-    def test_on_any_event_visible_logs(self, handler, tmp_path):
-        """Test on_any_event logs visible event."""
+    def test_on_any_event_visible_is_not_logged_as_skipped(self, handler, tmp_path):
+        """A visible path is not hidden-skipped (no skip log emitted)."""
         visible = tmp_path / "file.txt"
         visible.write_text("x")
         event = FileCreatedEvent(str(visible))
-        handler.on_any_event(event)  # just exercises the log line
+        with patch("hsync_client.sync.file_event_handler.log") as mock_log:
+            handler.on_any_event(event)
+        mock_log.debug.assert_not_called()
 
     def test_on_created_dir_get_returns_none(self, handler, ws_server, tmp_path):
         """Test on_created when Dir.get returns None."""
