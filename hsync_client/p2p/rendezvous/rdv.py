@@ -500,30 +500,19 @@ class RdvRendezvous(RendezvousPlanState):
             self._udp.close()
 
     def wait_for_rendezvous(self, timeout: float) -> None:
-        """Block until at least one live peer is known, or ``timeout`` elapses.
+        """Block until a rendezvous change, or ``timeout`` elapses.
 
         The network cadence (register/refresh/query) belongs to the lease loop,
         which runs at :data:`RENDEZVOUS_REFRESH_INTERVAL` (spec: 30 s). This wait
         therefore only parks on the shared peer-change event; it never polls
         ``query`` itself, so the lease loop stays the one owner of the node's
-        per-source query budget.
+        per-source query budget. A peer that is already known does not end the
+        wait: it paces the loop while the elected master is not usable yet.
         """
         if self._peer_manager is None:
             return
         self._announce_wait(timeout)
-
-        # Event-driven wait on the shared peer-change condition (no network),
-        # in short slices: peers from the other sources keep arriving while
-        # this one is parked.
-        deadline = time.monotonic() + max(0.0, timeout)
-        while True:
-            if self._peer_manager.get_alive_peers():
-                break
-            remaining = deadline - time.monotonic()
-            if timeout > 0 and remaining <= 0:
-                break
-            self._peer_manager.wait_for_change(1.0 if timeout <= 0 else min(remaining, 1.0))
-
+        self._peer_manager.wait_for_change(timeout)
         self.log_peer_count()
 
     def discovery_settled(self) -> bool:

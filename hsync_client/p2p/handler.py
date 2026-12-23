@@ -117,6 +117,8 @@ _retry_immediately = False
 # Message carried by the ``no_peers`` event when a p2p one-shot aborts because no
 # peer was discovered (exit code ``P2P_NO_PEER``).
 NO_PEERS_MESSAGE = NO_DEVICE_MESSAGE
+# Same event and exit code, when a primary was found but never started serving.
+MASTER_NOT_READY_MESSAGE = "The primary device was found but did not become ready in time"
 
 # Data relay over the rendezvous: the serving role owns one acceptor (a listener
 # control stream plus one bridged stream per requester) and the requesting role
@@ -619,9 +621,10 @@ def _rendezvous_loop_gate(
     node that has not seen an already-serving peer would claim ``server_ready``
     first and out-rank it, splitting the bucket until the next election (the plan
     bounds its own wait, so a lone node still serves after a short grace). And a
-    one-shot window expired without a live peer ends the run with the documented
-    no-peer code — the self-conferred master role would otherwise keep the
-    continuous master loop alive forever.
+    one-shot window expired without a live peer, or with a master that never
+    became ready, ends the run with the documented no-peer code: the
+    self-conferred master role would otherwise keep the continuous master loop
+    alive forever, and an unready master would keep the loop spinning.
     """
     if (
         rendezvous_deadline is None
@@ -641,6 +644,14 @@ def _rendezvous_loop_gate(
         log.warning("No master elected - this client is alone, nothing to sync")
         emit_event(UiEventName.no_peers, message=NO_PEERS_MESSAGE)
         return "return", int(ExitCode.P2P_NO_PEER)
+    if rendezvous_deadline is not None and now_after_rendezvous >= rendezvous_deadline:
+        # Every wait past the deadline is zero-length, so waiting further for a
+        # master that has not started serving would spin the loop forever.
+        master = peer_manager.get_master()
+        if master is not None and not master.server_ready:
+            log.warning(f"Master {master.cid} did not start serving in time, nothing synced")
+            emit_event(UiEventName.no_peers, message=MASTER_NOT_READY_MESSAGE)
+            return "return", int(ExitCode.P2P_NO_PEER)
     # A finite one-shot window must not end merely because an ineligible seeder
     # wakes rendezvous before the serving master is announced.
     if (
