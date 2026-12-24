@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An upload refused with `403` reports the server's reason (e.g. storage quota) instead of "access denied".
 - `--insecure` (trust policy `none`) logs a warning about its consequences at startup.
 - The rendezvous trust store records the `--rendezvous-server-fingerprint` value that matched.
+- Dependencies: cryptography 51 (OpenSSL 4.1 in the prebuilt wheels) and zstandard 0.26 (zstd 1.6); the compressed format stays compatible.
+- Building cryptography from source needs Rust 1.85, which the package builder installs.
 
 ### Security
 
