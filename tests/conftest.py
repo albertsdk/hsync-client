@@ -1022,6 +1022,25 @@ def bb_server_download(live_server):
 
 
 @pytest.fixture
+def drop_the_trees_of_a_passed_case(request, tmp_path: Path):
+    """Free a passed case's trees as soon as it ends (stress plan §7).
+
+    A stress case writes its generated trees, the client's state and its
+    isolation directory under ``tmp_path``; pytest keeps them all until the
+    session ends, so a full run piled up several GB and failed its last cases
+    on a per-user ``/tmp`` quota. A failed case keeps its trees for
+    inspection. Server-side buckets are removed by ``bb_bucket``. The stress
+    modules opt in with ``pytest.mark.usefixtures``.
+    """
+    yield
+    report = getattr(request.node, "rep_call", None)
+    if report is None or not report.passed:
+        return
+    for tree in (tmp_path, tmp_path.parent / f"{tmp_path.name}-isolation"):
+        shutil.rmtree(tree, ignore_errors=True)
+
+
+@pytest.fixture
 def local_dir(tmp_path):
     """A temp directory used as the client's local sync path."""
     d = tmp_path / "local"

@@ -54,18 +54,19 @@ DIR_MODES: Final[tuple[int, ...]] = (0o700, 0o750, 0o755)
 ENGINE_FILENAMES: Final[frozenset[str]] = frozenset(
     {".hsyncfolder", ".hsyncignore", ".hsyncstate", ".hsynctombstones", ".hsynckeep"}
 )
-# Plan §6.2: partial-transfer leftovers + server-bucket `.backup` artifacts.
+# Plan §6.2: partial-transfer leftovers. The server's overwrite snapshot,
+# `<file>.backup.part.part`, ends in `.part` and is covered by it; a plain
+# `.backup` name is ordinary user content.
 WHITELIST_SUFFIXES: Final[tuple[str, ...]] = (
     ".part",
     ".delta.part",
     ".delta.part.lit",
-    ".backup",
 )
 # Subset of ``WHITELIST_SUFFIXES`` that marks a transfer **in flight**: the
 # engine streams to ``<name>.part`` and renames on success, so the bytes of a
 # multi-megabyte file are invisible to the replica signal (count and size) until
 # the rename. A quiet poll that ignores them would declare convergence while a
-# large file is still arriving (plan §13.10). ``.backup`` is terminal state, not
+# large file is still arriving (plan §13.10). The overwrite snapshot is terminal state, not
 # activity, so it is deliberately not part of this set.
 INFLIGHT_SUFFIXES: Final[tuple[str, ...]] = (".part", ".delta.part", ".delta.part.lit")
 

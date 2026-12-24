@@ -292,10 +292,11 @@ but it must never be the sole verdict.
    - partial-transfer leftovers: `<name>.part`, `<name>.delta.part` and the
      parked literal suffix `<name>.delta.part.lit` (`models/file.py:116`,
      `is_partial_file`);
-   - server-bucket upload artifact `<file>.backup`
-     (`hsync-server/constants.py:42 BACKUP_SUFFIX`, created by `upload.py:316`
-     before every overwrite, skipped by the `/files` listing at `list.py:279`,
-     removed/restored on the success/failure paths).
+   - server-bucket overwrite snapshot `<file>.backup.part.part`
+     (`hsync-server/hsync_server/constants.py::BACKUP_SUFFIX`, created before
+     every overwrite, skipped by the `/files` listing, removed/restored on the
+     success/failure paths); it ends in `.part`, so the partial-transfer
+     suffix covers it. A plain `<file>.backup` is ordinary user content.
    Whitelisted entries found on disk are **counted** in `VerificationStats`
    (never silently dropped) so lingering artifacts stay observable in the
    report. **Single-writer assumption**: each scenario drives exactly one
@@ -348,8 +349,11 @@ All durations from `time.perf_counter()`; measured **only around engine work**
   (effective seed goes into the report JSON); mutation wave `w` draws from
   `random.Random(f"{seed_i}:wave{w}")`. With a fixed base seed the repeated
   iterations measure engine variance, not data variance — intentional.
-- Peak disk ≈ one tree + one replica per run; pytest retains the last 3
-  `tmp_path` trees. §16 includes the teardown check.
+- Peak disk ≈ one tree + one replica per run: pytest keeps every case's
+  `tmp_path` until the session ends, so the server and p2p suites remove a passed
+  case's trees (and its `-isolation` sibling) at teardown
+  (`tests/conftest.py::drop_the_trees_of_a_passed_case`); a failed
+  case keeps them for inspection. §16 includes the teardown check.
 
 Per-run report (printed table + optional JSON at `HSYNC_BB_STRESS_REPORT` path):
 
@@ -541,9 +545,9 @@ scale down for CI (`HSYNC_BB_STRESS_FILES=300 HSYNC_BB_STRESS_DIRS=50`,
 7. **File metadata keys on the wire** (server `/files`): `filepath`, `name`,
    `ctime`, `mtime`, `size`, `sha256sum`, `permissions`, optional `version`.
 8. **Server-bucket artifacts** (`hsync-server`): the upload path writes
-   `<file>.backup` before every overwrite (`upload.py:316`,
-   `constants.py:42 BACKUP_SUFFIX`); the `/files` listing skips it
-   (`list.py:279`) but a direct-FS `verify_tree` on the bucket would see it →
+   `<file>.backup.part.part` before every overwrite
+   (`hsync_server/constants.py::BACKUP_SUFFIX`); the `/files` listing skips it
+   but a direct-FS `verify_tree` on the bucket would see it →
    whitelisted in §6.2 (counted, never silently dropped). Conflicted copies
    (`conflicted_copy_name`, `upload.py:525,549`) are **not** whitelisted: the
    stress scenarios are single-writer, so one surfacing is a real failure.
