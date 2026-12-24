@@ -15,7 +15,9 @@ from hsync_client.config.model import EnvSettings
 
 API_KEY = "Zq7KEYxxabcdefghijklmnopqrstuvwxyz0123456789"
 PASSPHRASE = "Wv8PASSxx-long-enough-9182"
-SECRET_MARKS = (API_KEY[:4], PASSPHRASE[:4], API_KEY[-3:], PASSPHRASE[-3:])
+# Every mark spans a non-digit: a purely numeric fragment ("182") also occurs
+# in benign output (log PID "[7182]", timestamps) and would flake the checks.
+SECRET_MARKS = (API_KEY[:4], PASSPHRASE[:4], API_KEY[-14:], PASSPHRASE[-6:])
 
 RELATION = {"HSYNC_PEER_TIMEOUT": "5", "HSYNC_HEARTBEAT_INTERVAL": "5"}
 WRONG_TYPE = {"HSYNC_HTTP_TIMEOUT": "abc"}
@@ -23,6 +25,13 @@ WRONG_TYPE = {"HSYNC_HTTP_TIMEOUT": "abc"}
 
 def _assert_no_secret(text: str) -> None:
     assert [mark for mark in SECRET_MARKS if mark in text] == []
+
+
+def test_a_secret_mark_is_never_purely_numeric():
+    """A purely numeric mark matches benign log output too: the prefix embeds
+    the PID ("[7182]") and a timestamp ("...22.182Z"), which flaked the CLI
+    checks on CI."""
+    assert not any(mark.isdigit() for mark in SECRET_MARKS)
 
 
 @pytest.mark.parametrize(
