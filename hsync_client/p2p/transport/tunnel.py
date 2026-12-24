@@ -29,15 +29,23 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import struct
 import threading
 from collections.abc import Callable
 from typing import Any, Protocol
 
+from hsync_common.protocol.relay_tunnel import (
+    SUBSTREAM_CLOSE,
+    SUBSTREAM_DATA,
+    SUBSTREAM_HEADER,
+    SUBSTREAM_MAX_PAYLOAD,
+    SUBSTREAM_PING,
+    decode_substream_header,
+    encode_substream,
+)
 from hsync_common.streams import close_writer
 from loguru import logger as log
 
-from hsync_client.config.constants import RELAY_BUFFER_BYTES, RELAY_KEEPALIVE_INTERVAL
+from hsync_client.config.constants import RELAY_KEEPALIVE_INTERVAL
 
 __all__ = [
     "SUBSTREAM_CLOSE",
@@ -53,15 +61,9 @@ __all__ = [
     "read_substream",
 ]
 
-# One tunnel carries many TCP connections over its single paired stream, framed
-# by a small header the two endpoints understand and the transport never
-# inspects: kind (1) | stream id (4, BE) | payload length (4, BE) | payload.
-SUBSTREAM_HEADER = struct.Struct("!BII")
-SUBSTREAM_DATA = 1
-SUBSTREAM_CLOSE = 2
-# An idle tunnel would be reaped by the transport's idle timeout; this keepalive
-# keeps it active even when the sync is idle (and is the death signal too).
-SUBSTREAM_PING = 3
+# The substream framing (``kind | stream id | length | payload``) is the shared
+# contract of ``hsync_common.protocol.relay_tunnel``: every peer implementation
+# frames identically, and the transport never inspects it.
 
 
 class TunnelSession(Protocol):
@@ -78,20 +80,16 @@ class TunnelSession(Protocol):
         ...
 
 
-def encode_substream(kind: int, stream_id: int, payload: bytes = b"") -> bytes:
-    """Encode one multiplexed frame (see the header layout above)."""
-    return SUBSTREAM_HEADER.pack(kind, stream_id, len(payload)) + payload
-
-
 async def read_substream(reader: Any) -> tuple[int, int, bytes] | None:
     """Read one multiplexed frame, or ``None`` on EOF/error/oversize."""
     try:
         header = await reader.readexactly(SUBSTREAM_HEADER.size)
     except (asyncio.IncompleteReadError, ConnectionError, OSError):
         return None
-    kind, stream_id, length = SUBSTREAM_HEADER.unpack(header)
-    if length > RELAY_BUFFER_BYTES:
+    decoded = decode_substream_header(header)
+    if decoded is None:
         return None
+    kind, stream_id, length = decoded
     payload = b""
     if length:
         try:
@@ -252,7 +250,7 @@ class LoopbackTunnel:
             self._streams[stream_id] = tcp_writer
             try:
                 while True:
-                    chunk = await tcp_reader.read(RELAY_BUFFER_BYTES)
+                    chunk = await tcp_reader.read(SUBSTREAM_MAX_PAYLOAD)
                     if not chunk:
                         break
                     await self._send_frame(SUBSTREAM_DATA, stream_id, chunk)
@@ -342,7 +340,7 @@ async def bridge_stream_to_local(reader: Any, writer: Any, *, local_port: int) -
     async def _local_to_session(stream_id: int, local_reader: Any) -> None:
         try:
             while True:
-                chunk = await local_reader.read(RELAY_BUFFER_BYTES)
+                chunk = await local_reader.read(SUBSTREAM_MAX_PAYLOAD)
                 if not chunk:
                     break
                 async with frame_lock:
