@@ -51,6 +51,15 @@ def _retry_policy():
     )
 
 
+def bucket_uri(config: Mapping[str, Any], suffix: str) -> str:
+    """Return the bucket-scoped REST URL ``<buckets>/<REMOTE_BUCKET>/<suffix>``.
+
+    *config* is passed explicitly so each module keeps resolving its own
+    ``CONFIG`` binding (tests patch it per module).
+    """
+    return f"{config['API']['buckets']}/{config['REMOTE_BUCKET']}/{suffix}"
+
+
 # Track if we've already suppressed the InsecureRequestWarning
 _insecure_warning_suppressed = False
 

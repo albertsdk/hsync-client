@@ -27,7 +27,7 @@ def test_mismatch_refuses_the_connection_and_reports_the_observed_pin():
     with (
         patch("hsync_client.net.tls.websocket_ssl_object", return_value=_ssl_object(b"der")),
         patch("hsync_client.net.tls.verify_peer_cert_fingerprint", return_value=False),
-        patch("hsync_common.ssl_utils.fingerprint_from_der", return_value="observed-pin"),
+        patch("hsync_client.net.tls.fingerprint_from_der", return_value="observed-pin"),
         patch("hsync_client.remote.websocket.emit_event") as emit,
     ):
         assert _verify_server_wss_fingerprint(object(), "bb" * 32) is False

@@ -23,23 +23,8 @@ from hsync_client.p2p.endpoints import core
 if TYPE_CHECKING:
     from hsync_client.p2p.inventory import P2PInventoryStore
     from hsync_client.p2p.sources import P2PSourceService
-    from hsync_client.p2p.ws.server import SlaveCidRegistry
+    from hsync_client.p2p.ws.server import P2PWebSocketServer, SlaveCidRegistry
 
-
-# Request Handler
-# =============================================================================
-
-if TYPE_CHECKING:
-    # At type-check time the mixin is treated as a BaseHTTPRequestHandler so the
-    # transport surface (``wfile``/``rfile``/``send_response``/...) is known to
-    # mypy; at runtime it is a plain mixin so the concrete transport (the aiohttp
-    # adapter) supplies its own surface.
-    from http.server import BaseHTTPRequestHandler as _HTTPTransportBase
-
-    from hsync_client.p2p.ws.server import P2PWebSocketServer
-
-else:  # pragma: no cover - runtime shim, never instantiated on its own
-    _HTTPTransportBase = object
 from hsync_client.p2p.endpoints.core import (
     P2PServerMode,
     _env_number,
@@ -186,16 +171,6 @@ class P2PServer:
         return self._bound_families
 
     @property
-    def use_https(self) -> bool:
-        """Check if HTTPS is enabled."""
-        return self._use_https
-
-    @property
-    def cid_guard(self) -> SlaveCidRegistry | None:
-        """The shared duplicate-identity guard (``None`` when disabled)."""
-        return self._cid_guard
-
-    @property
     def registry(self) -> SlaveCidRegistry | None:
         """The stable duplicate-identity registry, unchanged across roles."""
         return self._registry
@@ -269,8 +244,6 @@ class P2PServer:
     ) -> None:
         if peer_read_cap < 1:
             raise ValueError("peer_read_cap must be at least 1")
-        self._bucket = bucket
-        self._cid_guard = cid_guard
         self._source_service = source_service
         self._inventory_store = inventory_store
         self._peer_read_slots = (
@@ -308,10 +281,6 @@ class P2PServer:
         if self._websocket_server is not None:
             close_future = self._websocket_server.close_clients(close_code)
         return close_future
-
-    def _context(self) -> _ServingContext | None:
-        """The current serving context, or ``None`` when the node is not serving."""
-        return self._serving_context
 
     def close_inventory(self) -> None:
         """Close SQLite after HTTP and WSS consumers have stopped."""
@@ -503,7 +472,7 @@ class P2PServer:
 
     async def _handle_http(self, request: web.Request) -> web.StreamResponse:
         """Bridge one aiohttp request onto the endpoint mixin (worker thread)."""
-        context = self._context()
+        context = self._serving_context
         executor = self._executor
         slots = self._dispatch_slots
         if context is None or executor is None or slots is None:
@@ -564,7 +533,7 @@ class P2PServer:
         master (or a seeder) refuses the upgrade so no peer can keep receiving
         events through a retired role (ADR-0027).
         """
-        context = self._context()
+        context = self._serving_context
         if (
             context is None
             or context.mode is not P2PServerMode.master

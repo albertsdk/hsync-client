@@ -1529,50 +1529,50 @@ class TestRemoveServiceGoodbyeGrace:
     SERVICE_NAME = "hsync-photos-peerabc.local."
 
     @staticmethod
-    def _manager_with_peer() -> PeerManager:
+    def _peer() -> Peer:
+        return Peer(cid="peerabc", bucket="photos", address="192.168.1.100", port=9753)
+
+    def _listener(self, grace: float) -> tuple[PeerManager, HsyncServiceListener]:
+        """A listener that has already seen the peer's announce."""
         pm = PeerManager(local_cid="local123", bucket="photos")
-        pm.add_peer(Peer(cid="peerabc", bucket="photos", address="192.168.1.100", port=9753))
-        return pm
+        listener = HsyncServiceListener(pm, goodbye_grace_s=grace)
+        listener._admit_record(self.SERVICE_NAME, self._peer())
+        return pm, listener
 
     def test_goodbye_for_wss_connected_peer_is_ignored(self):
-        pm = self._manager_with_peer()
+        pm, listener = self._listener(0)
         pm.mark_peer_connected("peerabc")
-        listener = HsyncServiceListener(pm, goodbye_grace_s=0)
 
         listener.remove_service(None, "_hsync._tcp.local.", self.SERVICE_NAME)
 
         assert [p.cid for p in pm.get_alive_peers()] == ["peerabc"]
 
     def test_goodbye_without_wss_link_is_not_immediate(self):
-        pm = self._manager_with_peer()
-        listener = HsyncServiceListener(pm, goodbye_grace_s=30.0)
+        pm, listener = self._listener(30.0)
 
         listener.remove_service(None, "_hsync._tcp.local.", self.SERVICE_NAME)
 
         assert [p.cid for p in pm.get_alive_peers()] == ["peerabc"]
-        listener._cancel_pending_goodbye("peerabc")
+        listener._pending_goodbyes["peerabc"].cancel()
 
     def test_goodbye_without_wss_link_removes_after_zero_grace(self):
-        pm = self._manager_with_peer()
-        listener = HsyncServiceListener(pm, goodbye_grace_s=0)
+        pm, listener = self._listener(0)
 
         listener.remove_service(None, "_hsync._tcp.local.", self.SERVICE_NAME)
 
         assert pm.get_alive_peers() == []
 
     def test_fresh_announce_cancels_pending_goodbye(self):
-        pm = self._manager_with_peer()
-        listener = HsyncServiceListener(pm, goodbye_grace_s=30.0)
+        pm, listener = self._listener(30.0)
         listener.remove_service(None, "_hsync._tcp.local.", self.SERVICE_NAME)
-        listener._cancel_pending_goodbye("peerabc")
-        # Simulate the re-announce that follows an Android heartbeat.
-        pm.add_peer(Peer(cid="peerabc", bucket="photos", address="192.168.1.100", port=9753))
+        # The re-announce that follows an Android heartbeat.
+        listener._admit_record(self.SERVICE_NAME, self._peer())
+        assert listener._pending_goodbyes == {}
         assert [p.cid for p in pm.get_alive_peers()] == ["peerabc"]
 
     def test_goodbye_after_wss_drop_removes_peer(self):
-        pm = self._manager_with_peer()
+        pm, listener = self._listener(0)
         pm.mark_peer_connected("peerabc")
-        listener = HsyncServiceListener(pm, goodbye_grace_s=0)
 
         pm.mark_peer_disconnected("peerabc")
         listener.remove_service(None, "_hsync._tcp.local.", self.SERVICE_NAME)

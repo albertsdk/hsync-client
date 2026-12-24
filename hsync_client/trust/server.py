@@ -1,19 +1,19 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2025 Alberto Basso
 
-"""Durable sync-server trust store and policy resolution (SSH-style).
+"""Durable sync-server trust store and certificate probes (SSH-style).
 
 The sync server can authenticate with a built-in self-signed certificate (typical
 on a LAN) or sit behind a reverse proxy with a public-CA certificate. The server
 therefore uses the standard CA chain as its default anchor (``chain``), while the
 SSH-style pinning policies (``ask``/``accept-new``/``strict``/``none``) are opt-in
-for self-signed deployments. This module owns:
+for self-signed deployments (the flag/env precedence lives in
+``hsync_client.trust.server_resolution``). This module owns:
 
 * :class:`ServerTrustStore` — the ``server_known_hosts.json`` ``known_hosts`` map
   (the persistence half of :func:`hsync_common.protocol.tls_trust.evaluate_tls_trust`);
-* :func:`fetch_server_fingerprint` — a raw TLS probe that reads the presented
-  certificate fingerprint *without* trusting it;
-* :func:`resolve_server_trust` — the flag/env precedence for the effective policy.
+* :func:`fetch_server_fingerprint` / :func:`probe_server_trust` — raw TLS probes
+  that read the presented certificate fingerprint *without* trusting it.
 
 The trust decision itself is the shared SSOT in ``hsync-common`` (ADR-0036).
 
@@ -25,7 +25,6 @@ from __future__ import annotations
 import ssl
 from pathlib import Path
 
-from hsync_common.protocol.tls_trust import TrustPolicy, resolve_trust_policy
 from hsync_common.state_paths import state_path
 from hsync_common.tls_context import (
     fetch_peer_certificate,
@@ -44,7 +43,6 @@ __all__ = [
     "default_server_trust_store",
     "fetch_server_fingerprint",
     "probe_server_trust",
-    "resolve_server_trust",
 ]
 
 # Environment override for the server trust store (tests, operators keeping state
@@ -136,31 +134,3 @@ def probe_server_trust(
     except (OSError, ssl.SSLError):
         return None, False
     return _der_fingerprint(der), True
-
-
-def resolve_server_trust(
-    policy: str | None,
-    fingerprints: tuple[str, ...],
-    tofu: bool,
-    verify_ssl: bool,
-    *,
-    env_default: str | None = None,
-) -> TrustPolicy:
-    """Resolve the effective server trust policy from flags/env.
-
-    Precedence: ``--insecure`` (``none``) > ``--server-fingerprint`` (``strict``) >
-    ``--server-tofu`` (``accept-new``) > the ``--server-trust`` flag >
-    ``HSYNC_SERVER_TRUST`` (``env_default``) > the ``chain`` default.
-
-    The precedence itself is the shared SSOT
-    (:func:`hsync_common.protocol.tls_trust.resolve_trust_policy`); only the
-    ``chain`` fallback is server-specific.
-    """
-    return resolve_trust_policy(
-        policy,
-        fingerprints,
-        tofu,
-        verify_ssl,
-        env_default=env_default,
-        fallback=TrustPolicy.chain,
-    )

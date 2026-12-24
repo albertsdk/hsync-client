@@ -50,7 +50,7 @@ class TestFilePermissions:
 
     def test_set_permissions_from_octal(self, tmp_path):
         """Test setting permissions from octal notation."""
-        from hsync_client.utils import set_permissions
+        from hsync_client.utils.permissions import set_permissions
 
         test_file = tmp_path / "perms.txt"
         test_file.write_text("test")
@@ -62,7 +62,7 @@ class TestFilePermissions:
 
     def test_set_permissions_preserves_if_same(self, tmp_path):
         """Setting the mode a file already has leaves it unchanged."""
-        from hsync_client.utils import set_permissions
+        from hsync_client.utils.permissions import set_permissions
 
         test_file = tmp_path / "perms.txt"
         test_file.write_text("test")

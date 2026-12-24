@@ -399,8 +399,8 @@ def event_channel_ready() -> bool:
 def set_event_channel_ready(ready: bool) -> None:
     """Record whether the realtime event channel is usable.
 
-    The event channel owns this fact: ``False`` after a refused handshake,
-    ``True`` once it is authenticated.
+    The event channel owns this fact: ``False`` while it is refused,
+    unreachable or closed, ``True`` once it is authenticated.
     """
     global _event_channel_ready
     _event_channel_ready = ready

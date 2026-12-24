@@ -2,19 +2,13 @@
 # Copyright (c) 2025 Alberto Basso
 """Shared transfer helpers: retries, digests, progress echoes, stability."""
 
-from collections.abc import Callable, Iterator, Mapping
-from contextlib import suppress
-from os import close, remove, stat_result, utime
+from collections.abc import Callable, Iterator
+from os import stat_result, utime
 from pathlib import Path
-from tempfile import mkstemp
 from time import sleep as time_sleep
 from time import time as wall_time
 from typing import Any
 
-from hsync_common.compression import (
-    compress_file_to_file,
-    compression_level,
-)
 from hsync_common.constants import (
     CONTENT_TYPE_OCTET_STREAM,
 )
@@ -26,9 +20,6 @@ from loguru import logger as log
 
 from hsync_client.config.constants import (
     FILE_STABILITY_INTERVAL_DEFAULT,
-    TRANSFER_RETRY_ATTEMPTS_DEFAULT,
-    TRANSFER_RETRY_MAX_WAIT_DEFAULT,
-    TRANSFER_RETRY_MIN_WAIT_DEFAULT,
 )
 from hsync_client.config.model import CONFIG
 from hsync_client.telemetry.events import (
@@ -38,10 +29,8 @@ from hsync_client.telemetry.events import (
 from hsync_client.telemetry.progress import (
     current_transfer_id,
 )
-from hsync_client.utils import (
-    get_throttle_delay,
-    set_permissions,
-)
+from hsync_client.utils.permissions import set_permissions
+from hsync_client.utils.throttle import get_throttle_delay
 
 
 def apply_remote_metadata(file: File, part_path: str) -> None:
@@ -56,15 +45,6 @@ def apply_remote_metadata(file: File, part_path: str) -> None:
         utime(part_path, (file.mtime, file.mtime))
     if file.permissions:
         set_permissions(part_path, file.permissions)
-
-
-def _transfer_retry_params(config: Mapping[str, Any]) -> tuple[int, float, float]:
-    """Return ``(max_attempts, min_wait, max_wait)`` for per-file retries."""
-    return (
-        config.get("TRANSFER_RETRY_ATTEMPTS", TRANSFER_RETRY_ATTEMPTS_DEFAULT),
-        config.get("TRANSFER_RETRY_MIN_WAIT", TRANSFER_RETRY_MIN_WAIT_DEFAULT),
-        config.get("TRANSFER_RETRY_MAX_WAIT", TRANSFER_RETRY_MAX_WAIT_DEFAULT),
-    )
 
 
 # Temporary receive-only participants: a 409 conflict is terminal for the
@@ -201,25 +181,6 @@ def _record_synced_base(
                 log.debug(f'Merge base persisted for "{file.filepath}"')
     except Exception as e:  # pragma: no cover - bookkeeping must never break sync
         log.debug(f'Could not record sync-state for "{file.filepath}": {e}')
-
-
-def _compress_to_temp_file(filepath: str) -> str:
-    """Stream-compress *filepath* into a temporary file; return its path.
-
-    Used by the compressed-upload branch so neither the original content nor
-    the zstd frame is ever fully buffered in RAM. The caller owns the returned
-    path and must delete it; on compression failure the temp file is removed
-    before raising.
-    """
-    fd, tmp_path = mkstemp(prefix="hsync-upload-", suffix=".zst")
-    close(fd)
-    try:
-        compress_file_to_file(filepath, tmp_path, level=compression_level(transfer_type="upload"))
-    except BaseException:
-        with suppress(OSError):
-            remove(tmp_path)
-        raise
-    return tmp_path
 
 
 class _SizedStreamingBody:

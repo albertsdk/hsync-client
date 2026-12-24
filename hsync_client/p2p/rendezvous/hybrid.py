@@ -44,9 +44,6 @@ class HybridRendezvous(RendezvousPlanState):
         # provider) lives on the mDNS child, which is always present; the
         # rendezvous child adopts the same manager at start.
         self._port = mdns.port
-        self._peer_manager: PeerManager | None = None
-        self._connected_clients_provider: Callable[[], int] | None = None
-        self._rendezvous_announced = False
 
     # -- RendezvousPlan surface -------------------------------------------------
 

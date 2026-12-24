@@ -14,18 +14,18 @@ from hsync_common.path_validation import is_valid_filename
 from hsync_common.permissions import get_permissions
 
 from hsync_client.config.model import CONFIG, set_config
-from hsync_client.utils import (
-    WatchBudget,
-    _suppress_insecure_warning,
+from hsync_client.utils.http import _suppress_insecure_warning, get_http_session, get_ssl_verify
+from hsync_client.utils.paths import (
     ensure_str_path,
-    get_http_session,
-    get_ssl_verify,
-    inotify_watch_budget,
     is_same_paths,
     is_valid_logfile,
     path_lock,
     path_present,
-    set_permissions,
+)
+from hsync_client.utils.permissions import set_permissions
+from hsync_client.utils.resources import (
+    WatchBudget,
+    inotify_watch_budget,
     warn_if_inotify_watch_limit_low,
     warn_if_open_fds_high,
 )
@@ -426,28 +426,28 @@ class TestSuppressInsecureWarning:
 
     def test_suppresses_warning(self):
         """Calling _suppress_insecure_warning does not raise."""
-        import hsync_client.utils as utils_mod
+        from hsync_client.utils import http as utils_http
 
-        old_flag = utils_mod.http._insecure_warning_suppressed
+        old_flag = utils_http._insecure_warning_suppressed
         try:
-            utils_mod.http._insecure_warning_suppressed = False
+            utils_http._insecure_warning_suppressed = False
             _suppress_insecure_warning()
-            assert utils_mod.http._insecure_warning_suppressed is True
+            assert utils_http._insecure_warning_suppressed is True
         finally:
-            utils_mod.http._insecure_warning_suppressed = old_flag
+            utils_http._insecure_warning_suppressed = old_flag
 
     def test_idempotent(self):
         """Calling twice does not raise."""
-        import hsync_client.utils as utils_mod
+        from hsync_client.utils import http as utils_http
 
-        old_flag = utils_mod.http._insecure_warning_suppressed
+        old_flag = utils_http._insecure_warning_suppressed
         try:
-            utils_mod.http._insecure_warning_suppressed = False
+            utils_http._insecure_warning_suppressed = False
             _suppress_insecure_warning()
             _suppress_insecure_warning()
-            assert utils_mod.http._insecure_warning_suppressed is True
+            assert utils_http._insecure_warning_suppressed is True
         finally:
-            utils_mod.http._insecure_warning_suppressed = old_flag
+            utils_http._insecure_warning_suppressed = old_flag
 
 
 class TestHttpRetryPolicy:
@@ -622,10 +622,10 @@ class TestGetSslVerifyWithFingerprint:
 
     def test_returns_false_with_fingerprint(self):
         """Returns False when MASTER_CERT_FINGERPRINT is set."""
-        import hsync_client.utils as utils_mod
+        from hsync_client.utils import http as utils_http
 
         original = CONFIG.copy()
-        old_flag = utils_mod.http._insecure_warning_suppressed
+        old_flag = utils_http._insecure_warning_suppressed
         try:
             CONFIG["NO_VERIFY_SSL"] = False
             CONFIG["CA_CERT"] = None
@@ -634,14 +634,14 @@ class TestGetSslVerifyWithFingerprint:
             assert result is False
         finally:
             set_config(original)
-            utils_mod.http._insecure_warning_suppressed = old_flag
+            utils_http._insecure_warning_suppressed = old_flag
 
 
 # =========================================================================
 # Bandwidth Utility Tests
 # =========================================================================
 
-from hsync_client.utils import (
+from hsync_client.utils.throttle import (
     get_throttle_delay,
     parse_bandwidth,
     reset_bandwidth_throttle,
@@ -987,7 +987,7 @@ class TestPathLock:
 
     def test_registry_is_cleaned_up_after_release(self, tmp_path):
         """The per-path lock entry is dropped once no waiter holds it."""
-        from hsync_client.utils import _path_locks
+        from hsync_client.utils.paths import _path_locks
 
         target = str(tmp_path / "cleanup")
         key = os.path.normpath(os.path.abspath(target))

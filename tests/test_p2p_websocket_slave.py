@@ -281,7 +281,7 @@ class TestSlaveFileEventHandler:
 
         with (
             patch("hsync_client.p2p.ws.runtime.CONFIG", config),
-            patch("hsync_client.utils.http_post", return_value=response),
+            patch("hsync_client.utils.http.http_post", return_value=response),
             patch(
                 "hsync_client.p2p.ws.handlers.emit_event",
                 lambda name, **kwargs: emitted.append((name, kwargs)),
@@ -310,7 +310,7 @@ class TestSlaveFileEventHandler:
 
         with (
             patch("hsync_client.p2p.ws.runtime.CONFIG", config),
-            patch("hsync_client.utils.http_post", return_value=response),
+            patch("hsync_client.utils.http.http_post", return_value=response),
             patch("time.sleep"),
             patch(
                 "hsync_client.p2p.ws.handlers.emit_event",
@@ -334,7 +334,7 @@ class TestSlaveFileEventHandler:
         }
         with (
             patch("hsync_client.p2p.ws.runtime.CONFIG", config),
-            patch("hsync_client.utils.http_post") as post,
+            patch("hsync_client.utils.http.http_post") as post,
             patch("time.sleep") as sleep,
         ):
             post.side_effect = [
@@ -594,7 +594,9 @@ class TestSlaveFileEventHandler:
         with (
             patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch.object(handler, "_start_operation") as start,
-            patch("hsync_client.utils.http_post", return_value=MagicMock(status_code=201)) as post,
+            patch(
+                "hsync_client.utils.http.http_post", return_value=MagicMock(status_code=201)
+            ) as post,
             patch.object(handler, "_publish_sentinel"),
         ):
             handler.on_created(DirCreatedEvent(str(test_dir)))  # queued while 775
@@ -607,7 +609,7 @@ class TestSlaveFileEventHandler:
     def test_a_download_parent_is_not_announced_and_keeps_a_baseline(self, handler, tmp_path):
         """Regression: the parent a download created was announced with its
         umask mode, which the master then applied over the folder's real one."""
-        from hsync_client.utils import make_dirs_recorded
+        from hsync_client.utils.paths import make_dirs_recorded
 
         parent = tmp_path / "album"
         make_dirs_recorded(str(parent))
@@ -735,7 +737,7 @@ class TestSlaveFileEventHandler:
         with patch("hsync_client.p2p.ws.runtime.CONFIG", config):
             handler.on_deleted(FileDeletedEvent(str(marker)))
 
-        assert handler._pending_deletes == []
+        assert handler._deletes._pending == []
         observer.remove_file.assert_called_once_with(str(marker))
 
     def test_on_created_file_drops_a_stale_empty_dir_marker(self, handler, tmp_path):
@@ -881,7 +883,7 @@ class TestSlaveFileEventHandler:
         }
         with (
             patch("hsync_client.p2p.ws.runtime.CONFIG", config),
-            patch("hsync_client.utils.http_delete") as mock_del,
+            patch("hsync_client.utils.http.http_delete") as mock_del,
         ):
             mock_del.return_value = MagicMock(status_code=200)
             handler._delete_on_master("/bucket/file.txt", is_dir=False)
@@ -892,7 +894,7 @@ class TestSlaveFileEventHandler:
         config = {"LOCAL_BUCKET": "/bucket", "REMOTE_BUCKET": "remote"}
         with (
             patch("hsync_client.p2p.ws.runtime.CONFIG", config),
-            patch("hsync_client.utils.http_delete") as mock_del,
+            patch("hsync_client.utils.http.http_delete") as mock_del,
             patch("time.sleep"),
         ):
             mock_del.return_value = MagicMock(status_code=500)
@@ -904,7 +906,7 @@ class TestSlaveFileEventHandler:
         config = {"LOCAL_BUCKET": "/bucket", "REMOTE_BUCKET": "remote"}
         with (
             patch("hsync_client.p2p.ws.runtime.CONFIG", config),
-            patch("hsync_client.utils.http_delete") as mock_del,
+            patch("hsync_client.utils.http.http_delete") as mock_del,
             patch("time.sleep"),
         ):
             mock_del.side_effect = [MagicMock(status_code=500), MagicMock(status_code=200)]
@@ -916,7 +918,7 @@ class TestSlaveFileEventHandler:
         config = {"LOCAL_BUCKET": "/bucket", "REMOTE_BUCKET": "remote"}
         with (
             patch("hsync_client.p2p.ws.runtime.CONFIG", config),
-            patch("hsync_client.utils.http_delete") as mock_del,
+            patch("hsync_client.utils.http.http_delete") as mock_del,
             patch("time.sleep"),
         ):
             mock_del.return_value = MagicMock(status_code=403)
@@ -928,7 +930,7 @@ class TestSlaveFileEventHandler:
         config = {"LOCAL_BUCKET": "/bucket", "REMOTE_BUCKET": "remote"}
         with (
             patch("hsync_client.p2p.ws.runtime.CONFIG", config),
-            patch("hsync_client.utils.http_delete", side_effect=Exception("net err")),
+            patch("hsync_client.utils.http.http_delete", side_effect=Exception("net err")),
             patch("hsync_client.p2p.ws.handlers.log") as mock_log,
         ):
             handler._delete_on_master("/bucket/file.txt")
@@ -944,7 +946,7 @@ class TestSlaveFileEventHandler:
         }
         with (
             patch("hsync_client.p2p.ws.runtime.CONFIG", config),
-            patch("hsync_client.utils.http_patch") as mock_patch,
+            patch("hsync_client.utils.http.http_patch") as mock_patch,
         ):
             mock_patch.return_value = MagicMock(status_code=200)
             handler._rename_on_master("/bucket/old.txt", "/bucket/new.txt")
@@ -955,7 +957,7 @@ class TestSlaveFileEventHandler:
         config = {"LOCAL_BUCKET": "/bucket", "REMOTE_BUCKET": "remote"}
         with (
             patch("hsync_client.p2p.ws.runtime.CONFIG", config),
-            patch("hsync_client.utils.http_patch") as mock_patch,
+            patch("hsync_client.utils.http.http_patch") as mock_patch,
             patch("time.sleep"),
         ):
             mock_patch.return_value = MagicMock(status_code=500)
@@ -971,7 +973,7 @@ class TestSlaveFileEventHandler:
         refusals = MASTER_MUTATION_RETRY_ATTEMPTS + 2
         with (
             patch("hsync_client.p2p.ws.runtime.CONFIG", config),
-            patch("hsync_client.utils.http_post") as post,
+            patch("hsync_client.utils.http.http_post") as post,
             patch("time.sleep"),
         ):
             post.side_effect = [shed] * refusals + [MagicMock(status_code=201)]
@@ -985,7 +987,7 @@ class TestSlaveFileEventHandler:
         config = {"LOCAL_BUCKET": "/bucket", "REMOTE_BUCKET": "remote"}
         with (
             patch("hsync_client.p2p.ws.runtime.CONFIG", config),
-            patch("hsync_client.utils.http_patch") as mock_patch,
+            patch("hsync_client.utils.http.http_patch") as mock_patch,
             patch("time.sleep"),
         ):
             mock_patch.side_effect = [MagicMock(status_code=503), MagicMock(status_code=204)]
@@ -998,7 +1000,7 @@ class TestSlaveFileEventHandler:
         config = {"LOCAL_BUCKET": "/bucket", "REMOTE_BUCKET": "remote"}
         with (
             patch("hsync_client.p2p.ws.runtime.CONFIG", config),
-            patch("hsync_client.utils.http_patch") as mock_patch,
+            patch("hsync_client.utils.http.http_patch") as mock_patch,
         ):
             mock_patch.return_value = MagicMock(status_code=404)
             handler.record_inbound_rename("/bucket/old.txt", "/bucket/new.txt")
@@ -1014,7 +1016,7 @@ class TestSlaveFileEventHandler:
         config = {"LOCAL_BUCKET": "/bucket", "REMOTE_BUCKET": "remote"}
         with (
             patch("hsync_client.p2p.ws.runtime.CONFIG", config),
-            patch("hsync_client.utils.http_patch") as mock_patch,
+            patch("hsync_client.utils.http.http_patch") as mock_patch,
         ):
             mock_patch.return_value = MagicMock(status_code=404)
             with patch("hsync_client.p2p.ws.handlers.log") as mock_log:
@@ -1027,7 +1029,7 @@ class TestSlaveFileEventHandler:
         config = {"LOCAL_BUCKET": "/bucket", "REMOTE_BUCKET": "remote"}
         with (
             patch("hsync_client.p2p.ws.runtime.CONFIG", config),
-            patch("hsync_client.utils.http_patch", side_effect=Exception("fail")),
+            patch("hsync_client.utils.http.http_patch", side_effect=Exception("fail")),
             patch("hsync_client.p2p.ws.handlers.log") as mock_log,
         ):
             handler._rename_on_master("/bucket/a", "/bucket/b")
@@ -1466,7 +1468,7 @@ class TestSlaveFileEventHandler:
         with (
             patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch.object(handler, "_delete_on_master"),
-            patch("hsync_client.p2p.ws.handlers.threading.Timer"),
+            patch("hsync_client.sync.delete_coalescer.threading.Timer"),
         ):
             handler.on_deleted(event)
             # Deletes are coalesced: _delete_on_master fires on flush.
@@ -1494,7 +1496,7 @@ class TestSlaveFileEventHandler:
         with (
             patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch.object(handler, "_delete_on_master") as mock_delete,
-            patch("hsync_client.p2p.ws.handlers.threading.Timer"),
+            patch("hsync_client.sync.delete_coalescer.threading.Timer"),
             patch("hsync_client.state.tombstones.clear_deletion") as mock_clear,
         ):
             live.unlink()
@@ -1735,7 +1737,7 @@ class TestSlaveFileEventHandler:
         handler._record_outbound_dir_rename("/bucket/ABC-123", "/bucket/ABC-123-X")
         with (
             patch("hsync_client.p2p.ws.runtime.CONFIG", config),
-            patch("hsync_client.utils.http_patch") as mock_patch,
+            patch("hsync_client.utils.http.http_patch") as mock_patch,
         ):
             mock_patch.return_value = MagicMock(status_code=404)
             with patch("hsync_client.p2p.ws.handlers.log") as mock_log:
@@ -1894,7 +1896,7 @@ class TestSlaveFileEventHandler:
         }
         with (
             patch("hsync_client.p2p.ws.runtime.CONFIG", config),
-            patch("hsync_client.utils.http_delete") as mock_del,
+            patch("hsync_client.utils.http.http_delete") as mock_del,
         ):
             mock_del.return_value = MagicMock(status_code=200)
             handler._delete_on_master("/bucket/file.txt", is_dir=False)
@@ -1911,7 +1913,7 @@ class TestSlaveFileEventHandler:
         }
         with (
             patch("hsync_client.p2p.ws.runtime.CONFIG", config),
-            patch("hsync_client.utils.http_patch") as mock_patch,
+            patch("hsync_client.utils.http.http_patch") as mock_patch,
         ):
             mock_patch.return_value = MagicMock(status_code=200)
             handler._rename_on_master("/bucket/a.txt", "/bucket/b.txt")
@@ -1980,7 +1982,7 @@ class TestSlaveFileEventHandler:
         with (
             patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch.object(handler, "_delete_on_master") as mock_delete,
-            patch("hsync_client.p2p.ws.handlers.threading.Timer"),
+            patch("hsync_client.sync.delete_coalescer.threading.Timer"),
         ):
             handler.on_deleted(event)
             handler._flush_pending_deletes()
@@ -2031,11 +2033,11 @@ class TestSlaveFileEventHandler:
         with (
             patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch.object(handler, "_delete_on_master"),
-            patch("hsync_client.p2p.ws.handlers.threading.Timer"),
+            patch("hsync_client.sync.delete_coalescer.threading.Timer"),
         ):
             handler.on_deleted(event)
             handler.on_deleted(event)
             handler._flush_pending_deletes()
         # One delete request slot, not two (the duplicate pair was folded).
         assert len(handler._pending_ops) == 1
-        assert len(handler._pending_deletes) == 0
+        assert len(handler._deletes._pending) == 0

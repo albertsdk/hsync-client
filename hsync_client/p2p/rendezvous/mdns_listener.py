@@ -43,6 +43,20 @@ def _tx_bool(properties: Mapping[bytes, bytes | None], key: bytes) -> bool:
     return raw.decode("utf-8").lower() == "true" if raw else False
 
 
+def _tx_str(properties: Mapping[bytes, bytes | None], key: bytes, default: str = "") -> str:
+    """Read a TXT string value, or *default* when absent or empty."""
+    raw = properties.get(key)
+    return raw.decode("utf-8") if raw else default
+
+
+def _tx_int(properties: Mapping[bytes, bytes | None], key: bytes, default: int = 0) -> int:
+    """Read a TXT integer; an absent or malformed value yields *default*, never a crash."""
+    try:
+        return int(_tx_str(properties, key) or default)
+    except (UnicodeDecodeError, ValueError):
+        return default
+
+
 def _all_local_ips() -> list[str]:
     """The node's own addresses, both families (listener default provider)."""
     return list(get_local_addresses().all)
@@ -83,26 +97,42 @@ class HsyncServiceListener(ServiceListener):
         self._local_ips = local_ips or _all_local_ips
         self._on_new_peer = on_new_peer
         self._pending_goodbyes: dict[str, threading.Timer] = {}
+        # Service name -> CID of the live records that belong to this share.
+        self._share_records: dict[str, str] = {}
         self._pending_lock = threading.Lock()
 
-    def _cancel_pending_goodbye(self, cid: str) -> None:
-        """Drop a delayed removal for *cid* (a fresh announce arrived)."""
+    def _admit_record(self, name: str, peer: Peer) -> bool:
+        """Hand *peer* to the manager; return whether it belongs to this share.
+
+        Only a record of this share is remembered and cancels a delayed removal:
+        the same device may announce other buckets, each with its own record.
+        """
         with self._pending_lock:
-            timer = self._pending_goodbyes.pop(cid, None)
+            member = self._peer_manager.add_peer(peer, source=HEARTBEAT_SOURCE)
+            if not member:
+                self._share_records.pop(name, None)
+                return False
+            self._share_records[name] = peer.cid
+            timer = self._pending_goodbyes.pop(peer.cid, None)
         if timer is not None:
             timer.cancel()
+        return True
 
     def _commit_goodbye(self, cid: str) -> None:
-        """Honour a goodbye after the grace window, unless WSS is still live."""
+        """Honour a goodbye after the grace window, unless the peer is still live."""
         with self._pending_lock:
             self._pending_goodbyes.pop(cid, None)
-        if self._peer_manager.is_wss_connected(cid):
-            log.debug(f"Ignoring expired goodbye for WSS-connected peer: {cid}")
-            return
-        try:
-            self._peer_manager.remove_peer(cid)
-        except Exception as e:
-            log.debug(f"Error removing peer after goodbye grace: {e}")
+            if cid in self._share_records.values():
+                # Re-announced in the meantime, possibly under another name.
+                log.debug(f"Ignoring goodbye for a peer that announced again: {cid}")
+                return
+            if self._peer_manager.is_wss_connected(cid):
+                log.debug(f"Ignoring expired goodbye for WSS-connected peer: {cid}")
+                return
+            try:
+                self._peer_manager.remove_peer(cid)
+            except Exception as e:
+                log.debug(f"Error removing peer after goodbye grace: {e}")
 
     def _schedule_goodbye(self, cid: str) -> None:
         """Delay *cid* removal so a heartbeat re-announce can cancel it."""
@@ -128,21 +158,17 @@ class HsyncServiceListener(ServiceListener):
         try:
             # Get properties from TXT record
             properties = info.properties
-            cid = (properties.get(b"cid") or b"").decode("utf-8")
-            bucket = (properties.get(b"bucket") or b"").decode("utf-8")
+            cid = _tx_str(properties, b"cid")
+            bucket = _tx_str(properties, b"bucket")
             # Version is optional - default to "0.0.0" for old clients
-            version_bytes = properties.get(b"version", b"")
-            version = version_bytes.decode("utf-8") if version_bytes else "0.0.0"
+            version = _tx_str(properties, b"version", "0.0.0")
             # Wire-protocol version: a mismatch is a hard failure (no legacy peers)
-            protocol_bytes = properties.get(b"protocol", b"")
-            protocol = protocol_bytes.decode("utf-8") if protocol_bytes else ""
+            protocol = _tx_str(properties, b"protocol")
             # Group is optional - empty string means no group
-            group_bytes = properties.get(b"group", b"")
-            group = group_bytes.decode("utf-8") if group_bytes else None
+            group = _tx_str(properties, b"group") or None
             # HTTPS info is optional
             use_https = _tx_bool(properties, b"https")
-            cert_fp_bytes = properties.get(b"cert_fp", b"")
-            cert_fingerprint = cert_fp_bytes.decode("utf-8") if cert_fp_bytes else None
+            cert_fingerprint = _tx_str(properties, b"cert_fp") or None
             compression_enabled = _tx_bool(properties, b"compression")
             delta_enabled = _tx_bool(properties, b"delta")
             serves_blocks = _tx_bool(properties, b"peer_download")
@@ -151,11 +177,7 @@ class HsyncServiceListener(ServiceListener):
             server_ready = _tx_bool(properties, b"server_ready")
             # Leadership term: a Lamport counter, 0 when the peer never
             # served. A malformed value advertises no mandate, never a crash.
-            epoch_bytes = properties.get(b"epoch", b"")
-            try:
-                epoch = int(epoch_bytes.decode("utf-8")) if epoch_bytes else 0
-            except (UnicodeDecodeError, ValueError):
-                epoch = 0
+            epoch = _tx_int(properties, b"epoch")
             # Prefer master flag (for master election)
             prefer_master = _tx_bool(properties, b"prefer_master")
             # Never-master flag (peer refuses to ever be master)
@@ -164,10 +186,7 @@ class HsyncServiceListener(ServiceListener):
             # (it can serve without the relay). Part of the election.
             inbound = _tx_bool(properties, b"inbound")
             # Sync direction for master election (bidirectional preferred)
-            sync_direction_bytes = properties.get(b"sync_direction", b"")
-            sync_direction = (
-                sync_direction_bytes.decode("utf-8") if sync_direction_bytes else "bidirectional"
-            )
+            sync_direction = _tx_str(properties, b"sync_direction", "bidirectional")
             if not cid or not bucket:
                 log.debug(f"Incomplete service info: cid={cid}, bucket={bucket}")
                 return False
@@ -243,8 +262,7 @@ class HsyncServiceListener(ServiceListener):
                 sync_direction=sync_direction,
                 endpoints=endpoints,
             )
-            self._cancel_pending_goodbye(cid)
-            member = self._peer_manager.add_peer(peer, source=HEARTBEAT_SOURCE)
+            member = self._admit_record(info.name, peer)
             from hsync_client.p2p.presence import get_active
 
             coordinator = get_active()
@@ -252,7 +270,7 @@ class HsyncServiceListener(ServiceListener):
                 # Only a member of this share joins the roster: every other
                 # share announcing on the LAN would otherwise grow its
                 # denominator, one fresh CID per announcement.
-                coordinator.note_discovered(cid, label=getattr(peer, "label", None))
+                coordinator.note_discovered(cid)
             return cid != self._peer_manager.local_cid
 
         except Exception as e:
@@ -303,21 +321,22 @@ class HsyncServiceListener(ServiceListener):
             self._register_peer_from_info(info)
 
     def remove_service(self, zc: Zeroconf, type_: str, name: str) -> None:
-        """Called when a service is removed."""
-        try:
-            parts = name.split(".")
-            if parts:
-                service_name = parts[0]
-                if "-" in service_name:
-                    cid = service_name.rsplit("-", 1)[-1]
-                    # Goodbye grace: Android NSD heartbeats re-announce as
-                    # unregister+register, so every interval broadcasts a
-                    # goodbye even for live slave<->slave peers (no WSS). A
-                    # live WSS link is still an immediate ignore; otherwise
-                    # delay the removal so a following add/update can cancel.
-                    if self._peer_manager.is_wss_connected(cid):
-                        log.debug(f"Ignoring goodbye for WSS-connected peer: {cid}")
-                        return
-                    self._schedule_goodbye(cid)
-        except Exception as e:
-            log.debug(f"Error parsing service name on removal: {e}")
+        """Called when a service is removed.
+
+        The record is matched by the name it was announced with, not by parsing
+        that name: the desktop client puts the bucket in it, Android does not.
+        """
+        with self._pending_lock:
+            cid = self._share_records.pop(name, None)
+        if cid is None:
+            log.debug(f"Ignoring goodbye of a record outside this share: {name}")
+            return
+        # Goodbye grace: Android NSD heartbeats re-announce as
+        # unregister+register, so every interval broadcasts a goodbye even for
+        # live slave<->slave peers (no WSS). A live WSS link is still an
+        # immediate ignore; otherwise delay the removal so a following
+        # add/update can cancel.
+        if self._peer_manager.is_wss_connected(cid):
+            log.debug(f"Ignoring goodbye for WSS-connected peer: {cid}")
+            return
+        self._schedule_goodbye(cid)

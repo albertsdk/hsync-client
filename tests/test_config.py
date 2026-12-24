@@ -14,8 +14,6 @@ from hsync_client.config.model import (
     EnvSettings,
     get_api_key,
     get_env_settings,
-    get_resync,
-    get_server_url,
     is_debug,
     load_env_file,
     set_debug,
@@ -26,22 +24,20 @@ class TestDeletionPolicy:
     """The policy names the outcome: propagate by default, keep for a backup."""
 
     def test_defaults_to_propagate(self, monkeypatch):
-        from hsync_client.config.model import get_deletion_policy
 
         monkeypatch.delenv("HSYNC_DELETION_POLICY", raising=False)
         get_env_settings.cache_clear()
         try:
-            assert get_deletion_policy() == "propagate"
+            assert get_env_settings().deletion_policy == "propagate"
         finally:
             get_env_settings.cache_clear()
 
     def test_keep_is_read_from_the_environment(self, monkeypatch):
-        from hsync_client.config.model import get_deletion_policy
 
         monkeypatch.setenv("HSYNC_DELETION_POLICY", "keep")
         get_env_settings.cache_clear()
         try:
-            assert get_deletion_policy() == "keep"
+            assert get_env_settings().deletion_policy == "keep"
         finally:
             get_env_settings.cache_clear()
 
@@ -254,13 +250,12 @@ class TestEnvSettings:
             EnvSettings()
 
     def test_rendezvous_tofu_default_and_override(self, monkeypatch):
-        from hsync_client.config.model import get_rendezvous_server_tofu
 
         get_env_settings.cache_clear()
-        assert get_rendezvous_server_tofu() is False
+        assert get_env_settings().rendezvous_server_tofu is False
         monkeypatch.setenv("HSYNC_RENDEZVOUS_SERVER_TOFU", "1")
         get_env_settings.cache_clear()
-        assert get_rendezvous_server_tofu() is True
+        assert get_env_settings().rendezvous_server_tofu is True
 
     def test_upnp_enabled_default_off_and_override(self, monkeypatch):
         """Off by default; an explicit value opts in."""
@@ -399,7 +394,7 @@ class TestEnvGetters:
         old = os.environ.pop("HSYNC_SERVER_URL", None)
         try:
             get_env_settings.cache_clear()
-            assert get_server_url() is None
+            assert get_env_settings().server_url is None
         finally:
             if old is not None:
                 os.environ["HSYNC_SERVER_URL"] = old
@@ -427,7 +422,7 @@ class TestGetResync:
         old = os.environ.pop("HSYNC_RESYNC", None)
         try:
             get_env_settings.cache_clear()
-            assert get_resync() is None
+            assert get_env_settings().resync is None
         finally:
             if old is not None:
                 os.environ["HSYNC_RESYNC"] = old
@@ -440,7 +435,7 @@ class TestGetResync:
         os.environ["HSYNC_RESYNC"] = "120"
         try:
             get_env_settings.cache_clear()
-            assert get_resync() == 120
+            assert get_env_settings().resync == 120
         finally:
             if old is not None:
                 os.environ["HSYNC_RESYNC"] = old
@@ -455,7 +450,7 @@ class TestGetResync:
         os.environ["HSYNC_RESYNC"] = "0"
         try:
             get_env_settings.cache_clear()
-            assert get_resync() == 0
+            assert get_env_settings().resync == 0
         finally:
             if old is not None:
                 os.environ["HSYNC_RESYNC"] = old
@@ -468,12 +463,11 @@ class TestP2PGroup:
     """HSYNC_P2P_GROUP follows the shared group-name rule (desktop parity)."""
 
     def test_a_valid_group_is_accepted(self, monkeypatch):
-        from hsync_client.config.model import get_p2p_group
 
         monkeypatch.setenv("HSYNC_P2P_GROUP", "home-1.eu")
         get_env_settings.cache_clear()
         try:
-            assert get_p2p_group() == "home-1.eu"
+            assert get_env_settings().p2p_group == "home-1.eu"
         finally:
             get_env_settings.cache_clear()
 
@@ -489,12 +483,11 @@ class TestP2PGroup:
             get_env_settings.cache_clear()
 
     def test_an_empty_group_means_no_filter(self, monkeypatch):
-        from hsync_client.config.model import get_p2p_group
 
         monkeypatch.setenv("HSYNC_P2P_GROUP", "  ")
         get_env_settings.cache_clear()
         try:
-            assert get_p2p_group() is None
+            assert get_env_settings().p2p_group is None
         finally:
             get_env_settings.cache_clear()
 

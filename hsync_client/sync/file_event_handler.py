@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import os
 import sys
-import threading
 from copy import deepcopy
 from pathlib import Path
 from time import monotonic
@@ -49,10 +48,16 @@ from watchdog.events import (
 
 from hsync_client.config.constants import HSYNCKEEP_FILENAME
 from hsync_client.config.model import CONFIG, deletions_are_kept
+from hsync_client.sync.delete_coalescer import (
+    DeleteCoalescer,
+    covered_by_deleted_ancestor_fn,
+    split_stale_deletes,
+)
 from hsync_client.sync.sentinels import prune_parent_sentinel
 from hsync_client.sync.temporary import temporary_active
 from hsync_client.telemetry.events import UiEventName, emit_event
-from hsync_client.utils import cid_suffix, ensure_str_path, is_same_paths, path_present
+from hsync_client.utils.cid import cid_suffix
+from hsync_client.utils.paths import ensure_str_path, is_same_paths
 
 if TYPE_CHECKING:
     from hsync_client.sync.watcher import WatcherManager
@@ -62,48 +67,6 @@ SUPPORTS_ON_CLOSED = sys.platform == "linux"
 
 # Debounce interval for on_modified fallback on platforms without on_closed.
 MODIFIED_DEBOUNCE_INTERVAL = 1.0
-
-# Coalescing window for `deleted` events. inotify emits one delete event per
-# child BEFORE the directory event (bottom-up), so a `rm -rf` on a tree with
-# thousands of entries produced thousands of WS messages. Deletes are buffered
-# for this window and then flushed as a single recursive `deleted` event for
-# the topmost deleted directory(s); descendants are folded away.
-DELETE_COALESCE_WINDOW = 0.2
-
-
-def split_stale_deletes(
-    pending: list[tuple[str, bool]],
-) -> tuple[list[tuple[str, bool]], list[tuple[str, bool]]]:
-    """Split *pending* deletes into still-valid entries and stale ones.
-
-    Deletes are buffered for ``DELETE_COALESCE_WINDOW`` before being
-    propagated, so a path deleted and re-created inside that window still has
-    its delete queued when the fresh file already exists on disk. Propagating
-    it would wipe the re-created file on every peer — and, through the peer's
-    delete echo, on the source itself — so the stale entry is dropped: the
-    re-creation already propagated on its own event.
-
-    A path counts as present when it exists as a file/dir or as a (possibly
-    dangling) symlink entry: see ``hsync_client.utils.path_present``.
-
-    Returns ``(valid, stale)``; callers that recorded a causal tombstone when
-    buffering the delete must clear it for the *stale* entries, otherwise the
-    marker outlives the deletion its premise refers to.
-
-    Consumers: ``BaseFileEventHandler._flush_pending_deletes`` (master/remote
-    broadcast) and ``P2PSlaveFileEventHandler._flush_pending_deletes`` (slave
-    delete requests to the master).
-    """
-    valid: list[tuple[str, bool]] = []
-    stale: list[tuple[str, bool]] = []
-    for entry in pending:
-        src_path = entry[0]
-        if path_present(src_path):
-            log.debug(f'Stale delete dropped, path exists again: "{src_path}"')
-            stale.append(entry)
-        else:
-            valid.append(entry)
-    return valid, stale
 
 
 def classify_stat_change(
@@ -275,16 +238,7 @@ class BaseFileEventHandler(FileSystemEventHandler):
         return watcher is not None and getattr(watcher, "backend", "inotify") == "polling"
 
     def __init__(self, watcher: WatcherManager | None = None) -> None:
-        # Delete coalescing: buffered (path, is_directory) pairs pending a flush.
-        # Guarded by _delete_lock; _delete_timer is the pending threading.Timer.
-        self._pending_deletes: list[tuple[str, bool]] = []
-        # O(1) duplicate detection set (same tuples as _pending_deletes).
-        self._pending_delete_set: set[tuple[str, bool]] = set()
-        # O(1) ancestor lookup for _is_covered_by_pending_delete:
-        # normalized directory paths (rstrip("/")) currently buffered.
-        self._pending_delete_dir_paths: set[str] = set()
-        self._delete_timer: threading.Timer | None = None
-        self._delete_lock = threading.Lock()
+        self._deletes = DeleteCoalescer(self._flush_pending_deletes)
 
         # Two-stage content dedup for file-ready events:
         # 1. stat pre-check (mtime, size, mode): cheap filter that avoids
@@ -408,25 +362,7 @@ class BaseFileEventHandler(FileSystemEventHandler):
         and the descendant prefix check iterates the small set of buffered
         paths (m items, bounded by DELETE_COALESCE_WINDOW).
         """
-        norm = path.rstrip("/")
-        with self._delete_lock:
-            dir_paths = self._pending_delete_dir_paths
-            pending_paths = [p.rstrip("/") for p, _ in self._pending_delete_set] + list(dir_paths)
-        # Walk ancestors bottom-up: /a/b/c/d → /a/b/c → /a/b → /a
-        while True:
-            if norm in dir_paths:
-                return True
-            idx = norm.rfind("/")
-            if idx <= 0:
-                break
-            norm = norm[:idx]
-        # Descendant check: if *any* buffered delete — a directory or one of the
-        # files inside it — starts with this path + "/", the path is being
-        # emptied by the same removal and its IN_ATTRIB events are noise. The
-        # file half matters: a recursive delete removes the children first, so a
-        # directory losing its files has no pending entry of its own yet.
-        prefix = path.rstrip("/") + "/"
-        return any(p.startswith(prefix) for p in pending_paths)
+        return self._deletes.touches(path)
 
     @staticmethod
     def _stat_key(st: os.stat_result) -> tuple[int, int, int]:
@@ -1079,12 +1015,7 @@ class BaseFileEventHandler(FileSystemEventHandler):
         surviving entries, so a re-created directory never swallows the
         individual deletes of genuinely removed descendants.
         """
-        with self._delete_lock:
-            pending = self._pending_deletes
-            self._pending_deletes = []
-            self._pending_delete_set = set()
-            self._pending_delete_dir_paths = set()
-            self._delete_timer = None
+        pending = self._deletes.drain()
         if not pending:
             return
 
@@ -1101,13 +1032,7 @@ class BaseFileEventHandler(FileSystemEventHandler):
         if not pending:
             return
 
-        # Pre-computed ancestor prefixes so a huge delete burst (thousands of
-        # descendants) folds in O(n) instead of O(n·m) string scans.
-        deleted_dir_prefixes = [p.rstrip("/") + "/" for p, is_dir in pending if is_dir]
-
-        def covered_by_deleted_ancestor(path: str) -> bool:
-            prefix = path.rstrip("/") + "/"
-            return any(prefix.startswith(d) and d != prefix for d in deleted_dir_prefixes)
+        covered_by_deleted_ancestor = covered_by_deleted_ancestor_fn(pending)
 
         for src_path, is_directory in pending:
             if covered_by_deleted_ancestor(src_path):
@@ -1167,25 +1092,7 @@ class BaseFileEventHandler(FileSystemEventHandler):
             )
             return
 
-        # Buffer the event instead of broadcasting immediately: the sibling
-        # descendent events (and the directory event itself) arrive within
-        # the coalescing window and fold into a single recursive message.
-        # An identical buffered pair is a duplicate (a directory with its own
-        # watch fires both IN_DELETE, from the parent's watch, and
-        # IN_DELETE_SELF, from its own watch on the same path) and would emit
-        # two identical [LOCAL DELETE] lines and two identical broadcasts.
-        with self._delete_lock:
-            entry = (src_path, event.is_directory)
-            if entry in self._pending_delete_set:
-                log.debug(f'Duplicate delete skipped: "{src_path}"')
-            else:
-                self._pending_deletes.append(entry)
-                self._pending_delete_set.add(entry)
-                if event.is_directory:
-                    self._pending_delete_dir_paths.add(src_path.rstrip("/"))
-            if self._delete_timer is None:
-                self._delete_timer = threading.Timer(
-                    DELETE_COALESCE_WINDOW, self._flush_pending_deletes
-                )
-                self._delete_timer.daemon = True
-                self._delete_timer.start()
+        # Buffer instead of broadcasting: the sibling descendant events (and the
+        # directory event itself) arrive within the coalescing window and fold
+        # into a single recursive message.
+        self._deletes.add(src_path, event.is_directory)

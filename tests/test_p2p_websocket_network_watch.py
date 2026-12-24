@@ -7,7 +7,7 @@ Two failure modes the field log exposed when the local interface changes or the
 path is a high-RTT mobile link:
 
 * a WSS bound to an interface that no longer exists blackholes until the
-  keepalive ping times out (tens of seconds) — ``_NetworkCloseWaker`` ends that
+  keepalive ping times out (tens of seconds) — ``NetworkWaker`` ends that
   window at once;
 * the fixed keepalive/open timeouts are too tight for a mobile path — they are
   now derived from the autotune network class.
@@ -26,7 +26,7 @@ from hsync_client.config.constants import (
     WS_PING_INTERVAL_S,
     WS_PING_TIMEOUT_S,
 )
-from hsync_client.net.watch import NetworkSignature
+from hsync_client.net.watch import NetworkSignature, NetworkWaker
 from hsync_client.p2p.ws import client as ws
 from hsync_client.p2p.ws import runtime as ws_runtime
 
@@ -74,10 +74,10 @@ class TestWSLivenessTimeouts:
 class TestNetworkCloseWaker:
     def test_a_network_change_wakes_the_waker_and_close_unsubscribes(self):
         monitor = _FakeMonitor()
-        with patch.object(ws, "get_network_monitor", lambda: monitor):
+        with patch("hsync_client.net.watch.get_network_monitor", lambda: monitor):
 
             async def main() -> None:
-                waker = ws._NetworkCloseWaker(asyncio.get_running_loop())
+                waker = NetworkWaker(asyncio.get_running_loop())
                 assert monitor.callback is not None
                 monitor.callback(NetworkSignature(source_ip="10.0.0.2", online=True))
                 await asyncio.wait_for(waker.wait(), timeout=1.0)
@@ -100,7 +100,7 @@ class TestNetworkCloseWaker:
 
         async def main() -> None:
             socket = _Socket()
-            await ws._close_ws_on_network_change(socket, _Waker())
+            await ws._close_ws_when(socket, _Waker().wait, "network changed")
             assert socket.closed is True
 
         asyncio.run(main())
@@ -121,7 +121,7 @@ class TestEndpointChangeClose:
 
         async def main() -> None:
             socket = _Socket()
-            await ws._close_ws_on_endpoint_change(socket, _Guard())
+            await ws._close_ws_when(socket, _Guard().wait_async, "endpoint changed")
             assert socket.closed is True
 
         asyncio.run(main())

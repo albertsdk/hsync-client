@@ -19,8 +19,8 @@ class TestLANSync:
         """Test creating a MdnsRendezvous instance."""
         from hsync_client.p2p.rendezvous.mdns import MdnsRendezvous
 
-        lan = MdnsRendezvous(cid="test123", bucket="photos")
-        assert lan.port > 0  # Random port assigned
+        lan = MdnsRendezvous(cid="test123", bucket="photos", port=8765)
+        assert lan.port == 8765
         assert lan.group is None
         assert lan.use_https is False
 
@@ -89,7 +89,7 @@ class TestLANSync:
 
         with (
             patch("hsync_client.p2p.rendezvous.mdns.time.sleep"),
-            patch("hsync_client.p2p.rendezvous.mdns.log") as mock_log,
+            patch("hsync_client.p2p.rendezvous.base.log") as mock_log,
         ):
             lan.wait_for_rendezvous(timeout=1)
             lan.wait_for_rendezvous(timeout=1)
@@ -159,59 +159,19 @@ class TestLANSync:
         lan._peer_manager.wait_for_change.assert_called_once_with(7)
         mock_sleep.assert_not_called()
 
-    def test_connected_clients_coalesces_record_refresh(self):
-        """A join/leave burst triggers one debounced mDNS re-registration.
-
-        The record update must not flood the network with one re-registration
-        per event: only the last change within the coalescing window refreshes
-        the record.
-        """
-        from unittest.mock import patch
-
+    def test_connected_clients_only_records_the_count(self):
+        """The connected count is not advertised: a change never touches the record."""
         from hsync_client.p2p.rendezvous.mdns import MdnsRendezvous
 
         lan = MdnsRendezvous(cid="test123", bucket="photos")
         lan._service_info = MagicMock()  # a serving registered master
-        # __init__ already provides a real threading.Lock with no timer, which
-        # is exactly the state this test needs. Re-instantiating the lock via
-        # type(...)() is not portable: _thread.LockType is only constructible
-        # from Python 3.13 onward (CPython GH-101102) and raises
-        # "TypeError: cannot create '_thread.lock' instances" on 3.12.
-        lan._refresh_timer = None
 
-        # Cancel every timer the debounce schedules: the test simulates the
-        # single firing that would happen after the last change.
-        with patch("hsync_client.p2p.rendezvous.mdns.threading.Timer") as mock_timer_cls:
-            mock_timer_cls.side_effect = lambda *a, **k: MagicMock(name="timer", **k)
-            lan.set_connected_clients(1)
+        with patch.object(lan, "_refresh_service") as mock_service:
             lan.set_connected_clients(2)
-            lan.set_connected_clients(1)
-            assert mock_timer_cls.call_count == 3, "one cancelled timer per change"
+            lan.set_connected_clients(-1)
 
-        # Simulate the last timer's callback firing once.
-        lan._refresh_timer = None
-        with patch.object(lan, "_refresh_service") as mock_service:
-            lan._refresh_after_coalesce()
-            assert mock_service.call_count == 1, "exactly one record refresh"
-        lan._refresh_timer = None
-
-    def test_stop_cancels_pending_refresh(self):
-        """stop() cancels a pending debounced refresh before touching Zeroconf."""
-        from hsync_client.p2p.rendezvous.mdns import MdnsRendezvous
-
-        lan = MdnsRendezvous(cid="test123", bucket="photos")
-        lan._service_info = MagicMock()
-        lan._running = True
-
-        lan.set_connected_clients(2)
-        timer = lan._refresh_timer
-        assert timer is not None
-
-        timer.cancel()  # keep the pending timer from firing after the test
-        with patch.object(lan, "_refresh_service") as mock_service:
-            lan.stop()
-            mock_service.assert_not_called()
-        assert lan._refresh_timer is None
+        mock_service.assert_not_called()
+        assert lan._connected_clients == 0
 
 
 class TestGetFreePort:
@@ -725,7 +685,7 @@ class TestNetworkChangeRecovery:
         )
         browser_cls = stack.enter_context(patch("hsync_client.p2p.rendezvous.mdns.ServiceBrowser"))
         stack.enter_context(
-            patch("hsync_client.p2p.rendezvous.mdns.get_network_monitor", return_value=monitor)
+            patch("hsync_client.p2p.rendezvous.base.get_network_monitor", return_value=monitor)
         )
         lan = MdnsRendezvous(cid="test123", bucket="photos")
         lan.start(register_service=True)
@@ -795,7 +755,7 @@ class TestNetworkChangeRecovery:
                 patch("hsync_client.p2p.rendezvous.mdns.ServiceBrowser", side_effect=make_browser)
             )
             stack.enter_context(
-                patch("hsync_client.p2p.rendezvous.mdns.get_network_monitor", return_value=monitor)
+                patch("hsync_client.p2p.rendezvous.base.get_network_monitor", return_value=monitor)
             )
             lan = MdnsRendezvous(cid="test123", bucket="photos")
             lan.start(register_service=True)

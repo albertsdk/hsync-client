@@ -122,7 +122,7 @@ class GroupPresenceCoordinator:
 
     # ── transitions ──────────────────────────────────────────────────────
 
-    def note_discovered(self, cid: str, *, label: str | None = None) -> None:
+    def note_discovered(self, cid: str) -> None:
         with self._lock:
             device = self._devices.get(cid)
             if device is None:
@@ -133,7 +133,6 @@ class GroupPresenceCoordinator:
                 self._add_or_update(
                     build_device(
                         cid,
-                        label=label,
                         connection=ConnectionState.DISCOVERED,
                         inventory=InventoryState.UNKNOWN,
                         last_seen=time.time(),
@@ -151,9 +150,7 @@ class GroupPresenceCoordinator:
                 return
             self._emit(force=True)
 
-    def note_session(
-        self, cid: str, connected: bool, *, publishes_index: bool, label: str | None = None
-    ) -> None:
+    def note_session(self, cid: str, connected: bool, *, publishes_index: bool) -> None:
         """Record a WebSocket admission or its close.
 
         An HTTPS bootstrap lease can keep the device online across a WebSocket
@@ -177,7 +174,6 @@ class GroupPresenceCoordinator:
                     self._add_or_update(
                         build_device(
                             cid,
-                            label=label,
                             connection=ConnectionState.CONNECTED,
                             activity=self._activity_on_join(cid),
                             inventory=inventory,
@@ -220,7 +216,6 @@ class GroupPresenceCoordinator:
         *,
         lease_s: float = HTTPS_LEASE_S,
         publishes_index: bool | None = None,
-        label: str | None = None,
         client_ip: str | None = None,
     ) -> bool:
         """Record an admitted HTTPS bootstrap request and renew its lease.
@@ -264,7 +259,6 @@ class GroupPresenceCoordinator:
                 self._add_or_update(
                     build_device(
                         cid,
-                        label=label,
                         connection=ConnectionState.CONNECTED,
                         activity=self._activity_on_join(cid),
                         inventory=inventory,

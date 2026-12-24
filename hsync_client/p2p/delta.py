@@ -33,15 +33,17 @@ import tempfile
 import threading
 import uuid
 from collections.abc import Mapping
+from contextlib import suppress
 from email.message import Message
 from pathlib import Path
 from typing import Any, Protocol
 
 import zstandard as zstd
-from hsync_common.clock import clamp_incoming_raw_mtime
+from hsync_common.clock import clamp_incoming_raw_mtime, parse_incoming_corrected_mtime
+from hsync_common.coercion import is_strict_int
 from hsync_common.compression import (
     CONTENT_ENCODING_ZSTD,
-    compress_file_to_file,
+    compress_to_temp_file,
     compression_level,
     decompress_stream,
     should_compress,
@@ -53,7 +55,6 @@ from hsync_common.constants import (
     PARTIAL_DELTA_SUFFIX,
 )
 from hsync_common.delta import (
-    MISMATCH_HASH,
     DeltaDownloadRefusal,
     DeltaTokenStore,
     ReconstructionMismatch,
@@ -64,6 +65,7 @@ from hsync_common.delta import (
     reconstruct_and_verify,
 )
 from hsync_common.hashing import compute_sha256
+from hsync_common.ids import is_valid_cid
 from hsync_common.ignore import should_skip
 from hsync_common.models.delta import (
     BlockSignature,
@@ -77,12 +79,20 @@ from hsync_common.models.delta import (
     validate_op_bounds,
 )
 from hsync_common.models.file import File
+from hsync_common.models.version import decode_wire_vclock
 from hsync_common.path_validation import resolve_within
 from hsync_common.protocol.rest import rest_delta_data_path
 from hsync_common.transfer_paths import transfer_sidecar
 from loguru import logger as log
 
 from hsync_client.config.model import CONFIG
+from hsync_client.sync.arbitration import (
+    ArbitrationOutcome,
+    ArbitrationResult,
+    arbitrate_upload,
+    preserve_conflict_copy,
+    record_accepted_version,
+)
 from hsync_client.telemetry.progress import (
     emit_completed_transfer,
     emit_failed_transfer,
@@ -103,6 +113,7 @@ _HTTP_NOT_FOUND = 404
 _HTTP_GONE = 410
 _HTTP_UNPROCESSABLE = 422
 _HTTP_CONFLICT = 409
+_HTTP_INTERNAL_ERROR = 500
 
 # Cap on the POST signatures JSON body (DoS guard).
 _MAX_SIG_BODY_BYTES = 50 * 1024 * 1024
@@ -139,9 +150,7 @@ def delta_metadata_payload_size(meta: object) -> int | None:
     if not isinstance(meta, dict):
         return None
     value = meta.get("payload_size")
-    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
-        return None
-    return value
+    return value if is_strict_int(value) else None
 
 
 # Cap on concurrently live download tokens. The TTL is the shared SSOT
@@ -278,10 +287,7 @@ def _resolve_servable(handler, relpath: str | None) -> str | None:
         handler._send_error_response(_HTTP_BAD_REQUEST, "Missing path parameter")
         return None
     filepath = resolve_within(CONFIG.get("LOCAL_BUCKET", ""), relpath)
-    if filepath is None:
-        handler._send_error_response(_HTTP_FORBIDDEN, "Access denied")
-        return None
-    if should_skip(filepath):
+    if filepath is None or should_skip(filepath):
         handler._send_error_response(_HTTP_FORBIDDEN, "Access denied")
         return None
     if not Path(filepath).is_file():
@@ -347,15 +353,16 @@ def _compress_delta_payload(
         and should_compress(filepath, literal_size, is_p2p=True)
     ):
         return literal_path, False
-    compressed_path = os.path.join(_get_payload_dir(), f"delta_literals_{uuid.uuid4().hex}.zst")
     try:
-        compress_file_to_file(literal_path, compressed_path, level=compression_level(is_p2p=True))
-    except Exception:
-        os.remove(literal_path)
-        if os.path.exists(compressed_path):
-            os.remove(compressed_path)
-        raise
-    os.remove(literal_path)
+        compressed_path = compress_to_temp_file(
+            literal_path,
+            level=compression_level(is_p2p=True),
+            prefix="delta_literals_",
+            directory=_get_payload_dir(),
+        )
+    finally:
+        with suppress(OSError):
+            os.remove(literal_path)
     return compressed_path, True
 
 
@@ -406,10 +413,8 @@ def handle_delta_signatures_post(handler: _DeltaHandler) -> None:
         compressed=compressed,
     )
     if token is None:
-        try:
+        with suppress(OSError):
             os.remove(payload_path)
-        except OSError:
-            pass
         handler._send_error_response(_HTTP_CONFLICT, "Too many active delta tokens")
         return
     handler._send_json_response(
@@ -487,8 +492,7 @@ def _rebuild_delta(
                 expected_size=new_size,
             )
         except ReconstructionMismatch as mismatch:
-            details = dict(mismatch.details)
-            reason = str(details.pop("reason", MISMATCH_HASH))
+            reason, details = mismatch.reason_and_details()
             handler._send_json_response(_HTTP_UNPROCESSABLE, {"detail": reason, **details})
             return None
 
@@ -520,8 +524,6 @@ def _mark_inbound_origin(filepath: str, meta: dict) -> None:
     cid = meta.get("cid", "")
     if not cid:
         return
-    from hsync_common.ids import is_valid_cid
-
     from hsync_client.p2p.ws.events import mark_inbound_origin
 
     if is_valid_cid(cid) and CONFIG.get("P2P_KEY"):
@@ -539,9 +541,39 @@ def _apply_rebuilt_metadata(filepath: str, meta: dict) -> None:
             pass
     permissions = meta.get("permissions")
     if permissions:
-        from hsync_client.utils import set_permissions
+        from hsync_client.utils.permissions import set_permissions
 
         set_permissions(filepath, permissions)
+
+
+def _delta_origin_cid(meta: dict) -> str | None:
+    cid = meta.get("cid")
+    return cid if is_valid_cid(cid) else None
+
+
+def _arbitrate_delta(
+    handler: _DeltaHandler, filepath: str, meta: dict, new_sha256: str
+) -> ArbitrationResult | None:
+    """Arbitrate the rebuilt version (ADR-0022); None when a 409 was already sent.
+
+    Runs after the rebuild, against the content on disk now, so an edit made
+    meanwhile takes part too. A version that loses is only refused: the sender
+    falls back to the full upload, and that one stores the conflicted copy.
+    """
+    arbitration = arbitrate_upload(
+        abs_path=filepath,
+        incoming_hash=new_sha256,
+        incoming_vclock_raw=decode_wire_vclock(meta.get("vclock")),
+        incoming_version_id=str(meta.get("version_id") or ""),
+        incoming_origin_cid=_delta_origin_cid(meta),
+        disk_hash=_file_sha256(filepath) if Path(filepath).exists() else None,
+        incoming_corrected_mtime=parse_incoming_corrected_mtime(meta.get("corrected_mtime")),
+    )
+    if arbitration.outcome in (ArbitrationOutcome.superseded, ArbitrationOutcome.conflict_lost):
+        log.info(f'Delta for "{filepath}" refused: {arbitration.outcome.value}')
+        handler._send_json_response(_HTTP_CONFLICT, {"detail": arbitration.outcome.value})
+        return None
+    return arbitration
 
 
 def _send_destination_changed(handler, filepath: str) -> None:
@@ -564,31 +596,38 @@ def _cleanup_delta_artifacts(
     """Remove leftover rebuild artifacts and clear the inflight marker."""
     for leftover in (cleanup_path, decompressed_path):
         if leftover and Path(leftover).exists():
-            try:
+            with suppress(OSError):
                 os.remove(leftover)
-            except OSError:
-                pass
     unregister_inflight_partial(part_path)
 
 
 def handle_delta_apply(handler: _DeltaHandler, form_fields: dict, literal_path: str) -> None:
-    """Apply a peer delta as one reported transfer attempt."""
-    with transfer_attempt():
-        _handle_delta_apply_impl(handler, form_fields, literal_path)
+    """Apply a peer delta as one reported transfer attempt.
+
+    Holds the destination lock the full uploads use, from the base check to the
+    commit: every apply of one path rebuilds into the same ``.delta.part``.
+    """
+    # Imported here: the endpoints package imports this module.
+    from hsync_client.p2p.endpoints.upload import _path_lock_for
+
+    if _delta_disabled(handler):
+        return
+    filepath = _resolve_servable(handler, form_fields.get("path", ""))
+    if filepath is None:
+        return
+    with transfer_attempt(), _path_lock_for(filepath):
+        _handle_delta_apply_impl(handler, form_fields, literal_path, filepath)
 
 
-def _handle_delta_apply_impl(handler: _DeltaHandler, form_fields: dict, literal_path: str) -> None:
+def _handle_delta_apply_impl(
+    handler: _DeltaHandler, form_fields: dict, literal_path: str, filepath: str
+) -> None:
     """Apply a slave-computed delta onto the master's base file.
 
     ``form_fields`` carries the multipart ``path`` and ``metadata`` (JSON)
     fields; ``literal_path`` is the temp file where the streamed literal
     payload was parked by the multipart parser.
     """
-    if _delta_disabled(handler):
-        return
-    filepath = _resolve_servable(handler, form_fields.get("path", ""))
-    if filepath is None:
-        return
     from hsync_client.state.tombstones import (
         deletion_marker_snapshot,
         destination_mutation_since,
@@ -644,6 +683,9 @@ def _handle_delta_apply_impl(handler: _DeltaHandler, form_fields: dict, literal_
         )
         if rebuilt is None:
             return
+        arbitration = _arbitrate_delta(handler, filepath, meta, new_sha256)
+        if arbitration is None:
+            return
         # Mark the inbound origin *before* the atomic replace so the watcher
         # sees the marker ahead of the write event and does not echo the change
         # back to the peer that sent it.
@@ -651,8 +693,23 @@ def _handle_delta_apply_impl(handler: _DeltaHandler, form_fields: dict, literal_
         if destination_mutation_since(filepath, dest_existed, dest_marker):
             _send_destination_changed(handler, filepath)
             return
+        if (
+            arbitration.outcome is ArbitrationOutcome.accepted_conflict_won
+            and not preserve_conflict_copy(filepath, filepath, arbitration.loser_cid, side="local")
+        ):
+            handler._send_error_response(
+                _HTTP_INTERNAL_ERROR, "Cannot keep the replaced version as a conflicted copy"
+            )
+            return
         replace_with_retry(part_path, filepath)
         cleanup_path = None
+        record_accepted_version(
+            filepath,
+            new_sha256,
+            arbitration,
+            version_id=str(meta.get("version_id") or ""),
+            origin_cid=_delta_origin_cid(meta),
+        )
 
         _apply_rebuilt_metadata(filepath, meta)
 
@@ -736,7 +793,5 @@ def _handle_delta_data_impl(handler: _DeltaHandler, bucket: str, token: str) -> 
                 served_size = 0
             emit_completed_transfer("upload", served_path, served_size)
     finally:
-        try:
+        with suppress(OSError):
             os.remove(payload_file)
-        except OSError:
-            pass

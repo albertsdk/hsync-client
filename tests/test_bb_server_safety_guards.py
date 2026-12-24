@@ -11,11 +11,13 @@ Requires HSYNC_BB_SERVER=1 to run.
 """
 
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from tests.conftest import free_space_reserve_above
+from tests.conftest import bb_server_cli_args, free_space_reserve_above, run_client_cli
 
 _BB_SERVER_ENABLED = os.environ.get("HSYNC_BB_SERVER") == "1"
 _BB_SERVER_REASON = "Black-box server-mode tests require HSYNC_BB_SERVER=1"
@@ -223,3 +225,43 @@ class TestInstanceLock:
             assert str(Path(local_dir).resolve()) in result.output
         finally:
             _terminate(proc)
+
+    def test_a_cron_like_run_is_refused_while_a_session_client_syncs(
+        self, live_server, bb_bucket, tmp_path
+    ):
+        """Only the login session has ``$XDG_RUNTIME_DIR``: the lock must still match."""
+        from tests.p2p_helpers import _terminate, _wait_for_client_ready
+
+        base, api_key = live_server
+        folder, runtime = tmp_path / "sync", tmp_path / "run"
+        folder.mkdir()
+        runtime.mkdir()
+        cron_env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("HSYNC_") and key != "XDG_RUNTIME_DIR"
+        } | {"HSYNC_API_KEY": api_key, "XDG_STATE_HOME": str(tmp_path / "xdg-state")}
+        ready = tmp_path / "client.ready"
+        session_env = cron_env | {
+            "XDG_RUNTIME_DIR": str(runtime),
+            "HSYNC_READY_FILE": str(ready),
+        }
+        args = ["server", "-b", bb_bucket, *bb_server_cli_args(base), "-p", str(folder)]
+        args += ["--insecure", "--min-free-disk-space", "0"]
+        session = subprocess.Popen(
+            [sys.executable, "-m", "hsync_client", *args],
+            env=session_env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            assert _wait_for_client_ready(session, str(ready))
+            cron = run_client_cli([*args, "--once"], env=cron_env, timeout=60)
+            assert cron.exit_code == 1, cron.output
+            assert "already syncing" in cron.output
+        finally:
+            _terminate(session)
+
+        after = run_client_cli([*args, "--once"], env=cron_env, timeout=60)
+        assert after.exit_code == 0, after.output

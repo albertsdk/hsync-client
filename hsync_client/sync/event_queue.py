@@ -29,6 +29,7 @@ from asyncio import (
     wait_for,
 )
 from collections.abc import Iterable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from json import dumps
 from logging import getLogger
@@ -183,7 +184,7 @@ class EventQueue:
         self.dropped += 1
         # Powers of two: a sustained overload must not turn into unbounded log
         # records/memory on top of the dropped events.
-        if self.dropped == 1 or (self.dropped & (self.dropped - 1)) == 0:
+        if (self.dropped & (self.dropped - 1)) == 0:
             log.warning(
                 f"Event queue full ({EVENT_QUEUE_MAXSIZE}); dropped "
                 f"{self.dropped} event(s) so far "
@@ -285,10 +286,8 @@ class EventQueue:
                 # before anything newer.
                 wait_sec = self._pending_retry.next_retry_time - time()
                 if wait_sec > 0:
-                    try:
+                    with suppress(TimeoutError):
                         await wait_for(self._stop_event.wait(), wait_sec)
-                    except TimeoutError:
-                        pass
                     continue
                 event = self._pending_retry
                 self._pending_retry = None

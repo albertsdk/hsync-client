@@ -45,6 +45,7 @@ from hsync_client.config.constants import (
     MASTER_MUTATION_RETRY_ATTEMPTS,
     MASTER_MUTATION_RETRY_MAX_WAIT_S,
     MASTER_MUTATION_RETRY_MIN_WAIT_S,
+    METADATA_RETRY_INTERVAL_S,
     MIN_BANDWIDTH_BPS,
     STABILITY_DELAY_ON_CLOSED,
     ActionLabel,
@@ -64,6 +65,11 @@ from hsync_client.p2p.ws.events import (
 from hsync_client.p2p.ws.runtime import _get_realtime_executor
 from hsync_client.runtime.errors import ServerBusyError
 from hsync_client.runtime.pools import log_future_error
+from hsync_client.sync.delete_coalescer import (
+    DeleteCoalescer,
+    covered_by_deleted_ancestor_fn,
+    split_stale_deletes,
+)
 from hsync_client.sync.file_event_handler import (
     MODIFIED_DEBOUNCE_INTERVAL,
     SUPPORTS_ON_CLOSED,
@@ -75,12 +81,9 @@ from hsync_client.sync.file_event_handler import (
 )
 from hsync_client.telemetry.events import UiEventName, emit_event
 from hsync_client.transfer.upload_scheduler import PerPathUploadScheduler
-from hsync_client.utils import (
-    cid_suffix,
-    consume_sync_made_dir,
-    ensure_str_path,
-    request_headers,
-)
+from hsync_client.utils.cid import cid_suffix
+from hsync_client.utils.http import request_headers
+from hsync_client.utils.paths import consume_sync_made_dir, ensure_str_path
 
 if TYPE_CHECKING:
     from hsync_client.p2p.ws.server import P2PWebSocketServer
@@ -445,6 +448,11 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         # otherwise log and PATCH once per event). Same lifecycle as the
         # mode/mtime baselines above.
         self._last_touch_ts: dict[str, float] = {}
+        # Touches the master could not take yet, re-sent together by one timer
+        # (see ``_defer_metadata``); ``None`` once the session is closing.
+        self._deferred_metadata: set[str] | None = set()
+        self._metadata_timer: threading.Timer | None = None
+        self._metadata_lock = threading.Lock()
         # Same dedup, for directories: a directory chmod fires only IN_ATTRIB
         # (no close, no content hash), so the mode is tracked separately and a
         # change triggers a /dirs call to the master (directory-permission
@@ -507,12 +515,7 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         # with no writer fd to close (atomic rename / hard-link / mv-in).
         self._pending_create_timers: dict[str, threading.Timer] = {}
         self._pending_create_timers_lock = threading.Lock()
-        # Delete coalescing: buffered (path, is_directory) pairs pending a
-        # flush guarded by _delete_lock; _delete_timer is the pending Timer.
-        self._pending_deletes: list[tuple[str, bool]] = []
-        self._delete_timer: threading.Timer | None = None
-        self._delete_lock = threading.Lock()
-        self._DELETE_COALESCE_WINDOW_S: float = 0.2
+        self._deletes = DeleteCoalescer(self._flush_pending_deletes)
 
     def mark_receiving(self, filepath: str) -> None:
         """Mark a file as being received from master (to avoid upload echo)."""
@@ -796,7 +799,7 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         return params
 
     def _call_master(self, http_fn, suffix: str, params: dict[str, str]):
-        from hsync_client.utils import get_ssl_verify
+        from hsync_client.utils.http import get_ssl_verify
 
         return http_fn(
             self._master_url(suffix),
@@ -852,7 +855,8 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         master last and win. Serialised and read late, the last request sent
         always carries the directory's final mode.
         """
-        from hsync_client.utils import http_post, path_lock
+        from hsync_client.utils.http import http_post
+        from hsync_client.utils.paths import path_lock
 
         if runtime.CONFIG.get("SYNC_DIRECTION") == "download-only":
             return
@@ -897,12 +901,8 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         delete echo.
         """
         from hsync_client.state.tombstones import clear_deletion
-        from hsync_client.sync.file_event_handler import split_stale_deletes
 
-        with self._delete_lock:
-            pending = self._pending_deletes
-            self._pending_deletes = []
-            self._delete_timer = None
+        pending = self._deletes.drain()
         if not pending:
             return
 
@@ -918,11 +918,7 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         if not pending:
             return
 
-        deleted_dirs = [p for p, is_dir in pending if is_dir]
-
-        def covered_by_deleted_ancestor(path: str) -> bool:
-            prefix = path.rstrip("/") + "/"
-            return any(prefix.startswith(d.rstrip("/") + "/") and d != path for d in deleted_dirs)
+        covered_by_deleted_ancestor = covered_by_deleted_ancestor_fn(pending)
 
         for src_path, is_directory in pending:
             if covered_by_deleted_ancestor(src_path):
@@ -942,7 +938,7 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         deletion: one lost DELETE leaves the two sides diverged until the next
         reconcile, which then re-downloads what should have been removed.
         """
-        from hsync_client.utils import http_delete
+        from hsync_client.utils.http import http_delete
 
         try:
             params = self._master_params(
@@ -965,7 +961,7 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
 
     def _rename_on_master(self, src_path: str, dst_path: str) -> None:
         """Notify master about a file/directory rename."""
-        from hsync_client.utils import http_patch
+        from hsync_client.utils.http import http_patch
 
         try:
             params = self._master_params(
@@ -1207,13 +1203,58 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         """
         if runtime.CONFIG.get("SYNC_DIRECTION") == "download-only":
             return
-        try:
-            rel = self._rel_in_bucket(src_path)
-        except ValueError:
-            return
-        file_obj = File.get(src_path)
-        if not file_obj or not file_obj.sha256sum:
-            return
+        self._start_operation(target=self._send_metadata, args=(src_path,))
+
+    def _send_metadata(self, src_path: str) -> bool:
+        """Send the current metadata of *src_path*; ``False`` when it was deferred.
+
+        The state is read here, not at event time, so a deferred change always
+        carries the latest value, and is dropped when the content path took over
+        (an edit in the meantime travels with its own mtime).
+        """
+        from requests import RequestException
+
+        from hsync_client.state.sync_state import get_base_hash
+        from hsync_client.utils.http import http_patch
+        from hsync_client.utils.paths import path_lock
+
+        refusal = ""
+        with path_lock(src_path):
+            file_obj = File.get(src_path)
+            if (
+                file_obj is None
+                or not file_obj.sha256sum
+                or not content_unchanged(file_obj.sha256sum, get_base_hash(src_path))
+            ):
+                self._settle_metadata(src_path)
+                return True
+            params = self._metadata_params(src_path, file_obj)
+            if params is None:
+                return True
+            try:
+                response = self._call_master_retrying(
+                    http_patch, REST_FILES_PERMISSIONS_SUFFIX, params
+                )
+            except RequestException as exc:
+                refusal = type(exc).__name__
+            else:
+                code = response.status_code
+                if code >= 500 or code == 429:
+                    refusal = f"HTTP {code}"
+                elif code in (404, 409):
+                    # The master holds no such file, or other content: the
+                    # content sync decides, and its version carries the mtime.
+                    log.info(f'Metadata change not applied by the master ({code}): "{src_path}"')
+                elif code != 200:
+                    log.warning(f'Metadata change refused by the master ({code}): "{src_path}"')
+            if refusal:
+                self._defer_metadata(src_path, file_obj.sha256sum, refusal)
+                return False
+        self._settle_metadata(src_path)
+        return True
+
+    def _metadata_params(self, src_path: str, file_obj: File) -> dict[str, str] | None:
+        """Record the local touch and build its PATCH; None when it cannot be."""
         try:
             from hsync_client.state.sync_state import (
                 flush,
@@ -1221,21 +1262,24 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
                 resolve_upload_version_fields,
             )
 
+            rel = self._rel_in_bucket(src_path)
             # No ``touch`` mint here: the master applies the value below and its
             # own watcher re-broadcasts the ``modified`` event, minting the
             # master's version when it observes the change. A local mint would
             # only leave this replica causally ahead of that record.
-            note_local_edit(src_path, file_obj.sha256sum)
+            note_local_edit(src_path, file_obj.sha256sum or "")
             flush()
             vclock_json, version_id, corrected_mtime = resolve_upload_version_fields(file_obj)
         except Exception as e:  # pragma: no cover - bookkeeping must never break propagation
             log.debug(f"Could not self-record metadata edit for {src_path}: {e}")
-            return
-        from hsync_client.utils import http_patch
+            return None
 
         params = self._master_params(
             filename=rel,
             permissions=file_obj.permissions or "",
+            # The master may hold other bytes by the time a deferred change
+            # lands: this mtime belongs to these ones only.
+            expected_sha256=file_obj.sha256sum or "",
         )
         if corrected_mtime > 0:
             params["mtime"] = str(corrected_mtime)
@@ -1253,10 +1297,69 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
             params["vclock"] = vclock_json
         if version_id:
             params["version_id"] = version_id
-        self._start_operation(
-            target=self._call_master,
-            args=(http_patch, REST_FILES_PERMISSIONS_SUFFIX, params),
-        )
+        return params
+
+    def _defer_metadata(self, src_path: str, sha256sum: str, reason: str) -> None:
+        """Keep a touch the master could not take, and re-send it later.
+
+        The change is minted in the state store, which survives a restart: this
+        replica then dominates causally, so whichever comes first (the timer, a
+        reconnect, a resync) pushes the value. Without the mint a host with no
+        measured clock ties with the master and the greater mtime wins, which
+        would revert a touch into the past.
+        """
+        from hsync_client.state.sync_state import flush, note_local_edit
+
+        with self._metadata_lock:
+            pending = self._deferred_metadata
+            known = pending is not None and src_path in pending
+            if pending is not None:
+                pending.add(src_path)
+                self._arm_metadata_timer()
+        if known:
+            log.debug(f'Metadata change still not sent ({reason}): "{src_path}"')
+            return
+        log.warning(f'Metadata change not sent yet ({reason}), will retry: "{src_path}"')
+        note_local_edit(src_path, sha256sum, touch=True)
+        flush()
+
+    def _settle_metadata(self, src_path: str) -> None:
+        """Forget a deferred touch: it was sent, or it no longer applies."""
+        with self._metadata_lock:
+            if self._deferred_metadata is not None:
+                self._deferred_metadata.discard(src_path)
+
+    def _arm_metadata_timer(self) -> None:
+        """Schedule the next re-send (``_metadata_lock`` held)."""
+        if self._metadata_timer is None:
+            self._metadata_timer = threading.Timer(
+                METADATA_RETRY_INTERVAL_S,
+                self._start_operation,
+                args=(self._resend_deferred_metadata,),
+            )
+            self._metadata_timer.daemon = True
+            self._metadata_timer.start()
+
+    def _resend_deferred_metadata(self) -> None:
+        """Re-send the deferred touches one by one, up to the first new refusal.
+
+        Stopping there spares a master that is still shedding load; the refusal
+        has already armed the next round.
+        """
+        with self._metadata_lock:
+            self._metadata_timer = None
+            pending = sorted(self._deferred_metadata or ())
+        for src_path in pending:
+            if self._deferred_metadata is None or not self._send_metadata(src_path):
+                return
+
+    def cancel_metadata_retries(self) -> None:
+        """Stop re-sending (session end): the next session's sync takes over."""
+        with self._metadata_lock:
+            self._deferred_metadata = None
+            timer, self._metadata_timer = self._metadata_timer, None
+        if timer is not None:
+            timer.cancel()
 
     def on_closed(self, event: FileSystemEvent) -> None:
         """Handle file close events (Linux only)."""
@@ -1489,24 +1592,10 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         if not event.is_directory:
             _record_deletion_marker(src_path)
 
-        # Buffer the deletion instead of notifying immediately: the sibling
-        # descendant events (and the directory event itself) arrive within
-        # the coalescing window and fold into a single recursive DELETE.
-        # An identical buffered pair is a duplicate (a directory with its own
-        # watch fires both IN_DELETE, from the parent's watch, and
-        # IN_DELETE_SELF, from its own watch on the same path).
-        with self._delete_lock:
-            entry = (src_path, event.is_directory)
-            if entry in self._pending_deletes:
-                log.debug(f'Duplicate delete skipped (slave): "{src_path}"')
-            else:
-                self._pending_deletes.append(entry)
-            if self._delete_timer is None:
-                self._delete_timer = threading.Timer(
-                    self._DELETE_COALESCE_WINDOW_S, self._flush_pending_deletes
-                )
-                self._delete_timer.daemon = True
-                self._delete_timer.start()
+        # Buffer instead of notifying immediately: the sibling descendant events
+        # (and the directory event itself) arrive within the coalescing window
+        # and fold into a single recursive DELETE.
+        self._deletes.add(src_path, event.is_directory)
 
     def _handle_hidden_move(self, src_path: str, dest_path: str, event) -> bool:
         """Apply the hidden/visible rename rules; True when the move is handled.

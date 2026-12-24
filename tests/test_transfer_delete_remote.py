@@ -46,7 +46,7 @@ class TestDeleteFileRemote:
         with (
             patch("hsync_client.transfer.upload.CONFIG", _config(tmp_path, p2p_mode=False)),
             patch("hsync_client.transfer.upload.get_ssl_verify", return_value=True),
-            patch("hsync_client.utils.http_delete", return_value=mock_response) as mock_delete,
+            patch("hsync_client.utils.http.http_delete", return_value=mock_response) as mock_delete,
         ):
             delete_file_remote(file)
 
@@ -68,7 +68,7 @@ class TestDeleteFileRemote:
         with (
             patch("hsync_client.transfer.upload.CONFIG", _config(tmp_path, p2p_mode=True)),
             patch("hsync_client.transfer.upload.get_ssl_verify", return_value=True),
-            patch("hsync_client.utils.http_delete", return_value=mock_response) as mock_delete,
+            patch("hsync_client.utils.http.http_delete", return_value=mock_response) as mock_delete,
         ):
             delete_file_remote(file)
 
@@ -91,7 +91,7 @@ class TestDeleteFileRemote:
         with (
             patch("hsync_client.transfer.upload.CONFIG", _config(tmp_path, p2p_mode=True)),
             patch("hsync_client.transfer.upload.get_ssl_verify", return_value=True),
-            patch("hsync_client.utils.http_delete", return_value=mock_response) as mock_delete,
+            patch("hsync_client.utils.http.http_delete", return_value=mock_response) as mock_delete,
         ):
             assert delete_file_remote(file) is None
 
@@ -108,7 +108,7 @@ class TestDeleteFileRemote:
         with (
             patch("hsync_client.transfer.upload.CONFIG", _config(tmp_path, p2p_mode=True)),
             patch("hsync_client.transfer.upload.get_ssl_verify", return_value=True),
-            patch("hsync_client.utils.http_delete", return_value=mock_response),
+            patch("hsync_client.utils.http.http_delete", return_value=mock_response),
         ):
             with pytest.raises(ServerError):
                 delete_file_remote(file)

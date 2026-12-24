@@ -32,7 +32,8 @@ from hsync_client.config.constants import (
     WS_MAX_MESSAGE_BYTES,
     ActionLabel,
 )
-from hsync_client.net.watch import NetworkSignature, get_network_monitor
+from hsync_client.net.tls import pin_websocket_certificate
+from hsync_client.net.watch import NetworkWaker
 from hsync_client.p2p.inventory import (
     NOOP_INVENTORY_OBSERVER,
     InventoryObserver,
@@ -57,43 +58,8 @@ from hsync_client.telemetry.events import UiEventName, emit_event, set_link_stat
 _duplicate_identity_event_sent = False
 
 
-class _NetworkCloseWaker:
-    """Close the slave WebSocket the moment the local network changes.
-
-    A WSS bound to an interface that no longer exists blackholes until the
-    keepalive ping times out (tens of seconds), leaving the peer stuck
-    "connected" with no events. The shared monitor's notification ends that
-    dead window at once, so the caller returns to the rendezvous loop and
-    re-establishes the link on the fresh interface. Subscribing in the
-    constructor and unsubscribing in :meth:`close` keeps the callback from
-    outliving the connection (the event loop is gone once it ends).
-    """
-
-    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
-        self._loop = loop
-        self._event = asyncio.Event()
-        self._monitor = get_network_monitor()
-        self._monitor.subscribe(self._on_change)
-
-    def _on_change(self, signature: NetworkSignature) -> None:
-        """Wake the loop on any posture change (runs on the monitor thread)."""
-        try:
-            self._loop.call_soon_threadsafe(self._event.set)
-        except RuntimeError:
-            # The loop is already shutting down: nothing left to wake.
-            return
-
-    async def wait(self) -> None:
-        """Block until the network posture changes."""
-        await self._event.wait()
-
-    def close(self) -> None:
-        """Unsubscribe from the monitor (idempotent)."""
-        self._monitor.unsubscribe(self._on_change)
-
-
 async def _close_ws_when(
-    websocket: Any, wait_for: Callable[[], Awaitable[None]], reason: str
+    websocket: Any, wait_for: Callable[[], Awaitable[object]], reason: str
 ) -> None:
     """Close *websocket* once *wait_for* resolves, logging *reason*.
 
@@ -108,35 +74,6 @@ async def _close_ws_when(
         await websocket.close()
 
 
-async def _close_ws_on_network_change(websocket: Any, waker: _NetworkCloseWaker) -> None:
-    """Close *websocket* once the local network changes.
-
-    The awaited :meth:`_NetworkCloseWaker.wait` resolves on the monitor thread's
-    notification, so the caller re-enters the rendezvous loop and reconnects on
-    the new interface.
-    """
-    await _close_ws_when(
-        websocket,
-        waker.wait,
-        "Network changed; closing the master WebSocket to reconnect on the new interface",
-    )
-
-
-async def _close_ws_on_endpoint_change(websocket: Any, guard: Any) -> None:
-    """Close *websocket* once the master's advertised endpoint changes.
-
-    The slave pins the master's data-plane URL for the whole session, so a
-    master that moved networks would keep being dialed at its stale address;
-    closing here lets the caller re-select the endpoint (directly or through the
-    relay) as soon as the fresh endpoint is known.
-    """
-    await _close_ws_when(
-        websocket,
-        guard.wait_async,
-        "Master endpoint changed; closing the master WebSocket to re-select it",
-    )
-
-
 def _ws_ssl_context(use_https: bool, expected_fingerprint) -> Any:
     """Build the WSS SSL context (chain validation off; trust by pin, TOFU)."""
     if not use_https:
@@ -149,19 +86,14 @@ def _ws_ssl_context(use_https: bool, expected_fingerprint) -> Any:
 def _pin_peer_certificate(websocket, expected_fingerprint) -> bool:
     """Bind the certificate presented on the live WSS connection to the pin.
 
-    Chain validation is disabled on the WSS context by design (the self-signed
-    master certificate is trusted by pin, not by a CA), so this is what establishes
-    trust. Returns False on mismatch (the caller drops the link).
+    Returns False on mismatch (the caller drops the link).
     """
     if not expected_fingerprint:
         return True
-    from hsync_client.net.tls import verify_peer_cert_fingerprint, websocket_ssl_object
-
-    ssl_object = websocket_ssl_object(websocket)
-    if not verify_peer_cert_fingerprint(ssl_object, str(expected_fingerprint)):
+    ok, _ = pin_websocket_certificate(websocket, str(expected_fingerprint))
+    if not ok:
         log.error("Master WSS certificate fingerprint mismatch; refusing connection")
-        return False
-    return True
+    return ok
 
 
 def _maybe_start_inventory_publisher(inventory_publisher, master_caps, websocket) -> None:
@@ -293,26 +225,14 @@ async def _teardown_ws_client(
     # connection that is already tearing down.
     if network_waker is not None:
         network_waker.close()
-    if network_task is not None:
-        network_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await network_task
-    if endpoint_task is not None:
-        endpoint_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await endpoint_task
-    # Stop the periodic resync task before tearing down the watcher. CancelledError
-    # is a BaseException, so it must be suppressed explicitly.
-    if resync_task is not None:
-        resync_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await resync_task
-    if catchup_task is not None:
-        # A catch-up still comparing belongs to this link: it must not keep
-        # transferring after it.
-        catchup_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await catchup_task
+    # A catch-up still comparing belongs to this link: it must not keep
+    # transferring after it. A task that already failed must not skip the steps
+    # below, or the watcher of a dead link would keep running.
+    tasks = [t for t in (network_task, endpoint_task, resync_task, catchup_task) if t is not None]
+    for task in tasks:
+        task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await asyncio.gather(*tasks, return_exceptions=True)
     if inventory_publisher is not None:
         await inventory_publisher.stop()
     # Drain the pending inbound mutations before returning to the rendezvous loop:
@@ -324,6 +244,7 @@ async def _teardown_ws_client(
         # Cancel any not-yet-fired on_created-deferred uploads first so they cannot
         # start new uploads during/after the wait.
         _slave_event_handler.cancel_all_create_timers()
+        _slave_event_handler.cancel_metadata_retries()
         _slave_event_handler.wait_pending(timeout=30.0)
     watcher.stop()
     _slave_event_handler = None
@@ -483,11 +404,11 @@ async def p2p_websocket_client(
         )
 
     # Watches for a local network change so the link is re-established at once
-    # instead of blackholing on the old interface (see ``_NetworkCloseWaker``).
-    network_waker: _NetworkCloseWaker | None = None
+    # instead of blackholing on the old interface (see :class:`NetworkWaker`).
+    network_waker: NetworkWaker | None = None
     network_task: asyncio.Task[None] | None = None
     # Closes the link when the master's advertised endpoint changes, so the
-    # caller re-selects it (see ``_close_ws_on_endpoint_change``).
+    # caller re-selects it (see ``_close_ws_when``).
     endpoint_task: asyncio.Task[None] | None = None
 
     # Set up SSL context for WSS. The self-signed master cert is trusted by
@@ -577,16 +498,25 @@ async def p2p_websocket_client(
             # task closes this socket on the monitor's notification, so the
             # ``async for`` below ends and the caller reconnects on the fresh
             # interface instead of waiting for the keepalive ping to time out.
-            network_waker = _NetworkCloseWaker(asyncio.get_running_loop())
+            network_waker = NetworkWaker(asyncio.get_running_loop())
             network_task = asyncio.create_task(
-                _close_ws_on_network_change(websocket, network_waker)
+                _close_ws_when(
+                    websocket,
+                    network_waker.wait,
+                    "Network changed; closing the master WebSocket to reconnect on the new "
+                    "interface",
+                )
             )
             # Re-select the master the moment its advertised endpoint changes: a
             # master that moved networks would otherwise be dialed at its stale
-            # address for the whole session (see ``_close_ws_on_endpoint_change``).
+            # address for the whole session.
             if endpoint_guard is not None:
                 endpoint_task = asyncio.create_task(
-                    _close_ws_on_endpoint_change(websocket, endpoint_guard)
+                    _close_ws_when(
+                        websocket,
+                        endpoint_guard.wait_async,
+                        "Master endpoint changed; closing the master WebSocket to re-select it",
+                    )
                 )
 
             # One dispatch context per connection: the inbound directory

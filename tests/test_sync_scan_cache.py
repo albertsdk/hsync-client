@@ -69,3 +69,30 @@ class TestWarmScan:
         os.symlink(target, link)
 
         assert listings._cached_file_metadata(str(link)) is None
+
+    def test_a_path_that_vanished_after_the_walk_is_left_to_the_full_reader(self, tmp_path):
+        gone = tmp_path / "gone.txt"
+        gone.write_bytes(b"x")
+        _scan(tmp_path)
+        gone.unlink()
+
+        assert listings._cached_file_metadata(str(gone)) is None
+
+    def test_a_warm_entry_costs_one_lstat_and_no_stat(self, tmp_path, monkeypatch):
+        path = tmp_path / "warm.txt"
+        path.write_bytes(b"warm")
+        _scan(tmp_path)
+        calls: list[str] = []
+        real_lstat, real_stat = os.lstat, os.stat
+        monkeypatch.setattr(
+            os, "lstat", lambda p, *a, **k: calls.append("lstat") or real_lstat(p, *a, **k)
+        )
+        monkeypatch.setattr(
+            os, "stat", lambda p, *a, **k: calls.append("stat") or real_stat(p, *a, **k)
+        )
+
+        entry = listings._cached_file_metadata(str(path))
+
+        assert entry is not None
+        assert entry["sha256sum"] == hashlib.sha256(b"warm").hexdigest()
+        assert calls == ["lstat"]

@@ -444,7 +444,8 @@ class TestResync:
             nonlocal call_count
             call_count += 1
             if call_count >= 2:
-                raise _StopLoop("Stop after 2 calls")
+                # A failed cycle does not end the loop; only a cancellation does.
+                raise asyncio.CancelledError
 
         with (
             patch("hsync_client.remote.websocket.CONFIG", config),
@@ -452,7 +453,7 @@ class TestResync:
             patch_sync("CONFIG", config),
             patch_sync("sync", mock_sync),
         ):
-            with contextlib.suppress(_StopLoop):
+            with contextlib.suppress(asyncio.CancelledError):
                 await resync()
             assert call_count >= 2
 
@@ -506,11 +507,11 @@ class TestReconnectBackoffWaker:
                 self.callbacks.remove(callback)
 
     def _waker(self, monkeypatch):
-        from hsync_client.remote.websocket import _ReconnectWaker
+        from hsync_client.net.watch import NetworkWaker
 
         monitor = self._Monitor()
-        monkeypatch.setattr("hsync_client.remote.websocket.get_network_monitor", lambda: monitor)
-        return _ReconnectWaker(asyncio.get_running_loop()), monitor
+        monkeypatch.setattr("hsync_client.net.watch.get_network_monitor", lambda: monitor)
+        return NetworkWaker(asyncio.get_running_loop(), online_only=True), monitor
 
     @pytest.mark.asyncio
     async def test_a_network_change_ends_the_wait_at_once(self, monkeypatch):
@@ -538,7 +539,7 @@ class TestReconnectBackoffWaker:
         waker, _monitor = self._waker(monkeypatch)
         try:
             waker._event.set()
-            assert await waker.wait(0.01) is False
+            assert await waker.wait(0.01, fresh=True) is False
         finally:
             waker.close()
 
@@ -593,7 +594,7 @@ class TestReconnectBackoffWaker:
             patch("hsync_client.remote.websocket.sync", mock_sync),
             patch("hsync_client.remote.websocket.remote_events", mock_remote_events),
             patch("hsync_client.remote.websocket._reconnect_backoff", mock_backoff),
-            patch("hsync_client.remote.websocket.get_network_monitor", lambda: monitor),
+            patch("hsync_client.net.watch.get_network_monitor", lambda: monitor),
         ):
             with contextlib.suppress(KeyboardInterrupt):
                 await remote_connect()
@@ -636,7 +637,7 @@ class TestReconnectBackoffWaker:
             patch("hsync_client.remote.websocket.sync", mock_sync),
             patch("hsync_client.remote.websocket.remote_events", mock_remote_events),
             patch("hsync_client.remote.websocket._reconnect_backoff", mock_backoff),
-            patch("hsync_client.remote.websocket.get_network_monitor", lambda: monitor),
+            patch("hsync_client.net.watch.get_network_monitor", lambda: monitor),
         ):
             with contextlib.suppress(KeyboardInterrupt):
                 await remote_connect()

@@ -90,6 +90,9 @@ Symbolic links are replicated as links, in both modes:
 - A symlink whose target is outside the synced folder is **never
   replicated**: it is skipped and a `[SECURITY]` warning is logged.
 - Deleting or renaming a synced link affects the **link**, never its target.
+- When a peer replaces a file with a link, your copy of that file moves to the
+  [trash](trash.md); if you had edited it since the last sync, it is kept beside
+  the link as a conflicted copy instead.
 
 ## More
 

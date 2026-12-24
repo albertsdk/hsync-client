@@ -7,9 +7,7 @@ from __future__ import annotations
 import json
 import time
 import uuid
-from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
 
 from hsync_common.listing import file_entry, iter_dir_entries, symlink_entry
 from hsync_common.models.file import File
@@ -23,65 +21,14 @@ from loguru import logger as log
 
 from hsync_client.net.timesync import serving_time_reply
 from hsync_client.p2p.endpoints import core
-
-if TYPE_CHECKING:
-    pass
-
-
-# Request Handler
-# =============================================================================
-
-if TYPE_CHECKING:
-    # At type-check time the mixin is treated as a BaseHTTPRequestHandler so the
-    # transport surface (``wfile``/``rfile``/``send_response``/...) is known to
-    # mypy; at runtime it is a plain mixin so the concrete transport (the aiohttp
-    # adapter) supplies its own surface.
-    from http.server import BaseHTTPRequestHandler as _HTTPTransportBase
-
-else:  # pragma: no cover - runtime shim, never instantiated on its own
-    _HTTPTransportBase = object
 from hsync_client.p2p.endpoints.core import (
+    _EndpointHost,
     _first,
     _presence_bool,
-    _ServingContext,
 )
 
 
-class _AuxEndpointBase(_HTTPTransportBase):
-    """Shared surface the auxiliary GET endpoint group relies on."""
-
-    server: _ServingContext  # type: ignore[assignment]
-
-    def _presence_client_ip(self) -> str:
-        raise NotImplementedError
-
-    def _valid_origin(self, query: dict) -> str | None:
-        raise NotImplementedError
-
-    def _send_json_response(
-        self,
-        status: int,
-        data: Mapping[str, Any] | list[Any],
-        *,
-        extra_headers: Mapping[str, str] | None = None,
-    ) -> None: ...
-
-    def _send_error_response(
-        self,
-        status: int,
-        message: str,
-        *,
-        extra_headers: Mapping[str, str] | None = None,
-    ) -> None: ...
-
-    def _begin_chunked_json(self) -> None: ...
-
-    def _write_chunk(self, data: bytes) -> None: ...
-
-    def _end_chunked(self) -> None: ...
-
-
-class _AuxEndpointsMixin(_AuxEndpointBase):
+class _AuxEndpointsMixin(_EndpointHost):
     """Health, presence, clock, listing and tombstone endpoints."""
 
     def _handle_health(self) -> None:

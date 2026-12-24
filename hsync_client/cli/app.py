@@ -16,13 +16,15 @@ import signal
 import sys
 import threading
 from os import getcwd
-from typing import Annotated, Any
+from pathlib import Path
+from typing import Annotated, Any, NoReturn
 
 import typer
 import typer.main
 from hsync_common.endpoint import (
     format_authority,
 )
+from hsync_common.exit_codes import ExitCode
 from hsync_common.protocol.pairing import (
     parse_fingerprint,
 )
@@ -50,6 +52,8 @@ from hsync_client.cli.options import (
     IgnorePatternOpt,
     InsecureOpt,
     IntervalOpt,
+    JsonEntriesOpt,
+    JsonOutcomeOpt,
     LimitDownloadOpt,
     LimitUploadOpt,
     ListenPortOpt,
@@ -119,7 +123,6 @@ from hsync_client.cli.p2p_validation import (
 )
 from hsync_client.config.constants import (
     HSYNC_VERSION,
-    MASS_DELETE_GUARD_DEFAULT,
     MAX_INBOUND_SIZE_MB_DEFAULT,
     MAX_WAIT_TIMEOUT_DEFAULT,
     RENDEZVOUS_DEFAULT_PORT,
@@ -144,6 +147,12 @@ app = typer.Typer(
 # Default local path is resolved once at import time (B008-safe singleton) so
 # every subcommand shares the same default without calling getcwd() per parse.
 _DEFAULT_LOCAL_PATH = getcwd()
+
+
+def _fail(message: str) -> NoReturn:
+    """Print *message* on stderr and exit with the fatal code."""
+    typer.echo(message, err=True)
+    raise typer.Exit(code=int(ExitCode.FATAL)) from None
 
 
 # =============================================================================
@@ -345,7 +354,7 @@ def p2p(
     delta_min_file_size_p2p: DeltaMinFileSizeP2POpt = None,
     max_concurrent_transfers: MaxConcurrentTransfersOpt = None,
     no_autotune: NoAutotuneOpt = False,
-    mass_delete_guard: MassDeleteGuardOpt = MASS_DELETE_GUARD_DEFAULT,
+    mass_delete_guard: MassDeleteGuardOpt = None,
     mass_delete_threshold: MassDeleteThresholdOpt = None,
     mass_delete_percent: MassDeletePercentOpt = None,
     min_free_disk_space: MinFreeDiskSpaceOpt = None,
@@ -414,11 +423,9 @@ def p2p(
     _load_env_file_or_exit(env_file)
 
     rendezvous_endpoints = _build_rendezvous_servers(rendezvous_server, use_env=True)
-    from hsync_client.config.model import get_map_data_port, get_mdns_enabled, get_p2p_quic
+    from hsync_client.config.model import get_env_settings
 
-    effective_map_data_port = map_data_port or get_map_data_port()
-    effective_p2p_quic = get_p2p_quic() if p2p_quic is None else p2p_quic
-    effective_mdns = (not no_mdns) and get_mdns_enabled()
+    effective_mdns = (not no_mdns) and get_env_settings().mdns
     validate_mdns_request(no_mdns=no_mdns, rendezvous_endpoints=rendezvous_endpoints)
 
     if temporary_host or temporary_creator_cid is not None:
@@ -457,8 +464,8 @@ def p2p(
             p2p_mode=True,
             p2p_listen_port=p2p_listen_port,
             rendezvous_server_endpoints=rendezvous_endpoints,
-            map_data_port=effective_map_data_port,
-            p2p_quic=effective_p2p_quic,
+            map_data_port=map_data_port or None,
+            p2p_quic=p2p_quic,
             rendezvous_server_pins=pins,
             rendezvous_server_tofu=bool(rendezvous_server_tofu),
             rendezvous_server_trust=rendezvous_server_trust,
@@ -624,7 +631,7 @@ def _trust_host_port(
 
 @_trust_rendezvous_app.command("list")
 def rendezvous_trust_list(
-    as_json: bool = typer.Option(False, "--json", help="Emit entries as JSON."),
+    as_json: JsonEntriesOpt = False,
 ) -> None:
     """List the pinned rendezvous-server fingerprints (like ``known_hosts``)."""
     _trust_list(RendezvousTrustStore(), "No discovery servers are trusted yet.", as_json)
@@ -657,12 +664,15 @@ def rendezvous_trust_remove(hostname: HostArg) -> None:
 @_trust_rendezvous_app.command("fingerprint")
 def rendezvous_trust_fingerprint(hostname: HostArg) -> None:
     """Print a discovery server's certificate fingerprint without trusting it."""
-    from hsync_client.config.model import get_rendezvous_transport
+    from hsync_client.config.model import get_env_settings
     from hsync_client.p2p.rendezvous.rdv_client import RendezvousClient, RendezvousError
 
     host, resolved_port = _trust_host_port(hostname)
     client = RendezvousClient(
-        host, resolved_port, policy=TrustPolicy.none, transport=get_rendezvous_transport()
+        host,
+        resolved_port,
+        policy=TrustPolicy.none,
+        transport=get_env_settings().rendezvous_transport,
     )
     try:
         observed = client.fetch_fingerprint()
@@ -682,7 +692,7 @@ def rendezvous_trust_fingerprint(hostname: HostArg) -> None:
 
 @_trust_peer_app.command("list")
 def peer_trust_list(
-    as_json: bool = typer.Option(False, "--json", help="Emit entries as JSON."),
+    as_json: JsonEntriesOpt = False,
 ) -> None:
     """List the pinned P2P peer fingerprints (like ``known_hosts``)."""
     entries = PinStore().entries()
@@ -736,7 +746,7 @@ def _server_trust_host_port(hostname: str | None) -> tuple[str, int]:
 
 @_trust_server_app.command("list")
 def server_trust_list(
-    as_json: bool = typer.Option(False, "--json", help="Emit entries as JSON."),
+    as_json: JsonEntriesOpt = False,
 ) -> None:
     """List the pinned sync-server fingerprints (like ``known_hosts``)."""
     _trust_list(ServerTrustStore(), "No servers are trusted yet.", as_json)
@@ -810,7 +820,7 @@ def server(
     delta_min_file_size_p2p: DeltaMinFileSizeP2POpt = None,
     max_concurrent_transfers: MaxConcurrentTransfersOpt = None,
     no_autotune: NoAutotuneOpt = False,
-    mass_delete_guard: MassDeleteGuardOpt = MASS_DELETE_GUARD_DEFAULT,
+    mass_delete_guard: MassDeleteGuardOpt = None,
     mass_delete_threshold: MassDeleteThresholdOpt = None,
     mass_delete_percent: MassDeletePercentOpt = None,
     min_free_disk_space: MinFreeDiskSpaceOpt = None,
@@ -860,9 +870,9 @@ def server(
     # deep inside run_sync, after the banner and logging are already up.
     if resolved_url is None:
         _load_env_file_or_exit(env_file)
-        from hsync_client.config.model import get_server_url
+        from hsync_client.config.model import get_env_settings
 
-        resolved_url = get_server_url()
+        resolved_url = get_env_settings().server_url
         if not resolved_url:
             raise typer.BadParameter(
                 "Missing sync-server URL: pass --server-url (e.g. "
@@ -970,8 +980,6 @@ def state_reset(
     # Lazy imports keep the CLI fast paths free of the state/engine modules.
     import sqlite3
 
-    from hsync_common.exit_codes import ExitCode
-
     from hsync_client.runtime.identity import InstanceLockError
     from hsync_client.state.reset import reset_folder_state
     from hsync_client.telemetry.logger import setup_logging
@@ -981,24 +989,17 @@ def state_reset(
     setup_logging(quiet=True)
 
     if not folder.strip():
-        typer.echo("--folder requires a directory path.", err=True)
-        raise typer.Exit(code=int(ExitCode.FATAL))
+        _fail("--folder requires a directory path.")
     target = _require_folder(folder)
 
     try:
         report = reset_folder_state(target, quarantine=quarantine)
     except InstanceLockError as exc:
-        typer.echo(str(exc), err=True)
-        raise typer.Exit(code=int(ExitCode.FATAL)) from None
+        _fail(str(exc))
     except sqlite3.DatabaseError as exc:
-        typer.echo(
-            f"Could not reset the state DB: {exc}. Re-run with --quarantine to move it aside.",
-            err=True,
-        )
-        raise typer.Exit(code=int(ExitCode.FATAL)) from None
+        _fail(f"Could not reset the state DB: {exc}. Re-run with --quarantine to move it aside.")
     except OSError as exc:
-        typer.echo(f"Could not reset the state DB: {exc}", err=True)
-        raise typer.Exit(code=int(ExitCode.FATAL)) from None
+        _fail(f"Could not reset the state DB: {exc}")
 
     if as_json:
         _echo_json(report)
@@ -1061,23 +1062,18 @@ def _trash_store(folder: str, trash_dir: str | None):
     deletion (ADR-0056). Every folder-taking verb goes through here, so no front
     end can create that layout by accident.
     """
-    from pathlib import Path
-
-    from hsync_common.exit_codes import ExitCode
     from hsync_common.models.trash import trash_root_inside_folder
 
     from hsync_client.sync.trash import TrashStore
 
     settings = _trash_settings(trash_dir)
     if trash_root_inside_folder(settings.root, folder):
-        typer.echo(
+        _fail(
             f'The trash store "{settings.root}" is inside the synced folder: its bytes '
             "would be shared with the peers and a removal would become a move inside "
             "the share. Set --trash-dir or HSYNC_TRASH_DIR to a directory outside the "
-            "folder.",
-            err=True,
+            "folder."
         )
-        raise typer.Exit(code=int(ExitCode.FATAL))
     return TrashStore(Path(folder), settings=settings)
 
 
@@ -1087,14 +1083,9 @@ def _require_folder(folder: str):
     Shared because each folder-taking trash command printed the same "Not a
     directory" error and exited with the fatal code.
     """
-    from pathlib import Path
-
-    from hsync_common.exit_codes import ExitCode
-
     target = Path(folder).expanduser()
     if not target.is_dir():
-        typer.echo(f"Not a directory: {target}", err=True)
-        raise typer.Exit(code=int(ExitCode.FATAL))
+        _fail(f"Not a directory: {target}")
     return target
 
 
@@ -1181,20 +1172,16 @@ def trash_add(
     the local copy while the peers keep theirs, and the next cycle would download
     it back (``hsync_client/config/model.py::deletions_are_kept``).
     """
-    from hsync_common.exit_codes import ExitCode
-
-    from hsync_client.config.model import get_deletion_policy
+    from hsync_client.config.model import get_env_settings
 
     target_folder = _require_folder(folder)
-    if get_deletion_policy() == "keep":
-        typer.echo(
+    if get_env_settings().deletion_policy == "keep":
+        _fail(
             "Cannot move to the trash: this device keeps deletions "
             "(deletion policy: keep), so only the local copy would be removed and "
             "the next sync would bring it back. Set the deletion policy to "
-            '"propagate" to delete it on every device.',
-            err=True,
+            '"propagate" to delete it on every device.'
         )
-        raise typer.Exit(code=int(ExitCode.FATAL))
     store = _trash_store(str(target_folder), trash_dir)
     added: list[str] = []
     failed: list[tuple[str, str]] = []
@@ -1227,8 +1214,10 @@ def _park_into_trash(store, target_folder, raw: str) -> tuple[bool, str]:
     of every file the tree holds (ADR-0056) and remove it, exactly as a peer's
     recursive deletion does; a symlink is only ever removed, never followed, so
     its target is left untouched.
+
+    Only a path strictly inside the folder is accepted, and a tree is removed only
+    once every regular file in it was parked: this command promises a way back.
     """
-    from pathlib import Path
     from shutil import rmtree
 
     from hsync_common.models.trash import TRASH_ORIGIN_USER
@@ -1239,12 +1228,32 @@ def _park_into_trash(store, target_folder, raw: str) -> tuple[bool, str]:
     candidate = Path(raw).expanduser()
     if not candidate.is_absolute():
         candidate = target_folder / candidate
+    # Resolve the parent only: a link is judged by where it lives, not by its target.
+    location = (
+        candidate.resolve()
+        if candidate.name == ".."
+        else candidate.parent.resolve() / candidate.name
+    )
+    if target_folder.resolve() not in location.parents:
+        return False, f'Cannot move "{raw}" to the trash: the path is not inside the folder.'
+    if candidate.is_dir() and not candidate.is_symlink():
+        if store.folder_id is None:
+            return False, (
+                f'Cannot move "{raw}" to the trash: the folder was never synced '
+                "(no .hsyncfolder marker)."
+            )
     if candidate.is_symlink() or candidate.is_dir():
         try:
             if candidate.is_symlink():
                 remove_with_retry(str(candidate))
                 return True, f'Removed "{raw}".'
             kept, left = delete_local_tree(store, candidate)
+            unparked = sum(1 for p in candidate.rglob("*") if p.is_file() and not p.is_symlink())
+            if unparked:
+                return False, (
+                    f'Cannot move all of "{raw}" to the trash: {kept} file(s) moved, '
+                    f"{unparked} left in place because no copy could be kept."
+                )
             rmtree(candidate)
             note = f", {left} kept no copy" if left else ""
             return True, f'Moved "{raw}" to the trash ({kept} file(s){note}).'
@@ -1294,7 +1303,7 @@ def trash_restore(
             metavar="DIRECTION",
         ),
     ] = "bidirectional",
-    as_json: bool = typer.Option(False, "--json", help="Emit the outcome as JSON."),
+    as_json: JsonOutcomeOpt = False,
     force: bool = typer.Option(
         False,
         "--force",
@@ -1321,8 +1330,6 @@ def trash_restore(
     restored, no-entry, destination-exists, download-only, payload-missing,
     payload-corrupt or failed, and the exit code stays non-zero on a refusal.
     """
-    from hsync_common.exit_codes import ExitCode
-
     target = _require_folder(folder)
     targets = (relpath is not None, all_entries, prefix is not None)
     if sum(targets) != 1:
@@ -1337,8 +1344,7 @@ def trash_restore(
             code = int(ExitCode.FATAL) if bulk.failed or bulk.status != "ok" else 0
             raise typer.Exit(code=code)
         if bulk.status == "disabled":
-            typer.echo("The trash is disabled.", err=True)
-            raise typer.Exit(code=int(ExitCode.FATAL))
+            _fail("The trash is disabled.")
         if bulk.attempted == 0:
             typer.echo(f"No trashed files for {target}.")
             return
@@ -1367,8 +1373,7 @@ def trash_restore(
         "payload-corrupt": "the stored copy does not match its recorded hash",
     }
     reason = reasons.get(report.status, report.detail or report.status)
-    typer.echo(f'Cannot restore "{relpath}": {reason}.', err=True)
-    raise typer.Exit(code=int(ExitCode.FATAL))
+    _fail(f'Cannot restore "{relpath}": {reason}.')
 
 
 @_trash_app.command("empty")
@@ -1396,7 +1401,7 @@ def trash_empty(
         ),
     ] = None,
     yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask for confirmation."),
-    as_json: bool = typer.Option(False, "--json", help="Emit the outcome as JSON."),
+    as_json: JsonOutcomeOpt = False,
     dry_run: bool = typer.Option(False, "--dry-run", help="Report what would be removed."),
 ) -> None:
     """Delete trashed files for good, for one folder or the whole device.
@@ -1527,6 +1532,16 @@ def run() -> None:
         # surfaces here: a stop must be a clean exit, not a failed one.
         if exc.code != _INTERRUPTED_EXIT_CODE:
             raise
+    except Exception as exc:
+        # The settings are read lazily from many places, so an invalid HSYNC_*
+        # variable is reported here once for every command. The module is loaded
+        # whenever such an error exists, and stays lazy for the fast paths.
+        model = sys.modules.get("hsync_client.config.model")
+        reason = model.describe_settings_error(exc) if model is not None else None
+        if reason is None:
+            raise
+        typer.echo(f"Error: invalid configuration: {reason}", err=True)
+        sys.exit(int(ExitCode.FATAL))
     finally:
         # Process-level safety net for the asynchronous log sinks: whatever
         # exit path was taken (normal, SystemExit, unhandled error, SIGTERM),

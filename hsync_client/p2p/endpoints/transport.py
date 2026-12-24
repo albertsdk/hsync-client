@@ -9,7 +9,6 @@ import contextlib
 import socket
 import time
 from concurrent.futures import TimeoutError as FutureTimeoutError
-from typing import TYPE_CHECKING
 
 from aiohttp import web
 from hsync_common.constants import (
@@ -20,22 +19,6 @@ from hsync_common.ids import is_valid_cid
 from hsync_common.net import normalize_peer_ip
 from loguru import logger as log
 
-if TYPE_CHECKING:
-    pass
-
-
-# Request Handler
-# =============================================================================
-
-if TYPE_CHECKING:
-    # At type-check time the mixin is treated as a BaseHTTPRequestHandler so the
-    # transport surface (``wfile``/``rfile``/``send_response``/...) is known to
-    # mypy; at runtime it is a plain mixin so the concrete transport (the aiohttp
-    # adapter) supplies its own surface.
-    from http.server import BaseHTTPRequestHandler as _HTTPTransportBase
-
-else:  # pragma: no cover - runtime shim, never instantiated on its own
-    _HTTPTransportBase = object
 from hsync_client.p2p.endpoints import core
 from hsync_client.p2p.endpoints.core import (
     _ServingContext,

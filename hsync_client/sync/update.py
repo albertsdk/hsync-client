@@ -5,6 +5,7 @@
 from pathlib import Path
 from shutil import copy2
 
+from hsync_common.models.arbitration import conflicted_copy_name
 from hsync_common.models.dir import Dir
 from hsync_common.models.file import (
     File,
@@ -15,9 +16,10 @@ from hsync_common.models.version import (
     resolve_three_way,
 )
 from hsync_common.path_validation import (
+    is_safe_symlink_target,
     resolve_within,
-    validate_remote_relpath,
 )
+from hsync_common.symlink_fs import SymlinkResult, materialize_symlink
 from loguru import logger as log
 
 from hsync_client.config.constants import (
@@ -26,17 +28,17 @@ from hsync_client.config.constants import (
 from hsync_client.p2p.inventory import NOOP_INVENTORY_OBSERVER, InventoryObserver
 from hsync_client.p2p.sources import P2PSourceResolver
 from hsync_client.runtime.errors import (
+    ConflictCopyError,
     PermanentDownloadError,
     RemoteVersionChangedError,
 )
 from hsync_client.state import sync_state
+from hsync_client.state.local_plan import plan_local_content
 from hsync_client.sync import paths
 from hsync_client.sync.failures import (
     _clear_download_deferral,
-    _download_deferred,
-    _is_permanently_failed,
-    _record_download_deferral,
-    _record_permanent_download_failure,
+    record_download_error,
+    should_skip_download,
 )
 from hsync_client.sync.paths import (
     _directory_permissions_diverge,
@@ -48,16 +50,13 @@ from hsync_client.sync.reconcile import (
     _chronological_inputs,
     _metadata_only_decision,
 )
+from hsync_client.sync.trash import delete_local_file, store_for_folder
 from hsync_client.telemetry.events import (
     UiEventName,
     emit_event,
 )
-from hsync_client.utils import (
-    make_dirs_recorded,
-    set_permissions,
-    set_permissions_on_dir,
-)
-from hsync_client.utils.paths import absolute_path_length_ok
+from hsync_client.utils.paths import absolute_path_length_ok, make_dirs_recorded
+from hsync_client.utils.permissions import set_permissions, set_permissions_on_dir
 
 
 def _save_conflict_copy(file: File) -> str | None:
@@ -75,7 +74,11 @@ def _save_conflict_copy(file: File) -> str | None:
         file: The file whose local content is about to be overwritten.
 
     Returns:
-        The path of the conflict copy, or None if nothing was saved.
+        The path of the conflict copy, or None when there is nothing to save.
+
+    Raises:
+        ConflictCopyError: The local content exists but could not be copied; the
+            caller must leave it in place.
     """
     if not file.filepath:
         return None
@@ -103,11 +106,7 @@ def _save_conflict_copy(file: File) -> str | None:
 
     if not src_path.exists():
         return None
-    from hsync_common.models.arbitration import conflicted_copy_name
-    from hsync_common.time_utils import conflict_timestamp
-
-    ts = conflict_timestamp()
-    conflict_path = conflicted_copy_name(str(src_path), paths.CONFIG.get("CID", ""), ts)
+    conflict_path = conflicted_copy_name(str(src_path), paths.CONFIG.get("CID", ""))
     try:
         copy2(str(src_path), conflict_path)
         log.warning(
@@ -122,8 +121,36 @@ def _save_conflict_copy(file: File) -> str | None:
         )
         return conflict_path
     except OSError as e:
-        log.error(f'Could not save conflict copy for "{src_path}": {e}')
-        return None
+        raise ConflictCopyError(f'Could not save conflict copy for "{src_path}": {e}') from e
+
+
+def materialize_symlink_preserving(link_path: str, target: str, bucket: str) -> SymlinkResult:
+    """Materialise an inbound symlink without losing a regular file in its place.
+
+    A file still equal to the last-synced version goes to the trash, like any
+    deletion a peer sent; one edited here since then is kept as a conflicted copy.
+
+    Consumers: the reconcile (``hsync_client/transfer/symlink.py``), the live
+    events (``hsync_client/sync/event_dispatch.py``) and the p2p master
+    (``hsync_client/p2p/endpoints/mutation.py``).
+
+    Raises:
+        ConflictCopyError: The edited file could not be kept; it is untouched.
+    """
+    path = Path(link_path)
+    if (
+        path.is_file()
+        and not path.is_symlink()
+        and target
+        and is_safe_symlink_target(link_path, target, bucket)
+    ):
+        local = File.get(link_path)
+        base_hash = sync_state.get_base_hash(link_path)
+        if local is not None and base_hash and local.sha256sum == base_hash:
+            delete_local_file(store_for_folder(bucket), link_path)
+        else:
+            _save_conflict_copy(File(filepath=link_path))
+    return materialize_symlink(link_path, target, bucket)
 
 
 def update_dir(data: dict, *, create: bool = True) -> Dir | None:
@@ -144,17 +171,12 @@ def update_dir(data: dict, *, create: bool = True) -> Dir | None:
         Dir object representing the local directory, or None if invalid or
         absent while ``create`` is False.
     """
-    # Remote event data is untrusted input: refuse unsafe paths.
-    if validate_remote_relpath(str(data.get("path", ""))) is None:
-        log.warning(
-            f'{ActionLabel.SECURITY} Rejected unsafe remote directory: "{data.get("path")}"'
-        )
-        return None
-    # Lexical safety is not enough: a symlink *inside* the bucket could still
-    # redirect the mkdir/permission change outside it.
+    # Remote event data is untrusted input: ``resolve_within`` refuses unsafe
+    # relpaths and, beyond lexical safety, a symlink *inside* the bucket that
+    # could redirect the mkdir/permission change outside it.
     if resolve_within(paths.CONFIG["LOCAL_BUCKET"], str(data.get("path", ""))) is None:
         log.warning(
-            f'{ActionLabel.SECURITY} Rejected remote directory escaping bucket: "{data.get("path")}"'
+            f'{ActionLabel.SECURITY} Rejected unsafe remote directory: "{data.get("path")}"'
         )
         return None
 
@@ -206,27 +228,23 @@ def _download_remote_version(
     Skips a file that already failed permanently in this cycle (a realtime event
     re-queuing while the full sync runs) and records new permanent failures.
     """
-    if _is_permanently_failed(file_data):
-        log.debug('Skipping permanently-failed download: "{}"', file_data.filepath)
-        return False
-    if _download_deferred(file_data):
-        log.debug('Skipping deferred download: "{}"', file_data.filepath)
+    if should_skip_download(file_data):
+        log.debug('Skipping failed or deferred download: "{}"', file_data.filepath)
         return False
     # Import here to avoid circular import
     from hsync_client.transfer.download import download_file
 
     try:
-        download_file(
+        downloaded = download_file(
             file_data,
             inventory_observer=inventory_observer,
             source_resolver=source_resolver,
             refresh_peer_sources=source_resolver is not None,
         )
-    except RemoteVersionChangedError as e:
-        _record_download_deferral(file_data, e)
+    except (RemoteVersionChangedError, PermanentDownloadError) as e:
+        record_download_error(file_data, e)
         return False
-    except PermanentDownloadError as e:
-        _record_permanent_download_failure(file_data, e)
+    if downloaded is False:
         return False
     _clear_download_deferral(file_data)
     return True
@@ -276,9 +294,14 @@ def _replace_local_with_remote(
         return
     # conflict_download: remote wins tie-break — preserve the local copy first.
     if decision is SyncDecision.conflict_download:
-        _save_conflict_copy(file)
+        try:
+            _save_conflict_copy(file)
+        except ConflictCopyError as e:
+            log.error(f'Not downloading "{file_data.filepath}": {e}')
+            return
     # download / dominance: take the remote version silently.
     file_data = File.from_dict(data, paths.CONFIG["LOCAL_BUCKET"])
+    plan_local_content(file_data, file.sha256sum)
     if not _download_remote_version(file_data, inventory_observer, source_resolver):
         return
     # Invalidate cached SHA-256 — file content has changed
@@ -345,16 +368,11 @@ def update_file(
     Args:
         data: Dictionary with file metadata from remote event.
     """
-    # Remote event data is untrusted input: refuse unsafe paths.
-    if validate_remote_relpath(str(data.get("filepath", ""))) is None:
-        log.warning(f'{ActionLabel.SECURITY} Rejected unsafe remote file: "{data.get("filepath")}"')
-        return
-    # Lexical safety is not enough: a symlink *inside* the bucket could still
-    # redirect local metadata operations outside it.
+    # Remote event data is untrusted input: ``resolve_within`` refuses unsafe
+    # relpaths and, beyond lexical safety, a symlink *inside* the bucket that
+    # could redirect local metadata operations outside it.
     if resolve_within(paths.CONFIG["LOCAL_BUCKET"], str(data.get("filepath", ""))) is None:
-        log.warning(
-            f'{ActionLabel.SECURITY} Rejected remote file escaping bucket: "{data.get("filepath")}"'
-        )
+        log.warning(f'{ActionLabel.SECURITY} Rejected unsafe remote file: "{data.get("filepath")}"')
         return
 
     file_data = File.from_dict(data, paths.CONFIG["LOCAL_BUCKET"], False)

@@ -46,21 +46,40 @@ def _is_permanently_failed(file: File) -> bool:
     return _permanent_skip_key(file) in _permanent_download_failures
 
 
-def _record_permanent_download_failure(file: File, e: PermanentDownloadError) -> None:
-    """Record a download failure that retrying within this cycle cannot fix.
+def _fail_download(file: File, e: Exception, *, warning: str, message: str) -> None:
+    """Skip *file* for the rest of the cycle and surface it as ``transfer_failed``.
 
     The path enters the per-cycle skip-set, so neither the rest of the cycle nor
-    a realtime event re-attempts it, and the outcome reaches the UI as a
-    ``transfer_failed`` event — the one an operator has to see.
+    a realtime event re-attempts it, and the outcome reaches the UI — the event
+    an operator has to see.
     """
     _permanent_download_failures.add(_permanent_skip_key(file))
-    log.warning(f'Permanent download failure for "{file.filepath}" (skipped for this cycle): {e}')
+    log.warning(warning)
     emit_event(
         UiEventName.transfer_failed,
         op="download",
         file=file.filepath,
-        message=str(e),
+        message=message,
         transfer_id=getattr(e, "transfer_id", None),
+    )
+
+
+def should_skip_download(file: File) -> bool:
+    """True when *file* already failed permanently this cycle or is deferred.
+
+    Consulted both by the full-sync pre-filter and by the transfer workers,
+    because a realtime event can enqueue a file after the pre-filter ran.
+    """
+    return _is_permanently_failed(file) or _download_deferred(file)
+
+
+def _record_permanent_download_failure(file: File, e: PermanentDownloadError) -> None:
+    """Record a download failure that retrying within this cycle cannot fix."""
+    _fail_download(
+        file,
+        e,
+        warning=f'Permanent download failure for "{file.filepath}" (skipped for this cycle): {e}',
+        message=str(e),
     )
 
 
@@ -83,17 +102,14 @@ def _record_download_deferral(file: File, e: RemoteVersionChangedError) -> bool:
     """
     attempts, delay = _defer_download(file)
     if delay >= _DEFER_MAX_S:
-        _permanent_download_failures.add(_permanent_skip_key(file))
-        log.warning(
-            f'Download of "{file.filepath}" is still not settling after {attempts} '
-            f"attempts (skipped for this cycle): {e}"
-        )
-        emit_event(
-            UiEventName.transfer_failed,
-            op="download",
-            file=file.filepath,
+        _fail_download(
+            file,
+            e,
+            warning=(
+                f'Download of "{file.filepath}" is still not settling after {attempts} '
+                f"attempts (skipped for this cycle): {e}"
+            ),
             message=f"{e} (still not settling after {attempts} attempts)",
-            transfer_id=getattr(e, "transfer_id", None),
         )
         return True
     log.info(
@@ -108,6 +124,24 @@ def _record_download_deferral(file: File, e: RemoteVersionChangedError) -> bool:
         transfer_id=getattr(e, "transfer_id", None),
     )
     return False
+
+
+def record_download_error(
+    file: File, e: RemoteVersionChangedError | PermanentDownloadError
+) -> bool:
+    """Record a download failure from the taxonomy in this module.
+
+    A :class:`RemoteVersionChangedError` parks the path (:func:`_record_download_deferral`),
+    a :class:`PermanentDownloadError` skips it for the cycle.
+
+    Returns:
+        True when the outcome counts as a failed transfer: a permanent failure,
+        or a deferral that escalated. A plain deferral is not a failure.
+    """
+    if isinstance(e, RemoteVersionChangedError):
+        return _record_download_deferral(file, e)
+    _record_permanent_download_failure(file, e)
+    return True
 
 
 # =============================================================================

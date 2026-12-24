@@ -36,6 +36,7 @@ class TestMdnsAnnounceBurst:
         monkeypatch.setattr(mdns_mod, "MDNS_ANNOUNCE_BURST_COUNT", burst)
         plan = object.__new__(mdns_mod.MdnsRendezvous)
         plan._heartbeat_interval = 60.0
+        plan._rebuild_pending = False
         plan._heartbeat_stop = threading.Event()
         plan._announce_burst = 0
         announces: list[int] = []

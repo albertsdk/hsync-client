@@ -53,9 +53,6 @@ class MultiRdvRendezvous(RendezvousPlanState):
         self._shared_upnp = shared_upnp
         self._shared_udp = shared_udp
         self._port = self._sources[0].port
-        self._peer_manager: PeerManager | None = None
-        self._connected_clients_provider: Callable[[], int] | None = None
-        self._rendezvous_announced = False
 
     # -- RendezvousPlan surface -------------------------------------------------
 

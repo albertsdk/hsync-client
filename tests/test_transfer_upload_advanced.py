@@ -341,7 +341,7 @@ class TestUploadCompressed:
             ),
             patch("hsync_client.transfer.upload._get_upload_status", return_value=("new", 0)),
             patch("hsync_client.transfer.upload.should_compress", return_value=True),
-            patch("hsync_client.transfer.upload._compress_to_temp_file", return_value=str(bigger)),
+            patch("hsync_client.transfer.upload.compress_to_temp_file", return_value=str(bigger)),
             patch("hsync_client.transfer.upload.post", return_value=mock_response) as mock_post,
             patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
             patch("hsync_client.transfer.common.is_file_stable", return_value=True),
@@ -459,7 +459,7 @@ class TestUploadCompressed:
             patch("hsync_client.transfer.upload.UPLOAD_STATUS_PREFLIGHT_MIN_SIZE", 1),
             patch("hsync_client.transfer.upload._get_upload_status", return_value=("resumable", 5)),
             patch("hsync_client.transfer.upload.post", side_effect=_capture_post) as mock_post,
-            patch("hsync_client.transfer.upload._compress_to_temp_file") as compress,
+            patch("hsync_client.transfer.upload.compress_to_temp_file") as compress,
             patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
             patch("hsync_client.transfer.upload.is_file_stable", return_value=True),
             patch("hsync_client.transfer.upload.compute_sha256", return_value="abc123"),
@@ -510,7 +510,7 @@ class TestUploadCompressed:
             patch(
                 "hsync_client.transfer.upload._get_upload_status", return_value=("resumable", 10)
             ),
-            patch("hsync_client.transfer.upload._transfer_retry_params", return_value=(2, 0, 0)),
+            patch("hsync_client.transfer.upload.transfer_retry_params", return_value=(2, 0, 0)),
             patch("hsync_client.transfer.upload.post", return_value=mock_response),
             patch("hsync_client.transfer.upload.get_ssl_verify", return_value=False),
             patch("hsync_client.transfer.upload.is_file_stable", return_value=True),

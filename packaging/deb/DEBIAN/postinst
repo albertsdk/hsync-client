@@ -48,8 +48,6 @@ chmod 0700 "${DATA_DIR}/device"
 chown "${HSYNC_USER}:${HSYNC_GROUP}" "${DATA_DIR}/state" 2>/dev/null || true
 chmod 0750 "${DATA_DIR}/state"
 # Instance-lock directory (HSYNC_LOCKS_DIR): per-directory <sha256>.lock files.
-# The _hsync user has no $XDG_RUNTIME_DIR, so locks cannot use the default
-# ($XDG_RUNTIME_DIR/hsync/locks) and must not fall back to the device dir.
 chown "${HSYNC_USER}:${HSYNC_GROUP}" "${DATA_DIR}/locks" 2>/dev/null || true
 chmod 0750 "${DATA_DIR}/locks"
 

@@ -92,7 +92,6 @@ requester (`download_file`, `P2PSourceResolver`, telemetry) and the peer seeder.
 | `conflicted_copy_name` | `hsync-common/hsync_common/models/arbitration.py::conflicted_copy_name` — ADR-0021 loser-path builder |
 | `compare_files(in_sync\|download\|upload\|conflict_*)` | `sync._compare_files` (`hsync_client/sync/reconcile.py::_compare_files`) — per-file causal decision over `resolve_three_way` |
 | `tombstone_clock_dominates(dom\|sub\|invalid)` | `sync._tombstone_clock_dominates` (`hsync_client/sync/paths.py::_tombstone_clock_dominates`) — deletion proof via `compare_vclocks` |
-| `tombstone_deletes_local(delete\|keep)` | `sync._tombstone_deletes_local` (`hsync_client/sync/paths.py::_tombstone_deletes_local`) |
 | `parse_advertised_version(valid\|absent\|malformed)` | `sync._parse_advertised_version` (`hsync_client/sync/paths.py::_parse_advertised_version`) — wire `version` decode |
 | `get_sync_actions(100 in_sync)` | `sync.get_sync_actions` (`hsync_client/sync/reconcile.py::get_sync_actions`, `persist_state=False`) — full steady-state diff (divisibile per 100 per il costo per-file) |
 | `identity(eligible_1KiB\|eligible_4KiB\|rejected_bad_hash)` | `p2p_sources.P2PSourceResolver._identity` (`hsync_client/p2p/sources.py::P2PSourceResolver._identity`) — the lookup gate; size is deliberately not part of it (ADR-0030), so a 1 KiB and a 4 KiB file take the same branch |
@@ -215,6 +214,17 @@ producing false positives. A scenario present in `before` but missing from
   `local_version_and_base` sit at the 1 µs floor (re-runs span 0.0018–0.0028 ms)
   — **no real regression**. Rendered messages are byte-identical (lazy loguru
   produces the same string), covered by the sync suite.
+* **Scan and prefix-strip syscalls (2026-12-23, 5000 warm files on `tmpfs`)** —
+  `hsync_client/sync/listings.py::_cached_file_metadata` took an `lstat`
+  (`islink`) and then a `stat` (`File.get_cached`) of the same path; one
+  `lstat` now serves both (for a non-link it is the `stat`), pinned by
+  `tests/test_sync_scan_cache.py`. `hsync-common/hsync_common/models/_util.py::_strip_prefix_components`
+  returns the tail of a path under an already-canonical root without splitting
+  and re-joining it (0.64 → 0.22 µs; a fuzz against the previous
+  implementation found no differing input). End to end, interleaved A/B:
+  `get_files_local` ~70 → ~56 ms, `get_sync_actions` ~80 → ~68 ms. What is left
+  per file is `File.from_dict`, `validate_remote_relpath`, the ignore matcher and
+  the `sync_state` read, each 0.1–2.7 µs.
 
 ## Reconcile core (`bench_reconcile.py`) — what the new coverage found
 

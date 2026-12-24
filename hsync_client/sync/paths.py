@@ -196,17 +196,6 @@ def _remote_metadata_wins(
     return int(remote_raw_mtime) > local_raw
 
 
-# =============================================================================
-# Main Sync Function
-# =============================================================================
-
-
-# Case-only renames hop through this marker: it ends with the partial suffix so
-# a stranded one is never synchronised, but the startup sweep recognises it and
-# moves the file back instead of deleting the user's content (see
-# ``_cleanup_partial_files``).
-
-
 def _tombstone_clock_dominates(entry: dict, other_vclock: dict[str, int] | None) -> bool:
     """True when the tombstone clock causally dominates ``other_vclock``.
 
@@ -222,19 +211,6 @@ def _tombstone_clock_dominates(entry: dict, other_vclock: dict[str, int] | None)
         # ancestry — never delete data on its say-so.
         return False
     return compare_vclocks(tomb_vclock, other_vclock) is VClockOrder.dominates
-
-
-def _tombstone_deletes_local(entry: dict, local_vclock: dict[str, int] | None) -> bool:
-    """Decide whether a tombstone causally justifies deleting a solo-local file.
-
-    A local file that exists only on this peer is removed only when the
-    tombstone's vector clock **dominates** the local version clock: the
-    deletion provably descends from the common history (the local copy is a
-    stale ancestor). A local edit concurrent with (not dominated by) the
-    deletion is an intentional re-creation and the file is kept (uploaded).
-    The wall clock is never consulted (ADR-0003).
-    """
-    return _tombstone_clock_dominates(entry, local_vclock)
 
 
 def _parse_advertised_version(
@@ -255,4 +231,8 @@ def _parse_advertised_version(
     return parsed["vclock"], parse_incoming_corrected_mtime(parsed["corrected_mtime"])
 
 
+# Case-only renames hop through this marker: it ends with the partial suffix so
+# a stranded one is never synchronised, but the startup sweep recognises it and
+# moves the file back instead of deleting the user's content (see
+# ``_cleanup_partial_files``).
 _RENAME_TEMP_SUFFIX = f".hsync-rename{PARTIAL_DOWNLOAD_SUFFIX}"

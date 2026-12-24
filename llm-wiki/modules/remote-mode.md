@@ -10,7 +10,7 @@ Default mode: sync a local dir to an `hsync-server` bucket over REST (transfers)
 | WS session | `hsync_client/remote/websocket.py::remote_events` | connect + auth handshake + watcher; logs `[READY]` once watcher is live and WS authenticated |
 | Inbound loop | `hsync_client/remote/websocket.py::_process_remote_events`, `hsync_client/remote/websocket.py::_read_remote_events` | validates frames and submits to the `InboundEventQueue` |
 | Watcher uploads | `hsync_client/remote/websocket.py::RemoteFileEventHandler`, `hsync_client/transfer/upload_scheduler.py::PerPathUploadScheduler`, `hsync_client/transfer/upload.py::upload_file` | realtime uploads on a bounded pool |
-| Backoff waker | `hsync_client/remote/websocket.py::_ReconnectWaker` | network-monitor wake-up for the backoff (see [net-watch.md](net-watch.md)) |
+| Backoff waker | `hsync_client/net/watch.py::NetworkWaker` | network-monitor wake-up for the backoff (see [net-watch.md](net-watch.md)) |
 | REST session | `hsync_client/utils/http.py::get_http_session`, `hsync_client/utils/http.py::_dispatch`, `hsync_client/utils/http.py::remote_get` | single configured session; defaults applied in one place |
 | Server trust | `hsync_client/trust/server_resolution.py::_evaluate_server_trust`, `hsync_client/remote/websocket.py::_server_wss_ssl_context` | resolves pin/CA policy, applied to REST and WSS |
 | Startup health | `hsync_client/main_logic.py::_check_server_connectivity` | backoff probe before the loop |
@@ -34,10 +34,10 @@ Default mode: sync a local dir to an `hsync-server` bucket over REST (transfers)
 - A trust refusal logs the SSH-style `trust_messages.server_*` guidance and emits `pairing_needed`/`fingerprint_changed` with `scope="server"`.
 
 **Reconnect**
-- Never attempt-capped: the daemon never exits on connectivity. Backoff is full-jitter exponential (`remote_connect` → `_reconnect_delay`, base `RECONNECT_DELAY`, which autotune may rewrite) and **interruptible** by the network monitor, so a restored link retries immediately. The attempt counter resets after a healthy loop and as soon as `sync()` succeeds.
+- Never attempt-capped: the daemon never exits on connectivity. Backoff is full-jitter exponential (`remote_connect` → `_reconnect_delay`, base `RECONNECT_DELAY`, which autotune may rewrite) and **interruptible** by the network monitor, so a restored link retries immediately. The REST sync and the event channel count attempts separately: the first resets as soon as `sync()` succeeds, the second (`_event_channel_cycle`, every way the channel can end) only after a session of `CHANNEL_HEALTHY_MIN_SESSION_S`, because the sync succeeds before each channel attempt and would hide a flapping one.
 - Each iteration re-measures RTT/bandwidth before `sync()`, so a cold start with a down server still tunes on real data (see [autotune.md](autotune.md)).
 - `WatcherStartError` has its own branch (same backoff, distinct log) so it is not mistaken for a transport failure.
-- The event channel owns the link state: `connected` only after auth + protocol check; any failure reports `waiting`; a refused handshake marks the channel not ready (`hsync_client/telemetry/events.py::set_event_channel_ready`) and raises `hsync_client/runtime/errors.py::WebSocketHandshakeError`. While not ready the REST round does not report `connected` (`hsync_client/sync/listings.py::_collect_listings`), avoiding flip-flop every cycle. `activity` is a separate axis.
+- The event channel owns the link state: `connected` only after auth + protocol check; any end of the channel reports `waiting` and marks it not ready (`hsync_client/telemetry/events.py::set_event_channel_ready`); a refused handshake raises `hsync_client/runtime/errors.py::WebSocketHandshakeError`. While not ready the REST round does not report `connected` (`hsync_client/sync/listings.py::_collect_listings`), avoiding flip-flop every cycle; after a healthy session drops, the reconnect sync may report it again once the backoff is over. `activity` is a separate axis.
 - Initial connectivity check: exponential backoff; one-shot exits non-zero on failure, continuous (default) warns and delegates to `remote_connect`.
 
 **Offline changes & crash safety**

@@ -501,7 +501,7 @@ class TestRemotePermissionMask:
     """set_permissions strips special bits from wire-supplied values."""
 
     def test_setuid_bit_stripped(self, tmp_path):
-        from hsync_client.utils import set_permissions
+        from hsync_client.utils.permissions import set_permissions
 
         f = tmp_path / "script.sh"
         f.write_text("#!/bin/sh\n")
@@ -511,7 +511,7 @@ class TestRemotePermissionMask:
         assert not (mode & stat.S_ISUID)
 
     def test_sticky_and_setgid_stripped(self, tmp_path):
-        from hsync_client.utils import set_permissions
+        from hsync_client.utils.permissions import set_permissions
 
         d = tmp_path / "dir"
         d.mkdir()
@@ -519,7 +519,7 @@ class TestRemotePermissionMask:
         assert stat.S_IMODE(d.stat().st_mode) == 0o777
 
     def test_plain_permissions_unchanged(self, tmp_path):
-        from hsync_client.utils import set_permissions
+        from hsync_client.utils.permissions import set_permissions
 
         f = tmp_path / "plain.txt"
         f.write_text("x")

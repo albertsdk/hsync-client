@@ -240,7 +240,7 @@ def measure_bandwidth_active(
     try:
         from requests.exceptions import RequestException
 
-        from hsync_client.utils import get_ssl_verify, http_get
+        from hsync_client.utils.http import get_ssl_verify, http_get
     except ImportError:
         log.warning("autotune: requests not available, skipping active bandwidth probe")
         return None

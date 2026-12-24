@@ -47,7 +47,7 @@ from hsync_client.state import sync_state
 from hsync_client.state.backend import reset_bucket_folder_cache
 from hsync_client.sync.listings import get_files_local
 from hsync_client.sync.tombstones import split_rename_pairs
-from hsync_client.utils import path_present
+from hsync_client.utils.paths import path_present
 
 _DUP_SHA = "a" * 64
 

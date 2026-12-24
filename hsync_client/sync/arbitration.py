@@ -26,7 +26,6 @@ from hsync_common.models.arbitration import (
     arbitrate_upload_for_store,
     conflicted_copy_name,
 )
-from hsync_common.time_utils import conflict_timestamp
 from loguru import logger as log
 
 from hsync_client.state.sync_state import get_sync_state_store
@@ -36,13 +35,14 @@ __all__ = [
     "ArbitrationResult",
     "arbitrate_upload",
     "preserve_conflict_copy",
+    "record_accepted_version",
 ]
 
 
 def preserve_conflict_copy(
     source: str,
     dest_path: str,
-    loser_cid: str,
+    loser_cid: str | None,
     *,
     side: str,
     ensure_parent: bool = False,
@@ -57,7 +57,7 @@ def preserve_conflict_copy(
     failed move is logged and returns ``False`` (the caller keeps its own
     response/cleanup handling).
     """
-    conflict_path = conflicted_copy_name(dest_path, loser_cid, conflict_timestamp())
+    conflict_path = conflicted_copy_name(dest_path, loser_cid)
     try:
         if ensure_parent:
             Path(conflict_path).parent.mkdir(parents=True, exist_ok=True)
@@ -70,6 +70,35 @@ def preserve_conflict_copy(
         f'{side} version saved as "{conflict_path}"'
     )
     return True
+
+
+def record_accepted_version(
+    abs_path: str,
+    content_hash: str,
+    arbitration: ArbitrationResult,
+    *,
+    version_id: str,
+    origin_cid: str | None,
+) -> None:
+    """Record a committed peer version with the merged clock (ADR-0022 §5).
+
+    Consumers: ``hsync_client/p2p/endpoints/upload.py`` (full uploads) and
+    ``hsync_client/p2p/delta.py`` (delta applies).
+    """
+    from hsync_common.models.tombstone import relpath_in_bucket
+
+    from hsync_client.state.backend import bucket_dir
+
+    relpath = relpath_in_bucket(abs_path, bucket_dir())
+    if relpath:
+        get_sync_state_store().record(
+            relpath,
+            base_hash=content_hash,
+            vclock=arbitration.record_vclock,
+            version_id=version_id or None,
+            origin_cid=origin_cid,
+            corrected_mtime=arbitration.record_corrected_mtime,
+        )
 
 
 def arbitrate_upload(

@@ -4,16 +4,17 @@
 
 from __future__ import annotations
 
+import contextlib
 import hmac
 import os
 import stat as stat_module
 import threading
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO, TYPE_CHECKING, Any
+from typing import IO, Any
 
 from hsync_common.clock import (
     clamp_incoming_raw_mtime,
@@ -41,7 +42,11 @@ from loguru import logger as log
 
 from hsync_client.config.constants import ActionLabel
 from hsync_client.p2p.endpoints import core
-from hsync_client.sync.arbitration import preserve_conflict_copy
+from hsync_client.p2p.endpoints.core import (
+    _EndpointHost,
+    _first,
+)
+from hsync_client.sync.arbitration import preserve_conflict_copy, record_accepted_version
 from hsync_client.sync.temporary import (
     temporary_host_direction,
 )
@@ -56,33 +61,12 @@ from hsync_client.transfer.multipart import (
     _CappedBytesWriter,
     _StreamingMultipartParser,
 )
-from hsync_client.utils import (
+from hsync_client.utils.fs_ops import replace_with_retry
+from hsync_client.utils.paths import (
     inbound_size_cap,
     open_partial_no_follow,
     register_inflight_partial,
     unregister_inflight_partial,
-)
-from hsync_client.utils.fs_ops import replace_with_retry
-
-if TYPE_CHECKING:
-    pass
-
-
-# Request Handler
-# =============================================================================
-
-if TYPE_CHECKING:
-    # At type-check time the mixin is treated as a BaseHTTPRequestHandler so the
-    # transport surface (``wfile``/``rfile``/``send_response``/...) is known to
-    # mypy; at runtime it is a plain mixin so the concrete transport (the aiohttp
-    # adapter) supplies its own surface.
-    from http.server import BaseHTTPRequestHandler as _HTTPTransportBase
-
-else:  # pragma: no cover - runtime shim, never instantiated on its own
-    _HTTPTransportBase = object
-from hsync_client.p2p.endpoints.core import (
-    _first,
-    _ServingContext,
 )
 
 
@@ -138,6 +122,30 @@ class _UploadContext:
     registered_partial: str | None = None
     # The declared total size (``0`` = undeclared), validated with the form.
     declared_size: int = 0
+    # The body can be continued by a later request (not compressed, not a
+    # receive-only submission), so an interrupted one keeps its ``.part``.
+    resumable: bool = False
+
+
+# ``.part`` path -> declared SHA-256 of the file its bytes belong to. A sender
+# whose file changed since the interruption must start over: appended to the
+# bytes of another version it could only fail the final checksum. In memory
+# only: the leftover sweep removes the parts of a previous process.
+_partial_digests: dict[str, str] = {}
+_partial_digests_guard = threading.Lock()
+
+
+def _set_partial_digest(part_path: str, sha256sum: str) -> None:
+    """Record which file version the bytes of *part_path* belong to."""
+    with _partial_digests_guard:
+        _partial_digests[part_path] = sha256sum.lower()
+
+
+def _holds_other_version(part_path: str, sha256sum: str) -> bool:
+    """Whether *part_path* is known to hold bytes of a different version."""
+    with _partial_digests_guard:
+        known = _partial_digests.get(part_path, "")
+    return bool(known and sha256sum) and known != sha256sum.lower()
 
 
 def _path_lock_for(dest_path: str) -> threading.Lock:
@@ -158,45 +166,7 @@ def _path_lock_for(dest_path: str) -> threading.Lock:
         return lock
 
 
-class _UploadEndpointBase(_HTTPTransportBase):
-    """Shared surface the upload endpoint group relies on.
-
-    The real implementations stay on :class:`P2PEndpointMixin`; these stubs
-    keep the mixin type-checked without a circular reference to the composed
-    class.
-    """
-
-    server: _ServingContext  # type: ignore[assignment]
-
-    def _presence_client_ip(self) -> str:
-        raise NotImplementedError
-
-    def _reject_duplicate_cid(self, origin_cid: str | None) -> bool:
-        raise NotImplementedError
-
-    def _require_bucket(self) -> str | None:
-        raise NotImplementedError
-
-    def _send_json_response(
-        self,
-        status: int,
-        data: Mapping[str, Any] | list[Any],
-        *,
-        extra_headers: Mapping[str, str] | None = None,
-    ) -> None: ...
-
-    def _send_error_response(
-        self,
-        status: int,
-        message: str,
-        *,
-        extra_headers: Mapping[str, str] | None = None,
-    ) -> None: ...
-
-    def _send_error_response_safe(self, status: int, message: str) -> None: ...
-
-
-class _UploadEndpointsMixin(_UploadEndpointBase):
+class _UploadEndpointsMixin(_EndpointHost):
     """Upload, resumable-part and receive-only endpoint handlers."""
 
     def _handle_upload_status(self, query: dict) -> None:
@@ -238,7 +208,10 @@ class _UploadEndpointsMixin(_UploadEndpointBase):
                 sha256sum=sha256sum,
                 size=size,
                 hash_fn=compute_sha256,
-                resume_disabled=temporary_host_direction() == "download-only",
+                resume_disabled=temporary_host_direction() == "download-only"
+                or _holds_other_version(
+                    transfer_sidecar(file_path, PARTIAL_DOWNLOAD_SUFFIX), sha256sum
+                ),
             ),
         )
 
@@ -391,11 +364,16 @@ class _UploadEndpointsMixin(_UploadEndpointBase):
         if temporary_receive_only:
             offset_val = 0
         is_resumable = offset_val > 0
+        ctx.resumable = not (temporary_receive_only or is_compressed_local)
+        incoming_sha = form_fields.get("sha256sum", "")
         if is_resumable and is_compressed_local:
             raise ValueError("Compressed uploads are not resumable")
         if is_resumable:
             tmp_exists = Path(ctx.tmp_path).exists()
             current_size = Path(ctx.tmp_path).stat().st_size if tmp_exists else 0
+            if _holds_other_version(ctx.tmp_path, incoming_sha):
+                # Bytes of another version: the peer must restart from zero.
+                current_size = 0
             if current_size != offset_val:
                 # The .part holds a different size than the offset the peer
                 # probed: a duplicate writer appended bytes, or the .part is
@@ -411,6 +389,8 @@ class _UploadEndpointsMixin(_UploadEndpointBase):
             # O_NOFOLLOW where supported: a pre-existing/raced .part symlink
             # must not redirect the streamed write outside the bucket.
             raw = open_partial_no_follow(ctx.tmp_path, "wb")
+        if ctx.resync is None and ctx.resumable:
+            _set_partial_digest(ctx.tmp_path, incoming_sha)
         ctx.raw_file = raw
         # Cap the bytes landing on disk (decompression bomb containment
         # on the receiving side). The peer-declared size alone is not a
@@ -490,14 +470,35 @@ class _UploadEndpointsMixin(_UploadEndpointBase):
                 out_file.close()
         finally:
             if raw_file is not None:
-                try:
-                    raw_file.flush()
-                    os.fsync(raw_file.fileno())
-                except OSError:
-                    pass
-                raw_file.close()
+                core._sync_and_close(raw_file)
         ctx.out_file = None
         ctx.raw_file = None
+
+    def _keep_interrupted_partial(self, ctx: _UploadContext) -> None:
+        """Keep the ``.part`` of a body whose connection dropped or stalled.
+
+        What was received is a clean prefix of the file, so the peer's next
+        attempt resumes from it. Clearing ``ctx.tmp_path`` is what keeps the
+        artifact; every other case leaves it set and the caller discards it.
+        """
+        if ctx.tmp_path is None or not ctx.resumable:
+            return
+        if ctx.resync is not None:
+            # The body was being discarded: the stored bytes are untouched.
+            ctx.tmp_path = None
+            return
+        try:
+            self._close_upload_stream(ctx)
+            received = Path(ctx.tmp_path).stat().st_size
+        except OSError as exc:
+            log.debug(f"Cannot keep the interrupted upload {ctx.tmp_path}: {exc}")
+            return
+        if 0 < received < ctx.declared_size:
+            log.info(
+                f'Upload of "{ctx.dest_path}" interrupted; keeping '
+                f"{received}/{ctx.declared_size} bytes to resume"
+            )
+            ctx.tmp_path = None
 
     def _maybe_partial_upload_response(self, ctx: _UploadContext) -> bool:
         """Answer 202 with the new offset when the declared size is not reached."""
@@ -713,10 +714,18 @@ class _UploadEndpointsMixin(_UploadEndpointBase):
         # accepted / accepted_conflict_won: commit the incoming bytes.
         if arb.outcome is ArbitrationOutcome.accepted_conflict_won and disk_hash is not None:
             # Preserve the displaced local content as a conflict copy
-            # before overwriting it with the incoming winner.
-            preserve_conflict_copy(
+            # before overwriting it with the incoming winner. Without that copy
+            # the upload is refused: the sender still has its version.
+            if not preserve_conflict_copy(
                 dest_path, dest_path, arb.loser_cid, side="local", ensure_parent=True
-            )
+            ):
+                self._send_error_response(
+                    core.HTTP_INTERNAL_ERROR,
+                    "Cannot keep the replaced version as a conflicted copy",
+                )
+                ctx.response_sent = True
+                ctx.fail_reason = "the local version could not be kept as a conflicted copy"
+                return
 
         self._commit_upload_result(
             ctx=ctx,
@@ -860,21 +869,13 @@ class _UploadEndpointsMixin(_UploadEndpointBase):
         commit()
         ctx.tmp_path = None
 
-        # Record the agreed version with the merged clock (ADR-0022 §5).
-        from hsync_common.models.tombstone import relpath_in_bucket
-
-        rel = relpath_in_bucket(dest_path, str(core.CONFIG.get("LOCAL_BUCKET", "")))
-        if rel:
-            from hsync_client.state.sync_state import get_sync_state_store
-
-            get_sync_state_store().record(
-                rel,
-                base_hash=expected_sha,
-                vclock=arb.record_vclock,
-                version_id=incoming_version_id or None,
-                origin_cid=cid if is_valid_cid(cid) else None,
-                corrected_mtime=arb.record_corrected_mtime,
-            )
+        record_accepted_version(
+            dest_path,
+            expected_sha,
+            arb,
+            version_id=incoming_version_id,
+            origin_cid=cid if is_valid_cid(cid) else None,
+        )
 
         if mtime or ctime:
             try:
@@ -891,7 +892,7 @@ class _UploadEndpointsMixin(_UploadEndpointBase):
                 pass
 
         if permissions:
-            from hsync_client.utils import set_permissions
+            from hsync_client.utils.permissions import set_permissions
 
             set_permissions(dest_path, permissions)
 
@@ -954,7 +955,13 @@ class _UploadEndpointsMixin(_UploadEndpointBase):
             return self._open_upload_destination(ctx, form_fields, filename, local_bucket)
 
         try:
-            form_fields, file_meta = parser.parse(_make_writer)
+            try:
+                form_fields, file_meta = parser.parse(_make_writer)
+            except (ConnectionError, TimeoutError):
+                # Only while receiving: a connection lost later, while answering
+                # a rejection, must not save the bytes that were rejected.
+                self._keep_interrupted_partial(ctx)
+                raise
 
             if file_meta is None or ctx.out_file is None:
                 self._send_error_response(core.HTTP_BAD_REQUEST, "No file uploaded")
@@ -1030,6 +1037,9 @@ class _UploadEndpointsMixin(_UploadEndpointBase):
         a stale entry would make the sweep skip that path for the process lifetime.
         """
         if ctx.registered_partial:
+            if not Path(ctx.registered_partial).exists():
+                with _partial_digests_guard:
+                    _partial_digests.pop(ctx.registered_partial, None)
             unregister_inflight_partial(ctx.registered_partial)
             ctx.registered_partial = None
 
@@ -1045,13 +1055,9 @@ class _UploadEndpointsMixin(_UploadEndpointBase):
         double closes are swallowed.
         """
         if path and Path(path).exists():
-            try:
+            with contextlib.suppress(OSError):
                 os.remove(path)
-            except OSError:
-                pass
         for fh in files:
             if fh is not None:
-                try:
+                with contextlib.suppress(Exception):
                     fh.close()
-                except Exception:
-                    pass

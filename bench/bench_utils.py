@@ -38,15 +38,17 @@ from common import (
 from hsync_common.protocol.rest import http_to_ws
 
 from hsync_client.config.model import set_config
-from hsync_client.utils import (
-    ensure_str_path,
+from hsync_client.utils.http import (
     http_connect_timeout,
-    inbound_size_cap,
-    is_same_paths,
-    normalize_bucket_relpath,
     redact_headers,
     request_headers,
     upload_timeout,
+)
+from hsync_client.utils.paths import (
+    ensure_str_path,
+    inbound_size_cap,
+    is_same_paths,
+    normalize_bucket_relpath,
 )
 
 _BUCKET_ROOT = "/srv/hsync/bucket"

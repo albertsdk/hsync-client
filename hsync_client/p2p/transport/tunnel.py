@@ -124,11 +124,6 @@ class LoopbackTunnel:
         """The loopback ``(host, port)`` this tunnel serves, or ``None``."""
         return self._endpoint
 
-    @property
-    def attached(self) -> bool:
-        """True while a paired stream is bridged to the listener."""
-        return self._writer is not None
-
     async def bind(self) -> tuple[str, int]:
         """Bind the loopback endpoint the caller dials, once per tunnel."""
         server = await asyncio.start_server(self._handle(), "127.0.0.1", 0)

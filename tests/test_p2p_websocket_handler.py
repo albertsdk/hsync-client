@@ -196,7 +196,7 @@ class TestLANFileEventHandler:
             patch_sync("CONFIG", config),
             patch_sync("is_hidden_dir", return_value=False),
             patch_sync("Dir") as mock_dir,
-            patch("hsync_client.sync.file_event_handler.threading.Timer"),
+            patch("hsync_client.sync.delete_coalescer.threading.Timer"),
         ):
             mock_dir_obj = MagicMock()
             mock_dir.get.return_value = mock_dir_obj
@@ -524,7 +524,7 @@ class TestLANFileEventHandler:
         with (
             patch_sync("CONFIG", config),
             patch_sync("log") as mock_log,
-            patch("hsync_client.sync.file_event_handler.threading.Timer"),
+            patch("hsync_client.sync.delete_coalescer.threading.Timer"),
         ):
             handler.on_deleted(event)
             handler._flush_pending_deletes()
@@ -584,7 +584,7 @@ class TestLANFileEventHandler:
 
         with (
             patch_sync("CONFIG", config),
-            patch("hsync_client.sync.file_event_handler.threading.Timer"),
+            patch("hsync_client.sync.delete_coalescer.threading.Timer"),
         ):
             handler.on_deleted(event)
             # Deletes are coalesced: the broadcast happens on flush.
@@ -917,7 +917,7 @@ class TestLANFileEventHandler:
         }
         with (
             patch_sync("CONFIG", config),
-            patch("hsync_client.sync.file_event_handler.threading.Timer"),
+            patch("hsync_client.sync.delete_coalescer.threading.Timer"),
         ):
             # visible->hidden synthesizes on_deleted (now coalesced): flush first.
             handler.on_moved(event)
@@ -1040,7 +1040,7 @@ class TestLANFileEventHandler:
         }
         with (
             patch_sync("CONFIG", config),
-            patch("hsync_client.sync.file_event_handler.threading.Timer"),
+            patch("hsync_client.sync.delete_coalescer.threading.Timer"),
         ):
             handler.on_deleted(event)
             handler._flush_pending_deletes()

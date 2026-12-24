@@ -22,11 +22,7 @@ from hsync_common.protocol.tls_trust import (
     resolve_trust_policy,
 )
 
-from hsync_client.config.model import (
-    HsyncConfig,
-    get_rendezvous_server_trust,
-    get_server_trust,
-)
+from hsync_client.config.model import HsyncConfig, get_env_settings
 from hsync_client.telemetry.events import (
     UiEventName,
     WarningReason,
@@ -44,7 +40,6 @@ from hsync_client.trust.server import (
     default_server_trust_store,
     fetch_server_fingerprint,
     probe_server_trust,
-    resolve_server_trust,
 )
 
 
@@ -74,7 +69,7 @@ def _resolve_rendezvous_server_trust(
         fingerprints,
         tofu,
         verify_ssl,
-        env_default=get_rendezvous_server_trust(),
+        env_default=get_env_settings().rendezvous_server_trust,
         fallback=TrustPolicy.ask,
     )
 
@@ -95,8 +90,13 @@ def _resolve_server_trust(
     ``--server-tofu`` (``accept-new``) > the flag value > ``HSYNC_SERVER_TRUST`` >
     the ``chain`` default.
     """
-    return resolve_server_trust(
-        policy, fingerprints, tofu, verify_ssl, env_default=get_server_trust()
+    return resolve_trust_policy(
+        policy,
+        fingerprints,
+        tofu,
+        verify_ssl,
+        env_default=get_env_settings().server_trust,
+        fallback=TrustPolicy.chain,
     )
 
 

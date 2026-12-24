@@ -116,16 +116,17 @@ def _build_server_url(url: str | None) -> str | None:
 
 def _build_rendezvous_server_pins(
     values: list[str] | None, endpoints: tuple[HostPort, ...]
-) -> FingerprintPins:
+) -> FingerprintPins | None:
     """Resolve ``--rendezvous-server-fingerprint`` into a per-endpoint pin map.
 
     ``ENDPOINT=FINGERPRINT[|FINGERPRINT]`` binds a pin to the server it belongs
     to, which is the only safe form with several servers (a shared pin would tie
     unrelated identities together). A bare fingerprint is accepted only when the
     command configured exactly one endpoint, where it cannot be ambiguous.
+    ``None`` without the flag: the environment pins apply.
     """
     if not values:
-        return {}
+        return None
     if not endpoints:
         raise typer.BadParameter(
             "--rendezvous-server-fingerprint requires at least one --rendezvous-server endpoint."
@@ -180,7 +181,7 @@ def _parse_and_validate_bandwidth(value: str | None, flag: str, label: str) -> i
     """
     if value is None:
         return None
-    from hsync_client.utils import parse_bandwidth
+    from hsync_client.utils.throttle import parse_bandwidth
 
     try:
         parsed = parse_bandwidth(value)
@@ -349,7 +350,8 @@ def _build_run_options(values: Mapping[str, Any], **overrides: Any) -> RunOption
             delta_min_file_size_p2p=values["delta_min_file_size_p2p"],
             min_free_disk_space=values["parsed_min_free_disk_space"],
             max_inbound_size=values["max_inbound_size"],
-            ignore_patterns=[p.strip() for p in (values["ignore_patterns"] or []) if p.strip()],
+            ignore_patterns=[p.strip() for p in (values["ignore_patterns"] or []) if p.strip()]
+            or None,
             mass_delete_guard=values["mass_delete_guard"],
             mass_delete_threshold=values["mass_delete_threshold"],
             mass_delete_percent=values["mass_delete_percent"],
@@ -590,10 +592,12 @@ BucketOpt = Annotated[
         "--bucket",
         help="Remote bucket name.",
         metavar="NAME",
-        callback=lambda v: _validate_bucket(v),
+        callback=_validate_bucket,
         rich_help_panel="Required",
     ),
 ]
+JsonEntriesOpt = Annotated[bool, typer.Option("--json", help="Emit entries as JSON.")]
+JsonOutcomeOpt = Annotated[bool, typer.Option("--json", help="Emit the outcome as JSON.")]
 PathOpt = Annotated[
     str,
     typer.Option(
@@ -842,10 +846,10 @@ IgnorePatternOpt = Annotated[
     ),
 ]
 MassDeleteGuardOpt = Annotated[
-    bool,
+    bool | None,
     typer.Option(
         "--mass-delete-guard/--no-mass-delete-guard",
-        help="Enable/disable the mass-deletion safety guard.",
+        help="Enable/disable the mass-deletion safety guard (default: enabled).",
         rich_help_panel="Sync",
     ),
 ]

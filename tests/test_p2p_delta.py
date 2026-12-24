@@ -536,7 +536,7 @@ class TestApplyValidation:
         )
         perms: list[tuple[str, object]] = []
         monkeypatch.setattr(
-            "hsync_client.utils.set_permissions",
+            "hsync_client.utils.permissions.set_permissions",
             lambda fp, p: perms.append((fp, p)),
         )
 

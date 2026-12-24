@@ -28,7 +28,7 @@ from __future__ import annotations
 import json
 from contextlib import suppress
 from dataclasses import dataclass
-from os import close, fdopen, fsync, remove, replace
+from os import fdopen, fsync, remove, replace
 from pathlib import Path
 from tempfile import mkstemp
 from time import monotonic
@@ -38,7 +38,7 @@ from uuid import uuid4
 import zstandard as zstd
 from hsync_common.compression import (
     CONTENT_ENCODING_ZSTD,
-    compress_file_to_file,
+    compress_to_temp_file,
     compression_level,
     decompress_stream,
     should_compress,
@@ -70,32 +70,20 @@ from hsync_common.protocol.rest import REST_BUCKETS_PREFIX, REST_DELTA_DATA_SUFF
 from hsync_common.transfer_paths import transfer_sidecar
 from loguru import logger as log
 
-from hsync_client.config.model import (
-    CONFIG,
-    get_delta_min_file_size,
-    get_delta_min_file_size_p2p,
-)
-from hsync_client.runtime.errors import ServerError
+from hsync_client.config.model import CONFIG, get_env_settings
+from hsync_client.runtime.errors import DownloadNotCommittedError, ServerError
 from hsync_client.state.sync_state import get_base_hash, resolve_upload_version_fields
 from hsync_client.telemetry.progress import ProgressReporter, progress_reporter
 from hsync_client.transfer.common import apply_remote_metadata
-from hsync_client.utils import (
-    get_ssl_verify,
+from hsync_client.utils.http import bucket_uri, get_ssl_verify
+from hsync_client.utils.http import http_connect_timeout as _timeout
+from hsync_client.utils.http import http_get as get
+from hsync_client.utils.http import http_post as post
+from hsync_client.utils.http import upload_timeout as _upload_timeout
+from hsync_client.utils.paths import (
     inbound_size_cap,
     register_inflight_partial,
     unregister_inflight_partial,
-)
-from hsync_client.utils import (
-    http_connect_timeout as _timeout,
-)
-from hsync_client.utils import (
-    http_get as get,
-)
-from hsync_client.utils import (
-    http_post as post,
-)
-from hsync_client.utils import (
-    upload_timeout as _upload_timeout,
 )
 
 
@@ -150,9 +138,9 @@ def _delta_min_size() -> int:
     """
     if CONFIG.get("P2P_MODE", False):
         override = CONFIG.get("DELTA_MIN_FILE_SIZE_P2P")
-        return override if override is not None else get_delta_min_file_size_p2p()
+        return override if override is not None else get_env_settings().delta_min_file_size_p2p
     override = CONFIG.get("DELTA_MIN_FILE_SIZE")
-    return override if override is not None else get_delta_min_file_size()
+    return override if override is not None else get_env_settings().delta_min_file_size
 
 
 def prepare_delta_upload(file: File, relpath: str) -> DeltaUploadContext | None:
@@ -262,7 +250,7 @@ def upload_file_delta(file: File, ctx: DeltaUploadContext) -> None:
     """
     t0 = monotonic()
     headers = dict(cast(dict[str, str], CONFIG["REQUEST_HEADERS"]))
-    sig_uri = f"{CONFIG['API']['buckets']}/{CONFIG['REMOTE_BUCKET']}/files/delta/signatures"
+    sig_uri = bucket_uri(CONFIG, "files/delta/signatures")
     sigs, block_size, file_size = _fetch_delta_signatures(ctx, headers, sig_uri)
 
     # TOCTOU: snapshot before the rolling scan, re-check after — a file that
@@ -312,12 +300,9 @@ def upload_file_delta(file: File, ctx: DeltaUploadContext) -> None:
         ):
             # Stream-compress the literal file into a second temp file: neither
             # the raw literals nor the zstd frame are ever fully buffered.
-            comp_fd, compressed_path = mkstemp(prefix="hsync-delta-", suffix=".zst")
-            close(comp_fd)
-            compress_file_to_file(
-                raw_path, compressed_path, level=compression_level(transfer_type="upload")
+            compressed_path = payload_path = compress_to_temp_file(
+                raw_path, level=compression_level(transfer_type="upload"), prefix="hsync-delta-"
             )
-            payload_path = compressed_path
             compressed = True
 
         # The literal payload is what crosses the wire: its byte count is the
@@ -346,7 +331,7 @@ def upload_file_delta(file: File, ctx: DeltaUploadContext) -> None:
             "version_id": version_id,
             "corrected_mtime": corrected_mtime,
         }
-        apply_uri = f"{CONFIG['API']['buckets']}/{CONFIG['REMOTE_BUCKET']}/files/delta/apply"
+        apply_uri = bucket_uri(CONFIG, "files/delta/apply")
 
         # Stream the multipart body from disk (see _build_multipart_streaming):
         # the form fields are small and the literal payload is yielded in chunks,
@@ -431,8 +416,17 @@ def _parse_delta_instructions(body: dict) -> tuple[str, int, list, str]:
     if sum(op.length for op in ops) != new_size:
         raise DeltaTransferError("ops coverage mismatch from peer")
     token = _parse_data_url(body.get("data_url"))
-    data_uri = f"{CONFIG['API']['buckets']}/{CONFIG['REMOTE_BUCKET']}/files/delta/data/{token}"
+    data_uri = bucket_uri(CONFIG, f"files/delta/data/{token}")
     return new_sha256, new_size, ops, data_uri
+
+
+def _require_unchanged_base(ctx: DeltaDownloadContext) -> None:
+    """Refuse to replace a local file edited while its successor was rebuilt."""
+    current = File.get(ctx.local_path)
+    if current is None or current.sha256sum != ctx.local_sha256:
+        raise DownloadNotCommittedError(
+            f'Not replacing "{ctx.local_path}": it changed while downloading'
+        )
 
 
 def download_file_delta(file: File, ctx: DeltaDownloadContext) -> None:
@@ -446,10 +440,11 @@ def download_file_delta(file: File, ctx: DeltaDownloadContext) -> None:
         DeltaTransferError: Recoverable condition → full-download fallback.
         RequestException: Connection-level failure (retryable by the caller).
         ServerError: Server-side 5xx (retryable by the caller).
+        DownloadNotCommittedError: The local file changed during the rebuild.
     """
     t0 = monotonic()
     headers = dict(cast(dict[str, str], CONFIG["REQUEST_HEADERS"]))
-    sig_uri = f"{CONFIG['API']['buckets']}/{CONFIG['REMOTE_BUCKET']}/files/delta/signatures"
+    sig_uri = bucket_uri(CONFIG, "files/delta/signatures")
 
     base_size = Path(ctx.local_path).stat().st_size
     block_size = optimal_block_size(base_size)
@@ -552,6 +547,7 @@ def download_file_delta(file: File, ctx: DeltaDownloadContext) -> None:
             except ReconstructionMismatch as mismatch:
                 raise DeltaTransferError(_reconstruction_error_message(mismatch)) from mismatch
 
+        _require_unchanged_base(ctx)
         # An OSError here reaches the caller's full-transfer fallback.
         apply_remote_metadata(file, part_path)
         replace(part_path, ctx.local_path)

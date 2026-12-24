@@ -655,6 +655,60 @@ class TestAddCommand:
         assert result.exit_code == 0, result.output
         assert result.output.count("to the trash") == 2
 
+    @pytest.mark.parametrize("raw", ["{outside}", "../outside", ".", "docs/..", "{folder}"])
+    def test_a_directory_not_strictly_inside_the_folder_is_kept(self, monkeypatch, tmp_path, raw):
+        folder = tmp_path / "shared"
+        folder.mkdir()
+        (folder / ".hsyncfolder").write_text(f"{uuid.uuid4()}\n", encoding="utf-8")
+        kept = _write(folder, "docs/a.txt", b"a")
+        outside = tmp_path / "outside"
+        precious = _write(outside, "b.txt", b"b")
+
+        result = self._run(
+            monkeypatch, tmp_path, folder, raw.format(outside=outside, folder=folder)
+        )
+
+        assert result.exit_code == 1
+        assert "not inside the folder" in result.output
+        assert kept.exists()
+        assert precious.exists()
+
+    def test_a_directory_goes_away_once_every_file_is_parked(self, monkeypatch, tmp_path):
+        folder = tmp_path / "shared"
+        folder.mkdir()
+        (folder / ".hsyncfolder").write_text(f"{uuid.uuid4()}\n", encoding="utf-8")
+        _write(folder, "docs/sub/a.txt", b"a")
+        _write(folder, "docs/.hsynckeep", b"")
+
+        result = self._run(monkeypatch, tmp_path, folder, "docs")
+
+        assert result.exit_code == 0, result.output
+        assert not (folder / "docs").exists()
+
+    def test_a_directory_over_the_trash_bound_keeps_the_rest(self, monkeypatch, tmp_path):
+        folder = tmp_path / "shared"
+        folder.mkdir()
+        (folder / ".hsyncfolder").write_text(f"{uuid.uuid4()}\n", encoding="utf-8")
+        for name in ("a", "b", "c"):
+            _write(folder, f"docs/{name}.txt", name.encode())
+        monkeypatch.setattr("hsync_client.sync.trash.TREE_TRASH_MAX_FILES", 1)
+
+        result = self._run(monkeypatch, tmp_path, folder, "docs")
+
+        assert result.exit_code == 1
+        assert "2 left in place" in result.output
+        assert len(list((folder / "docs").iterdir())) == 2
+
+    def test_a_directory_in_a_never_synced_folder_is_kept(self, monkeypatch, tmp_path):
+        folder = tmp_path / "shared"
+        folder.mkdir()
+        kept = _write(folder, "docs/a.txt", b"a")
+
+        result = self._run(monkeypatch, tmp_path, folder, "docs")
+
+        assert result.exit_code == 1
+        assert kept.exists()
+
 
 class TestSyncCycle:
     """The write path: a deletion the cycle applies parks the bytes first."""
@@ -700,6 +754,19 @@ class TestSyncCycle:
         assert not target.exists()
         store = TrashStore(folder, settings=TrashSettings(enabled=True, root=tmp_path / "trash"))
         assert [item.entry["relpath"] for item in store.entries()] == ["gone.txt"]
+
+    def test_a_file_edited_after_the_scan_is_not_deleted(self, monkeypatch, tmp_path):
+        folder = tmp_path / "shared"
+        folder.mkdir()
+        (folder / ".hsyncfolder").write_text(f"{uuid.uuid4()}\n", encoding="utf-8")
+        target = _write(folder, "gone.txt", b"edited since")
+        from hsync_common.models.file import File
+
+        scanned = File(str(target), sha256sum="0" * 64)
+        deleted, _guard = self._run(monkeypatch, tmp_path, folder, [scanned])
+
+        assert deleted == 0
+        assert target.read_bytes() == b"edited since"
 
     def test_with_the_setting_off_the_file_is_only_unlinked(self, monkeypatch, tmp_path):
         folder = tmp_path / "shared"

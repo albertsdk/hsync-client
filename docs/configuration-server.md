@@ -11,7 +11,7 @@ Options for connecting to a central HSYNC Server.
 |---|---|---|
 | `--server-url` | Server URL: `https://…[/path]` or a bare `HOST[:PORT]` (HTTPS implied, port `9753`); required unless `HSYNC_SERVER_URL` is set | `HSYNC_SERVER_URL` |
 | `-b, --bucket` | Bucket name | (required; CLI only) |
-| `--ca-cert` | CA certificate for a self-signed server; replaces the system CA store | — |
+| `--ca-cert` | CA certificate for a self-signed server; replaces the system CA store. The client stops at startup if the file cannot be loaded | — |
 | `--server-trust` | TLS trust policy: `auto`, `chain`, `ask`, `accept-new`, `strict`, `none` | `chain` |
 | `--server-fingerprint` | Pin the server certificate fingerprint (`sha256:<hex>` or bare hex; up to two for a rotation) | — |
 | `--server-tofu` | Trust the server certificate on first use | `false` |

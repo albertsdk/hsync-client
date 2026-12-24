@@ -25,6 +25,7 @@ from time import monotonic
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol
 
+from hsync_common.coercion import is_strict_int
 from hsync_common.hashing import sha256_hex
 from hsync_common.ids import is_valid_cid
 from hsync_common.models.file import File
@@ -360,11 +361,7 @@ class P2PInventoryStore:
         """
         if not is_valid_cid(cid):
             raise ValueError("invalid publisher CID")
-        if (
-            not isinstance(serve_slots, int)
-            or isinstance(serve_slots, bool)
-            or not 0 <= serve_slots <= P2P_SERVE_SLOTS_MAX
-        ):
+        if not is_strict_int(serve_slots, maximum=P2P_SERVE_SLOTS_MAX):
             raise ValueError("invalid serve_slots")
         owner_token = token or secrets.token_urlsafe(32)
         if not owner_token:
@@ -480,13 +477,7 @@ class P2PInventoryStore:
 
     @staticmethod
     def _wire_counter(value: object) -> int:
-        return (
-            int(value)
-            if isinstance(value, int)
-            and not isinstance(value, bool)
-            and 0 <= value <= P2P_WIRE_INT_MAX
-            else 0
-        )
+        return value if is_strict_int(value, maximum=P2P_WIRE_INT_MAX) else 0
 
     def reject_session(
         self,
@@ -1062,9 +1053,3 @@ class P2PInventoryStore:
                     "inventory_holders",
                 )
             )  # type: ignore[return-value]
-
-
-class _PublisherWebSocket(Protocol):
-    async def send(self, message: str) -> object: ...
-
-    async def close(self, code: int = 1000, reason: str = "") -> object: ...

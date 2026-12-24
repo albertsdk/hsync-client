@@ -8,11 +8,9 @@ This module provides WebSocket connection management and event handling
 for real-time synchronization with the server.
 """
 
-import asyncio
 import ssl
 import sys
 from asyncio import (
-    AbstractEventLoop,
     CancelledError,
     Task,
     create_task,
@@ -20,13 +18,13 @@ from asyncio import (
     run_coroutine_threadsafe,
     sleep,
     to_thread,
-    wait_for,
 )
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from functools import partial
 from json import JSONDecodeError, dumps, loads
 from random import uniform
+from time import monotonic
 from typing import Any, NoReturn, cast
 from urllib.parse import urlsplit
 
@@ -50,11 +48,8 @@ from hsync_client.config.constants import (
     ActionLabel,
 )
 from hsync_client.config.model import CONFIG, get_api_key
-from hsync_client.net.watch import (
-    NetworkChangeMonitor,
-    NetworkSignature,
-    get_network_monitor,
-)
+from hsync_client.net.tls import pin_websocket_certificate
+from hsync_client.net.watch import NetworkWaker
 from hsync_client.runtime.capabilities import adopt_remote_capabilities, local_capabilities
 from hsync_client.runtime.errors import WatcherStartError, WebSocketHandshakeError
 from hsync_client.runtime.pools import log_future_error
@@ -88,6 +83,11 @@ REALTIME_UPLOAD_MAX_WORKERS = 8
 
 _remote_upload_executor: ThreadPoolExecutor | None = None
 
+# Shortest authenticated session (seconds) that proves the event channel healthy.
+# Each reconnect runs a full sync, so a channel that dies sooner is flapping and
+# keeps growing the reconnect backoff.
+CHANNEL_HEALTHY_MIN_SESSION_S = 10.0
+
 
 def _get_remote_upload_executor() -> ThreadPoolExecutor:
     """Return the process-wide realtime-upload pool (lazy singleton).
@@ -119,18 +119,9 @@ def _verify_server_wss_fingerprint(websocket: Any, expected_fingerprint: str) ->
     emits a ``fingerprint_changed`` event (scope ``server``) so a GUI can prompt,
     and returns ``False`` — the caller then refuses the connection.
     """
-    from hsync_common.ssl_utils import fingerprint_from_der
-
-    from hsync_client.net.tls import verify_peer_cert_fingerprint, websocket_ssl_object
-
-    ssl_object = websocket_ssl_object(websocket)
-    if verify_peer_cert_fingerprint(ssl_object, expected_fingerprint):
+    ok, observed = pin_websocket_certificate(websocket, expected_fingerprint)
+    if ok:
         return True
-    observed = ""
-    if ssl_object is not None:
-        der = ssl_object.getpeercert(binary_form=True)
-        if der:
-            observed = fingerprint_from_der(der)
     log.error("Server WSS certificate fingerprint mismatch; refusing connection")
     emit_event(
         UiEventName.fingerprint_changed,
@@ -172,7 +163,7 @@ def _refuse_event_channel(reason: str) -> NoReturn:
     raise WebSocketHandshakeError(reason)
 
 
-async def remote_events() -> None:
+async def remote_events() -> float:
     """
     Handle continuous synchronization via WebSocket events.
 
@@ -182,6 +173,10 @@ async def remote_events() -> None:
     changes and broadcast them to other clients.
 
     This function runs until the WebSocket connection is closed.
+
+    Returns:
+        How long the authenticated channel was in use, in seconds. A channel that
+        never got that far raises instead.
     """
     log.info("Continuous sync starting…")
 
@@ -288,6 +283,7 @@ async def remote_events() -> None:
             f"'{CONFIG['LOCAL_BUCKET']}', server events at {api_base}"
         )
 
+        session_started = monotonic()
         try:
             # Main event loop - process incoming WebSocket messages
             await _process_remote_events(websocket, bucket)
@@ -299,15 +295,11 @@ async def remote_events() -> None:
                 log.warning(f"Connection closed: {reason}")
             else:
                 log.warning("Connection closed.")
-            set_link_status("waiting")
         except Exception as e:
-            # Unexpected error during event processing. The event channel is gone
-            # either way, so the status must stop claiming a live link: the
-            # reconnect loop retries and re-reports "connected" once the sync
-            # succeeds again.
+            # Unexpected error during event processing: the channel is gone as if
+            # it had been closed, and the reconnect loop retries it.
             log.error(f"Exception: {e}")
             emit_event(UiEventName.error, message=f"Exception: {e}")
-            set_link_status("waiting")
         finally:
             event_queue.stop()
             queue_task.cancel()
@@ -318,6 +310,7 @@ async def remote_events() -> None:
             except Exception:
                 pass  # Task was cancelled
             watcher.stop()
+        return monotonic() - session_started
 
 
 # Inbound dispatch context for Remote sync: no slave-handler echo
@@ -509,51 +502,8 @@ def _reconnect_delay(base: float, attempts: int) -> float:
     return uniform(0, max(cap, base))
 
 
-class _ReconnectWaker:
-    """Turn a network-change notification into an interruptible backoff sleep.
-
-    The reconnect loop sleeps up to ``RECONNECT_DELAY_MAX`` between attempts, but
-    a link that comes back is usually usable long before that window expires: the
-    monitor's notification ends the sleep at once. Subscribing in the constructor
-    and unsubscribing in :meth:`close` keeps the callback from outliving the loop
-    that owns the event.
-    """
-
-    def __init__(self, loop: AbstractEventLoop) -> None:
-        """Subscribe to the shared network monitor for *loop*."""
-        self._loop = loop
-        self._event = asyncio.Event()
-        self._monitor: NetworkChangeMonitor = get_network_monitor()
-        self._monitor.subscribe(self._on_change)
-
-    def _on_change(self, signature: NetworkSignature) -> None:
-        """Wake the loop when the link is back (runs on the monitor thread)."""
-        if not signature.online:
-            return
-        try:
-            self._loop.call_soon_threadsafe(self._event.set)
-        except RuntimeError:
-            # The loop is already shutting down: nothing left to wake.
-            return
-
-    async def wait(self, delay: float) -> bool:
-        """Wait up to *delay* seconds; ``True`` when a network change woke it."""
-        # Clear first: a change that arrived while the link was healthy must not
-        # cut the next backoff short for no reason.
-        self._event.clear()
-        try:
-            await wait_for(self._event.wait(), timeout=delay)
-        except TimeoutError:
-            return False
-        return True
-
-    def close(self) -> None:
-        """Unsubscribe from the monitor (idempotent)."""
-        self._monitor.unsubscribe(self._on_change)
-
-
 async def _reconnect_backoff(
-    attempts: int, *, log_msg: str, waker: _ReconnectWaker | None = None
+    attempts: int, *, log_msg: str, waker: NetworkWaker | None = None
 ) -> int:
     """Compute, log and wait the next reconnect delay; return the new attempts.
 
@@ -566,8 +516,55 @@ async def _reconnect_backoff(
     log.info(log_msg.format(delay=delay))
     if waker is None:
         await sleep(delay)
-    elif await waker.wait(delay):
+    elif await waker.wait(delay, fresh=True):
         log.info("Network link is back; retrying the server connection now")
+    return attempts
+
+
+async def _event_channel_cycle(attempts: int, waker: NetworkWaker) -> int:
+    """Run the event channel until it ends, then wait out the reconnect backoff.
+
+    Every way the channel can end shares one counter, separate from the one of
+    the REST sync: the sync succeeds before each attempt, so it says nothing
+    about the channel. Only a session of ``CHANNEL_HEALTHY_MIN_SESSION_S``
+    restarts the backoff.
+
+    Args:
+        attempts: Consecutive channel failures so far.
+        waker: Ends the wait when the network comes back.
+
+    Returns:
+        The updated number of consecutive failures.
+    """
+    healthy = False
+    try:
+        healthy = await remote_events() >= CHANNEL_HEALTHY_MIN_SESSION_S
+        if healthy:
+            attempts = 0
+        log_msg = "WebSocket disconnected; reconnecting in {delay:.1f}s…"
+    except WatcherStartError:
+        # The local watcher could not start (inotify kernel limits). The parsable
+        # [WATCHER ERROR] line and the remediation hint were already logged at the
+        # watcher start site.
+        log_msg = "Watcher start failed; reconnecting in {delay:.1f}s…"
+    except WebSocketHandshakeError:
+        # Certificate fingerprint, authentication or protocol version refused.
+        log_msg = "WebSocket handshake refused; reconnecting in {delay:.1f}s…"
+    except ConnectionClosed:
+        log_msg = "WebSocket disconnected; reconnecting in {delay:.1f}s…"
+    except Exception as e:
+        log.error(f"Event channel error: {e}")
+        log_msg = "Reconnecting in {delay:.1f}s…"
+
+    # The periodic resync keeps running during the wait: with the channel marked
+    # down, its REST rounds do not report a live link.
+    set_event_channel_ready(False)
+    set_link_status("waiting")
+    attempts = await _reconnect_backoff(attempts, log_msg=log_msg, waker=waker)
+    if healthy:
+        # A channel that worked is expected back: the next sync, possibly long,
+        # reports "connected" as the first one does.
+        set_event_channel_ready(True)
     return attempts
 
 
@@ -577,20 +574,17 @@ async def remote_connect() -> None:
 
     Performs initial sync, optionally starts periodic resync,
     then enters continuous event monitoring. Automatically
-    reconnects on connection loss after configured delay.
+    reconnects on connection loss after a growing delay.
     Cancels previous resync task before creating a new one.
     """
     global _resync_task
 
     # The backoff below is bounded by RECONNECT_DELAY_MAX, but a link that comes
     # back must be retried at once: the waker ends the sleep on a network change.
-    waker = _ReconnectWaker(get_running_loop())
+    waker = NetworkWaker(get_running_loop(), online_only=True)
 
     _attempts = 0
-    # Handshake refusals accumulate their own backoff: a successful REST sync in
-    # the same iteration resets ``_attempts``, so a refused event channel would
-    # otherwise retry at the base delay forever.
-    _handshake_attempts = 0
+    _channel_attempts = 0
     try:
         while True:
             try:
@@ -606,7 +600,7 @@ async def remote_connect() -> None:
                 await sync()
 
                 # A completed sync proves the server link works: drop the outage's
-                # accumulated backoff so the next failure retries promptly instead
+                # accumulated backoff so the next outage retries promptly instead
                 # of waiting out a delay earned by a failure that is already gone.
                 _attempts = 0
 
@@ -622,43 +616,8 @@ async def remote_connect() -> None:
                 if CONFIG["RESYNC"]:
                     _resync_task = create_task(resync())
 
-                # Enter continuous event monitoring
-                await remote_events()
-
-                # The channel was established and then ended: the handshake
-                # works, so the refusal backoff restarts from the base delay.
-                _handshake_attempts = 0
-
-            except WatcherStartError:
-                # The local watcher could not start (inotify kernel limits). The
-                # parsable [WATCHER ERROR] line and the remediation hint were already
-                # logged at the watcher start site; the exponential backoff below is
-                # the dedicated retry policy — a kernel limit cannot clear by
-                # reconnecting at the normal cadence.
-                _attempts = await _reconnect_backoff(
-                    _attempts,
-                    log_msg="Watcher start failed; reconnecting in {delay:.1f}s…",
-                    waker=waker,
-                )
-
-            except ConnectionClosed:
-                # WebSocket disconnected - wait before reconnecting
-                _attempts = await _reconnect_backoff(
-                    _attempts,
-                    log_msg="WebSocket disconnected; reconnecting in {delay:.1f}s…",
-                    waker=waker,
-                )
-
-            except WebSocketHandshakeError:
-                # The server refused the event channel (certificate fingerprint,
-                # authentication or protocol version). Retrying immediately would
-                # hammer a server that keeps refusing, so back off with its own
-                # counter — the sync above succeeded, so ``_attempts`` is reset.
-                _handshake_attempts = await _reconnect_backoff(
-                    _handshake_attempts,
-                    log_msg="WebSocket handshake refused; reconnecting in {delay:.1f}s…",
-                    waker=waker,
-                )
+                # Continuous event monitoring, then the channel's own backoff
+                _channel_attempts = await _event_channel_cycle(_channel_attempts, waker)
 
             except Exception as e:
                 # Unexpected error - log and retry (transient failures never end

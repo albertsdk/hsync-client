@@ -23,26 +23,26 @@ class TestPendingDeleteCoverage:
 
     def test_a_directory_losing_files_is_being_emptied(self):
         handler = self._handler()
-        handler._pending_delete_set = {("/bucket/Music/i_o/1.mp3", False)}
+        handler._deletes._seen = {("/bucket/Music/i_o/1.mp3", False)}
         assert handler._is_covered_by_pending_delete("/bucket/Music/i_o")
 
     def test_a_directory_whose_subdirectory_is_deleted_is_covered(self):
         handler = self._handler()
-        handler._pending_delete_dir_paths = {"/bucket/Music/i_o"}
+        handler._deletes._dir_paths = {"/bucket/Music/i_o"}
         assert handler._is_covered_by_pending_delete("/bucket/Music")
 
     def test_a_directory_below_a_deleted_one_is_covered(self):
         handler = self._handler()
-        handler._pending_delete_dir_paths = {"/bucket/Music"}
+        handler._deletes._dir_paths = {"/bucket/Music"}
         assert handler._is_covered_by_pending_delete("/bucket/Music/i_o/1.mp3")
 
     def test_a_sibling_directory_is_not_covered(self):
         handler = self._handler()
-        handler._pending_delete_set = {("/bucket/Music/i_o/1.mp3", False)}
+        handler._deletes._seen = {("/bucket/Music/i_o/1.mp3", False)}
         assert not handler._is_covered_by_pending_delete("/bucket/Music/i_o2")
 
     def test_a_sibling_prefix_is_not_covered(self):
         """Component-aware: /bucket/Music2 is not inside /bucket/Music."""
         handler = self._handler()
-        handler._pending_delete_set = {("/bucket/Music2/1.mp3", False)}
+        handler._deletes._seen = {("/bucket/Music2/1.mp3", False)}
         assert not handler._is_covered_by_pending_delete("/bucket/Music")

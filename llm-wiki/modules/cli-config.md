@@ -27,9 +27,10 @@ How flags/env become the running `CONFIG`, and how `run_sync` drives a session.
 
 **Precedence and sources**
 - Precedence is CLI > env > (autotune) > default; the `_get_*_value` resolvers in `hsync_client/config/build.py` implement it and tag provenance. `--env-file` is the only dotenv path (`./.env` is never auto-loaded) and only fills `EnvSettings` fields; bucket, path, direction, subcommand, `--prefer-master`, `--server-url` stay CLI-only.
+- An invalid `HSYNC_*` value ends every command with one `Error: invalid configuration: …` line and `ExitCode.FATAL`: `hsync_client/cli/app.py::run` formats it with `hsync_client/config/model.py::describe_settings_error`. `EnvSettings` sets `hide_input_in_errors`, because the input of a model-level error is the raw environment with the secrets in plain text.
 - Secrets are never plain CLI flags: env (`HSYNC_API_KEY`, `HSYNC_P2P_PASSPHRASE`, `HSYNC_P2P_KEY`) or hidden `--*-fd` options for a parent process. Setting both p2p forms is an error; a passphrase is derived to the group key.
 - `--server-url` accepts a full `https://…` URL or bare `HOST[:PORT]`; non-HTTPS is a usage error; there is no `--port`. `server` with no URL from flag, shell env or `--env-file` fails at parse time (`typer.BadParameter`), before banner/logging/`run_sync`.
-- Server port: an address left on the default port is probed on it, then on `SERVER_FALLBACK_PORT` (reverse-proxy case); an explicit non-default port is never second-guessed (`hsync_client/config/runtime_resolvers.py::_resolve_server_port`).
+- Server port: an address left on the default port is probed on it, then on `SERVER_FALLBACK_PORT` (reverse-proxy case); an explicit non-default port is never second-guessed (`hsync_client/config/runtime_resolvers.py::_resolve_server_port`). The probe verifies the certificate (`--ca-cert` or the system CAs) only under the `chain` policy: the others evaluate the pin later, on the chosen port. An unreadable `--ca-cert` ends the run at startup.
 - `--once` is the only run-mode knob (`continuous=False`, also feeds p2p `ONE_SHOT`). `--deletion-policy` is the only deletion control (names the outcome; validated before `run_sync`).
 - Group names (`--group`, `HSYNC_P2P_GROUP`) use the shared `hsync-common/hsync_common/path_validation.py::is_valid_group_name`, the same rule as the desktop, so an invalid value fails at startup instead of selecting the wrong group.
 - Rendezvous endpoints are normalized/parsed in strict mode by the shared `hsync-common/hsync_common/endpoint.py::parse_endpoint_list`; a CLI value replaces the whole env list; channel default port is applied so `a` and `a:443` are one destination (`hsync_client/cli/options.py::_build_rendezvous_servers`). No endpoints → mDNS only; otherwise mDNS **and** one rendezvous per endpoint over one shared `PeerManager`, so the election stays single.
@@ -42,7 +43,7 @@ How flags/env become the running `CONFIG`, and how `run_sync` drives a session.
 - Peer capabilities (serve blocks / fetch from peers / publish inventory) are each `role AND CLI AND env`, so a `--no-*` flag is always final (`hsync_client/p2p/peer_roles.py`).
 - `run_sync` takes the per-directory `InstanceLock` before the mode branch (refusal → `error(reason="startup")`, exit 1) and emits `ready` only *after* the lock — the desktop treats an exit before `ready` as startup failure.
 - Identity: p2p uses the persistent device identity as `CID`; remote mode mints a per-session random one (`hsync-common/hsync_common/ids.py::mint_cid`).
-- `_check_server_connectivity`: one-shot fails fast on an unreachable server; continuous (default) warns and lets `remote_connect` retry forever (p2p parity).
+- `_check_server_connectivity` applies the TLS policy of the REST requests (`hsync_client/utils/http.py::get_ssl_verify`): one-shot fails fast on an unreachable server; continuous (default) warns and lets `remote_connect` retry forever (p2p parity).
 - The verbose config dump is redacted (`hsync_client/main_logic.py::_safe_config_for_log`): keep secrets masked when adding keys.
 
 **Import/IO hygiene**

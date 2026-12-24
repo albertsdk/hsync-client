@@ -22,7 +22,7 @@ from hsync_client.state.tombstones import (
 )
 from hsync_client.telemetry.events import EventEmitter, emit_event, init_emitter
 from hsync_client.trust.pinning import PinStore, PinStoreError, default_pin_store_path
-from hsync_client.utils import safe_rmdir_if_empty
+from hsync_client.utils.paths import safe_rmdir_if_empty
 
 # ---------------------------------------------------------------------------
 # pinning.py

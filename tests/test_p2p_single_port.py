@@ -179,7 +179,7 @@ async def test_stop_p2p_serving_retires_role_before_dropping_clients():
 
                     # ADR-0027: the role is retired and the live realtime client
                     # is dropped (never served through the retired role).
-                    assert server._context() is None
+                    assert server._serving_context is None
                     msg = await asyncio.wait_for(conn.receive(), timeout=5)
                     assert msg.type in (WSMsgType.CLOSE, WSMsgType.CLOSED)
     finally:

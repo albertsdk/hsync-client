@@ -36,7 +36,8 @@ code in `hsync_client/trust/pinning.py` and `hsync_client/net/ssl_utils.py`.
   keeps random session CIDs (echo suppression only; the API key is the identity). Two instances on one host
   syncing the same bucket are the *same device* and cannot discover each other — use distinct device dirs.
 - **One process per synced directory**: `hsync_client/runtime/identity.py::InstanceLock` refuses a second
-  process on the same path (store races). The advisory lock lives outside the bucket so it never goes stale.
+  process on the same path (store races). The advisory lock lives outside the bucket, under the
+  state dir: `default_locks_dir` must not depend on the session (`$XDG_RUNTIME_DIR` is unset under cron).
 - **Sync-state reset lives in the client, never in a front-end**: the DB is client-owned and guarded by
   `InstanceLock`; a GUI cannot see a concurrent CLI/service sync (ADR-0004 forbids importing client
   internals). `hsync_client/state/reset.py::reset_folder_state` deletes rows, not the file. The desktop gates

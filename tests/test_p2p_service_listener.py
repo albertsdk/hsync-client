@@ -219,17 +219,15 @@ class TestServiceCallbacks:
 
     def test_remove_service_removes_peer(self):
         listener, pm = _listener_with_pm(group="team-a")
-        # The removal parser takes the substring after the *last* dash of the
-        # service name, so use a dash-less CID here.
-        listener._register_peer_from_info(_make_info(_full_props({b"cid": b"peercid1"})))
+        info = _make_info(_full_props({b"cid": b"peercid1"}))
+        listener._register_peer_from_info(info)
         assert "peercid1" in pm._peers
-        listener.remove_service(MagicMock(), _TYPE, "photos-peercid1." + _TYPE)
+        listener.remove_service(MagicMock(), _TYPE, info.name)
         assert "peercid1" not in pm._peers
 
-    def test_remove_service_malformed_name_is_noop(self):
+    def test_remove_service_unknown_name_is_noop(self):
         listener, pm = _listener_with_pm(group="team-a")
         listener._register_peer_from_info(_make_info(_full_props()))
-        # No dash in the service name: nothing to parse, nothing to remove.
         listener.remove_service(MagicMock(), _TYPE, "photos." + _TYPE)
         assert "peer-cid-1" in pm._peers
 
@@ -237,14 +235,16 @@ class TestServiceCallbacks:
         """Errors during peer removal must be logged, not propagated."""
         from unittest.mock import patch
 
-        listener, _pm = _listener_with_pm(goodbye_grace_s=0)
+        listener, _pm = _listener_with_pm(goodbye_grace_s=0, group="team-a")
+        info = _make_info(_full_props())
+        listener._register_peer_from_info(info)
         listener._peer_manager = MagicMock()
         listener._peer_manager.is_wss_connected.return_value = False
         listener._peer_manager.remove_peer.side_effect = RuntimeError("boom")
 
         with patch("hsync_client.p2p.rendezvous.mdns_listener.log") as mock_log:
             # Must not raise
-            listener.remove_service(MagicMock(), _TYPE, "photos-peer-cid-1." + _TYPE)
+            listener.remove_service(MagicMock(), _TYPE, info.name)
 
         # The error must be logged at debug level (the only log call in the except handler)
         assert mock_log.debug.called

@@ -190,9 +190,9 @@ def _isolate_device_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Ge
     """Keep every test away from the developer's real device identity and locks.
 
     The persistent device identity (``hsync_client.runtime.identity``) and the
-    per-directory instance lock default to OS state/runtime directories;
+    per-directory instance lock default to the OS state directory;
     without isolation, in-process runs (CliRunner) would read/write the real
-    ``~/.local/state/hsync`` and ``$XDG_RUNTIME_DIR/hsync``. Point both at a
+    ``~/.local/state/hsync``. Point both at a
     per-test temp dir, reset the identity cache around each test, and release
     any lock an in-process run forgot to release.
 
@@ -1152,7 +1152,7 @@ def _start_watch_client(
     The env is scrubbed of every pre-existing ``HSYNC_*`` variable so the
     developer's own configuration can never leak into the run; the instance-
     lock dir is per-test so lock files never land in the real
-    ``$XDG_RUNTIME_DIR``. The caller receives the :class:`subprocess.Popen`
+    state directory. The caller receives the :class:`subprocess.Popen`
     handle and must terminate it.
 
     ``log_path`` (optional) directs stderr to a temp file instead of

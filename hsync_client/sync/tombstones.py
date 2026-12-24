@@ -14,6 +14,7 @@ from hsync_client.config.constants import (
     ActionLabel,
 )
 from hsync_client.state import sync_state
+from hsync_client.state.local_plan import local_copy_changed
 from hsync_client.sync.collisions import _is_case_only_rename, _rename_abs_path, _replace_case_only
 from hsync_client.sync.paths import _parse_advertised_version
 from hsync_client.telemetry.events import (
@@ -21,6 +22,19 @@ from hsync_client.telemetry.events import (
     emit_event,
 )
 from hsync_client.utils.fs_ops import replace_with_retry
+
+
+def _content_key(file: File) -> tuple[str, int] | None:
+    """``(sha256, size)`` pairing key, or None for a file that must never pair.
+
+    Zero-byte files never pair: every empty file shares the same SHA-256, so two
+    unrelated empty paths would be indistinguishable (and moving an empty file
+    saves nothing over recreating it).
+    """
+    size = int(file.size or 0)
+    if not file.sha256sum or size <= 0:
+        return None
+    return file.sha256sum, size
 
 
 def split_rename_pairs(
@@ -41,22 +55,18 @@ def split_rename_pairs(
     Shared with the preview, so the plan a confirmation shows is the plan the
     run executes.
     """
-
-    # Zero-byte files are never paired: every empty file shares the same SHA-256,
-    # so two unrelated empty paths would be indistinguishable (and moving an
-    # empty file saves nothing over recreating it).
     by_content: dict[tuple[str, int], deque[File]] = {}
     for file in new_entries:
-        if not file.sha256sum or int(file.size or 0) <= 0:
-            continue
-        by_content.setdefault((file.sha256sum, int(file.size or 0)), deque()).append(file)
+        if (key := _content_key(file)) is not None:
+            by_content.setdefault(key, deque()).append(file)
 
     pairs: list[tuple[File, File]] = []
     paired: set[int] = set()
     remaining_old: list[File] = []
     for old_file in old_entries:
-        candidates = by_content.get((old_file.sha256sum or "", int(old_file.size or 0)))
-        if not old_file.sha256sum or int(old_file.size or 0) <= 0 or not candidates:
+        key = _content_key(old_file)
+        candidates = by_content.get(key) if key is not None else None
+        if not candidates:
             remaining_old.append(old_file)
             continue
         new_file = candidates.popleft()
@@ -84,6 +94,15 @@ def _apply_local_rename(old_file: File, new_file: File) -> bool:
         return False
     old_path = _rename_abs_path(old_path)
     new_path = _rename_abs_path(new_path)
+    # Same rule as the remote rename: the scan predates this move, so an edit made
+    # since then, on either path, sends the pair back to the ordinary actions.
+    source = File.get(old_path)
+    if source is None or source.sha256sum != new_file.sha256sum:
+        log.debug(f'[RENAME] "{old_path}" changed since the scan; downloading instead')
+        return False
+    if local_copy_changed(new_file, new_path):
+        log.debug(f'[RENAME] "{new_path}" changed since the scan; not replacing it')
+        return False
     try:
         Path(new_path).parent.mkdir(parents=True, exist_ok=True)
         if _is_case_only_rename(old_path, new_path):

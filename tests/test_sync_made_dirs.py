@@ -14,8 +14,8 @@ from unittest.mock import patch
 from hsync_common.models.file import File
 
 from hsync_client.transfer.download import _prepare_download_target
-from hsync_client.utils import consume_sync_made_dir, make_dirs_recorded
 from hsync_client.utils import paths as paths_mod
+from hsync_client.utils.paths import consume_sync_made_dir, make_dirs_recorded
 
 
 def test_only_the_missing_directories_are_recorded(tmp_path):

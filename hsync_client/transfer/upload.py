@@ -15,6 +15,8 @@ from uuid import uuid4
 
 from hsync_common.clock import parse_incoming_corrected_mtime
 from hsync_common.compression import (
+    compress_to_temp_file,
+    compression_level,
     should_compress,
 )
 from hsync_common.constants import (
@@ -49,7 +51,10 @@ from hsync_client.runtime.errors import (
     RateLimitedError,
     ServerError,
 )
-from hsync_client.runtime.retry import retry_on_transient_transfer_error
+from hsync_client.runtime.retry import (
+    retry_on_transient_transfer_error,
+    transfer_retry_params,
+)
 from hsync_client.state.sync_state import (
     abs_in_bucket,
     get_sync_state_store,
@@ -73,13 +78,11 @@ from hsync_client.telemetry.progress import (
 from hsync_client.transfer.common import (
     _apply_stat_metadata,
     _build_multipart_streaming,
-    _compress_to_temp_file,
     _emit_auth_error,
     _emit_transfer_failed,
     _file_already_settled,
     _record_synced_base,
     _suppress_temporary_conflict,
-    _transfer_retry_params,
     is_file_stable,
 )
 from hsync_client.transfer.delta import (
@@ -88,23 +91,12 @@ from hsync_client.transfer.delta import (
     upload_file_delta,
 )
 from hsync_client.transfer.download import server_error
-from hsync_client.utils import (
-    get_ssl_verify,
-    path_lock,
-)
-from hsync_client.utils import (
-    http_get as get,
-)
-from hsync_client.utils import (
-    http_patch as patch,
-)
-from hsync_client.utils import (
-    http_post as post,
-)
-from hsync_client.utils import (
-    upload_timeout as _upload_timeout,
-)
-from hsync_client.utils.http import parse_retry_after
+from hsync_client.utils.http import bucket_uri, get_ssl_verify, parse_retry_after
+from hsync_client.utils.http import http_get as get
+from hsync_client.utils.http import http_patch as patch
+from hsync_client.utils.http import http_post as post
+from hsync_client.utils.http import upload_timeout as _upload_timeout
+from hsync_client.utils.paths import path_lock
 
 # Upload streaming chunk size (multipart bodies, plain and compressed spool).
 # Derived from the shared small tier so the client and the master never drift on
@@ -142,7 +134,7 @@ def _get_upload_status(filename: str, sha256sum: str, size: int) -> tuple[str, i
         - offset: Number of bytes already uploaded (0 if new)
     """
     try:
-        uri = f"{CONFIG['API']['buckets']}/{CONFIG['REMOTE_BUCKET']}/files/upload-status"
+        uri = bucket_uri(CONFIG, "files/upload-status")
 
         params: dict[str, str | int] = {
             "filename": filename,
@@ -323,9 +315,9 @@ def delete_file_remote(file: File) -> None:
         ServerError: On a server-side error response (except 404: the file is
             already gone, which is the desired end state).
     """
-    from hsync_client.utils import get_ssl_verify, http_delete
+    from hsync_client.utils.http import get_ssl_verify, http_delete
 
-    uri = f"{CONFIG['API']['buckets']}/{CONFIG['REMOTE_BUCKET']}/files"
+    uri = bucket_uri(CONFIG, "files")
     filename = wire_relpath(file)
 
     p2p_mode = bool(CONFIG.get("P2P_MODE", False))
@@ -379,7 +371,7 @@ def rename_file_remote(old_file: File, new_file: File) -> dict | None:
         NetworkError: On a connection-level error.
         ServerError: On any other unexpected response.
     """
-    uri = f"{CONFIG['API']['buckets']}/{CONFIG['REMOTE_BUCKET']}/files"
+    uri = bucket_uri(CONFIG, "files")
     params: dict[str, str] = {
         "src": wire_relpath(old_file),
         "dst": wire_relpath(new_file),
@@ -539,10 +531,11 @@ def upload_file(
 def _dispatch_upload(file: File, permissions_only: bool) -> bool:
     """Run the retry-wrapped upload attempt for an already-stabilized file.
 
-    Returns ``False`` when the attempt fails after retries (the failure is also
-    logged and surfaced as a ``transfer_failed`` event), ``True`` otherwise.
+    Returns ``False`` when the attempt fails after retries or the peer refuses the
+    file (either way logged and surfaced as a ``transfer_failed`` event), ``True``
+    otherwise.
     """
-    max_attempts, min_wait, max_wait = _transfer_retry_params(CONFIG)
+    max_attempts, min_wait, max_wait = transfer_retry_params(CONFIG)
     attempt = retry_on_transient_transfer_error(max_attempts, min_wait, max_wait)(
         _upload_file_attempt
     )
@@ -550,7 +543,8 @@ def _dispatch_upload(file: File, permissions_only: bool) -> bool:
         # One logical upload attempt for the activity row, not one per retry:
         # every retry reuses the same transfer_id.
         with transfer_attempt(), path_lock(file.filepath):
-            attempt(file, permissions_only=permissions_only)
+            # Only an explicit False is a refusal the attempt already reported.
+            return attempt(file, permissions_only=permissions_only) is not False
     except (RequestException, ServerError, PermanentUploadError) as exc:
         log.error(
             f'Upload failed after retries for "{file.filepath}": {escape_loguru_markup(str(exc))}'
@@ -562,7 +556,6 @@ def _dispatch_upload(file: File, permissions_only: bool) -> bool:
             transfer_id=getattr(exc, "transfer_id", None),
         )
         return False
-    return True
 
 
 def _resolve_effective_version(file: File) -> FileVersion | None:
@@ -660,7 +653,7 @@ def patch_permissions_remote(
     Returns:
         True when the remote applied the change, False otherwise.
     """
-    uri = f"{CONFIG['API']['buckets']}/{CONFIG['REMOTE_BUCKET']}/files/permissions"
+    uri = bucket_uri(CONFIG, "files/permissions")
     params: dict[str, str] = {"filename": filename, "permissions": permissions}
     if mtime > 0:
         params["mtime"] = str(mtime)
@@ -817,12 +810,12 @@ def _handle_upload_conflict_response(file: File, response) -> bool:
     return False
 
 
-def _handle_upload_response(file: File, response, t0: float) -> None:
+def _handle_upload_response(file: File, response, t0: float) -> bool:
     """Handle the shared upload response cases (201/200/401/403/409/≥500/other).
 
     Used by both the compressed and the streaming-multipart upload branches;
     the streaming branch handles the ``202`` partial-upload case itself before
-    delegating here.
+    delegating here. Returns ``False`` when the peer refused the file.
     """
     status = response.status_code
     match status:
@@ -848,14 +841,16 @@ def _handle_upload_response(file: File, response, t0: float) -> None:
             # with the matching terminal event (the auth prompt is a separate
             # signal, not a substitute).
             _emit_transfer_failed("upload", file.filepath, "authentication failed")
+            return False
         case 403:
             # The server names the refusal (e.g. a storage or bucket quota): show
             # it, since "access denied" alone sends the user to the wrong fix.
             reason = _server_error_message(response) or "access denied"
             log.error(f'Access denied uploading "{file.filepath}": {escape_loguru_markup(reason)}')
             _emit_transfer_failed("upload", file.filepath, reason)
+            return False
         case 409:
-            _handle_upload_conflict_response(file, response)
+            return not _handle_upload_conflict_response(file, response)
         case 429:
             # Transient: the server rate-limited the upload. Raise a retryable
             # error (not a permanent 4xx) so the wrapper waits and re-attempts
@@ -882,6 +877,7 @@ def _handle_upload_response(file: File, response, t0: float) -> None:
             raise PermanentUploadError(
                 f'Upload rejected (HTTP {code}) for "{file.filepath}": {body}'
             )
+    return True
 
 
 def _server_error_message(response: Any) -> str:
@@ -953,8 +949,8 @@ def _resolve_upload_status(file: File, filename: str, permissions_only: bool) ->
     return _get_upload_status(filename, file.sha256sum, file.size)
 
 
-def _upload_compressed(file: File, data: dict, headers: dict, uri: str, t0: float) -> bool:
-    """Try the compressed upload; True when handled, False to fall back.
+def _upload_compressed(file: File, data: dict, headers: dict, uri: str, t0: float) -> bool | None:
+    """Try the compressed upload; the response outcome, or None to fall back.
 
     On a fall-back the ``compressed`` form fields are removed so the peer does not
     try to zstd-decompress the raw bytes.
@@ -962,7 +958,9 @@ def _upload_compressed(file: File, data: dict, headers: dict, uri: str, t0: floa
     # Compress STREAMING to a temporary file (memory stays bounded by one chunk),
     # then send it as a regular file part: a real file object lets requests frame
     # the multipart body with an exact Content-Length while streaming from disk.
-    compressed_tmp = _compress_to_temp_file(file.filepath)
+    compressed_tmp = compress_to_temp_file(
+        file.filepath, level=compression_level(transfer_type="upload"), prefix="hsync-upload-"
+    )
     try:
         compressed_size = Path(compressed_tmp).stat().st_size
         if file.size and compressed_size >= file.size:
@@ -973,7 +971,7 @@ def _upload_compressed(file: File, data: dict, headers: dict, uri: str, t0: floa
                 f"({format_bytes(compressed_size)} >= {format_bytes(file.size)}); "
                 "sending the original"
             )
-            return False
+            return None
         if file.size:
             compression_ratio = compressed_size / file.size * 100
             log.debug(
@@ -1010,9 +1008,8 @@ def _upload_compressed(file: File, data: dict, headers: dict, uri: str, t0: floa
                 f"Compressed upload was only partially received for "
                 f'"{file.filepath}"; retrying uncompressed'
             )
-            return False
-        _handle_upload_response(file, response, t0)
-        return True
+            return None
+        return _handle_upload_response(file, response, t0)
     finally:
         with suppress(OSError):
             remove(compressed_tmp)
@@ -1020,7 +1017,7 @@ def _upload_compressed(file: File, data: dict, headers: dict, uri: str, t0: floa
 
 def _upload_standard(
     file: File, data: dict, headers: dict, uri: str, offset: int, t0: float
-) -> None:
+) -> bool:
     """Stream the multipart body directly from disk (no full buffer in RAM)."""
     ul_bw_limit = CONFIG.get("MAX_BANDWIDTH_UPLOAD")
     boundary = uuid4().hex
@@ -1054,30 +1051,33 @@ def _upload_standard(
             f"{format_bytes(new_offset)} uploaded; re-probing and retrying"
         )
         raise ServerError(f"Upload accepted partially; resuming from offset {new_offset}")
-    _handle_upload_response(file, response, t0)
+    return _handle_upload_response(file, response, t0)
 
 
-def _upload_file_attempt(file: File, permissions_only: bool = False) -> None:
+def _upload_file_attempt(file: File, permissions_only: bool = False) -> bool:
     """Run one upload attempt under its own transfer id."""
     with transfer_attempt() as transfer_id:
         try:
-            _upload_file_attempt_inner(file, permissions_only=permissions_only)
+            return _upload_file_attempt_inner(file, permissions_only=permissions_only)
         except Exception as exc:
             exc.transfer_id = transfer_id  # type: ignore[attr-defined]
             raise
 
 
-def _upload_file_attempt_inner(file: File, permissions_only: bool = False) -> None:
+def _upload_file_attempt_inner(file: File, permissions_only: bool = False) -> bool:
     """
     Perform a single upload attempt with resume support.
 
     Transient failures are raised (``RequestException`` for connection-level
     errors, ``ServerError`` for 5xx) so the caller's retry policy can react;
     permanent local errors (missing file, permission denied) are logged and
-    swallowed.
+    reported.
 
     Args:
         file: File object to upload.
+
+    Returns:
+        ``False`` when the file did not reach the peer, ``True`` otherwise.
 
     Raises:
         RequestException: On a connection-level error (retryable).
@@ -1086,7 +1086,7 @@ def _upload_file_attempt_inner(file: File, permissions_only: bool = False) -> No
     t0 = monotonic()
     try:
         # Prepare upload request
-        uri = f"{CONFIG['API']['buckets']}/{CONFIG['REMOTE_BUCKET']}/files"
+        uri = bucket_uri(CONFIG, "files")
         # Bucket-relative and POSIX-separated (the wire contract rejects
         # backslashes); ``path`` is the subdirectory, ``filename`` the full
         # relative path used by the status/delta probes.
@@ -1111,7 +1111,7 @@ def _upload_file_attempt_inner(file: File, permissions_only: bool = False) -> No
         _self_record_local_edit(file)
 
         if delta_ctx is not None and _try_delta_upload(file, delta_ctx, t0):
-            return
+            return True
 
         # Check for resumable upload. Permission-only uploads always probe (their
         # fast path depends on learning the peer already holds the content); small
@@ -1127,13 +1127,13 @@ def _upload_file_attempt_inner(file: File, permissions_only: bool = False) -> No
                 log.debug(f'"{file.filepath}" (already present on server)')
                 _record_synced_base(file, vclock=_resolve_local_vclock(file))
                 emit_completed_transfer("upload", file.filepath, file.size or 0)
-                return
+                return True
             # A permission-only chmod: try the metadata-only endpoint first
             # (no bytes cross the wire). When the peer does not expose it,
             # fall through with a full upload so the same-SHA branch applies
             # the new mode (and re-broadcasts); the bytes are skipped there.
             if _patch_permissions_only(file, filename):
-                return
+                return True
             log.debug(f'"{file.filepath}" (already present — converging metadata)')
             offset = 0
 
@@ -1165,7 +1165,7 @@ def _upload_file_attempt_inner(file: File, permissions_only: bool = False) -> No
         log.debug(f"        URI: {uri}")
         # safe_json_for_log escapes loguru markup but does NOT redact secrets:
         # the Authorization header (API key / P2P key) must be masked.
-        from hsync_client.utils import redact_headers
+        from hsync_client.utils.http import redact_headers
 
         log.debug(f"     Header: {safe_json_for_log(redact_headers(CONFIG['REQUEST_HEADERS']))}")
         log.debug(f"       data: {safe_json_for_log(data)}")
@@ -1178,12 +1178,16 @@ def _upload_file_attempt_inner(file: File, permissions_only: bool = False) -> No
             and should_compress(file.filepath, file.size, transfer_type="upload")
         )
         headers = dict(CONFIG["REQUEST_HEADERS"])
-        if use_compression and _upload_compressed(file, data, headers, uri, t0):
-            return
-        _upload_standard(file, data, headers, uri, offset, t0)
+        if use_compression:
+            outcome = _upload_compressed(file, data, headers, uri, t0)
+            if outcome is not None:
+                return outcome
+        return _upload_standard(file, data, headers, uri, offset, t0)
     except FileNotFoundError:
         log.error(f'File not found: "{file.filepath}"')
         _emit_transfer_failed("upload", file.filepath, "the local file disappeared while uploading")
+        return False
     except PermissionError:
         log.error(f'Permission denied reading: "{file.filepath}"')
         _emit_transfer_failed("upload", file.filepath, "permission denied reading the local file")
+        return False

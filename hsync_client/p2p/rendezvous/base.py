@@ -28,7 +28,7 @@ Consumers: ``hsync-client`` (p2p handler, the two rendezvous plans, tests).
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, Protocol, TypedDict, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, TypedDict
 
 from hsync_common.protocol.pairing import endpoint_pin_key
 from hsync_common.protocol.tls_trust import TrustPolicy
@@ -41,6 +41,7 @@ from hsync_client.config.constants import (
     RENDEZVOUS_REFRESH_INTERVAL,
 )
 from hsync_client.net.utils import address_family, get_local_addresses
+from hsync_client.net.watch import NetworkChangeMonitor, NetworkSignature, get_network_monitor
 from hsync_client.p2p.peer_roles import serve_blocks
 from hsync_client.p2p.peers import PeerManager
 from hsync_client.trust.prompt import build_trust_prompt
@@ -57,13 +58,12 @@ __all__ = [
 ]
 
 
-@runtime_checkable
 class RendezvousPlan(Protocol):
     """Rendezvous-agnostic surface consumed by the p2p sync core."""
 
     @property
     def port(self) -> int:
-        """TCP port this node serves on when it becomes master (0 = auto)."""
+        """TCP port this node serves on when it becomes master."""
         ...
 
     @property
@@ -183,8 +183,7 @@ class RendezvousPlan(Protocol):
         ...
 
 
-@runtime_checkable
-class RendezvousSource(Protocol):
+class RendezvousSource(RendezvousPlan, Protocol):
     """The ``rdv/1`` surface a combined plan drives, for one node or several.
 
     One implementation is a single :class:`~hsync_client.p2p.rendezvous.rdv.RdvRendezvous`;
@@ -206,22 +205,8 @@ class RendezvousSource(Protocol):
         """
         ...
 
-    def stop(self) -> None:
-        """Stop the lease loop(s) and release the transport resources."""
-        ...
-
     def log_peer_count(self) -> None:
         """Log the alive-peer count once per rendezvous window."""
-        ...
-
-    def update_endpoint_ready(
-        self, ready: bool, *, bound_families: frozenset[int] | None = None
-    ) -> None:
-        """Publish (or retract) this node's data-plane endpoint."""
-        ...
-
-    def endpoint_published(self) -> bool:
-        """True once the data-plane endpoint reached every source that can carry it."""
         ...
 
     def source_disabled(self) -> bool:
@@ -236,50 +221,6 @@ class RendezvousSource(Protocol):
         already-serving peer. Bounded by the source's own grace, so an
         unreachable rendezvous never blocks a lone node from serving.
         """
-        ...
-
-    def update_server_ready(self, *, bound_families: frozenset[int] | None = None) -> None:
-        """Publish that the local master server is ready to accept peers."""
-        ...
-
-    def update_server_not_ready(self) -> None:
-        """Publish that the local master server is no longer ready."""
-        ...
-
-    def set_connected_clients(self, count: int) -> None:
-        """Publish the number of currently connected peer clients."""
-        ...
-
-    def set_connected_clients_provider(self, provider: Callable[[], int] | None) -> None:
-        """Install a callback that yields the live connected-client count."""
-        ...
-
-    def request_sample(self) -> None:
-        """Run one ``query`` round now instead of at the next cadence tick."""
-        ...
-
-    def set_master_eligibility(self, eligible: bool) -> None:
-        """Advertise or withdraw this node's master candidacy."""
-        ...
-
-    def refresh_election_advertisement(self) -> None:
-        """Re-announce the election flags."""
-        ...
-
-    def relay_dialer(self, target_cid: str) -> Any:
-        """A data-relay tunnel factory towards *target_cid*, or ``None``."""
-        ...
-
-    def relay_acceptor(self, local_port: int) -> Any:
-        """A data-relay listener feeding the local master, or ``None``."""
-        ...
-
-    def direct_tunnel(self, target_cid: str, candidates: Any, cert_fingerprint: str | None) -> Any:
-        """A direct (hole-punched QUIC) tunnel to *target_cid*, or ``None``."""
-        ...
-
-    def direct_acceptor(self, local_port: int) -> Any:
-        """A direct-tier listener feeding the local master, or ``None``."""
         ...
 
 
@@ -297,8 +238,15 @@ class RendezvousPlanState:
     """
 
     _port: int
-    _peer_manager: PeerManager | None
-    _connected_clients_provider: Callable[[], int] | None
+    # Runtime state every plan starts with; class-level defaults (all immutable)
+    # replace the identical assignment each constructor used to repeat.
+    _peer_manager: PeerManager | None = None
+    _connected_clients_provider: Callable[[], int] | None = None
+    _running = False
+    _server_ready = False
+    _endpoint_ready = False
+    _connected_clients = 0
+    _network_monitor: NetworkChangeMonitor | None = None
     # Shared configuration every plan holds (identical values across plans), so
     # one PeerManager can be built for either plan or for a combined plan.
     _cid: str
@@ -321,7 +269,7 @@ class RendezvousPlanState:
     _bound_families: frozenset[int] = frozenset({4})
     # Whether the plan has already announced the rendezvous wait, so a continuous
     # run logs it once at INFO and every later wake-up at DEBUG.
-    _rendezvous_announced: bool
+    _rendezvous_announced = False
 
     def _announce_wait(self, timeout: float) -> None:
         """Log the rendezvous wait: once at INFO, then at DEBUG.
@@ -335,6 +283,20 @@ class RendezvousPlanState:
             self._rendezvous_announced = True
         else:
             log.debug(f"Waiting {timeout}s for peer rendezvous...")
+
+    def _watch_network(self) -> None:
+        """Subscribe ``_on_network_change`` to the process-wide network monitor."""
+        self._network_monitor = get_network_monitor()
+        self._network_monitor.subscribe(self._on_network_change)
+
+    def _unwatch_network(self) -> None:
+        """Drop the network-change subscription, if any."""
+        if self._network_monitor is not None:
+            self._network_monitor.unsubscribe(self._on_network_change)
+            self._network_monitor = None
+
+    def _on_network_change(self, signature: NetworkSignature) -> None:
+        raise NotImplementedError
 
     def _init_common_fields(
         self,
@@ -371,7 +333,7 @@ class RendezvousPlanState:
 
     @property
     def port(self) -> int:
-        """TCP port this node serves on when it becomes master (0 = auto)."""
+        """TCP port this node serves on when it becomes master."""
         return self._port
 
     @property

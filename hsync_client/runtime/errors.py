@@ -151,6 +151,17 @@ class PermanentDownloadError(DownloadError):
     default_message = "Download permanently failed"
 
 
+class DownloadNotCommittedError(DownloadError):
+    """The attempt ended without the file and retrying now cannot help.
+
+    Raised once the cause was logged, so ``download_file`` reports ``False``
+    instead of a success; the next cycle plans the path again.
+    """
+
+    error_code = "HSYNC-C3007"
+    default_message = "Download not committed"
+
+
 class RemoteVersionChangedError(DownloadError):
     """The copy a response carries is not the version the listing described.
 
@@ -209,6 +220,13 @@ class InsufficientDiskSpaceError(FileOperationError):
 
     error_code = "HSYNC-C4004"
     default_message = "Insufficient disk space"
+
+
+class ConflictCopyError(FileOperationError):
+    """The losing local version could not be saved, so it must not be replaced."""
+
+    error_code = "HSYNC-C4005"
+    default_message = "Could not save the conflict copy"
 
 
 class WatcherStartError(FileOperationError):

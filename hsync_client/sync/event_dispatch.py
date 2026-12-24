@@ -42,7 +42,7 @@ from hsync_common.path_validation import (
     validate_remote_relpath,
     wire_relpaths,
 )
-from hsync_common.symlink_fs import SymlinkResult, materialize_symlink
+from hsync_common.symlink_fs import SymlinkResult
 from loguru import logger as log
 
 from hsync_client.config.constants import HSYNCKEEP_FILENAME
@@ -50,20 +50,20 @@ from hsync_client.config.model import CONFIG, deletions_are_kept
 from hsync_client.p2p.inventory import NOOP_INVENTORY_OBSERVER, InventoryObserver
 from hsync_client.p2p.sources import P2PSourceResolver
 from hsync_client.sync.paths import _in_subdir_rel
-from hsync_client.sync.trash import delete_local_file, delete_local_tree, store_for_folder
-from hsync_client.sync.update import update_dir, update_file
+from hsync_client.sync.trash import delete_local_file, delete_local_tree, store_for_local_bucket
+from hsync_client.sync.update import materialize_symlink_preserving, update_dir, update_file
 from hsync_client.telemetry.events import UiEventName, emit_event
 from hsync_client.transfer.download import download_file
-from hsync_client.utils import (
-    cid_suffix,
+from hsync_client.utils.cid import cid_suffix
+from hsync_client.utils.fs_ops import (
+    remove_with_retry,
+    replace_with_retry,
+)
+from hsync_client.utils.paths import (
     make_dirs_recorded,
     path_lock,
     path_present,
     safe_rmdir_if_empty,
-)
-from hsync_client.utils.fs_ops import (
-    remove_with_retry,
-    replace_with_retry,
 )
 
 
@@ -78,8 +78,7 @@ def _remove_locked(filepath: str) -> bool:
     """
     with path_lock(filepath):
         if path_present(filepath):
-            folder = str(CONFIG.get("LOCAL_BUCKET") or "")
-            return delete_local_file(store_for_folder(folder), filepath)
+            return delete_local_file(store_for_local_bucket(CONFIG), filepath)
     return False
 
 
@@ -680,7 +679,7 @@ async def _apply_delete(src: dict, ctx: EventDispatchContext, origin_cid: object
         if ctx.record_inbound_delete is not None:
             ctx.record_inbound_delete(local)
         _mark(ctx, local)
-        store = store_for_folder(str(CONFIG.get("LOCAL_BUCKET") or ""))
+        store = store_for_local_bucket(CONFIG)
         try:
             if path_present(local):
                 log.info(f'{_tag("DELETE")} "{local}"{cid_suffix(origin_cid)}')
@@ -781,7 +780,9 @@ async def _apply_symlink(src: dict, ctx: EventDispatchContext, origin_cid: objec
     # validation has passed by this point, so a rejected path is never marked.
     _mark(ctx, local)
     try:
-        result = await asyncio.to_thread(materialize_symlink, local, target, CONFIG["LOCAL_BUCKET"])
+        result = await asyncio.to_thread(
+            materialize_symlink_preserving, local, target, CONFIG["LOCAL_BUCKET"]
+        )
         if result is SymlinkResult.CREATED:
             log.info(
                 f'{_tag("SYMLINK")} Created symlink: "{local}" -> "{target}"'

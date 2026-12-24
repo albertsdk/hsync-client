@@ -12,8 +12,8 @@ One daemon thread detects that the host lost or regained connectivity and tells 
 | mDNS | `hsync_client/p2p/rendezvous/mdns.py::MdnsRendezvous._on_network_change` | rebuild Zeroconf on the fresh address |
 | Rendezvous | `hsync_client/p2p/rendezvous/rdv.py::RdvRendezvous._republish_stale_endpoint` | force full endpoint re-register |
 | Peers | `hsync_client/p2p/peers.py::PeerManager.set_local_addresses` | self-rendezvous check follows announced addresses |
-| Remote | `hsync_client/remote/websocket.py::_ReconnectWaker` | wakes the remote backoff |
-| p2p slave | `hsync_client/p2p/ws/client.py::_NetworkCloseWaker` | closes the slave WSS so the loop reconnects on the new interface instead of waiting for a keepalive timeout |
+| Remote | `hsync_client/net/watch.py::NetworkWaker` (online changes only) | wakes the remote backoff |
+| p2p slave | `hsync_client/net/watch.py::NetworkWaker` (via `hsync_client/p2p/ws/client.py::_close_ws_when`) | closes the slave WSS so the loop reconnects on the new interface instead of waiting for a keepalive timeout |
 
 ## Invariants & gotchas
 

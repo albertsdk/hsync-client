@@ -25,10 +25,8 @@ from hsync_client.telemetry.events import (
     emit_warning,
     emit_warning_cleared,
 )
-from hsync_client.utils import (
-    is_inflight_partial,
-)
 from hsync_client.utils.fs_ops import remove_with_retry, replace_with_retry
+from hsync_client.utils.paths import is_inflight_partial
 
 _unreadable_total = 0
 _unreadable_lock = threading.Lock()

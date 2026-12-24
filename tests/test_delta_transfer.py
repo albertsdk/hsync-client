@@ -15,6 +15,7 @@ import pytest
 from hsync_common.delta import compute_signatures
 from hsync_common.models.file import File
 
+from hsync_client.runtime.errors import DownloadNotCommittedError
 from hsync_client.transfer import delta as dt
 from hsync_client.transfer.delta import (
     DeltaTransferError,
@@ -446,7 +447,8 @@ class TestUploadDelta:
 
 
 class TestDownloadDelta:
-    def test_full_flow(self, client_config, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("edited_meanwhile", [False, True])
+    def test_full_flow(self, client_config, tmp_path, monkeypatch, edited_meanwhile):
         base = _base_bytes()
         new = bytearray(base)
         new[BLOCK : BLOCK + 64] = b"D" * 64
@@ -518,6 +520,24 @@ class TestDownloadDelta:
         monkeypatch.setattr(
             progress_mod, "emit_progress", lambda name, **kw: events.append((name, kw))
         )
+        if edited_meanwhile:
+
+            def _edit_then_serve(*a, **k):
+                Path(abs_path).write_bytes(b"LOCAL EDIT")
+                return FakeStreamResponse(literals)
+
+            # The rebuild reads the base too: freeze it so only the commit check can refuse.
+            monkeypatch.setattr(
+                dt,
+                "reconstruct_and_verify",
+                lambda _base, _ops, _lit, part, **k: Path(part).write_bytes(bytes(new)),
+            )
+            monkeypatch.setattr(dt, "get", _edit_then_serve)
+            with pytest.raises(DownloadNotCommittedError):
+                download_file_delta(f, ctx)
+            assert Path(abs_path).read_bytes() == b"LOCAL EDIT"
+            assert not Path(f"{abs_path}.delta.part").exists()
+            return
         download_file_delta(f, ctx)
 
         assert Path(abs_path).read_bytes() == bytes(new)

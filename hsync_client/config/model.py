@@ -31,7 +31,7 @@ from hsync_common.endpoint import (
 )
 from hsync_common.env import load_env_file as _load_env_file
 from hsync_common.models.tombstone import TOMBSTONE_TTL_DAYS_DEFAULT
-from hsync_common.path_validation import is_valid_group_name
+from hsync_common.path_validation import normalize_group_name
 from hsync_common.protocol.pairing import (
     UNSCOPED_PIN_KEY,
     FingerprintPins,
@@ -40,7 +40,8 @@ from hsync_common.protocol.pairing import (
     parse_pin_map,
 )
 from hsync_common.protocol.tls_trust import TrustPolicy
-from pydantic import Field, SecretStr, field_validator, model_validator
+from hsync_common.text import split_csv
+from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from hsync_client.config.constants import (
@@ -96,7 +97,7 @@ def _normalize_fingerprint_list(value: object, subject: str) -> str | None:
     """
     if value is None:
         return None
-    parts = [p.strip() for p in str(value).split(",") if p.strip()]
+    parts = split_csv(str(value))
     if not parts:
         return None
     if len(parts) > 2:
@@ -117,6 +118,9 @@ class EnvSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="HSYNC_",
         env_file_encoding="utf-8",
+        # The input of a model-level error is the raw environment, where the
+        # secrets are still plain strings.
+        hide_input_in_errors=True,
     )
 
     # Server Connection
@@ -194,24 +198,17 @@ class EnvSettings(BaseSettings):
         """Validate ``HSYNC_P2P_GROUP`` against the shared group-name rule.
 
         The same rule the desktop GUI and the ``--group`` flag apply
-        (``hsync_common.path_validation.is_valid_group_name``): a name the GUI
+        (``hsync_common.path_validation.normalize_group_name``): a name the GUI
         accepts must be accepted here, and a typo must fail at startup instead of
         silently selecting the wrong peer group.
         """
-        if v is None:
-            return None
-        name = str(v).strip()
-        if not name:
-            return None
-        if not is_valid_group_name(name):
-            raise ValueError(
-                "invalid P2P group name: use letters, digits, '.', '_' and '-', "
-                "starting with a letter or digit"
-            )
-        return name
+        try:
+            return normalize_group_name(v)
+        except ValueError as exc:
+            raise ValueError(f"invalid P2P group name: {exc}") from exc
 
     p2p_listen_port: int | None = Field(
-        default=None, ge=1, le=65535, description="P2P master TCP listen port"
+        default=None, ge=1, le=hsync_defaults.TCP_PORT_MAX, description="P2P master TCP listen port"
     )
     rendezvous_server_endpoints: str | None = Field(
         default=None,
@@ -448,8 +445,8 @@ class EnvSettings(BaseSettings):
     # Transfer Settings
     max_concurrent_transfers: int | None = Field(
         default=None,
-        ge=1,
-        le=20,
+        ge=hsync_defaults.MAX_CONCURRENT_TRANSFERS_MIN,
+        le=hsync_defaults.MAX_CONCURRENT_TRANSFERS_MAX,
         description="Maximum number of concurrent file transfers and inbound events applied at once (1-20)",
     )
 
@@ -483,10 +480,16 @@ class EnvSettings(BaseSettings):
         description="Enable auto-tuning of timeout, retry and concurrency based on environment",
     )
     http_timeout: int | None = Field(
-        default=None, ge=1, le=300, description="HTTP request timeout in seconds"
+        default=None,
+        ge=hsync_defaults.HTTP_TIMEOUT_MIN,
+        le=hsync_defaults.HTTP_TIMEOUT_MAX,
+        description="HTTP request timeout in seconds",
     )
     reconnect_delay: int | None = Field(
-        default=None, ge=1, le=60, description="Reconnection delay in seconds"
+        default=None,
+        ge=hsync_defaults.RECONNECT_DELAY_MIN,
+        le=hsync_defaults.RECONNECT_DELAY_MAX,
+        description="Reconnection delay in seconds",
     )
     transfer_retry_min_wait: float | None = Field(
         default=None, ge=0.1, description="Minimum per-file retry wait in seconds"
@@ -561,33 +564,35 @@ def get_env_settings() -> EnvSettings:
     return EnvSettings()
 
 
+def describe_settings_error(exc: BaseException) -> str | None:
+    """Describe invalid ``HSYNC_*`` variables for the operator, without their values.
+
+    Args:
+        exc: The error that ended the command.
+
+    Returns:
+        One ``;``-separated reason per invalid setting, or ``None`` when *exc* is
+        not a settings error.
+    """
+    if not isinstance(exc, ValidationError) or exc.title != EnvSettings.__name__:
+        return None
+    reasons = []
+    for error in exc.errors(include_url=False, include_context=False, include_input=False):
+        reason = error["msg"].removeprefix("Value error, ")
+        if error["loc"]:
+            reason = f"HSYNC_{str(error['loc'][0]).upper()}: {reason}"
+        reasons.append(reason)
+    return "; ".join(reasons)
+
+
 # =============================================================================
 # Environment Variables Getters (for late binding after env file loading)
 # =============================================================================
 
 
-def get_server_url() -> str | None:
-    """Get the sync-server URL from environment."""
-    return get_env_settings().server_url
-
-
 def get_api_key() -> str:
     """Get API key from environment."""
     return get_env_settings().api_key.get_secret_value()
-
-
-def get_stability_delay() -> int | None:
-    """Get stability delay from environment."""
-    return get_env_settings().stability_delay
-
-
-def get_resync() -> int | None:
-    """Get the periodic resync interval from environment.
-
-    Returns ``None`` when unset (caller applies the default) and ``0``
-    when explicitly disabled.
-    """
-    return get_env_settings().resync
 
 
 def get_p2p_key() -> str | None:
@@ -600,16 +605,6 @@ def get_p2p_passphrase() -> str | None:
     """Get the P2P shared password from the environment (derived to the key)."""
     passphrase = get_env_settings().p2p_passphrase
     return passphrase.get_secret_value() if passphrase is not None else None
-
-
-def get_p2p_group() -> str | None:
-    """Get P2P group name from environment."""
-    return get_env_settings().p2p_group
-
-
-def get_p2p_listen_port() -> int | None:
-    """Get P2P port from environment."""
-    return get_env_settings().p2p_listen_port
 
 
 def get_rendezvous_server_endpoints() -> tuple[HostPort, ...]:
@@ -717,129 +712,9 @@ def get_rendezvous_server_pins() -> FingerprintPins:
     )
 
 
-def get_rendezvous_server_tofu() -> bool:
-    """Get whether a discovery server's certificate is trusted on first use."""
-    return get_env_settings().rendezvous_server_tofu
-
-
-def get_map_data_port() -> bool:
-    """Get whether the p2p data-plane TCP port is mapped with UPnP."""
-    return get_env_settings().map_data_port
-
-
-def get_p2p_quic() -> bool:
-    """Get whether the direct (UDP/QUIC) data plane is enabled."""
-    return get_env_settings().p2p_quic
-
-
-def get_mdns_enabled() -> bool:
-    """Get whether mDNS local-network discovery is enabled (default: on)."""
-    return get_env_settings().mdns
-
-
-def get_peer_rendezvous_timeout() -> int | None:
-    """Get the peer-rendezvous wait from the environment (0 = wait indefinitely)."""
-    return get_env_settings().peer_rendezvous_timeout
-
-
-def get_heartbeat_interval() -> int | None:
-    """Get heartbeat interval from environment."""
-    return get_env_settings().heartbeat_interval
-
-
-def get_peer_timeout() -> int | None:
-    """Get peer timeout from environment."""
-    return get_env_settings().peer_timeout
-
-
-def get_rendezvous_server_refresh_interval() -> int | None:
-    """Get the rdv/1 lease/query cadence from the environment."""
-    return get_env_settings().rendezvous_server_refresh_interval
-
-
-def get_rendezvous_server_trust() -> str | None:
-    """Get the rendezvous-server TLS trust policy from the environment (ADR-0035)."""
-    return get_env_settings().rendezvous_server_trust
-
-
-def get_rendezvous_transport() -> str:
-    """Get the rendezvous-server transport selector (``auto``/``quic``/``tcp``).
-
-    Validated at settings-load time against the shared vocabulary
-    (``hsync_common.constants.RDV_TRANSPORTS``), so an invalid value fails fast
-    instead of surfacing mid-dial as an unreachable node.
-    """
-    return get_env_settings().rendezvous_transport
-
-
-def get_server_trust() -> str | None:
-    """Get the sync-server TLS trust policy from the environment (see ADR-0036)."""
-    return get_env_settings().server_trust
-
-
 def get_server_fingerprints() -> tuple[str, ...]:
     """Get the pinned server fingerprints (validated, up to two, normalized)."""
     return _parse_fingerprint_list(get_env_settings().server_fingerprints)
-
-
-def get_server_tofu() -> bool:
-    """Get whether the server certificate is trusted on first use."""
-    return get_env_settings().server_tofu
-
-
-def get_tombstone_ttl_days() -> int:
-    """Get tombstone retention window in days from environment (late binding)."""
-    return get_env_settings().tombstone_ttl_days
-
-
-def get_never_master() -> bool:
-    """Get never-master mode from environment."""
-    return get_env_settings().never_master
-
-
-def get_p2p_trust() -> str:
-    """Get the P2P master trust policy from the environment (default ``ask``)."""
-    return get_env_settings().p2p_trust
-
-
-def get_p2p_serve_blocks() -> bool:
-    """Get whether this device serves file blocks to peers (``HSYNC_P2P_SERVE_BLOCKS``)."""
-    return get_env_settings().p2p_serve_blocks
-
-
-def get_p2p_fetch_from_peers() -> bool:
-    """Get whether P2P peer fetching is enabled (``HSYNC_P2P_FETCH_FROM_PEERS``)."""
-    return get_env_settings().p2p_fetch_from_peers
-
-
-def get_p2p_publish_inventory() -> bool:
-    """Get whether P2P inventory publishing is enabled (``HSYNC_P2P_PUBLISH_INVENTORY``)."""
-    return get_env_settings().p2p_publish_inventory
-
-
-def get_p2p_peer_read_cap() -> int:
-    """Get the peer seeder's concurrent read cap."""
-    return get_env_settings().p2p_peer_read_cap
-
-
-def get_p2p_peer_sources_max() -> int:
-    """Get the maximum peer CIDs attempted for one file."""
-    return get_env_settings().p2p_peer_sources_max
-
-
-def get_p2p_allow_unauthenticated_writes() -> bool:
-    """Get the explicit dangerous opt-in for keyless P2P writes."""
-    return get_env_settings().p2p_allow_unauthenticated_writes
-
-
-def get_p2p_allow_unauthenticated() -> bool:
-    """Get the explicit acknowledgement for keyless P2P operation."""
-    return get_env_settings().p2p_allow_unauthenticated
-
-
-def get_allow_deletions() -> bool:
-    """Get the explicit acceptance of the deletion-risk confirmation."""
-    return get_env_settings().allow_deletions
 
 
 # Values accepted by ``--deletion-policy`` / ``HSYNC_DELETION_POLICY``.
@@ -858,31 +733,6 @@ def deletions_are_kept(config: Mapping[str, object] | None = None) -> bool:
     return active.get("DELETION_POLICY", "propagate") == "keep"
 
 
-def get_deletion_policy() -> str:
-    """Get the deletion policy from the environment (default ``propagate``)."""
-    return get_env_settings().deletion_policy
-
-
-def get_trash_enabled() -> bool:
-    """Whether applied deletions move into the device-local trash (ADR-0056)."""
-    return get_env_settings().trash_enabled
-
-
-def get_trash_dir() -> str:
-    """Trash store root from the environment (empty = ``<state dir>/trash``)."""
-    return get_env_settings().trash_dir
-
-
-def get_trash_retention_days() -> int:
-    """Retention window of the trash store in days (0 = no time limit)."""
-    return get_env_settings().trash_retention_days
-
-
-def get_trash_max_size() -> int:
-    """Byte budget of the trash store (0 = derived from the hosting filesystem)."""
-    return get_env_settings().trash_max_size
-
-
 def resolve_deletion_policy(value: str | None) -> Literal["propagate", "keep"]:
     """Resolve the effective policy (flag > env > default) and validate it.
 
@@ -893,31 +743,11 @@ def resolve_deletion_policy(value: str | None) -> Literal["propagate", "keep"]:
     Raises:
         ValueError: the value is not one of :data:`DELETION_POLICIES`.
     """
-    policy = value or get_deletion_policy()
+    policy = value or get_env_settings().deletion_policy
     if policy not in DELETION_POLICIES:
         allowed = ", ".join(DELETION_POLICIES)
         raise ValueError(f"invalid deletion policy {policy!r}; use {allowed}")
     return cast(Literal["propagate", "keep"], policy)
-
-
-def get_compression_enabled() -> bool:
-    """Get compression enabled setting from environment."""
-    return get_env_settings().compression_enabled
-
-
-def get_delta_enabled() -> bool:
-    """Get delta transfer enabled setting from environment."""
-    return get_env_settings().delta_enabled
-
-
-def get_delta_min_file_size() -> int:
-    """Get the minimum file size for delta transfer (remote mode)."""
-    return get_env_settings().delta_min_file_size
-
-
-def get_delta_min_file_size_p2p() -> int:
-    """Get the minimum file size for delta transfer in P2P mode."""
-    return get_env_settings().delta_min_file_size_p2p
 
 
 def get_ignore_patterns() -> list[str]:
@@ -926,68 +756,7 @@ def get_ignore_patterns() -> list[str]:
     The env value is a comma-separated string; empty entries are
     dropped and surrounding whitespace is stripped.
     """
-    raw = get_env_settings().ignore_patterns or ""
-    return [p.strip() for p in raw.split(",") if p.strip()]
-
-
-def get_mass_delete_guard() -> bool:
-    """Get the mass-deletion guard on/off setting from environment."""
-    return get_env_settings().mass_delete_guard
-
-
-def get_mass_delete_threshold() -> int:
-    """Get the absolute mass-deletion threshold from environment."""
-    return get_env_settings().mass_delete_threshold
-
-
-def get_mass_delete_percent() -> int:
-    """Get the percentage mass-deletion threshold from environment."""
-    return get_env_settings().mass_delete_percent
-
-
-def get_max_concurrent_transfers() -> int | None:
-    """Get max concurrent transfers from environment (None = use default)."""
-    return get_env_settings().max_concurrent_transfers
-
-
-def get_autotune_enabled() -> bool:
-    """Get auto-tuning on/off setting from environment."""
-    return get_env_settings().autotune
-
-
-def get_http_timeout() -> int | None:
-    """Get HTTP timeout from environment (None = use default)."""
-    return get_env_settings().http_timeout
-
-
-def get_reconnect_delay() -> int | None:
-    """Get reconnection delay from environment (None = use default)."""
-    return get_env_settings().reconnect_delay
-
-
-def get_transfer_retry_min_wait() -> float | None:
-    """Get minimum per-file retry wait from environment (None = use default)."""
-    return get_env_settings().transfer_retry_min_wait
-
-
-def get_transfer_retry_max_wait() -> float | None:
-    """Get maximum per-file retry wait from environment (None = use default)."""
-    return get_env_settings().transfer_retry_max_wait
-
-
-def get_connectivity_retry_attempts() -> int | None:
-    """Get connectivity check retry attempts from environment (None = use default)."""
-    return get_env_settings().connectivity_retry_attempts
-
-
-def get_connectivity_retry_min_wait() -> float | None:
-    """Get minimum connectivity retry wait from environment (None = use default)."""
-    return get_env_settings().connectivity_retry_min_wait
-
-
-def get_connectivity_retry_max_wait() -> float | None:
-    """Get maximum connectivity retry wait from environment (None = use default)."""
-    return get_env_settings().connectivity_retry_max_wait
+    return split_csv(get_env_settings().ignore_patterns)
 
 
 # =============================================================================

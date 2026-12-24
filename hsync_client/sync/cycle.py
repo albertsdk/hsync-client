@@ -76,9 +76,7 @@ from hsync_client.telemetry.events import (
     end_activity,
 )
 from hsync_client.telemetry.plan_events import emit_sync_plan
-from hsync_client.utils import (
-    classify_connection_error,
-)
+from hsync_client.utils.http import classify_connection_error
 
 
 async def periodic_resync(
@@ -147,17 +145,22 @@ async def periodic_resync(
                     emit_warning_cleared("sync")
                 continue
             log.info(f"{label} ({paths.CONFIG['RESYNC']} sec.)")
-            await sync(
-                p2p_mode=p2p_mode,
-                inventory_observer=inventory_observer,
-                source_resolver=source_resolver,
-            )
+            try:
+                await sync(
+                    p2p_mode=p2p_mode,
+                    inventory_observer=inventory_observer,
+                    source_resolver=source_resolver,
+                )
+            except Exception as e:
+                # The event channel can outlive a failed REST round, so nothing
+                # else would restart this loop: the next tick must still run.
+                log.warning(f"{label} failed, retrying in {interval}s: {e}")
+                continue
             # A cycle completed: the safety net is running again.
             emit_warning_cleared("sync")
     except asyncio.CancelledError:
+        log.debug(stop_msg)
         raise
-    except Exception as e:
-        log.debug(f"{stop_msg}: {e}")
 
 
 @dataclass(frozen=True)
@@ -270,7 +273,7 @@ def _finalize_cycle(
         conflicts=conflicts,
         **send_report,
     )
-    from hsync_client.utils import _write_ready_file as _signal_ready
+    from hsync_client.utils.ready import _write_ready_file as _signal_ready
 
     _signal_ready()
     return SyncCycleResult(
@@ -416,10 +419,6 @@ async def sync(
     # Import here to avoid circular import
     from hsync_client.transfer.common import nothing_to_do
 
-    # Rebinding the cycle bookkeeping is module state, not a local: without the
-    # declaration Python would bind a local and the watchdog would always see
-    # None (i.e. silently report "idle" for a stuck cycle).
-
     inventory_observer = inventory_observer or NOOP_INVENTORY_OBSERVER
 
     # Check the bucket root and its marker before anything touches the state
@@ -514,18 +513,22 @@ async def sync(
         _retain_merge_bases(local_files, existing_paths)
 
         partition = _partition_sync_actions(sync_actions)
-        downloads = partition.downloads
-        uploads = partition.uploads
+
+        # Before the renames: a move can land on the very path whose local
+        # version lost the tie-break.
+        unsaved: list[File] = []
+        conflicts = _preserve_conflicts(sync_actions, inventory_observer, unsaved_out=unsaved)
+        partition.downloads = [
+            f for f in partition.downloads if not any(f is lost for lost in unsaved)
+        ]
         permission_uploads = partition.permission_uploads
         nothing = partition.nothing
-        symlink_uploads = partition.symlink_uploads
-        symlink_downloads = partition.symlink_downloads
-        tombstone_deletes = partition.tombstone_deletes
-        guarded_deletes = partition.guarded_deletes
-        delete_remotes = partition.delete_remotes
 
         downloads, tombstone_deletes, uploads, delete_remotes, renamed = _apply_offline_renames(
-            downloads, tombstone_deletes, uploads, delete_remotes
+            partition.downloads,
+            partition.tombstone_deletes,
+            partition.uploads,
+            partition.delete_remotes,
         )
 
         # Log files that are already in sync (no I/O needed)
@@ -540,20 +543,20 @@ async def sync(
 
         deleted, guard_tripped = _apply_deletions(
             tombstone_deletes,
-            guarded_deletes,
+            partition.guarded_deletes,
             delete_remotes,
             local_files,
             remote_files,
             inventory_observer,
         )
 
-        conflicts = _preserve_conflicts(sync_actions, inventory_observer)
-
-        _replicate_symlinks(symlink_uploads, symlink_downloads, inventory_observer)
+        _replicate_symlinks(
+            partition.symlink_uploads, partition.symlink_downloads, inventory_observer
+        )
 
         # Execute transfers in parallel using thread pool
         transfer_counters: dict[str, int] = {
-            "failed": 0,
+            "failed": len(unsaved),
             "downloaded": 0,
             "uploaded": 0,
         }

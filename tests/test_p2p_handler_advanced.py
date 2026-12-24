@@ -74,7 +74,6 @@ def _patch_p2p_listener(port: int = 9000) -> tuple[MagicMock, MagicMock]:
     """
     server = MagicMock()
     server.port = port
-    server.cid_guard = MagicMock()
     ws = MagicMock()
     ws.running = False
     ws.connected_clients = 0

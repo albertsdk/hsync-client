@@ -24,10 +24,8 @@ from hsync_client.runtime.errors import (
 from hsync_client.sync import paths
 from hsync_client.sync.failures import (
     _clear_download_deferral,
-    _download_deferred,
-    _is_permanently_failed,
-    _record_download_deferral,
-    _record_permanent_download_failure,
+    record_download_error,
+    should_skip_download,
 )
 
 
@@ -117,29 +115,18 @@ async def _execute_parallel_transfers(
     ) -> None:
         """Execute a transfer function with semaphore limiting."""
         async with semaphore:
-            # Skip downloads that already failed permanently in this cycle or
-            # that are inside a deferral window (the skip-set is consulted here
-            # too because a realtime event can enqueue a file after the
-            # full-sync pre-filter ran).
-            if is_download and (_is_permanently_failed(file) or _download_deferred(file)):
+            if is_download and should_skip_download(file):
                 return
             t0 = monotonic()
             try:
                 # Run synchronous function in thread pool
                 transferred = await loop.run_in_executor(executor, func, file)
-            except RemoteVersionChangedError as e:
-                # Not a failure while the source is still writing the file: the
-                # path is parked and the cycle keeps its counters clean. Only a
-                # deferral that spent the whole retry budget escalates, and it
-                # counts as a failure then.
-                if _record_download_deferral(file, e):
+            except (RemoteVersionChangedError, PermanentDownloadError) as e:
+                # A deferral is not a failure while the source is still writing
+                # the file; a permanent failure (e.g. over the size cap) is
+                # skipped for the cycle. Only a spent retry budget escalates.
+                if record_download_error(file, e):
                     _count_transfer_failure(counters)
-            except PermanentDownloadError as e:
-                # Permanent failure (e.g. over the size cap): record it so
-                # the file is not retried on every resync tick, and notify
-                # the UI. The partial file is already dropped in transfer.py.
-                _count_transfer_failure(counters)
-                _record_permanent_download_failure(file, e)
             except Exception as e:
                 _count_transfer_failure(counters)
                 log.error(f"Transfer error for {file.filepath}: {e}")
