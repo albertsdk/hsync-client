@@ -115,6 +115,7 @@ class TestBypassWarnings:
             "allow_unauthenticated_writes",
             "allow_unauthenticated_p2p",
             "accept_new",
+            "insecure",
         ):
             assert key in BYPASS_WARNINGS
 
@@ -136,6 +137,20 @@ class TestBypassWarnings:
         assert "Deletion-risk" in texts
         assert "without a shared key" in texts
         assert "accept-new" in texts
+
+    @pytest.mark.parametrize("transport", ["rendezvous_server_trust", "server_trust"])
+    def test_disabled_tls_verification_is_warned_about(self, transport):
+        logger = MagicMock()
+        log_active_bypasses(logger, **{transport: TrustPolicy.none})
+        logger.warning.assert_called_once_with(BYPASS_WARNINGS["insecure"])
+
+    def test_disabled_tls_verification_is_warned_about_once(self):
+        """``--insecure`` resolves both transports to ``none``: one flag, one line."""
+        logger = MagicMock()
+        log_active_bypasses(
+            logger, rendezvous_server_trust=TrustPolicy.none, server_trust=TrustPolicy.none
+        )
+        logger.warning.assert_called_once_with(BYPASS_WARNINGS["insecure"])
 
     def test_accepts_the_production_loguru_logger(self):
         """The CLI passes a loguru logger; the warnings must reach a real sink.

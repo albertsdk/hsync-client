@@ -3,8 +3,8 @@
 
 """Concise consequences of each security bypass, shared by the CLI gates.
 
-Every ``--allow-*`` option (and the TOFU ``accept-new`` trust policy) relaxes a
-security guarantee. When one is explicitly adopted the operator must see a short
+Every ``--allow-*`` option, the TOFU ``accept-new`` trust policy and
+``--insecure`` relax a security guarantee. When one is explicitly adopted the operator must see a short
 warning about the resulting exposure, on stderr and in the service log. The
 wording here is the single source for the CLI; the desktop and Android front-ends
 keep their own localized copies with the same meaning.
@@ -33,6 +33,10 @@ BYPASS_WARNINGS: dict[str, str] = {
     "accept_new": (
         "First-seen peer certificate trusted without verification (accept-new): "
         "on-path attacks are not detected on first contact."
+    ),
+    "insecure": (
+        "TLS certificate verification disabled (--insecure): the server's identity is "
+        "not checked, so an on-path attacker can impersonate it."
     ),
 }
 
@@ -66,3 +70,5 @@ def log_active_bypasses(
         logger.warning(BYPASS_WARNINGS["allow_unauthenticated_p2p"])
     if rendezvous_server_trust is TrustPolicy.accept_new or server_trust is TrustPolicy.accept_new:
         logger.warning(BYPASS_WARNINGS["accept_new"])
+    if rendezvous_server_trust is TrustPolicy.none or server_trust is TrustPolicy.none:
+        logger.warning(BYPASS_WARNINGS["insecure"])

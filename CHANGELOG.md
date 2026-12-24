@@ -10,9 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - An upload refused with `403` reports the server's reason (e.g. storage quota) instead of "access denied".
+- `--insecure` (trust policy `none`) logs a warning about its consequences at startup.
+- The rendezvous trust store records the `--rendezvous-server-fingerprint` value that matched.
 
 ### Security
 
+- A P2P client refuses a keyless master that announces a different protocol version.
+- A directory renamed by a P2P peer keeps owner access on the master, whatever mode the peer sends.
 - Inbound renames and P2P master renames are refused when they would rebase a symlink outside the bucket.
 
 ## [1.2.0] - 2026-12-05

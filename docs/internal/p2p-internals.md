@@ -197,8 +197,8 @@ and completed hash failures discard it. Only final master transient failures
 enter the existing retry policy. A peer-originated successful transfer event
 adds `source_cid`; master and delta successes omit it.
 
-Continuous non-dry-run slaves run the read-only seeder and publish inventory
-over their master WSS connection. One-shot slaves are requester-only. On role
+Slaves run the read-only seeder and publish inventory over their master WSS
+connection, one-shot and dry-run sessions included. On role
 change the slave stops accepting seeder requests, withdraws its endpoint
 advertisement (the `https`/`cert_fp` material and the capacity it announced),
 stops the publisher, and only then starts master services.

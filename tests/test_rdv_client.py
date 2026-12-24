@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import ssl
+from unittest.mock import patch
 
 import pytest
 from cryptography import x509
@@ -595,6 +596,39 @@ class TestPinVerify:
             "rdv.example.net", 443, fingerprints=("0" * 64, fp), policy=TrustPolicy.strict
         )
         client.verify_peer(_FakePeer(cert))  # second pin matches
+
+    def test_the_store_records_the_explicit_pin_that_matched(self, tmp_path, monkeypatch):
+        """During a rotation the store follows the certificate the node presents."""
+        from hsync_client.trust.rendezvous import RENDEZVOUS_TRUST_FILE_ENV, RendezvousTrustStore
+
+        monkeypatch.setenv(RENDEZVOUS_TRUST_FILE_ENV, str(tmp_path / "trust.json"))
+        store = RendezvousTrustStore(tmp_path / "trust.json")
+        store.set("rdv.example.net", 443, "0" * 64, source="cli")
+        cert, fp = _fake_cert()
+        client = RendezvousClient(
+            "rdv.example.net", 443, fingerprints=("0" * 64, fp), policy=TrustPolicy.strict
+        )
+
+        client.verify_peer(_FakePeer(cert))
+
+        entry = store.entries()[0]
+        assert (entry["fingerprint"], entry["source"]) == (fp, "flag")
+        # A reconnection to the same node leaves the record alone.
+        with patch.object(RendezvousTrustStore, "set") as rewrite:
+            client.verify_peer(_FakePeer(cert))
+        rewrite.assert_not_called()
+
+    def test_an_unusable_store_does_not_refuse_an_explicit_pin(self, tmp_path, monkeypatch):
+        from hsync_client.trust.rendezvous import RENDEZVOUS_TRUST_FILE_ENV
+
+        (tmp_path / "trust.json").write_text("not json")
+        monkeypatch.setenv(RENDEZVOUS_TRUST_FILE_ENV, str(tmp_path / "trust.json"))
+        cert, fp = _fake_cert()
+        client = RendezvousClient(
+            "rdv.example.net", 443, fingerprints=(fp,), policy=TrustPolicy.strict
+        )
+
+        client.verify_peer(_FakePeer(cert))  # no raise
 
     def test_tofu_first_use_records(self, tmp_path, monkeypatch):
         from hsync_client.trust.rendezvous import RENDEZVOUS_TRUST_FILE_ENV, RendezvousTrustStore

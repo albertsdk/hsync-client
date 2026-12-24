@@ -126,16 +126,20 @@ async def _ws_greeting_handshake(
     log.info(f"WebSocket greeting received in {monotonic() - connect_started:.1f}s")
     greeting_data = json.loads(greeting)
     master_caps = decode_capabilities(greeting_data.get("capabilities"))
-    if greeting_data.get("type") == "auth_required":
-        # Protocol gate first: a greeting we do not speak must never proceed to
-        # authentication.
-        if greeting_data.get("protocol_version") != PROTOCOL_VERSION_P2P:
-            log.error(
-                "Master P2P protocol mismatch "
-                f"({greeting_data.get('protocol_version')!r} vs "
-                f"{PROTOCOL_VERSION_P2P}); refusing connection"
-            )
-            return False, master_caps
+    greeting_type = greeting_data.get("type")
+    if greeting_type not in ("auth_required", "hello"):
+        log.error(f"Unexpected master greeting {greeting_type!r}; refusing connection")
+        return False, master_caps
+    # Protocol gate first: a greeting we do not speak must never be answered,
+    # with or without authentication.
+    if greeting_data.get("protocol_version") != PROTOCOL_VERSION_P2P:
+        log.error(
+            "Master P2P protocol mismatch "
+            f"({greeting_data.get('protocol_version')!r} vs "
+            f"{PROTOCOL_VERSION_P2P}); refusing connection"
+        )
+        return False, master_caps
+    if greeting_type == "auth_required":
         p2p_key = runtime.CONFIG.get("P2P_KEY")
         if not p2p_key:
             log.error("WebSocket authentication failed – server requires P2P key")
@@ -188,23 +192,20 @@ async def _ws_greeting_handshake(
             )
         log.info("WebSocket authenticated with master")
         return True, master_caps
-    if greeting_data.get("type") == "hello":
-        # Lightweight hello handshake: the master has no P2P_KEY but still wants
-        # our CID for log attribution; capabilities are exchanged for coherence,
-        # not trusted (no shared secret).
-        await websocket.send(
-            compact_json_str(
-                build_p2p_hello(
-                    capabilities=local_capabilities(),
-                    cid=runtime.CONFIG["CID"],
-                    serve_slots=serving_slots,
-                )
+    # Lightweight hello handshake: the master has no P2P_KEY but still wants
+    # our CID for log attribution; capabilities are exchanged for coherence,
+    # not trusted (no shared secret).
+    await websocket.send(
+        compact_json_str(
+            build_p2p_hello(
+                capabilities=local_capabilities(),
+                cid=runtime.CONFIG["CID"],
+                serve_slots=serving_slots,
             )
         )
-        log.info("WebSocket hello sent to master (no auth)")
-        return True, master_caps
-    log.error(f"Unexpected master greeting {greeting_data.get('type')!r}; refusing connection")
-    return False, master_caps
+    )
+    log.info("WebSocket hello sent to master (no auth)")
+    return True, master_caps
 
 
 async def _teardown_ws_client(

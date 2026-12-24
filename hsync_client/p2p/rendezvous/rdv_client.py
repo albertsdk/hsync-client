@@ -75,7 +75,11 @@ from hsync_client.telemetry.events import (
     emit_warning,
 )
 from hsync_client.trust.messages import known_hosts_added_message, mismatch_guidance
-from hsync_client.trust.rendezvous import RendezvousTrustStore, default_rendezvous_trust_store
+from hsync_client.trust.rendezvous import (
+    RendezvousTrustStore,
+    RendezvousTrustStoreError,
+    default_rendezvous_trust_store,
+)
 
 __all__ = [
     "DEFAULT_QUIC_IDLE_TIMEOUT",
@@ -936,6 +940,7 @@ class RendezvousClient:
         # the source of truth for a ``strict`` run; a non-match falls through so
         # ``strict`` refuses and ``ask`` prompts.
         if self.fingerprints and fingerprint_matches(observed, list(self.fingerprints)):
+            self._record_explicit_pin(store, observed)
             return
 
         stored = store.get(self.host, self.port)
@@ -962,6 +967,24 @@ class RendezvousClient:
             return
         # refuse: unknown under strict, or a changed fingerprint
         raise self._mismatch(observed, stored=stored, store=store)
+
+    def _record_explicit_pin(self, store: RendezvousTrustStore, observed: str) -> None:
+        """Remember which explicit pin matched, so a rotation ends on the live one.
+
+        The pin itself already authenticated the node, so a store that cannot be
+        read or written is reported and never turns into a refusal.
+        """
+        try:
+            if store.get(self.host, self.port) == observed:
+                return
+            store.set(self.host, self.port, observed, source="flag")
+        except RendezvousTrustStoreError as exc:
+            log.warning(
+                f"Rendezvous {format_authority(self.host, self.port)}: the verified "
+                f"fingerprint could not be remembered: {exc}"
+            )
+            return
+        self._announce_known_host(store)
 
     def _prompt_and_pin(self, store: RendezvousTrustStore, observed: str) -> None:
         """Run the interactive trust prompt; pin on acceptance, refuse otherwise."""

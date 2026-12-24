@@ -20,6 +20,9 @@ import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from hsync_common.protocol.handshake import PROTOCOL_VERSION_P2P
+
+_HELLO_GREETING = json.dumps({"type": "hello", "protocol_version": PROTOCOL_VERSION_P2P})
 
 
 class TestP2PWebsocketClientReadiness:
@@ -102,7 +105,7 @@ class TestP2PWebsocketClientReadiness:
         """[READY] appears after watcher start + completed hello handshake."""
         from hsync_client.p2p.ws import client as ws
 
-        socket = self._make_socket(json.dumps({"type": "hello"}))
+        socket = self._make_socket(_HELLO_GREETING)
         mock_log = MagicMock()
 
         with self._client_patches(tmp_path, mock_log, socket):
@@ -122,7 +125,7 @@ class TestP2PWebsocketClientReadiness:
         """Only the Going Away close tells the caller the master shut down."""
         from hsync_client.p2p.ws import client as ws
 
-        socket = self._make_socket(json.dumps({"type": "hello"}), close_code=close_code)
+        socket = self._make_socket(_HELLO_GREETING, close_code=close_code)
         with self._client_patches(tmp_path, MagicMock(), socket):
             assert await ws.p2p_websocket_client("master.local", 9000) is left
 
@@ -134,7 +137,7 @@ class TestP2PWebsocketClientReadiness:
 
         from hsync_client.p2p.ws import client as ws
 
-        socket = self._make_socket(json.dumps({"type": "hello"}))
+        socket = self._make_socket(_HELLO_GREETING)
 
         async def _lost(_self):
             raise ConnectionClosedError(None, None)
@@ -183,7 +186,7 @@ class TestP2PWebsocketClientReadiness:
         """The slave reports the link up (connected) and the drop (waiting)."""
         from hsync_client.p2p.ws import client as ws
 
-        socket = self._make_socket(json.dumps({"type": "hello"}))
+        socket = self._make_socket(_HELLO_GREETING)
         mock_log = MagicMock()
         statuses: list[str] = []
 
@@ -205,7 +208,7 @@ class TestP2PWebsocketClientReadiness:
         """
         from hsync_client.p2p.ws import client as ws
 
-        socket = self._make_socket(json.dumps({"type": "hello"}), yield_rounds=3)
+        socket = self._make_socket(_HELLO_GREETING, yield_rounds=3)
         cycles: list[dict] = []
 
         async def _cycle(**kwargs):
@@ -247,7 +250,7 @@ class TestP2PWebsocketClientReadiness:
         """A malformed control frame must not kill the event reader."""
         from hsync_client.p2p.ws import client as ws
 
-        socket = self._make_socket(json.dumps({"type": "hello"}), messages=("not-json",))
+        socket = self._make_socket(_HELLO_GREETING, messages=("not-json",))
         mock_log = MagicMock()
 
         with self._client_patches(tmp_path, mock_log, socket):
@@ -261,7 +264,7 @@ class TestP2PWebsocketClientReadiness:
     async def test_a_non_object_event_is_logged(self, tmp_path):
         from hsync_client.p2p.ws import client as ws
 
-        socket = self._make_socket(json.dumps({"type": "hello"}), messages=("[]",))
+        socket = self._make_socket(_HELLO_GREETING, messages=("[]",))
         mock_log = MagicMock()
 
         with self._client_patches(tmp_path, mock_log, socket):
@@ -275,7 +278,7 @@ class TestP2PWebsocketClientReadiness:
     async def test_a_pin_mismatch_never_reports_the_link_connected(self, tmp_path):
         from hsync_client.p2p.ws import client as ws
 
-        socket = self._make_socket(json.dumps({"type": "hello"}))
+        socket = self._make_socket(_HELLO_GREETING)
         statuses: list[str] = []
 
         with (
@@ -293,7 +296,7 @@ class TestP2PWebsocketClientReadiness:
         from hsync_client.p2p.ws import client as ws
         from hsync_client.p2p.ws import runtime as ws_runtime
 
-        socket = self._make_socket(json.dumps({"type": "hello"}))
+        socket = self._make_socket(_HELLO_GREETING)
         missing = tmp_path / "missing" / "bucket"
 
         with (

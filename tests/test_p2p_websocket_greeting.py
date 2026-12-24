@@ -58,8 +58,9 @@ async def test_a_hello_greeting_is_admitted_and_answered(config):
 
 
 @pytest.mark.asyncio
-async def test_a_protocol_mismatch_is_refused(config):
-    socket = _websocket(_greeting("auth_required", version=999))
+@pytest.mark.parametrize("kind", ["auth_required", "hello"])
+async def test_a_protocol_mismatch_is_refused(config, kind):
+    socket = _websocket(_greeting(kind, version=999))
 
     admitted, _ = await ws__ws_greeting_handshake(socket, "master", 0.0, None, None)
 

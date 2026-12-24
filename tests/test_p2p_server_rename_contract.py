@@ -142,6 +142,17 @@ class TestRenameApplies:
         assert (tmp_path / "moved" / "one.bin").read_bytes() == b"one"
         assert (tmp_path / "moved" / "two.bin").read_bytes() == b"two"
 
+    def test_a_moved_directory_keeps_the_owner_access(self, server, tmp_path):
+        """A peer-supplied ``000`` never locks the master out of its own bucket."""
+        (tmp_path / "tree").mkdir()
+        (tmp_path / "tree" / "one.bin").write_bytes(b"one")
+
+        response = _rename(server, src="tree", dst="moved", permissions="000")
+
+        assert response.status_code == 200, response.text
+        assert (tmp_path / "moved").stat().st_mode & 0o777 == 0o700
+        assert (tmp_path / "moved" / "one.bin").read_bytes() == b"one"
+
 
 class TestMoveBase:
     """The stored merge base follows the content, without ticking a new clock."""

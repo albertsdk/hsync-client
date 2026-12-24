@@ -329,9 +329,14 @@ class _MutationEndpointsMixin(_EndpointHost):
             move_base(src_path, dst_path)
 
             if permissions:
-                from hsync_client.utils.permissions import set_permissions
+                from hsync_client.utils.permissions import set_permissions, set_permissions_on_dir
 
-                set_permissions(dst_path, permissions)
+                # A directory keeps the owner rwx floor: a peer-supplied ``000``
+                # must never lock the master out of its own storage (ADR-0026).
+                if Path(dst_path).is_dir():
+                    set_permissions_on_dir(dst_path, permissions)
+                else:
+                    set_permissions(dst_path, permissions)
             if mtime > 0 and not Path(dst_path).is_dir():
                 # Apply the uploader's raw mtime with the same far-future clamp
                 # the central server applies: an absurd value must not win every
