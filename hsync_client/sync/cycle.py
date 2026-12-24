@@ -537,7 +537,7 @@ async def sync(
 
         # Announce the transfer queue before anything moves, so a front-end lists
         # every row at plan time instead of one by one at the first progress
-        # sample (ADR 0061). Renames are already applied above; deletes are
+        # sample (ADR 0041). Renames are already applied above; deletes are
         # applied below with their own immediate events.
         emit_sync_plan(downloads, uploads + permission_uploads)
 

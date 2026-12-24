@@ -18,12 +18,12 @@ New cross-repo decisions: add the ADR in `hsync-common` first, then map it here.
 | 0023 corrected-mtime-tie-break | `hsync_client/net/timesync.py` (probes, `maybe_refresh_clock_offset`); `hsync_client/state/sync_state.py::upload_version_fields` → upload + delta-apply + master arbitration; `_compare_files` |
 | 0025 sqlite-external-state-store | `hsync_client/state/backend.py::resolve_bucket_folder`; `HSYNC_STATE_DIR` / `HSYNC_STATE_DB` |
 | 0030 p2p-seeder-capacity-advertisement | `hsync_client/p2p/ws/client.py::p2p_websocket_client` handshake; `hsync_client/p2p/inventory.py` `begin_session(serve_slots=…)`; `hsync_client/p2p/sources.py::P2PSourceService` (`acquire_slot`); `hsync_client/utils/http.py::parse_retry_after` |
-| 0034 / 0035 rendezvous trust | `hsync_client/trust/rendezvous.py::RendezvousTrustStore`, `hsync_client/trust/prompt.py`, `hsync_client/p2p/rendezvous/rdv_client.py::RendezvousClient` |
+| 0034 / 0036 rendezvous trust | `hsync_client/trust/rendezvous.py::RendezvousTrustStore`, `hsync_client/trust/prompt.py`, `hsync_client/p2p/rendezvous/rdv_client.py::RendezvousClient` |
 | 0039 / 0045 rendezvous side by side, degrade not fail | `hsync_client/p2p/rendezvous/rdv.py::RdvRendezvous._disable_source`, `hsync_client/p2p/rendezvous/hybrid.py::HybridRendezvous.endpoint_published` |
 | 0041 serving-side-status-pass-events | `hsync_client/p2p/master_status.py::MasterSyncStatus.run_now`; `hsync_client/p2p/master_channel.py::_MasterChannel` |
 | 0044 rename-propagates-as-a-move | `hsync_client/sync/tombstones.py::split_rename_pairs`, `_apply_local_rename`; p2p `hsync_client/p2p/endpoints/mutation.py::_handle_rename`; `sync_state` `move_base`; [sync-core.md](modules/sync-core.md) |
 | 0056 sync-trash-causal-restore | `hsync_client/sync/trash.py::TrashStore`, called from `hsync_client/sync/deletions.py::_apply_deletions`; `hsync trash` subcommands; [data-models.md](data-models.md) |
-| 0061 applied-sync-plan-events | `hsync_client/telemetry/plan_events.py::emit_sync_plan` (from `sync` after offline renames, before deletes/transfers) |
+| 0041 applied-sync plan events | `hsync_client/telemetry/plan_events.py::emit_sync_plan` (from `sync` after offline renames, before deletes/transfers) |
 | 0062 role-transition-drain | `hsync_client/p2p/master_status.py::MasterSyncStatus.stop`; `hsync_client/p2p/handler.py::_retire_master_channel`; `MASTER_STATUS_STOP_TIMEOUT_S` fails closed |
 
 p2p transport/security rationale (TOFU pinning, p2p-key policy, threat model): `hsync-common/docs/p2p-protocol.md`;

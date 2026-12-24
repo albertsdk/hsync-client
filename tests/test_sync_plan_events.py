@@ -1,4 +1,4 @@
-"""The applied cycle announces its transfer queue at plan time (ADR 0061).
+"""The applied cycle announces its transfer queue at plan time (ADR 0041).
 
 A regression guard for the ordering inside ``sync()``: the queue must be emitted
 before any transfer starts, so a front-end lists every row from the plan instead

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2025 Alberto Basso
 
-"""Tests for the terminal trust-prompt selection (ADR-0035)."""
+"""Tests for the terminal trust-prompt selection (ADR-0036)."""
 
 import pytest
 from hsync_common.protocol.tls_trust import TrustPolicy

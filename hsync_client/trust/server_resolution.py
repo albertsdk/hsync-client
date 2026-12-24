@@ -54,7 +54,7 @@ def _resolve_rendezvous_server_trust(
     tofu: bool,
     verify_ssl: bool,
 ) -> TrustPolicy:
-    """Resolve the rendezvous-server trust policy from flags/env (ADR-0035).
+    """Resolve the rendezvous-server trust policy from flags/env (ADR-0036).
 
     Precedence: ``--insecure`` (``none``) > ``--rendezvous-server-fingerprint``
     (``strict``) > ``--rendezvous-server-tofu`` (``accept-new``) > the flag value >

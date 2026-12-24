@@ -1278,7 +1278,7 @@ class TestBuildRendezvousServers:
 
 
 class TestRendezvousTrustCommands:
-    """``hsync trust rendezvous-server`` manages the known-hosts store (ADR-0035)."""
+    """``hsync trust rendezvous-server`` manages the known-hosts store (ADR-0036)."""
 
     def test_add_list_show_remove(self, tmp_path, monkeypatch):
         monkeypatch.setenv("HSYNC_RENDEZVOUS_SERVER_TRUST_FILE", str(tmp_path / "trust.json"))

@@ -3,7 +3,7 @@
 
 """Unit tests for the durable rendezvous trust store (``rendezvous_server_known_hosts.json``).
 
-The store is the client's known hosts (ADR-0035): it persists the accepted
+The store is the client's known hosts (ADR-0036): it persists the accepted
 fingerprint per ``host:port`` with ``first_seen`` and the ``source`` that trusted
 it, and fails closed on any other shape.
 """

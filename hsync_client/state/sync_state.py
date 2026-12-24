@@ -195,7 +195,7 @@ def local_version_for_compare(abs_path: str, current_hash: str | None) -> FileVe
     If the current content hash differs from the stored base, a ticked copy is
     returned (clock advanced by this node's cid) — the "would-be" version the
     reconcile would record. Used by dry-run preview so it never mutates the
-    store but still computes accurate decisions (ADR-0022 §3.4.7).
+    store but still computes accurate decisions (ADR-0022 §6).
     """
     return _local_compare(abs_path, current_hash)[0]
 

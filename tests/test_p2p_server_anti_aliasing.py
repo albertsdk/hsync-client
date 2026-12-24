@@ -1,5 +1,5 @@
 """
-Regression tests for the P2P master anti-aliasing invariant (ADR-0022 §3.4.7).
+Regression tests for the P2P master anti-aliasing invariant (ADR-0022 §6).
 
 A pure per-listing tick without persistence would alias {master:1} across two
 distinct edits: a slave would then "dominate" a genuine divergence and silently

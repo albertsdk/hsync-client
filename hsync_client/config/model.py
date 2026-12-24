@@ -878,7 +878,7 @@ class HsyncConfig(TypedDict):
     RENDEZVOUS_TRANSPORT: str
     # Rendezvous-server certificate fingerprint(s) to pin (up to two for a rotation window)
     RENDEZVOUS_SERVER_PINS: FingerprintPins
-    # Rendezvous-server TLS trust policy (ADR-0035; default ask)
+    # Rendezvous-server TLS trust policy (ADR-0036; default ask)
     RENDEZVOUS_SERVER_TRUST: TrustPolicy
     # Dangerous explicit opt-in: permit keyless mutation requests
     P2P_ALLOW_UNAUTHENTICATED_WRITES: bool

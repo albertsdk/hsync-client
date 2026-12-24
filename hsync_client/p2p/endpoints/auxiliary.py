@@ -213,7 +213,7 @@ class _AuxEndpointsMixin(_EndpointHost):
                     # causal matrix on the listing (ADR-0022). The listing is the
                     # master's *publication point*: before advertising, persist
                     # the self-record for a dirty/edited file (catch-all of the
-                    # anti-aliasing invariant, §3.4.7) so two distinct contents
+                    # anti-aliasing invariant, ADR-0022 §6) so two distinct contents
                     # can never share the same advertised clock — a pure tick
                     # without persistence would alias {master:1} across edits,
                     # letting a slave silently dominate a genuine divergence.

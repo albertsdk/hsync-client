@@ -291,7 +291,7 @@ class RendezvousClient:
     """Synchronous ``rdv/1`` client for one rendezvous.
 
     Trust follows the shared policy in
-    :mod:`hsync_common.protocol.tls_trust` (ADR-0035): ``policy`` selects
+    :mod:`hsync_common.protocol.tls_trust` (ADR-0036): ``policy`` selects
     ``ask`` (prompt on an unknown node, refuse a changed one; the default),
     ``accept_new`` (silent first-sighting pin), ``strict`` (explicit pin
     required) or ``none`` (no verification). ``fingerprints`` pins one or two

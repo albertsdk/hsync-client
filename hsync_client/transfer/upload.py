@@ -908,7 +908,7 @@ def _post_streaming_body(uri: str, headers: dict[str, str], body: Any) -> Any:
 
 
 def _self_record_local_edit(file: File) -> None:
-    """Record this node's content edit before advertising it (ADR-0022 §3.4.7)."""
+    """Record this node's content edit before advertising it (ADR-0022 §6)."""
     try:
         from hsync_client.state.sync_state import flush, note_local_edit
         from hsync_client.sync.cycle_state import is_sync_cycle_active
@@ -1104,7 +1104,7 @@ def _upload_file_attempt_inner(file: File, permissions_only: bool = False) -> bo
             delta_ctx = prepare_delta_upload(file, filename)
 
         # Self-record the local content edit before advertising it (ADR-0022
-        # §3.4.7). Capture the delta context FIRST: it needs the OLD base hash
+        # §6). Capture the delta context FIRST: it needs the OLD base hash
         # for the signatures; the tick then advances the version the delta/full
         # upload advertises, so the server's causal arbitration accepts it
         # instead of rejecting it as superseded/conflict (409).

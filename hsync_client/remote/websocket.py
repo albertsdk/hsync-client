@@ -725,7 +725,7 @@ class RemoteFileEventHandler(BaseFileEventHandler):
         re-storing bytes. ``permissions_only`` bypasses the upload-status
         "complete" early-return so the mtime actually reaches the server. The
         touch is self-recorded first so the uploaded causal clock is honest
-        (self-record-before-advertise invariant, §3.4.7).
+        (self-record-before-advertise invariant, ADR-0022 §6).
         """
         try:
             if file.sha256sum:

@@ -649,7 +649,7 @@ def _compare_files(
     Args:
         remote_file: File metadata from remote/server.
         local_file: File metadata from local filesystem.
-        local_vclock: Stored local clock (honest via self-record, §3.4.7).
+        local_vclock: Stored local clock (honest via self-record, ADR-0022 §6).
         remote_vclock: Advertised remote clock (None ⇒ empty).
         base_hash: Last-synced common-ancestor content hash, if known.
         local_corrected_mtime: Corrected mtime of the local version (0 ⇒ unknown).

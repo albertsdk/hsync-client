@@ -746,7 +746,7 @@ class TestConflictResolution:
 
         A dry-run/preview computes the same causal decisions but must never
         persist them: the merge base recorded before the preview must be
-        identical after it (ADR-0022 §3.4.7).
+        identical after it (ADR-0022 §6).
         """
         local_file = tmp_path / "kept.txt"
         local_file.write_text("synced content")
@@ -2796,7 +2796,7 @@ class TestClientSyncStateModule:
     def test_compare_mint_is_pure_and_deterministic(self, tmp_path):
         """The pure compare API must not reserve a counter or vary between calls.
 
-        ADR-0022 §3.4.7: ``local_version_for_compare`` never mutates the store.
+        ADR-0022 §6: ``local_version_for_compare`` never mutates the store.
         With no stored history the would-be clock is a plain tick, so a dry-run
         preview neither advances the installation counter nor returns a different
         version on a second call for the same unchanged file.

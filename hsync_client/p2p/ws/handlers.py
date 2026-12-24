@@ -300,7 +300,7 @@ class P2PMasterFileEventHandler(BaseFileEventHandler):
             f'{self._label(label, src_path)} "{src_path}"'
             f" ({actual_trigger}){self._cid_suffix(src_path)}"
         )
-        # Anti-aliasing invariant (§3.4.7): persist the self-record for a
+        # Anti-aliasing invariant (ADR-0022 §6): persist the self-record for a
         # *local* edit before broadcasting. Inbound edits (written on behalf
         # of a peer via the HTTP API) are skipped — their clock was already
         # registered with the merged history at upload acceptance (ADR-0022 §5), and a

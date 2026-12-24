@@ -51,7 +51,7 @@ def emit_file_verdict(
 
 
 def emit_sync_plan(downloads: list[File], uploads: list[File]) -> None:
-    """Announce the transfer queue of an applied cycle (ADR 0061).
+    """Announce the transfer queue of an applied cycle (ADR 0041).
 
     *downloads* and *uploads* are the cycle's file lists (the ``File`` objects the
     partition already produced). Emits ``sync_plan_start``, one ``file_status``

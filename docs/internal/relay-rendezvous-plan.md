@@ -41,7 +41,7 @@ must replace with cryptography or accept losing.
 | 3 | Echo of the observed public address (`ack.observed_endpoint`) — the STUN-equivalent answer | `hsync_client/net/stun.py::observed_address`, `hsync_client/net/nat.py::candidate_endpoints` |
 | 4 | Bucket authentication: node-bound `HMAC-SHA256(key, "rdv/1-token" \|\| node_fp \|\| bucket)`, sent only on request | `hsync_common/protocol/rdv_tokens.py::derive_bucket_token` |
 | 5 | Record ownership / anti-hijack (only the source that registered a record may replace or renew it) | `hsync-rendezvous` daemon only (`routing.py`) |
-| 6 | Transport encryption **and node identity** via certificate pinning / TOFU | `hsync_client/trust/rendezvous.py::RendezvousTrustStore`, `hsync_client/p2p/rendezvous/rdv_client.py::RendezvousClient`, ADR-0034 / ADR-0035 |
+| 6 | Transport encryption **and node identity** via certificate pinning / TOFU | `hsync_client/trust/rendezvous.py::RendezvousTrustStore`, `hsync_client/p2p/rendezvous/rdv_client.py::RendezvousClient`, ADR-0034 / ADR-0036 |
 | 7 | A **no-log, RAM-only** operator, with `--private` authenticating every frame | `hsync-rendezvous` invariants |
 
 Consequences for the design: with an untrusted public relay, (5) becomes
@@ -410,7 +410,7 @@ are a protocol contract — independent review plus fixtures, not only unit test
 |---|---|---|
 | C1 | `hsync_client/config/constants.py` | `RENDEZVOUS_SEEDS_DEFAULT: tuple[str, ...]` (≥ 2 seeds) + docstring naming the consumers |
 | C2 | `build_rendezvous_plan` + §8.1.1 | Use the seeds when the user configured none; fall back across seeds so one dead node does not disable cross-network rendezvous |
-| C3 | Trust UX | Default nodes are still pinned/TOFU (ADR-0034/0035); decide whether a shipped seed may be `accept-new` by default (recommendation: keep `ask`, document the non-interactive path) |
+| C3 | Trust UX | Default nodes are still pinned/TOFU (ADR-0034/0036); decide whether a shipped seed may be `accept-new` by default (recommendation: keep `ask`, document the non-interactive path) |
 | C4 | Ops | Two tiny nodes (Oracle Always Free ARM, or Cloudflare Tunnel + a home host); fingerprints published out of band |
 | C5 | Docs | `docs/p2p-rendezvous.md` (zero-config section), `docs/faq-p2p.md`, man page if a new env/flag appears, ADR |
 | C6 | Optional | SRV seed rendezvous (`_hsync-rdv._udp.<domain>`); needs a DNS-SRV library decision (`dnspython` is **not** a dependency today) |
@@ -512,9 +512,9 @@ cd hsync-common && .venv/bin/python -m ruff check .
 
 **ADRs**
 
-* `hsync-common/docs/internal/adr/0032-rdv-protocol.md`
+* `hsync-common/docs/internal/adr/0033-rdv-frame-models-in-hsync-common.md`
 * `hsync-common/docs/internal/adr/0034-rendezvous-tls-trust.md`
-* `hsync-common/docs/internal/adr/0035-rendezvous-trust-policy.md`
+* `hsync-common/docs/internal/adr/0036-server-tls-trust-unification.md`
 * `hsync-common/docs/internal/adr/0038-rendezvous-endpoint-candidate-list.md`
 * `hsync-common/docs/internal/adr/0039-combined-rendezvous.md`
 
