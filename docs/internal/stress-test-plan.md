@@ -199,6 +199,7 @@ All new code lives in `hsync-client` and mirrors the existing BB conventions
 | `hsync-client/tests/test_bb_server_stress.py` | Server-mode stress (one-shot + mutation + concurrency sweep). Verification is **REST-primary** (listings + per-file download re-hash); FS cross-check on the bucket is **secondary** (§6). Gate: `HSYNC_BB_STRESS=1`. |
 | `hsync-client/tests/test_bb_p2p_stress.py` | p2p-mode stress (initial burst + mutation). Gate: `HSYNC_BB_STRESS=1`. |
 | `hsync-client/tests/test_bb_p2p_mesh_stress.py` | p2p mesh stress: a master plus N slaves (§13.14). Gate: `HSYNC_BB_STRESS=1`. |
+| `hsync-client/tests/test_bb_p2p_rendezvous_stress.py` | Rendezvous transport stress (TLS/TCP and QUIC lease cycles). Gate: `HSYNC_BB_STRESS=1`. |
 | `Makefile` (workspace root) | `test-bb-client-stress` (bounded scale, inside `make ci`) and `test-stress` (full scale) — see §11. |
 
 ## 5. Tree generator specification (`stress_tree.generate`)
@@ -450,6 +451,12 @@ test-bb-client-stress:
 	@echo "==> BB client stress (LAN, bounded scale)"
 	@cd hsync-client && $(STRESS_KNOBS) $(VENV_PY) -m pytest -q --maxfail=3 \
 		tests/test_bb_p2p_stress.py
+	@echo "==> BB client stress (p2p mesh, bounded scale)"
+	@cd hsync-client && $(STRESS_KNOBS) $(VENV_PY) -m pytest -q \
+		tests/test_bb_p2p_mesh_stress.py
+	@echo "==> BB client stress (rendezvous transport)"
+	@cd hsync-client && $(STRESS_KNOBS) $(VENV_PY) -m pytest -q \
+		tests/test_bb_p2p_rendezvous_stress.py
 
 # Full documented scale (2000/1500 files, 3 iterations) — the benchmark run.
 test-stress:
@@ -457,6 +464,10 @@ test-stress:
 	@cd hsync-client && HSYNC_BB_STRESS=1 $(VENV_PY) -m pytest -q tests/test_bb_server_stress.py
 	@echo "==> stress: LAN (full scale)"
 	@cd hsync-client && HSYNC_BB_STRESS=1 $(VENV_PY) -m pytest -q --maxfail=3 tests/test_bb_p2p_stress.py
+	@echo "==> stress: p2p mesh (full scale)"
+	@cd hsync-client && HSYNC_BB_STRESS=1 $(VENV_PY) -m pytest -q -s tests/test_bb_p2p_mesh_stress.py
+	@echo "==> stress: rendezvous transport"
+	@cd hsync-client && HSYNC_BB_STRESS=1 $(VENV_PY) -m pytest -q -s tests/test_bb_p2p_rendezvous_stress.py
 ```
 
 Wiring: `ci → test → test-bb → test-bb-python → test-bb-client →
