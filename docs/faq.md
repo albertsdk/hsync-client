@@ -44,6 +44,14 @@ folder exists on your other devices too. These markers are local to each
 device and are never synced, and they disappear once the folder gets real
 content. You can delete one, but HSYNC recreates it at the next sync.
 
+## Large files
+
+**Q: Can a large file start to transfer before the application has finished writing it?**
+Yes, with `--early-transfer` on every device that should send or receive early.
+It is off by default and applies to new files of 64 MB or more. The file appears
+on the other devices only when it is complete. See
+[Early Transfer of Large Files](configuration.md#early-transfer-of-large-files).
+
 ## Conflicts
 
 **Q: What happens if two devices modify the same file?**

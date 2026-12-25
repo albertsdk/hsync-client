@@ -82,3 +82,20 @@ hsync server --server-url server.example.com -b mybucket -p ~/Sync -i 600
 ```
 
 The default is every 5 minutes; `-i 0` turns it off.
+
+### 3.10 Copy a recording to the NAS while it is being made
+
+```bash
+# On the recording computer
+HSYNC_P2P_PASSPHRASE="a-long-shared-password" hsync p2p -b recordings -p ~/Recordings \
+  --sync-direction upload-only --deletion-policy keep --early-transfer
+
+# On the NAS
+HSYNC_P2P_PASSPHRASE="a-long-shared-password" hsync p2p -b recordings -p /mnt/data/recordings \
+  --prefer-master --early-transfer
+```
+
+The NAS receives the file as it grows and shows it only when the recording ends
+and the copy is verified. In Server Mode add `--early-transfer` to `hsync server`
+on the same devices. Which files qualify:
+[Early Transfer of Large Files](configuration.md#early-transfer-of-large-files).

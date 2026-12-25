@@ -94,6 +94,10 @@ options.
 - **Compression** — automatic, already-compressed files are skipped.
 - **Bandwidth limiting** — cap upload and download speed.
 
+**Early transfer** is off by default. With `--early-transfer`, large new files
+are copied while they are still being written. See
+[Configuration → Early Transfer](configuration.md#early-transfer-of-large-files).
+
 ```bash
 # Disable delta transfer
 hsync server --server-url server.example.com -b media -p ~/Media --no-delta

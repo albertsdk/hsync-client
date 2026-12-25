@@ -90,6 +90,7 @@ automation is covered in [Scheduling & Automation](docs/scheduling.md).
 | 🛡️ | **Mass-deletion guard** | A cycle that would delete too many files pauses those deletions. A folder that lost every file, such as an unmounted drive, stops the sync until you confirm. |
 | ♻️ | **Local trash** | Files a sync deletes are kept on the device and can be restored with `hsync trash`. |
 | ⚖️ | **Causal conflict handling** | Vector clocks decide what changed where. When two devices edit the same file, the losing version is kept as a conflict copy. |
+| 🎬 | **Early transfer** | With `--early-transfer`, large new files such as recordings and exports are copied while they are still being written, and appear on other devices only when complete. Off by default; enable it on every device that should send or receive early. See [Early transfer](docs/configuration.md#early-transfer-of-large-files). |
 | 🚀 | **Efficient transfers** | rsync-style block delta, zstd compression, resumable uploads, bounded concurrency, and bandwidth limits. |
 | 🔐 | **Verified and authenticated** | SHA-256 on every transfer. HTTPS/WSS with API keys in Server Mode; a shared group key and pinned device certificates in p2p. |
 | 🌐 | **Finds its peers** | mDNS discovery and automatic master election on the LAN; optional UPnP and a self-hosted Rendezvous with an encrypted relay across networks. |

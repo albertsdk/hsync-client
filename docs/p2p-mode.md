@@ -42,6 +42,9 @@ flowchart TB
   (`--sync-direction`).
 - **Peer-assisted downloads**: a file can be fetched from other peers that
   already have it, with the master as fallback.
+- **Early transfer**: with `--early-transfer`, large new files are copied while
+  they are still being written (see
+  [Configuration](configuration.md#early-transfer-of-large-files)).
 - **Authentication**: a shared secret authenticates all traffic; without one,
   p2p is read-only.
 
