@@ -34,6 +34,7 @@ COMMON_OPTIONS = frozenset(
         "color",
         "delta_min_file_size",
         "delta_min_file_size_p2p",
+        "device_name",
         "dryrun",
         "env_file",
         "events_json_fd",

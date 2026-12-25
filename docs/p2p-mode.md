@@ -158,7 +158,7 @@ certificate and peers pin its SHA-256 fingerprint.
 - **Managing pins** — verify a fingerprint out of band before pinning it:
 
   ```bash
-  hsync trust peer list    # device-id|bucket fingerprint
+  hsync trust peer list    # device-id|bucket fingerprint (name)
   hsync trust peer list --json   # machine-readable
   hsync trust peer add DEVICE_ID sha256:FINGERPRINT --bucket BUCKET_NAME
   hsync trust peer remove DEVICE_ID --bucket BUCKET_NAME   # like ssh-keygen -R
@@ -182,8 +182,12 @@ See also [FAQ — p2p Mode → Device Identity](faq-p2p.md#device-identity).
 | File | Content | Permissions |
 |------|---------|-------------|
 | `device_id` | The device ID | `0600` |
+| `device_name` | The name saved with `hsync device rename`, if any | `0600` |
 | `p2p_master_cert.pem` / `p2p_master_key.pem` | The p2p keypair | `0600` |
 
+- **The name is a label**: peers show the [device name](configuration.md#device-name)
+  next to the device ID and remember the last one, so an offline device stays
+  recognisable. Check the fingerprint, not the name, before trusting a device.
 - **Pins survive restarts**: a restarted master is recognised by its peers.
 - **Key rotation is detectable**: if you delete only the `*.pem` files, peers
   see a changed fingerprint for a known device and refuse the connection

@@ -88,6 +88,7 @@ class TestP2PWebsocketClientReadiness:
                     "REMOTE_BUCKET": "test-bucket",
                     "RESYNC": 0,
                     "CID": "ValidSlaveCid1234567",
+                    "DEVICE_NAME": "slave-device",
                     "P2P_KEY": None,
                 },
                 clear=False,

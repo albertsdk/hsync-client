@@ -15,6 +15,7 @@ from typing import Annotated, Any, TypedDict, cast
 import typer
 import typer.main
 from hsync_common.defaults import TRASH_RETENTION_DAYS_MAX
+from hsync_common.device_name import normalize_device_name
 from hsync_common.endpoint import (
     HostPort,
     build_https_url,
@@ -245,6 +246,16 @@ def _parse_size_option(
     return parsed
 
 
+def _parse_device_name(value: str | None) -> str | None:
+    """Canonicalize ``--device-name``, refusing an unusable one."""
+    if value is None:
+        return None
+    try:
+        return normalize_device_name(value)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from None
+
+
 def _load_env_file_or_exit(env_file: str | None) -> None:
     """Load ``--env-file`` before option resolution, exiting on a missing file.
 
@@ -368,6 +379,7 @@ def _build_run_options(values: Mapping[str, Any], **overrides: Any) -> RunOption
             server_tofu=overrides.get("server_tofu", False),
             server_trust=overrides.get("server_trust"),
         ),
+        device_name=values["device_name"],
     )
 
 
@@ -977,6 +989,17 @@ AllowDeletionsOpt = Annotated[
             "files to mirror the source."
         ),
         rich_help_panel="Sync",
+    ),
+]
+DeviceNameOpt = Annotated[
+    str | None,
+    typer.Option(
+        "--device-name",
+        help="Name other devices and the server administrator see for this device "
+        "(default: the saved name, else the host name).",
+        metavar="NAME",
+        callback=_parse_device_name,
+        rich_help_panel="Connection",
     ),
 ]
 EnvFileOpt = Annotated[

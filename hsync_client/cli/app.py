@@ -7,8 +7,9 @@ Command-line interface for HSYNC Client.
 This module provides the Typer-based CLI for the HSYNC command-line interface.
 The parent callback carries the global options (``--version``,
 ``--capabilities-json``, ``--help-symbols``); the mutually exclusive
-``p2p``/``server`` sync subcommands sit under it, alongside two maintenance
-namespaces: ``trust`` (certificate pins) and ``state`` (local sync state).
+``p2p``/``server`` sync subcommands sit under it, alongside the maintenance
+namespaces, among them ``device`` (this device's name), ``trust`` (certificate
+pins) and ``state`` (local sync state).
 """
 
 import json
@@ -43,6 +44,7 @@ from hsync_client.cli.options import (
     DeletionPolicyOpt,
     DeltaMinFileSizeOpt,
     DeltaMinFileSizeP2POpt,
+    DeviceNameOpt,
     DryRunOpt,
     EnvFileOpt,
     EventsJsonFdOpt,
@@ -369,6 +371,7 @@ def p2p(
     logfile: LogFileOpt = None,
     color: ColorOpt = ColorMode.AUTO,
     allow_deletions: AllowDeletionsOpt = False,
+    device_name: DeviceNameOpt = None,
     env_file: EnvFileOpt = None,
 ) -> None:
     """
@@ -533,6 +536,41 @@ def derive_group_key_command(
     )
 
 
+_device_app = typer.Typer(
+    help="Show or change the name other devices see for this device.",
+    no_args_is_help=True,
+)
+app.add_typer(_device_app, name="device")
+
+
+@_device_app.command("show")
+def device_show(as_json: JsonEntriesOpt = False) -> None:
+    """Show this device's name and ID."""
+    from hsync_client.config.model import get_env_settings
+    from hsync_client.runtime.identity import read_device_id, resolve_device_name
+
+    name = resolve_device_name(get_env_settings().device_name)
+    device_id = read_device_id()
+    if as_json:
+        typer.echo(json.dumps({"device_id": device_id, "name": name}, indent=2, sort_keys=True))
+        return
+    typer.echo(f"Name: {name}")
+    typer.echo(f"Device ID: {device_id or 'not created yet (P2P mode creates it)'}")
+
+
+@_device_app.command("rename")
+def device_rename(name: str = typer.Argument(..., metavar="NAME")) -> None:
+    """Save this device's name; a running sync picks it up at its next start."""
+    from hsync_client.runtime.identity import save_device_name
+
+    try:
+        saved = save_device_name(name)
+    except (OSError, ValueError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    typer.echo(f"This device is now named {saved}.")
+
+
 # =============================================================================
 # trust management (P2P peers, discovery servers, sync server) — one ``hsync trust``
 # namespace
@@ -695,7 +733,9 @@ def peer_trust_list(
     as_json: JsonEntriesOpt = False,
 ) -> None:
     """List the pinned P2P peer fingerprints (like ``known_hosts``)."""
-    entries = PinStore().entries()
+    from hsync_client.runtime.known_devices import known_device_name
+
+    entries = [{**entry, "name": known_device_name(entry["cid"])} for entry in PinStore().entries()]
     if as_json:
         typer.echo(json.dumps(entries, indent=2, sort_keys=True))
         return
@@ -703,7 +743,8 @@ def peer_trust_list(
         typer.echo("No peers are trusted yet.")
         return
     for entry in entries:
-        typer.echo(f"{entry['cid']}|{entry['bucket']} {entry['fingerprint']}")
+        name = f" ({entry['name']})" if entry["name"] else ""
+        typer.echo(f"{entry['cid']}|{entry['bucket']} {entry['fingerprint']}{name}")
 
 
 @_trust_peer_app.command("add")
@@ -835,6 +876,7 @@ def server(
     logfile: LogFileOpt = None,
     color: ColorOpt = ColorMode.AUTO,
     allow_deletions: AllowDeletionsOpt = False,
+    device_name: DeviceNameOpt = None,
     env_file: EnvFileOpt = None,
 ) -> None:
     """

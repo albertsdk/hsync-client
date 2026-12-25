@@ -456,6 +456,7 @@ async def test_master_wss_routes_inventory_to_store_and_returns_ack(tmp_path: Pa
                             build_p2p_hello(
                                 capabilities=["index", "publishes_index", "peer_download"],
                                 cid=CID_A,
+                                label="slave-device",
                                 serve_slots=2,
                             )
                         )
@@ -506,6 +507,7 @@ async def test_master_wss_rejects_inventory_when_slave_does_not_publish(tmp_path
                             build_p2p_hello(
                                 capabilities=["index", "peer_download"],
                                 cid=CID_A,
+                                label="slave-device",
                                 serve_slots=2,
                             )
                         )
@@ -559,6 +561,7 @@ async def test_master_wss_auth_path_rejects_inventory_when_slave_does_not_publis
                             build_p2p_auth(
                                 token=device_peer_token("secret"),
                                 cid=CID_A,
+                                label="slave-device",
                                 capabilities=["index", "peer_download"],
                             )
                         )
@@ -595,6 +598,7 @@ async def test_hello_failure_releases_the_reserved_inventory_session(tmp_path: P
         build_p2p_hello(
             capabilities=["index", "publishes_index", "peer_download"],
             cid=CID_A,
+            label="slave-device",
             serve_slots=2,
         )
     )
@@ -632,6 +636,7 @@ async def test_wss_reconnect_installs_new_inventory_owner_before_closing_old(
         CID_A,
         address,
         old_websocket,
+        label="slave-device",
         authenticated=True,
         publishes_index=True,
         serve_slots=2,
@@ -650,6 +655,7 @@ async def test_wss_reconnect_installs_new_inventory_owner_before_closing_old(
         CID_A,
         address,
         new_websocket,
+        label="slave-device",
         authenticated=True,
         publishes_index=True,
         serve_slots=2,

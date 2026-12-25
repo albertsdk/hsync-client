@@ -16,6 +16,7 @@ from time import monotonic
 from typing import Any, cast
 
 from aiohttp import WSCloseCode, web
+from hsync_common.device_name import is_valid_device_name
 from hsync_common.ids import is_valid_cid
 from hsync_common.net import normalize_peer_ip
 from hsync_common.protocol.handshake import (
@@ -49,8 +50,10 @@ from hsync_client.p2p.ws.events import _apply_slave_progress
 from hsync_client.p2p.ws.handlers import P2PMasterFileEventHandler
 from hsync_client.runtime.capabilities import local_capabilities
 from hsync_client.runtime.identity import verify_presented_peer_token
+from hsync_client.runtime.known_devices import remember_device
 from hsync_client.sync.watcher import WatcherManager
 from hsync_client.telemetry.events import UiEventName, emit_event
+from hsync_client.utils.cid import cid_suffix, describe_cid
 
 
 def _inventory_rejection(payload: Mapping[str, object], reason: str) -> P2PInventoryAckFrame:
@@ -423,6 +426,7 @@ class P2PWebSocketServer:
         websocket,
         *,
         authenticated: bool,
+        label: str,
         publishes_index: bool,
         serve_slots: int | None,
     ) -> tuple[bool, str | None, str | None]:
@@ -437,6 +441,8 @@ class P2PWebSocketServer:
         reconnect, not a clone. Repeated different-address takeovers are reported
         as a duplicate identity (a cloned ``HSYNC_DEVICE_DIR``) while the device
         is still admitted.
+
+        ``label`` is the declared device name, remembered once the CID is reserved.
 
         ``publishes_index`` opens an inventory session regardless of whether the
         slave serves blocks, so the master can classify its share against every
@@ -466,6 +472,8 @@ class P2PWebSocketServer:
             # duplicate on the master, but still admit this session (at most one
             # live per CID is kept, so causality is not corrupted).
             self._log_duplicate_identity(client_addr, client_cid)
+
+        await asyncio.to_thread(remember_device, client_cid, label)
 
         inventory_token: str | None = None
         inventory_rejection: str | None = None
@@ -591,6 +599,15 @@ class P2PWebSocketServer:
                     f"WebSocket auth failed from {client_addr} (CID: {client_cid})",
                 )
                 return False, client_cid, None, None
+            label = auth_data.get("label")
+            if not is_valid_device_name(label):
+                await self._reject_auth(
+                    websocket,
+                    "invalid_label",
+                    f"WebSocket auth rejected – invalid device name from {client_addr} "
+                    f"(CID: {client_cid})",
+                )
+                return False, client_cid, None, None
             # Reserve the slave's CID before admitting the connection: a duplicated
             # device identity must never reach the causal model.
             slave_caps = decode_capabilities(auth_data.get("capabilities"))
@@ -610,6 +627,7 @@ class P2PWebSocketServer:
                 client_addr,
                 websocket,
                 authenticated=True,
+                label=label,
                 publishes_index=Capability.publishes_index in slave_caps,
                 serve_slots=serve_slots,
             )
@@ -620,7 +638,7 @@ class P2PWebSocketServer:
                 f"{sorted(c.value for c in slave_caps) or 'none'}"
             )
             await websocket.send_str(compact_json_str(build_p2p_auth_ok(capabilities=master_caps)))
-            log.info(f"WebSocket client authenticated: {client_addr} (CID: {client_cid})")
+            log.info(f"WebSocket client authenticated: {client_addr}{cid_suffix(client_cid)}")
             return True, client_cid, inventory_token, inventory_rejection
         except TimeoutError:
             await self._release_failed_admission(client_cid, websocket, inventory_token)
@@ -658,10 +676,12 @@ class P2PWebSocketServer:
                 and hello_data.get("protocol_version") == PROTOCOL_VERSION_P2P
                 and isinstance(declared_cid, str)
                 and is_valid_cid(declared_cid)
+                and is_valid_device_name(hello_data.get("label"))
             ):
                 log.warning(
                     f"WebSocket hello invalid from {client_addr}: "
                     f"type={hello_data.get('type')!r} cid={declared_cid!r} "
+                    f"label={hello_data.get('label')!r} "
                     f"protocol={hello_data.get('protocol_version')!r}"
                 )
                 await websocket.close()
@@ -682,6 +702,7 @@ class P2PWebSocketServer:
                 client_addr,
                 websocket,
                 authenticated=False,
+                label=hello_data["label"],
                 publishes_index=Capability.publishes_index in slave_caps,
                 serve_slots=serve_slots,
             )
@@ -689,7 +710,7 @@ class P2PWebSocketServer:
                 return False, client_cid, None, None
             log.info(
                 f"WebSocket client connected (no auth): {client_addr} "
-                f"(CID: {client_cid}, unauthenticated, capabilities: "
+                f"(CID: {describe_cid(client_cid)}, unauthenticated, capabilities: "
                 f"{sorted(c.value for c in slave_caps) or 'none'})"
             )
             return True, client_cid, inventory_token, inventory_rejection
@@ -772,7 +793,7 @@ class P2PWebSocketServer:
                             client_cid, False, inventory_rejection != "unsupported"
                         )
             self._notify_clients_changed()
-            log.info(f"WebSocket client disconnected: {client_addr} (CID: {client_cid})")
+            log.info(f"WebSocket client disconnected: {client_addr}{cid_suffix(client_cid)}")
 
     async def handle(self, request: web.Request) -> web.WebSocketResponse:
         """aiohttp route handler for one master WebSocket connection.

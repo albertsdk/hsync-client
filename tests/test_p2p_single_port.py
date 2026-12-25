@@ -140,7 +140,9 @@ async def test_yield_closes_live_realtime_clients():
             async with aiohttp.ClientSession() as session:
                 async with session.ws_connect(_ws_url(server)) as ws:
                     assert (await ws.receive()).type is WSMsgType.TEXT
-                    await ws.send_str(json.dumps(build_p2p_hello(capabilities=[], cid=CID)))
+                    await ws.send_str(
+                        json.dumps(build_p2p_hello(capabilities=[], cid=CID, label="slave-device"))
+                    )
                     for _ in range(50):
                         if server.websocket_server.connected_clients == 1:
                             break
@@ -168,7 +170,9 @@ async def test_stop_p2p_serving_retires_role_before_dropping_clients():
             async with aiohttp.ClientSession() as session:
                 async with session.ws_connect(_ws_url(server)) as conn:
                     assert (await conn.receive()).type is WSMsgType.TEXT
-                    await conn.send_str(json.dumps(build_p2p_hello(capabilities=[], cid=CID)))
+                    await conn.send_str(
+                        json.dumps(build_p2p_hello(capabilities=[], cid=CID, label="slave-device"))
+                    )
                     for _ in range(50):
                         if ws.connected_clients == 1:
                             break

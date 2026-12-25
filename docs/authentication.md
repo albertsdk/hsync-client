@@ -49,14 +49,16 @@ master's certificate, so it is useless against any other device.
 Slave                                Master
   │── connect ───────────────────────────▶│
   │◀── "authentication required" ─────────│
-  │── token + device ID (CID) ───────────▶│
-  │                                       │── check CID, then key
+  │── token + device ID (CID) + name ────▶│
+  │                                       │── check CID, key, then name
   │◀── ok (or failed → disconnect) ───────│
   │◀── file change events ────────────────│
   │── upload/delete/rename ──────────────▶│
 ```
 
-The master logs the authenticated device ID as `(CID: <CID>)`.
+The master logs the authenticated device as `(CID: <CID>, "<name>")`. The
+[device name](configuration.md#device-name) is a label the device chooses: trust
+and pins depend only on the device ID and the certificate.
 
 ---
 
@@ -72,16 +74,15 @@ it runs `--sync-direction download-only` or the dangerous
 also asks for confirmation at start-up (or requires
 `--allow-unauthenticated-p2p`) and fails closed without a terminal.
 
-The slave only tells the master its device ID, for log attribution. The master
-marks it in the log as `(CID: <CID>, unauthenticated)`. If a peer does not
-answer within 5 seconds (for example an old client), the connection proceeds
-and the master logs `CID: unknown`.
+The slave only tells the master its device ID and name, for log attribution. The
+master marks it in the log as `(CID: <CID>, "<name>", unauthenticated)`. If a
+peer does not answer within 5 seconds, the connection proceeds and the master logs `CID: unknown`.
 
 ```text
 Slave                                Master
   │── connect ───────────────────────────▶│
   │◀── "hello" ───────────────────────────│
-  │── "hello" + device ID (CID) ─────────▶│   (not verified)
+  │── "hello" + device ID (CID) + name ──▶│   (not verified)
   │◀── file change events ────────────────│
   │── upload/delete/rename ──────────────▶│
 ```

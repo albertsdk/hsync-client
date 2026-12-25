@@ -63,7 +63,7 @@ class TestProcessWebsocketEvents:
         websocket = AsyncMock()
         websocket.recv = AsyncMock(side_effect=[dumps(message), _StopLoop("Stop")])
 
-        config = {"CID": "my_client"}
+        config = {"CID": "my_client", "DEVICE_NAME": "test-device"}
 
         with (
             patch("hsync_client.remote.websocket.CONFIG", config),
@@ -98,7 +98,7 @@ class TestProcessWebsocketEvents:
         websocket = AsyncMock()
         websocket.recv = AsyncMock(side_effect=[dumps(message), _StopLoop("Stop")])
 
-        config = {"CID": "my_client"}
+        config = {"CID": "my_client", "DEVICE_NAME": "test-device"}
 
         with (
             patch("hsync_client.remote.websocket.CONFIG", config),
@@ -128,7 +128,7 @@ class TestProcessWebsocketEvents:
         websocket = AsyncMock()
         websocket.recv = AsyncMock(side_effect=[dumps(message), _StopLoop("Stop")])
 
-        config = {"CID": "my_client"}
+        config = {"CID": "my_client", "DEVICE_NAME": "test-device"}
 
         with (
             patch("hsync_client.remote.websocket.CONFIG", config),
@@ -156,7 +156,7 @@ class TestProcessWebsocketEvents:
         websocket = AsyncMock()
         websocket.recv = AsyncMock(side_effect=[dumps(message), _StopLoop("Stop")])
 
-        config = {"CID": "my_client"}
+        config = {"CID": "my_client", "DEVICE_NAME": "test-device"}
 
         with (
             patch("hsync_client.remote.websocket.CONFIG", config),
@@ -184,7 +184,7 @@ class TestProcessWebsocketEvents:
         websocket = AsyncMock()
         websocket.recv = AsyncMock(side_effect=[dumps(message), _StopLoop("Stop")])
 
-        config = {"CID": "my_client"}
+        config = {"CID": "my_client", "DEVICE_NAME": "test-device"}
 
         with (
             patch("hsync_client.remote.websocket.CONFIG", config),
@@ -213,7 +213,7 @@ class TestProcessWebsocketEvents:
         websocket = AsyncMock()
         websocket.recv = AsyncMock(side_effect=[dumps(message), _StopLoop("Stop")])
 
-        config = {"CID": "my_client"}
+        config = {"CID": "my_client", "DEVICE_NAME": "test-device"}
 
         with (
             patch("hsync_client.remote.websocket.CONFIG", config),
@@ -244,7 +244,7 @@ class TestProcessWebsocketEvents:
         websocket = AsyncMock()
         websocket.recv = AsyncMock(side_effect=[dumps(message), _StopLoop("Stop")])
 
-        config = {"CID": "my_client"}
+        config = {"CID": "my_client", "DEVICE_NAME": "test-device"}
 
         with (
             patch("hsync_client.remote.websocket.CONFIG", config),
@@ -273,7 +273,7 @@ class TestProcessWebsocketEvents:
         websocket = AsyncMock()
         websocket.recv = AsyncMock(side_effect=[dumps(message), _StopLoop("Stop")])
 
-        config = {"CID": "my_client"}
+        config = {"CID": "my_client", "DEVICE_NAME": "test-device"}
 
         with (
             patch("hsync_client.remote.websocket.CONFIG", config),
@@ -308,7 +308,7 @@ class TestProcessWebsocketEvents:
         websocket = AsyncMock()
         websocket.recv = AsyncMock(side_effect=[dumps(message), _StopLoop("Stop")])
 
-        config = {"CID": "my_client"}
+        config = {"CID": "my_client", "DEVICE_NAME": "test-device"}
 
         with (
             patch("hsync_client.remote.websocket.CONFIG", config),
@@ -345,7 +345,7 @@ class TestProcessWebsocketEvents:
         websocket = AsyncMock()
         websocket.recv = AsyncMock(side_effect=[dumps(message), _StopLoop("Stop")])
 
-        config = {"CID": "my_client"}
+        config = {"CID": "my_client", "DEVICE_NAME": "test-device"}
 
         with (
             patch("hsync_client.remote.websocket.CONFIG", config),
@@ -374,7 +374,7 @@ class TestProcessWebsocketEvents:
         websocket = AsyncMock()
         websocket.recv = AsyncMock(side_effect=[dumps(message), _StopLoop("Stop")])
 
-        config = {"CID": "my_client", "SYNC_DIRECTION": "upload-only"}
+        config = {"CID": "my_client", "DEVICE_NAME": "test-device", "SYNC_DIRECTION": "upload-only"}
 
         with (
             patch("hsync_client.remote.websocket.CONFIG", config),
@@ -413,7 +413,7 @@ class TestProcessWebsocketEvents:
             ]
         )
 
-        config = {"CID": "my_client"}
+        config = {"CID": "my_client", "DEVICE_NAME": "test-device"}
 
         with (
             patch("hsync_client.remote.websocket.CONFIG", config),
@@ -922,6 +922,7 @@ class TestRemoteEvents:
 
         config = {
             "CID": "my_client",
+            "DEVICE_NAME": "test-device",
             "LOCAL_BUCKET": "/tmp/bucket",
             "REMOTE_BUCKET": "testbucket",
             "NO_VERIFY_SSL": False,
@@ -990,6 +991,7 @@ class TestRemoteEvents:
 
         config = {
             "CID": "my_client",
+            "DEVICE_NAME": "test-device",
             "LOCAL_BUCKET": "/tmp/bucket",
             "REMOTE_BUCKET": "testbucket",
             "NO_VERIFY_SSL": False,
@@ -1054,6 +1056,7 @@ class TestRemoteEvents:
 
         config = {
             "CID": "my_client",
+            "DEVICE_NAME": "test-device",
             "LOCAL_BUCKET": "/tmp/bucket",
             "REMOTE_BUCKET": "testbucket",
             "NO_VERIFY_SSL": False,
@@ -1106,6 +1109,7 @@ class TestRemoteEvents:
 
         config = {
             "CID": "my_client",
+            "DEVICE_NAME": "test-device",
             "LOCAL_BUCKET": "/tmp/bucket",
             "REMOTE_BUCKET": "testbucket",
             "NO_VERIFY_SSL": False,
@@ -1154,6 +1158,7 @@ class TestRemoteEvents:
 
         config = {
             "CID": "my_client",
+            "DEVICE_NAME": "test-device",
             "LOCAL_BUCKET": "/tmp/bucket",
             "REMOTE_BUCKET": "testbucket",
             "NO_VERIFY_SSL": True,
@@ -1221,6 +1226,7 @@ class TestRemoteEvents:
 
         config = {
             "CID": "my_client",
+            "DEVICE_NAME": "test-device",
             "LOCAL_BUCKET": "/tmp/bucket",
             "REMOTE_BUCKET": "testbucket",
             "NO_VERIFY_SSL": False,
@@ -1292,6 +1298,7 @@ class TestRemoteEvents:
 
         config = {
             "CID": "my_client",
+            "DEVICE_NAME": "test-device",
             "LOCAL_BUCKET": "/tmp/bucket",
             "REMOTE_BUCKET": "testbucket",
             "NO_VERIFY_SSL": False,
@@ -1366,6 +1373,7 @@ class TestRemoteEvents:
 
         config = {
             "CID": "my_client",
+            "DEVICE_NAME": "test-device",
             "LOCAL_BUCKET": "/tmp/bucket",
             "REMOTE_BUCKET": "testbucket",
             "NO_VERIFY_SSL": False,
@@ -1438,6 +1446,7 @@ class TestRemoteEventsAuthToken:
 
         config = {
             "CID": "my_client",
+            "DEVICE_NAME": "test-device",
             "LOCAL_BUCKET": "/tmp/bucket",
             "REMOTE_BUCKET": "testbucket",
             "NO_VERIFY_SSL": False,
@@ -1497,6 +1506,7 @@ class TestRemoteEventsAuthToken:
 
         config = {
             "CID": "my_client",
+            "DEVICE_NAME": "test-device",
             "LOCAL_BUCKET": "/tmp/bucket",
             "REMOTE_BUCKET": "testbucket",
             "NO_VERIFY_SSL": False,
@@ -1556,6 +1566,7 @@ class TestRemoteEventsLinkStatus:
     def _config() -> dict:
         return {
             "CID": "my_client",
+            "DEVICE_NAME": "test-device",
             "LOCAL_BUCKET": "/tmp/bucket",
             "REMOTE_BUCKET": "testbucket",
             "NO_VERIFY_SSL": False,

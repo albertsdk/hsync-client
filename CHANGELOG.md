@@ -7,8 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Device names: every device shows a readable name next to its device ID, by default the host name. Set it with `hsync device rename`, `--device-name` or `HSYNC_DEVICE_NAME`; `hsync device show [--json]` prints the name and the device ID. The device ID stays the only identity.
+- Peer names appear in the group roster, the connection log lines, `hsync trust peer list` and the UI events, and are remembered for offline devices.
+
 ### Changed
 
+- The P2P and server handshakes require a device name: update the server and every device of a group together.
 - An upload refused with `403` reports the server's reason (e.g. storage quota) instead of "access denied".
 - `--insecure` (trust policy `none`) logs a warning about its consequences at startup.
 - The rendezvous trust store records the `--rendezvous-server-fingerprint` value that matched.

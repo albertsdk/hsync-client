@@ -29,6 +29,7 @@ from hsync_common.models.presence import (
     build_device,
 )
 
+from hsync_client.runtime.known_devices import known_device_name, remember_device, remember_devices
 from hsync_client.telemetry.events import UiEventName, emit_event
 
 __all__ = ["GroupPresenceCoordinator", "clear_active", "get_active", "set_active"]
@@ -52,7 +53,14 @@ PROGRESS_EMIT_INTERVAL_S = 1.0
 class GroupPresenceCoordinator:
     """Live roster for one serving stint, or a replica of the selected master."""
 
-    def __init__(self, *, self_cid: str, role: str = "member", log: Any | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        self_cid: str,
+        self_name: str | None = None,
+        role: str = "member",
+        log: Any | None = None,
+    ) -> None:
         self._self_cid = self_cid
         self._role = role
         self._log = log
@@ -79,6 +87,7 @@ class GroupPresenceCoordinator:
         self._add_or_update(
             build_device(
                 self_cid,
+                label=self_name,
                 role=role,
                 connection=ConnectionState.CONNECTED,
                 activity=ActivityState.IDLE,
@@ -133,6 +142,7 @@ class GroupPresenceCoordinator:
                 self._add_or_update(
                     build_device(
                         cid,
+                        label=known_device_name(cid),
                         connection=ConnectionState.DISCOVERED,
                         inventory=InventoryState.UNKNOWN,
                         last_seen=time.time(),
@@ -174,6 +184,7 @@ class GroupPresenceCoordinator:
                     self._add_or_update(
                         build_device(
                             cid,
+                            label=known_device_name(cid),
                             connection=ConnectionState.CONNECTED,
                             activity=self._activity_on_join(cid),
                             inventory=inventory,
@@ -190,6 +201,7 @@ class GroupPresenceCoordinator:
                             else inventory
                         ),
                         "last_seen": time.time(),
+                        "label": known_device_name(cid) or existing.label,
                     }
                     if not was_connected:
                         # A new admitted session cannot reuse the previous one's
@@ -217,6 +229,7 @@ class GroupPresenceCoordinator:
         lease_s: float = HTTPS_LEASE_S,
         publishes_index: bool | None = None,
         client_ip: str | None = None,
+        label: str | None = None,
     ) -> bool:
         """Record an admitted HTTPS bootstrap request and renew its lease.
 
@@ -226,7 +239,8 @@ class GroupPresenceCoordinator:
         ``publishes_index`` is the declared inventory capability, so a newcomer
         is expected (``pending``) and blocks a certified comparison during its
         first sync. ``None`` means "unknown capability", which keeps the device
-        connected but out of the expected-publisher set.
+        connected but out of the expected-publisher set. ``label`` is the name
+        the device declared; it is remembered only once the request is accepted.
         """
         if not cid or cid in ("unknown", self._self_cid):
             return False
@@ -247,6 +261,7 @@ class GroupPresenceCoordinator:
                 # A live WebSocket device cannot be re-admitted over HTTPS from
                 # another address; the WSS registry owns that collision.
                 return False
+            remember_device(cid, label)
             self._lease_until[cid] = now + max(lease_s, 0.0)
             if client_ip:
                 self._lease_ip[cid] = client_ip
@@ -259,6 +274,7 @@ class GroupPresenceCoordinator:
                 self._add_or_update(
                     build_device(
                         cid,
+                        label=known_device_name(cid),
                         connection=ConnectionState.CONNECTED,
                         activity=self._activity_on_join(cid),
                         inventory=inventory,
@@ -269,7 +285,10 @@ class GroupPresenceCoordinator:
                 return True
             self._offline_since.pop(cid, None)
             was_connected = existing.connection is ConnectionState.CONNECTED
-            changes: dict[str, object] = {"last_seen": time.time()}
+            changes: dict[str, object] = {
+                "last_seen": time.time(),
+                "label": known_device_name(cid) or existing.label,
+            }
             if not was_connected:
                 # A bootstrap re-admission starts a new session: the previous
                 # inventory/backlog/activity belong to a session that ended.
@@ -539,6 +558,13 @@ class GroupPresenceCoordinator:
                 self._transfer_counts.clear()
                 self._last_transfer_emit.clear()
             self._devices = {device.cid: device for device in snapshot.devices}
+        remember_devices(
+            {
+                device.cid: device.label
+                for device in snapshot.devices
+                if device.cid != self._self_cid
+            }
+        )
         self._emit(force=True, preset=snapshot)
         return True
 

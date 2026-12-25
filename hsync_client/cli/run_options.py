@@ -167,3 +167,4 @@ class RunOptions:
     p2p: P2POptions
     transfers: TransferOptions
     safety: SafetyOptions
+    device_name: str | None = None

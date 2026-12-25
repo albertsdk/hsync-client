@@ -715,6 +715,7 @@ def _run_as_master(  # noqa: C901
     if coordinator is None or coordinator.role != "master":
         coordinator = GroupPresenceCoordinator(
             self_cid=str(CONFIG.get("CID") or ""),
+            self_name=CONFIG.get("DEVICE_NAME"),
             role="master",
             log=log,
         )
@@ -996,7 +997,9 @@ def _start_presence_bootstrap(
 
     coordinator = get_active()
     if coordinator is None or coordinator.role != "member":
-        coordinator = GroupPresenceCoordinator(self_cid=cid, role="member", log=log)
+        coordinator = GroupPresenceCoordinator(
+            self_cid=cid, self_name=CONFIG.get("DEVICE_NAME"), role="member", log=log
+        )
         set_active(coordinator)
 
     def _poll() -> None:
@@ -1010,6 +1013,7 @@ def _start_presence_bootstrap(
                 fresh_admission = token is None
                 params = {
                     "cid": cid,
+                    "label": CONFIG["DEVICE_NAME"],
                     "protocol_version": PROTOCOL_VERSION_P2P,
                     "publishes_index": "1" if publishes_index else "0",
                 }

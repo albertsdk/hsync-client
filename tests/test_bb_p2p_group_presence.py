@@ -261,6 +261,7 @@ class TestPresenceBootstrap:
                 base,
                 params={
                     "cid": requester,
+                    "label": "Office NAS",
                     "protocol_version": "p2p/2",
                     "publishes_index": "1",
                 },
@@ -276,15 +277,26 @@ class TestPresenceBootstrap:
             devices = body["presence"]["devices"]
             assert any(
                 device["cid"] == requester
+                and device["label"] == "Office NAS"
                 and device["connection"] == "connected"
                 and device["inventory"] == "pending"
                 for device in devices
             ), devices
 
+            unnamed = requests.get(
+                base,
+                params={"cid": requester, "protocol_version": "p2p/2", "token": token},
+                headers=_p2p_auth_headers(base),
+                timeout=30,
+                verify=False,
+            )
+            assert unnamed.status_code == 400, unnamed.text
+
             resumed = requests.get(
                 base,
                 params={
                     "cid": requester,
+                    "label": "Office NAS",
                     "protocol_version": "p2p/2",
                     "publishes_index": "1",
                     "token": token,
@@ -300,6 +312,7 @@ class TestPresenceBootstrap:
                 base,
                 params={
                     "cid": intruder,
+                    "label": "Office NAS",
                     "protocol_version": "p2p/2",
                     "publishes_index": "1",
                     "token": "not-a-token",
@@ -314,6 +327,7 @@ class TestPresenceBootstrap:
                 base,
                 params={
                     "cid": requester,
+                    "label": "Office NAS",
                     "protocol_version": "p2p/2",
                     "publishes_index": "1",
                     "token": token,

@@ -9,6 +9,7 @@ import time
 import uuid
 from pathlib import Path
 
+from hsync_common.device_name import is_valid_device_name
 from hsync_common.listing import file_entry, iter_dir_entries, symlink_entry
 from hsync_common.models.file import File
 from hsync_common.models.version import version_info_from_mapping
@@ -38,11 +39,12 @@ class _AuxEndpointsMixin(_EndpointHost):
     def _handle_presence(self, query: dict) -> None:
         """Return the authoritative roster to an admitted HTTPS peer.
 
-        The request must name the p2p protocol version. The first request for a
-        CID issues a bounded session token bound to the caller address and the
-        current serving stint; later polls must present it. A rejected request
-        never mutates the roster, and the endpoint only credits an admitted
-        session, never arbitrary authenticated data-plane traffic.
+        The request must name the p2p protocol version, the CID and the device
+        name. The first request for a CID issues a bounded session token bound to
+        the caller address and the current serving stint; later polls must present
+        it. A rejected request never mutates the roster, and the endpoint only
+        credits an admitted session, never arbitrary authenticated data-plane
+        traffic.
         """
         from hsync_client.p2p.presence import get_active
 
@@ -52,6 +54,10 @@ class _AuxEndpointsMixin(_EndpointHost):
         cid = self._valid_origin(query)
         if cid is None:
             self._send_error_response(core.HTTP_BAD_REQUEST, "Invalid presence query")
+            return
+        label = _first(query, "label")
+        if not is_valid_device_name(label):
+            self._send_error_response(core.HTTP_BAD_REQUEST, "Invalid device name")
             return
         coordinator = get_active()
         if coordinator is None or coordinator.role != "master":
@@ -73,7 +79,7 @@ class _AuxEndpointsMixin(_EndpointHost):
             return
         publishes_index = _presence_bool(query, "publishes_index")
         if not coordinator.note_data_activity(
-            cid, publishes_index=publishes_index, client_ip=client_ip
+            cid, publishes_index=publishes_index, client_ip=client_ip, label=label
         ):
             self._send_error_response(core.HTTP_FORBIDDEN, "Presence identity is in use")
             return

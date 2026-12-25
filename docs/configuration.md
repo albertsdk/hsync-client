@@ -112,6 +112,7 @@ Either way you can recover: deleted files go to the device's trash first (see
 
 | Option | Description | Default |
 |---|---|---|
+| `--device-name` | Name shown for this device to its peers and to the server administrator. Env: `HSYNC_DEVICE_NAME` | the saved name, else the host name |
 | `--allow-deletions` | Accept the deletion risk: a download-only sync may delete local-only files to mirror the source. Env: `HSYNC_ALLOW_DELETIONS` | `false` |
 | `--env-file` | Load `HSYNC_*` variables from a file (see [Environment files](#environment-files)) | — |
 | `--capabilities-json` | Print the binary's capabilities as JSON and exit | — |
@@ -240,6 +241,31 @@ follows the same model (system property `hsync.ntp.hosts` or
 |---|---|---|
 | `HSYNC_NTP_HOSTS` | SNTP servers tried in order; entries may be `host:port` | unset |
 
+## Device name
+
+Every device has a name, so people can recognise it without reading its device
+ID. The name comes from the first of these that is set:
+
+1. `--device-name`
+2. `HSYNC_DEVICE_NAME`
+3. the name saved with `hsync device rename`
+4. the host name, without its domain
+
+```bash
+hsync device show            # name and device ID
+hsync device show --json     # machine-readable
+hsync device rename "Office NAS"
+```
+
+A name has 1 to 64 characters, without control or invisible characters. A
+running sync uses a changed name from its next start.
+
+The name is only a label. The device ID identifies the device, so two devices
+may share a name (the apps then add the start of the ID) and renaming a device
+changes neither its ID nor any pin. Names are visible to the devices of the
+group and, in Server Mode, to the server administrator. Local discovery and
+discovery servers never receive them.
+
 ## State directory
 
 Per-folder sync state lives outside the synced directory, under the device
@@ -248,8 +274,8 @@ small `.hsyncfolder` marker.
 
 | Variable | Description | Default |
 |---|---|---|
-| `HSYNC_DEVICE_DIR` | Device identity and per-folder sync-state databases | `<state dir>/device` |
-| `HSYNC_STATE_DIR` | Parent of the device identity, trust stores, p2p pins and instance locks | `$XDG_STATE_HOME/hsync` or `~/.local/state/hsync` |
+| `HSYNC_DEVICE_DIR` | Device identity, saved device name and per-folder sync-state databases | `<state dir>/device` |
+| `HSYNC_STATE_DIR` | Parent of the device identity, trust stores, p2p pins, known device names and instance locks | `$XDG_STATE_HOME/hsync` or `~/.local/state/hsync` |
 | `HSYNC_STATE_DB` | One explicit sync-state database for this process (overrides the per-folder layout) | unset |
 
 These paths are the **same on every platform**: on Windows

@@ -194,6 +194,11 @@ default `$XDG_STATE_HOME/hsync/device/` (or `~/.local/state/hsync/device/`),
 which `HSYNC_DEVICE_DIR` overrides. Fingerprint pins are tied to the device ID.
 See [p2p Mode → Device Identity](p2p-mode.md#device-identity).
 
+**Q: How do I give a device a recognisable name?**
+Run `hsync device rename "Office NAS"`, or set `HSYNC_DEVICE_NAME` for a
+service. The default is the host name. The name is only a label: the device ID
+stays the identity. See [Configuration → Device name](configuration.md#device-name).
+
 **Q: Do I need to set `HSYNC_DEVICE_DIR` on every device?**
 No. With one installation per device the default is correct. Set it only to run
 several instances on the same host that must count as distinct devices, or to

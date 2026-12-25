@@ -14,6 +14,7 @@ How flags/env become the running `CONFIG`, and how `run_sync` drives a session.
 | p2p-only validation | `hsync_client/cli/p2p_validation.py::validate_role_flags`, `hsync_client/cli/p2p_validation.py::validate_rendezvous_trust` | pure functions, called in order by `p2p` |
 | Server URL | `hsync_client/cli/options.py::_build_server_url` | `--server-url` → canonical `https://` URL |
 | `state` / `trash` groups | `hsync_client/cli/app.py::state_reset`, `hsync_client/cli/app.py::trash_list` | thin shells over `hsync_client/state/reset.py::reset_folder_state` and `hsync_client/sync/trash.py`; `trash` verbs take no lock and work during a sync, `state reset` takes the folder's `InstanceLock` and refuses while one runs |
+| `device` group | `hsync_client/cli/app.py::device_show`, `hsync_client/cli/app.py::device_rename` | the desktop reads and sets the device name through it; `show` never creates the identity |
 | Capabilities doc | `hsync_client/cli/app.py::capabilities_json_callback`, `hsync_client/cli/app.py::collect_subcommand_options` | `--capabilities-json` lets the desktop gate UI |
 | Startup checks | `hsync_client/cli/startup_checks.py::_check_deletion_risk`, `hsync_client/cli/startup_checks.py::_check_p2p_write_policy`, `hsync_client/cli/startup_checks.py::_check_p2p_keyless_policy` | safety gates before the mode branch |
 | Orchestrator | `hsync_client/main_logic.py::run_sync` | thin; phases below |
@@ -43,6 +44,7 @@ How flags/env become the running `CONFIG`, and how `run_sync` drives a session.
 - Peer capabilities (serve blocks / fetch from peers / publish inventory) are each `role AND CLI AND env`, so a `--no-*` flag is always final (`hsync_client/p2p/peer_roles.py`).
 - `run_sync` takes the per-directory `InstanceLock` before the mode branch (refusal → `error(reason="startup")`, exit 1) and emits `ready` only *after* the lock — the desktop treats an exit before `ready` as startup failure.
 - Identity: p2p uses the persistent device identity as `CID`; remote mode mints a per-session random one (`hsync-common/hsync_common/ids.py::mint_cid`).
+- Device name (`CONFIG["DEVICE_NAME"]`): `hsync_client/runtime/identity.py::resolve_device_name` picks flag/env > `<device dir>/device_name` > host name. Grammar: `hsync-common/hsync_common/device_name.py`. It is sent as `label` and is never an identity or a trust input.
 - `_check_server_connectivity` applies the TLS policy of the REST requests (`hsync_client/utils/http.py::get_ssl_verify`): one-shot fails fast on an unreachable server; continuous (default) warns and lets `remote_connect` retry forever (p2p parity).
 - The verbose config dump is redacted (`hsync_client/main_logic.py::_safe_config_for_log`): keep secrets masked when adding keys.
 

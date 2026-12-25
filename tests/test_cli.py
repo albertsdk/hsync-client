@@ -1156,7 +1156,15 @@ class TestCapabilitiesJson:
         from hsync_client.cli.app import collect_subcommand_options
 
         options = collect_subcommand_options(typer_app)
-        assert set(options) == {"p2p", "server", "trust", "state", "trash", "derive-group-key"}
+        assert set(options) == {
+            "p2p",
+            "server",
+            "device",
+            "trust",
+            "state",
+            "trash",
+            "derive-group-key",
+        }
         for flags in options.values():
             assert flags == sorted(flags)
             assert all(f.startswith("--") for f in flags)
@@ -1496,6 +1504,7 @@ def test_build_run_options_maps_and_normalizes_shared_options():
         "logfile": "",
         "color": "auto",
         "allow_deletions": True,
+        "device_name": "Office NAS",
         "parsed_min_free_disk_space": 0,
         "max_inbound_size": 0,
         "ignore_patterns": [" a ", ""],
@@ -1513,6 +1522,7 @@ def test_build_run_options_maps_and_normalizes_shared_options():
     opts = cli._build_run_options(values)
 
     assert opts.endpoints.bucket == "bucket"
+    assert opts.device_name == "Office NAS"
     assert opts.safety.verify_ssl is True
     assert opts.sync.continuous is True
     assert opts.transfers.compression_enabled is True

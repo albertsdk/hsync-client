@@ -31,6 +31,8 @@ from hsync_common.protocol.events import (
     serialize_event,
 )
 
+from hsync_client.runtime.known_devices import known_device_name
+
 __all__ = [
     "EventEmitter",
     "UiEventName",
@@ -206,9 +208,16 @@ def get_emitter() -> EventEmitter | None:
 
 
 def emit_event(event: UiEventName | str, **payload: Any) -> None:
-    """Publish an event through the installed emitter (no-op if none/inactive)."""
+    """Publish an event through the installed emitter (no-op if none/inactive).
+
+    An event about a peer also carries its ``peer_name`` when one is known, so a
+    front-end can name a device that is not in the current roster.
+    """
     em = _emitter
     if em is not None:
+        name = known_device_name(payload.get("peer_cid"))
+        if name is not None:
+            payload["peer_name"] = name
         em.emit(event, **payload)
 
 

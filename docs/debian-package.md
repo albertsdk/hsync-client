@@ -145,6 +145,7 @@ the unit's `ExecStart`; the rest are read by `hsync` itself.
 | `HSYNC_P2P_GROUP` | *(empty)* | Restrict discovery to a group |
 | `HSYNC_P2P_PASSPHRASE` | *(empty)* | Shared secret for peer authentication (at least 12 characters). Exclusive with `HSYNC_P2P_KEY` |
 | `HSYNC_P2P_KEY` | *(empty)* | Raw group key (at least 32 characters); also the group key for protected discovery servers |
+| `HSYNC_DEVICE_NAME` | *(empty)* | Name other devices see for this one (empty = the saved name, else the host name) |
 | `HSYNC_DEVICE_DIR` | `/var/lib/hsync/device` | Device identity and per-folder sync state |
 | `HSYNC_STATE_DIR` | `/var/lib/hsync/state` | Parent of the trust stores and p2p pins (and of the device identity when `HSYNC_DEVICE_DIR` is unset) |
 | `HSYNC_LOCKS_DIR` | `/var/lib/hsync/locks` | Per-directory instance locks |

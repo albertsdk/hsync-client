@@ -39,7 +39,12 @@ MASTER_FP = "ab" * 32
 
 @pytest.fixture
 def config(monkeypatch):
-    values = {"CID": "c" * 21, "P2P_KEY": "secret", "MASTER_CERT_FINGERPRINT": MASTER_FP}
+    values = {
+        "CID": "c" * 21,
+        "DEVICE_NAME": "slave-device",
+        "P2P_KEY": "secret",
+        "MASTER_CERT_FINGERPRINT": MASTER_FP,
+    }
     monkeypatch.setattr(ws_runtime, "CONFIG", values)
     monkeypatch.setattr(ws, "local_capabilities", lambda: set())
     return values

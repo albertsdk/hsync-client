@@ -1,7 +1,7 @@
 .\" Man page for HSYNC - file synchronization client
 .\" =====================================================================
 
-.TH HSYNC 1 "2026-12-21" "hsync 1.2.6" "User Commands"
+.TH HSYNC 1 "2026-12-25" "hsync 1.2.6" "User Commands"
 .
 .\" ---------------------------------------------------------------------
 .SH NAME
@@ -22,6 +22,12 @@ hsync \- file synchronization client (Server and P2P modes)
 .BI \-b " NAME"
 .OP \-p DIR
 .RI [ OPTIONS ]
+.YS
+.
+.SY hsync
+.B device
+.BR show | rename
+.RI [ NAME ]
 .YS
 .
 .SY hsync
@@ -614,6 +620,13 @@ the output is captured by the Desktop) or \fBnever\fP.
 Accept the deletion risk: a download-only sync may delete local-only files to
 mirror the source.
 .TP
+.BR \-\-device\-name =\fINAME\fP
+Name shown for this device to its peers and to the server administrator: 1 to 64
+characters, without control or invisible characters. It is only a label, the
+device ID stays the identity. Default: the name saved with
+.BR "hsync device rename" ,
+else the host name without its domain.
+.TP
 .BR \-\-env\-file =\fIPATH\fP
 Load environment variables from a file (KEY=VALUE, one per line).
 .
@@ -629,6 +642,15 @@ Print the binary's capabilities document as JSON and exit.
 .TP
 .B \-\-help\-symbols
 Show a legend of the output symbols.
+.
+.\" --- Device name ---
+.SS Device name
+.TP
+.BR "hsync device show " [ \-\-json ]
+Show the name and the device ID of this device.
+.TP
+.BI "hsync device rename " NAME
+Save the name of this device. A running sync uses it from its next start.
 .
 .\" --- Trust management ---
 .SS Trust management (known peers / known hosts / known servers)
@@ -676,7 +698,7 @@ prints one entry per line;
 emits objects with
 .IR host ", " port ", " fingerprint ", " source ", " first_seen " and " updated_at
 (or
-.IR cid ", " bucket " and " fingerprint
+.IR cid ", " bucket ", " fingerprint " and " name
 for peers).
 .
 .\" --- Local sync state ---
@@ -1232,6 +1254,10 @@ Days to retain deletion markers before garbage collection (default:
 .BR 90 ;
 0 = forever). Tombstones are not a recycle bin.
 .TP
+.B HSYNC_DEVICE_NAME
+Name of this device; same as
+.BR \-\-device\-name .
+.TP
 .B HSYNC_DEVICE_DIR
 Directory holding the persistent device identity: the stable device ID
 .RI ( device_id ),
@@ -1324,6 +1350,9 @@ is unset; override with
 Persistent device identity:
 .I device_id
 (the stable device ID),
+.I device_name
+(the name saved with
+.BR "hsync device rename" ),
 .I p2p_master_cert.pem
 and
 .I p2p_master_key.pem
@@ -1460,6 +1489,14 @@ derive the raw key for a rendezvous key file from a shared password:
 .RS
 .EX
 hsync derive\-group\-key
+.EE
+.RE
+.
+.TP
+Give this device a recognisable name:
+.RS
+.EX
+hsync device rename "Office NAS"
 .EE
 .RE
 .

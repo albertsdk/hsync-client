@@ -152,6 +152,7 @@ async def _ws_greeting_handshake(
             build_p2p_auth(
                 token=derive_peer_token(p2p_key, master_fingerprint),
                 cid=runtime.CONFIG["CID"],
+                label=runtime.CONFIG["DEVICE_NAME"],
                 capabilities=local_capabilities(),
                 serve_slots=serving_slots,
             )
@@ -200,6 +201,7 @@ async def _ws_greeting_handshake(
             build_p2p_hello(
                 capabilities=local_capabilities(),
                 cid=runtime.CONFIG["CID"],
+                label=runtime.CONFIG["DEVICE_NAME"],
                 serve_slots=serving_slots,
             )
         )
@@ -347,6 +349,7 @@ async def p2p_websocket_client(
         set_active(
             GroupPresenceCoordinator(
                 self_cid=str(runtime.CONFIG.get("CID") or ""),
+                self_name=runtime.CONFIG.get("DEVICE_NAME"),
                 role="member",
                 log=log,
             )

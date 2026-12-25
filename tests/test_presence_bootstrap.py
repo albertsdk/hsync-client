@@ -55,12 +55,14 @@ def test_presence_poll_reaches_a_pinned_self_signed_master(tmp_path):
         port = server.server_address[1]
         CONFIG["API"] = {"buckets": f"https://127.0.0.1:{port}/api/v1/buckets"}
         CONFIG["CID"] = "slave-cid"
+        CONFIG["DEVICE_NAME"] = "slave-device"
         CONFIG["MASTER_CERT_FINGERPRINT"] = fingerprint
         p2p_handler._start_presence_bootstrap(logger, publishes_index=False)
         deadline = time.monotonic() + 10
         while not seen and time.monotonic() < deadline:
             time.sleep(0.05)
         assert seen and seen[0].startswith("/api/v1/presence?")
+        assert "label=slave-device" in seen[0]
     finally:
         p2p_handler.stop_presence_bootstrap()
         clear_active()

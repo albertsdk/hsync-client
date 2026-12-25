@@ -20,6 +20,7 @@ from hsync_common.constants import (
     RDV_TRANSPORT_DEFAULT,
     RDV_TRANSPORTS,
 )
+from hsync_common.device_name import normalize_device_name
 from hsync_common.disk import BYTES_PER_MB
 from hsync_common.endpoint import (
     HostPort,
@@ -122,6 +123,19 @@ class EnvSettings(BaseSettings):
         # secrets are still plain strings.
         hide_input_in_errors=True,
     )
+
+    # This device
+    device_name: str | None = Field(
+        default=None, description="Device name shown to peers and administrators"
+    )
+
+    @field_validator("device_name", mode="before")
+    @classmethod
+    def _validate_device_name(cls, v: object) -> str | None:
+        """Canonicalize ``HSYNC_DEVICE_NAME``; a blank value means "not configured"."""
+        if v is None or not str(v).strip():
+            return None
+        return normalize_device_name(str(v))
 
     # Server Connection
     server_url: str | None = Field(default=None, description="Sync-server URL")
@@ -799,6 +813,8 @@ class HsyncConfig(TypedDict):
     API: ApiEndpoints
     # Unique client identifier for this session
     CID: str
+    # Label shown next to the CID; never an identity
+    DEVICE_NAME: str
     # Dry-run mode flag
     DRYRUN: bool
     # Local directory path to sync

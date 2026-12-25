@@ -216,6 +216,7 @@ async def remote_events() -> float:
         # (ADR-0024), identical to the one the P2P handshake announces.
         auth_message = build_ws_auth_request(
             token=CONFIG.get("API_KEY") or get_api_key(),
+            label=CONFIG["DEVICE_NAME"],
             app_version=HSYNC_VERSION,
             capabilities=local_capabilities(),
         )

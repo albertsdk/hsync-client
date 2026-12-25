@@ -36,7 +36,8 @@ Slave                              Master
   │◀── {"type": "auth_required"} ─────│
   │── {"type": "auth",                │
   │    "token": "<peer token>",       │
-  │    "cid": "<CID>"} ──────────────▶│
+  │    "cid": "<CID>",                │
+  │    "label": "<device name>"} ────▶│
   │◀── {"type": "auth", "ok"} ────────│
   │◀── file change events ────────────│
   │── upload/delete/rename (HTTPS) ──▶│
@@ -49,8 +50,9 @@ Slave                              Master
   │── WSS connect ───────────────────▶│
   │◀── {"type": "hello"} ─────────────│
   │── {"type": "hello",               │
-  │    "cid": "<CID>"} ──────────────▶│
-  │◀── file change events ────────────│  (CID: <CID>, unauthenticated)
+  │    "cid": "<CID>",                │
+  │    "label": "<device name>"} ────▶│
+  │◀── file change events ────────────│  (CID: <CID>, "<device name>", unauthenticated)
   │── upload/delete/rename (HTTPS) ──▶│
 ```
 

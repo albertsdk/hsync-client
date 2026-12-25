@@ -49,6 +49,7 @@ from hsync_client.config.model import (
     resolve_deletion_policy,
 )
 from hsync_client.p2p.peer_roles import peer_role_capabilities
+from hsync_client.runtime.identity import resolve_device_name
 from hsync_client.trust.server_resolution import (
     _flatten_pins,
     _resolve_rendezvous_server_trust,
@@ -273,6 +274,7 @@ def _build_config(
         },
         "API_KEY": resolved.api_key,
         "CID": cid,
+        "DEVICE_NAME": resolve_device_name(options.device_name or env.device_name),
         "DRYRUN": sync.dryrun,
         "LOCAL_BUCKET": sync.local_path,
         "LOGFILE": log_cfg.logfile,

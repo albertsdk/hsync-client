@@ -26,6 +26,10 @@ Consequences of the one-identity-per-installation model (same as Syncthing):
   separate ``$HSYNC_DEVICE_DIR`` to give it its own identity;
 * copying the device directory to another machine clones the device.
 
+The directory also holds the **device name**, the label peers and administrators
+read next to the device ID. It is display text: renaming a device changes neither
+its ID nor any pin.
+
 The module also provides the per-directory **instance lock**: a cross-process
 advisory file lock that refuses to start two hsync processes on the same synced
 directory (they would race the same folder UUID in ``state DB`` and
@@ -40,6 +44,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
 
+from hsync_common.device_name import (
+    default_device_name,
+    is_valid_device_name,
+    normalize_device_name,
+)
 from hsync_common.filelock import lock_path_for, try_lock, unlock
 from hsync_common.ids import is_valid_cid
 from hsync_common.protocol.peer_auth import verify_peer_token
@@ -57,6 +66,7 @@ DEVICE_DIR_ENV = "HSYNC_DEVICE_DIR"
 LOCKS_DIR_ENV = "HSYNC_LOCKS_DIR"
 
 _DEVICE_ID_FILENAME = "device_id"
+_DEVICE_NAME_FILENAME = "device_name"
 _LOCK_FILE_MODE = 0o600
 
 __all__ = [
@@ -68,7 +78,10 @@ __all__ = [
     "default_device_dir",
     "default_locks_dir",
     "load_or_create_device_identity",
+    "read_device_id",
     "reset_device_identity_cache",
+    "resolve_device_name",
+    "save_device_name",
     "verify_presented_peer_token",
 ]
 
@@ -170,6 +183,55 @@ def load_or_create_device_identity() -> DeviceIdentity:
     cert_info = load_or_create_master_cert()
     _cached_identity = DeviceIdentity(device_id=device_id, cert_info=cert_info)
     return _cached_identity
+
+
+def read_device_id() -> str | None:
+    """Return the persisted device ID, or ``None`` when p2p mode never ran here."""
+    try:
+        candidate = (default_device_dir() / _DEVICE_ID_FILENAME).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    return candidate.strip() if is_valid_cid(candidate.strip()) else None
+
+
+def save_device_name(name: str) -> str:
+    """Persist *name* for this installation and return its canonical form.
+
+    Raises:
+        ValueError: when *name* is not a valid device name.
+    """
+    from hsync_common.fs import atomic_write_text
+
+    normalized = normalize_device_name(name)
+    device_dir = default_device_dir()
+    device_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(device_dir, 0o700)
+    atomic_write_text(device_dir / _DEVICE_NAME_FILENAME, normalized + "\n")
+    return normalized
+
+
+def _load_device_name() -> str | None:
+    """Return the persisted device name, ignoring an unusable file."""
+    path = default_device_dir() / _DEVICE_NAME_FILENAME
+    try:
+        name = path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError) as exc:
+        log.warning(f"Ignoring unreadable device name in {path}: {exc}")
+        return None
+    if not is_valid_device_name(name):
+        log.warning(f"Ignoring invalid device name in {path}")
+        return None
+    return name
+
+
+def resolve_device_name(configured: str | None = None) -> str:
+    """Return this device's name: *configured*, the persisted one, or the host name.
+
+    *configured* is the already validated ``--device-name``/``HSYNC_DEVICE_NAME``.
+    """
+    return configured or _load_device_name() or default_device_name()
 
 
 def verify_presented_peer_token(group_key: str, token: object) -> bool:

@@ -78,7 +78,10 @@ class TestP2PWsHandshakeNegative:
                 assert greeting["type"] == "auth_required"
                 assert greeting["protocol_version"] == PROTOCOL_VERSION_P2P
                 frame = build_p2p_auth(
-                    token=_p2p_token(p2p_listen_port), cid=_p2p_cid("proto"), capabilities=[]
+                    token=_p2p_token(p2p_listen_port),
+                    cid=_p2p_cid("proto"),
+                    label="slave-device",
+                    capabilities=[],
                 )
                 frame["protocol_version"] = "lan/999"
                 try:
@@ -110,7 +113,10 @@ class TestP2PWsHandshakeNegative:
                 greeting = json.loads(await asyncio.wait_for(ws.recv(), timeout=10))
                 assert greeting["type"] == "auth_required"
                 frame = build_p2p_auth(
-                    token="wrong-lan-key", cid=_p2p_cid("badtok"), capabilities=[]
+                    token="wrong-lan-key",
+                    cid=_p2p_cid("badtok"),
+                    label="slave-device",
+                    capabilities=[],
                 )
                 try:
                     await ws.send(json.dumps(frame))
