@@ -32,6 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A P2P master removes the temporary file of a refused upload or delta before answering the peer, not after.
 - A P2P master no longer leaves the decompressed payload of an invalid delta in the system temporary directory.
 - A P2P `download-only` device removes the empty folders the master no longer has, instead of keeping them and leaving them "To sync" on the master.
+- A P2P master accepts an uppercase `expected_sha256` on metadata changes and renames, instead of answering `409`.
+- On a filesystem that does not support file locks, the startup error says so instead of naming another hsync process.
+- The periodic state database cleanup reclaims up to 1000 free pages per pass instead of one.
 
 ### Security
 

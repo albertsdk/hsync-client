@@ -30,6 +30,7 @@ from hsync_common.endpoint import (
     parse_host_port,
     parse_port_list,
 )
+from hsync_common.env import describe_settings_error as _describe_settings_error
 from hsync_common.env import load_env_file as _load_env_file
 from hsync_common.models.tombstone import TOMBSTONE_TTL_DAYS_DEFAULT
 from hsync_common.path_validation import normalize_group_name
@@ -42,7 +43,7 @@ from hsync_common.protocol.pairing import (
 )
 from hsync_common.protocol.tls_trust import TrustPolicy
 from hsync_common.text import split_csv
-from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from hsync_client.config.constants import (
@@ -579,24 +580,8 @@ def get_env_settings() -> EnvSettings:
 
 
 def describe_settings_error(exc: BaseException) -> str | None:
-    """Describe invalid ``HSYNC_*`` variables for the operator, without their values.
-
-    Args:
-        exc: The error that ended the command.
-
-    Returns:
-        One ``;``-separated reason per invalid setting, or ``None`` when *exc* is
-        not a settings error.
-    """
-    if not isinstance(exc, ValidationError) or exc.title != EnvSettings.__name__:
-        return None
-    reasons = []
-    for error in exc.errors(include_url=False, include_context=False, include_input=False):
-        reason = error["msg"].removeprefix("Value error, ")
-        if error["loc"]:
-            reason = f"HSYNC_{str(error['loc'][0]).upper()}: {reason}"
-        reasons.append(reason)
-    return "; ".join(reasons)
+    """Reasons *exc* gives for invalid ``HSYNC_*`` variables, ``None`` for other errors."""
+    return _describe_settings_error(exc, EnvSettings.__name__)
 
 
 # =============================================================================

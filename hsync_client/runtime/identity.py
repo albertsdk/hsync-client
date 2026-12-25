@@ -315,7 +315,15 @@ class InstanceLock:
         lock = cls(path)
         lock._lock_path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(lock._lock_path, os.O_RDWR | os.O_CREAT, _LOCK_FILE_MODE)
-        if not try_lock(fd):
+        try:
+            locked = try_lock(fd)
+        except OSError as exc:
+            os.close(fd)
+            raise InstanceLockError(
+                f"Cannot lock '{lock._lock_path}': {exc}. Refusing to start: without the "
+                f"lock, another hsync process syncing '{key}' would go unnoticed."
+            ) from exc
+        if not locked:
             holder = ""
             try:
                 with os.fdopen(os.dup(fd), "r", encoding="utf-8", errors="replace") as f:

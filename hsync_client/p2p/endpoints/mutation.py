@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import hmac
 import os
 from pathlib import Path
 
@@ -18,9 +17,7 @@ from hsync_common.constants import (
 )
 from hsync_common.deletions import begin_tree_delete, covered_by_tree_delete, end_tree_delete
 from hsync_common.fs import rmtree_converging
-from hsync_common.hashing import (
-    is_sha256_hex,
-)
+from hsync_common.hashing import content_digest_matches, is_sha256_hex
 from hsync_common.listing import file_entry
 from hsync_common.models.file import File
 from hsync_common.models.sentinel import prune_empty_ancestors
@@ -99,11 +96,7 @@ class _MutationEndpointsMixin(_EndpointHost):
             self._send_error_response(core.HTTP_BAD_REQUEST, "Invalid 'expected_sha256' parameter")
             return False
         current = File.get(full_path)
-        if (
-            current is None
-            or not current.sha256sum
-            or not hmac.compare_digest(expected_sha256, current.sha256sum)
-        ):
+        if current is None or not content_digest_matches(expected_sha256, current.sha256sum):
             self._send_error_response(core.HTTP_CONFLICT, conflict_message)
             return False
         return True

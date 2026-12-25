@@ -35,7 +35,6 @@ import ssl
 import threading
 import time
 from collections.abc import Callable, Sequence
-from ipaddress import ip_address
 from typing import Any
 
 from aioquic.asyncio.protocol import QuicConnectionProtocol
@@ -44,6 +43,7 @@ from aioquic.quic.configuration import QuicConfiguration
 from aioquic.quic.connection import QuicConnection
 from aioquic.quic.events import ConnectionTerminated, QuicEvent
 from cryptography.hazmat.primitives import serialization
+from hsync_common.net import parse_ip_literal
 from hsync_common.protocol.pairing import normalize_fingerprint
 from hsync_common.ssl_utils import fingerprint_from_der
 from hsync_common.stun import binding_response
@@ -105,11 +105,10 @@ def _datagram_target(transport: Any, host: str, port: int) -> Any:
     sock = transport.get_extra_info("socket") if transport is not None else None
     if sock is None or getattr(sock, "family", None) != socket.AF_INET6:
         return (host, port)
-    try:
-        version = ip_address(host.split("%", 1)[0]).version
-    except ValueError:
+    address = parse_ip_literal(host)
+    if address is None:
         return (host, port)
-    if version == 4:
+    if address.version == 4:
         return (f"::ffff:{host}", port, 0, 0)
     return (host, port, 0, 0)
 

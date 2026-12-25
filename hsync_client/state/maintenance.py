@@ -19,13 +19,11 @@ from pathlib import Path
 from time import monotonic
 
 from hsync_common.models.folder import client_state_index_db_path, state_db_override
-from hsync_common.models.sqlstore import (
-    INCREMENTAL_VACUUM_INTERVAL_S,
-    INCREMENTAL_VACUUM_PAGES,
-    incremental_vacuum_state_db,
-    vacuum_state_db,
+from hsync_common.models.sqlstore import INCREMENTAL_VACUUM_INTERVAL_S
+from hsync_common.models.state_maintenance import (
+    incremental_vacuum_state_dbs,
+    vacuum_state_dbs,
 )
-from loguru import logger as log
 
 from hsync_client.runtime.identity import default_device_dir
 from hsync_client.state.backend import bucket_dir, resolve_bucket_folder
@@ -63,31 +61,9 @@ def incremental_vacuum_if_due() -> None:
     if now - _last_incremental < INCREMENTAL_VACUUM_INTERVAL_S:
         return
     _last_incremental = now
-    for path in _current_state_db_paths():
-        start = monotonic()
-        try:
-            freed = incremental_vacuum_state_db(path, INCREMENTAL_VACUUM_PAGES)
-        except Exception as exc:  # pragma: no cover - defensive
-            # DB maintenance must never break a sync; keep the reason diagnosable.
-            log.debug(f"State DB incremental vacuum failed for {path}: {exc}")
-            continue
-        if freed:
-            log.info(
-                f"State DB incremental vacuum reclaimed {freed} pages in {monotonic() - start:.3f}s"
-            )
+    incremental_vacuum_state_dbs(_current_state_db_paths())
 
 
 def vacuum_on_shutdown() -> None:
     """Fully compact the process's state DBs at exit (best-effort)."""
-    for path in _current_state_db_paths():
-        start = monotonic()
-        try:
-            freed = vacuum_state_db(path)
-        except Exception as exc:  # pragma: no cover - defensive
-            log.debug(f"State DB vacuum failed for {path}: {exc}")
-            continue
-        if freed:
-            log.info(
-                f"State DB VACUUM (shutdown) completed: reclaimed {freed} pages "
-                f"in {monotonic() - start:.3f}s"
-            )
+    vacuum_state_dbs(_current_state_db_paths(), when="shutdown")

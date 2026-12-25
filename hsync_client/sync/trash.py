@@ -71,6 +71,7 @@ from hsync_common.models.trash import (
 )
 from hsync_common.path_validation import is_internal_name
 from hsync_common.protocol.cli_report import EmptyReport, RestoreAllReport, RestoreReport
+from hsync_common.time_utils import SECONDS_PER_DAY
 from loguru import logger as log
 
 from hsync_client.config.constants import HSYNCKEEP_FILENAME, ActionLabel
@@ -98,7 +99,6 @@ __all__ = [
     "trash_settings",
 ]
 
-_SECONDS_PER_DAY = 86_400
 _RESTORE_PARTIAL_SUFFIX = ".hsync-restore.tmp"
 # When the last retention sweep ran (process-wide; only the sync loop sweeps).
 _last_prune_at = 0.0
@@ -782,7 +782,7 @@ def _age_cutoff(older_than_days: int | None) -> int | None:
     """Return the ``deleted_at`` floor for an age filter, or ``None`` for all."""
     if older_than_days is None:
         return None
-    return int(time.time()) - older_than_days * _SECONDS_PER_DAY
+    return int(time.time()) - older_than_days * SECONDS_PER_DAY
 
 
 def _normalize_prefix(prefix: str | None) -> str | None:

@@ -67,6 +67,19 @@ class TestMetadataContentGuard:
         assert response.status_code == 409
         assert oct((tmp_path / "doc.bin").stat().st_mode & 0o777) != "0o600"
 
+    def test_an_uppercase_digest_names_the_same_content(self, server, tmp_path):
+        (tmp_path / "doc.bin").write_bytes(b"guarded")
+
+        response = _patch_permissions(
+            server,
+            filename="doc.bin",
+            permissions="600",
+            expected_sha256=_sha256(b"guarded").hexdigest().upper(),
+        )
+
+        assert response.status_code == 200, response.text
+        assert oct((tmp_path / "doc.bin").stat().st_mode & 0o777) == "0o600"
+
     def test_malformed_guard_is_rejected(self, server, tmp_path):
         (tmp_path / "doc.bin").write_bytes(b"bytes")
 

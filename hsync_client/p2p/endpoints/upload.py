@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import contextlib
-import hmac
 import os
 import stat as stat_module
 import threading
@@ -27,6 +26,7 @@ from hsync_common.deletions import covered_by_tree_delete
 from hsync_common.disk import check_free_space
 from hsync_common.hashing import (
     compute_sha256,
+    content_digest_matches,
     is_sha256_hex,
     verify_sha256_digest,
 )
@@ -37,7 +37,12 @@ from hsync_common.protocol.transfer_progress import (
     build_p2p_file_progress,
 )
 from hsync_common.transfer_paths import transfer_sidecar
-from hsync_common.upload_status import parse_upload_byte_count, probe_resumable_upload
+from hsync_common.upload_status import (
+    parse_upload_byte_count,
+    partial_upload_body,
+    probe_resumable_upload,
+    resync_upload_body,
+)
 from loguru import logger as log
 
 from hsync_client.config.constants import ActionLabel
@@ -521,12 +526,7 @@ class _UploadEndpointsMixin(_EndpointHost):
                     )
                     return True
                 self._send_json_response(
-                    core.HTTP_ACCEPTED,
-                    {
-                        "info": "Partial upload received",
-                        "offset": written_bytes,
-                        "remaining": declared_size - written_bytes,
-                    },
+                    core.HTTP_ACCEPTED, partial_upload_body(written_bytes, declared_size)
                 )
                 ctx.response_sent = True
                 # Prevent the finally block from deleting the .part
@@ -544,16 +544,8 @@ class _UploadEndpointsMixin(_EndpointHost):
         ``upload-status`` and resumes from (or restarts at) the reported
         offset.
         """
-        declared_size = ctx.declared_size
         offset = max(0, ctx.resync or 0)
-        self._send_json_response(
-            core.HTTP_ACCEPTED,
-            {
-                "info": "Partial upload offset resync",
-                "offset": offset,
-                "remaining": max(0, declared_size - offset),
-            },
-        )
+        self._send_json_response(core.HTTP_ACCEPTED, resync_upload_body(offset, ctx.declared_size))
         ctx.response_sent = True
         # Keep the .part (or the absence of one) for the peer's next attempt.
         ctx.tmp_path = None
@@ -874,7 +866,7 @@ class _UploadEndpointsMixin(_EndpointHost):
             return True
         if stat_module.S_ISREG(st.st_mode):
             existing_sha = compute_sha256(dest_path)
-            if hmac.compare_digest(existing_sha, expected_sha):
+            if content_digest_matches(expected_sha, existing_sha):
                 # Idempotent success: the identical bytes are already present.
                 # Nothing on disk or in the causal state changes; the terminal
                 # event only closes a row the progress echo may have opened.

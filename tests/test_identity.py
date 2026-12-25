@@ -8,6 +8,7 @@ The autouse ``_isolate_device_state`` fixture in conftest.py points
 identity cache, so these tests never touch the developer's real state dir.
 """
 
+import errno
 import os
 import stat
 import subprocess
@@ -280,6 +281,18 @@ class TestInstanceLock:
         # The OS lock really was released: restoring the write lets the same
         # directory be acquired again (a leaked fd would still hold it).
         InstanceLock.acquire(str(target)).release()
+
+    def test_a_filesystem_without_locks_is_not_blamed_on_another_process(
+        self, tmp_path, monkeypatch
+    ):
+        def refuse(_fd):
+            raise OSError(errno.ENOLCK, "No locks available")
+
+        monkeypatch.setattr("hsync_client.runtime.identity.try_lock", refuse)
+        with pytest.raises(InstanceLockError, match="No locks available") as exc_info:
+            InstanceLock.acquire(str(tmp_path))
+        assert "already syncing" not in str(exc_info.value)
+        assert InstanceLock._held == {}
 
     def test_release_all(self, tmp_path):
         target = tmp_path / "syncdir"

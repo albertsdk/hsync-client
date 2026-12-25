@@ -37,7 +37,8 @@ requester (`download_file`, `P2PSourceResolver`, telemetry) and the peer seeder.
 | Path | Role |
 | --- | --- |
 | `bench/README.md` | Tier table, per-script scope, run commands, methodology |
-| `bench/common.py` | Stdlib-only measurement core (mean/p50/p99/stdev/min/max) + deterministic CIDs; never imports `hsync_client` |
+| `bench/measurement.py` | Stdlib-only measurement core (mean/p50/p99/stdev/min/max) + deterministic CIDs; like `bench/compare.py`, a mirror of the copy in `hsync-common/bench` |
+| `bench/common.py` | Re-exports the measurement core; never imports `hsync_client` |
 | `bench/bench_autotune.py` | `hsync_client/net/autotune.py` policy scenarios |
 | `bench/bench_utils.py` | the `hsync_client/utils/` package per-request/path helper scenarios |
 | `bench/bench_event_queue.py` | `hsync_client/sync/event_queue.py` outbound-event scenarios |

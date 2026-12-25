@@ -39,13 +39,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 import zstandard as zstd
-from hsync_common.clock import clamp_incoming_raw_mtime, parse_incoming_corrected_mtime
+from hsync_common.clock import clamp_incoming_raw_mtime
 from hsync_common.coercion import is_strict_int
 from hsync_common.compression import (
     CONTENT_ENCODING_ZSTD,
     compress_to_temp_file,
     compression_level,
-    decompress_stream,
+    decompress_file_to_file,
     should_compress,
 )
 from hsync_common.constants import (
@@ -69,17 +69,16 @@ from hsync_common.ids import is_valid_cid
 from hsync_common.ignore import should_skip
 from hsync_common.models.delta import (
     BlockSignature,
-    DeltaApplyInstructions,
+    DeltaApplyRequest,
     DeltaMetadataField,
     InvalidDeltaMetadata,
     delta_download_payload,
     delta_signatures_payload,
-    parse_delta_apply_instructions,
+    parse_delta_apply_request,
     sanitize_signature_list,
     validate_op_bounds,
 )
 from hsync_common.models.file import File
-from hsync_common.models.version import decode_wire_vclock
 from hsync_common.path_validation import resolve_within
 from hsync_common.protocol.rest import rest_delta_data_path
 from hsync_common.transfer_paths import transfer_sidecar
@@ -436,6 +435,8 @@ def handle_delta_signatures_post(handler: _DeltaHandler) -> None:
 
 # 400 wording per invalid group; the Android master (P2PDelta.kt) answers alike.
 _DELTA_META_ERRORS: dict[DeltaMetadataField, str] = {
+    "json": "Invalid metadata JSON",
+    "shape": "Invalid metadata",
     "sha256": "Invalid metadata fields",
     "new_size": "Invalid metadata fields",
     "payload_size": "Invalid payload_size in delta metadata",
@@ -457,21 +458,14 @@ class _DeltaRefusedError(Exception):
         self.body = body
 
 
-def _parse_delta_apply_meta(form_fields: dict) -> tuple[dict, DeltaApplyInstructions]:
-    """Parse and validate the delta metadata."""
+def _parse_delta_request(raw: str) -> DeltaApplyRequest:
+    """Decode the ``metadata`` part, refusing an invalid one with a 400."""
     try:
-        meta = json.loads(form_fields.get("metadata", ""))
-    except ValueError as exc:
-        raise _DeltaRefusedError(_HTTP_BAD_REQUEST, {"error": "Invalid metadata JSON"}) from exc
-    if not isinstance(meta, dict):
-        raise _DeltaRefusedError(_HTTP_BAD_REQUEST, {"error": "Invalid metadata"})
-    try:
-        instructions = parse_delta_apply_instructions(meta)
+        return parse_delta_apply_request(raw)
     except InvalidDeltaMetadata as exc:
         raise _DeltaRefusedError(
             _HTTP_BAD_REQUEST, {"error": _DELTA_META_ERRORS[exc.field]}
         ) from exc
-    return meta, instructions
 
 
 def _validate_delta_ops(filepath: str, literal_file: str, ops, new_size: int) -> None:
@@ -508,16 +502,15 @@ def _rebuild_delta(
 
 
 @contextmanager
-def _plain_literal(literal_path: str, meta: dict) -> Iterator[str]:
+def _plain_literal(literal_path: str, *, compressed: bool) -> Iterator[str]:
     """Yield the path of the uncompressed literal payload, for the block only."""
-    if meta.get("compressed") is not True:
+    if not compressed:
         yield literal_path
         return
     decompressed_path = f"{literal_path}.decompressed"
     try:
         try:
-            with open(literal_path, "rb") as src, open(decompressed_path, "wb") as out:
-                out.writelines(decompress_stream(src, DELTA_MAX_LITERAL_SIZE))
+            decompress_file_to_file(literal_path, decompressed_path, DELTA_MAX_LITERAL_SIZE)
         except (zstd.ZstdError, ValueError) as exc:
             raise _DeltaRefusedError(
                 _HTTP_BAD_REQUEST, {"error": f"Invalid compressed payload: {exc}"}
@@ -527,13 +520,12 @@ def _plain_literal(literal_path: str, meta: dict) -> Iterator[str]:
         _remove_leftover(decompressed_path)
 
 
-def _mark_inbound_origin(filepath: str, meta: dict) -> None:
+def _mark_inbound_origin(filepath: str, cid: str) -> None:
     """Record the peer origin of a rebuilt file so the watcher does not echo it.
 
     Call this *before* the atomic replace so the marker is observed ahead of the
     write event.
     """
-    cid = meta.get("cid", "")
     if not cid:
         return
     from hsync_client.p2p.ws.events import mark_inbound_origin
@@ -542,28 +534,25 @@ def _mark_inbound_origin(filepath: str, meta: dict) -> None:
         mark_inbound_origin(filepath, cid)
 
 
-def _apply_rebuilt_metadata(filepath: str, meta: dict) -> None:
+def _apply_rebuilt_metadata(filepath: str, request: DeltaApplyRequest) -> None:
     """Adopt the announced mtime/permissions on the committed rebuilt file."""
-    mtime = meta.get("mtime")
-    if mtime:
+    if request.mtime:
         try:
-            mtime_val = clamp_incoming_raw_mtime(float(mtime))
+            mtime_val = clamp_incoming_raw_mtime(float(request.mtime))
             os.utime(filepath, (mtime_val, mtime_val))
         except (ValueError, OSError):
             pass
-    permissions = meta.get("permissions")
-    if permissions:
+    if request.permissions:
         from hsync_client.utils.permissions import set_permissions
 
-        set_permissions(filepath, permissions)
+        set_permissions(filepath, request.permissions)
 
 
-def _delta_origin_cid(meta: dict) -> str | None:
-    cid = meta.get("cid")
-    return cid if is_valid_cid(cid) else None
+def _delta_origin_cid(request: DeltaApplyRequest) -> str | None:
+    return request.cid if is_valid_cid(request.cid) else None
 
 
-def _arbitrate_delta(filepath: str, meta: dict, new_sha256: str) -> ArbitrationResult:
+def _arbitrate_delta(filepath: str, request: DeltaApplyRequest) -> ArbitrationResult:
     """Arbitrate the rebuilt version (ADR-0022).
 
     Runs after the rebuild, against the content on disk now, so an edit made
@@ -572,12 +561,12 @@ def _arbitrate_delta(filepath: str, meta: dict, new_sha256: str) -> ArbitrationR
     """
     arbitration = arbitrate_upload(
         abs_path=filepath,
-        incoming_hash=new_sha256,
-        incoming_vclock_raw=decode_wire_vclock(meta.get("vclock")),
-        incoming_version_id=str(meta.get("version_id") or ""),
-        incoming_origin_cid=_delta_origin_cid(meta),
+        incoming_hash=request.instructions.new_sha256,
+        incoming_vclock_raw=request.vclock,
+        incoming_version_id=request.version_id,
+        incoming_origin_cid=_delta_origin_cid(request),
         disk_hash=_file_sha256(filepath) if Path(filepath).exists() else None,
-        incoming_corrected_mtime=parse_incoming_corrected_mtime(meta.get("corrected_mtime")),
+        incoming_corrected_mtime=request.corrected_mtime,
     )
     if arbitration.outcome in (ArbitrationOutcome.superseded, ArbitrationOutcome.conflict_lost):
         log.info(f'Delta for "{filepath}" refused: {arbitration.outcome.value}')
@@ -645,7 +634,8 @@ def _apply_delta(form_fields: dict, literal_path: str, filepath: str) -> dict[st
     dest_existed = Path(filepath).exists()
     dest_marker = deletion_marker_snapshot(filepath)
 
-    meta, instructions = _parse_delta_apply_meta(form_fields)
+    request = _parse_delta_request(form_fields.get("metadata", ""))
+    instructions = request.instructions
 
     # Race check: the master's base must still be what the slave saw.
     current_base = _file_sha256(filepath)
@@ -660,7 +650,7 @@ def _apply_delta(form_fields: dict, literal_path: str, filepath: str) -> dict[st
         )
 
     part_path = transfer_sidecar(filepath, PARTIAL_DELTA_SUFFIX)
-    with _plain_literal(literal_path, meta) as literal_file:
+    with _plain_literal(literal_path, compressed=request.compressed) as literal_file:
         # Validate ops against real bounds before touching anything.
         _validate_delta_ops(filepath, literal_file, instructions.ops, instructions.new_size)
         # Announced as in flight: the serving role's local pass sweeps abandoned
@@ -675,7 +665,7 @@ def _apply_delta(form_fields: dict, literal_path: str, filepath: str) -> dict[st
                 instructions.new_sha256,
                 instructions.new_size,
             )
-            _commit_delta(filepath, part_path, meta, instructions, dest_existed, dest_marker)
+            _commit_delta(filepath, part_path, request, dest_existed, dest_marker)
         finally:
             _remove_leftover(part_path)
             unregister_inflight_partial(part_path)
@@ -685,19 +675,19 @@ def _apply_delta(form_fields: dict, literal_path: str, filepath: str) -> dict[st
 def _commit_delta(
     filepath: str,
     part_path: str,
-    meta: dict,
-    instructions: DeltaApplyInstructions,
+    request: DeltaApplyRequest,
     dest_existed: bool,
     dest_marker: MarkerSnapshot | None,
 ) -> None:
     """Arbitrate the verified rebuild and move it over the base."""
     from hsync_client.state.tombstones import destination_mutation_since
 
-    arbitration = _arbitrate_delta(filepath, meta, instructions.new_sha256)
+    instructions = request.instructions
+    arbitration = _arbitrate_delta(filepath, request)
     # Mark the inbound origin *before* the atomic replace so the watcher
     # sees the marker ahead of the write event and does not echo the change
     # back to the peer that sent it.
-    _mark_inbound_origin(filepath, meta)
+    _mark_inbound_origin(filepath, request.cid)
     if destination_mutation_since(filepath, dest_existed, dest_marker):
         raise _destination_changed(filepath)
     if (
@@ -713,11 +703,11 @@ def _commit_delta(
         filepath,
         instructions.new_sha256,
         arbitration,
-        version_id=str(meta.get("version_id") or ""),
-        origin_cid=_delta_origin_cid(meta),
+        version_id=request.version_id,
+        origin_cid=_delta_origin_cid(request),
     )
 
-    _apply_rebuilt_metadata(filepath, meta)
+    _apply_rebuilt_metadata(filepath, request)
 
     # The rebuilt file is committed: publish the terminal transfer (the file
     # the peer reports as an upload, received here as a download) so the
