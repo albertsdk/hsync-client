@@ -439,6 +439,7 @@ class TestSlaveWatcher:
         return handler
 
     def test_the_close_reads_the_file_once(self, setup: Setup, handler, monkeypatch):
+        monkeypatch.setattr("hsync_client.p2p.ws.handlers.SUPPORTS_ON_CLOSED", True)
         writer = setup.start()
         writer.close()
         reads: list[str] = []

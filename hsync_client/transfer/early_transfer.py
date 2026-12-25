@@ -130,6 +130,7 @@ class _Candidate:
     size: int = -1
     grew: bool = False
     active: float = field(default_factory=monotonic)
+    resume: Resume | None = None
 
 
 @dataclass(eq=False)
@@ -264,16 +265,23 @@ class EarlyTransfers:
         """Let the session of *path* handle an upload trigger of a file still changing.
 
         *resume* runs once the file is stable, or as soon as the session fails.
-        ``False`` when no session owns the path.
+        On the serving master a file that may still get a session waits too:
+        without close events its first write is a trigger, and announcing the
+        partial file would make it a known one, which never gets a session.
+        ``False`` when the caller must go on.
         """
-        if not self.owns(path):
-            return False
+        key = _key(path)
+        waits = self._reads is not None and key in self._candidates and not self._ineligible(key)
         with self._lock:
-            session = self._sessions.get(_key(path))
-            if session is None or session.finishing:
+            session = self._sessions.get(key)
+            if session is not None and not session.finishing:
+                session.resume = resume
+                session.wake.set()
+                return True
+            candidate = self._candidates.get(key)
+            if not waits or candidate is None:
                 return False
-            session.resume = resume
-        session.wake.set()
+            candidate.resume = resume
         return True
 
     def note_closed(self, path: str) -> None:
@@ -299,7 +307,7 @@ class EarlyTransfers:
         path. A directory rename is still sent, for the other files in it. *resume*
         makes the callback of :meth:`defer` for the path a file has now.
         """
-        if not self._sessions:
+        if not self._sessions and not self._candidates:
             return False
         src_key, dst_key = _key(src), _key(dst)
         if is_directory:
@@ -309,11 +317,14 @@ class EarlyTransfers:
                         self._rekey_locked(session, dst_key + key[len(src_key) :])
                         if session.resume is not None:
                             session.resume = resume(session.path)
+                for key in [k for k in self._candidates if k.startswith(src_key + os.sep)]:
+                    self._rekey_candidate_locked(key, dst_key + key[len(src_key) :], resume)
             return False
         if is_hidden_file(dst):
             self.deleted(src, is_directory=False)
             return False
         with self._lock:
+            self._rekey_candidate_locked(src_key, dst_key, resume)
             found = self._sessions.get(src_key)
             if found is None or found.finishing:
                 return False
@@ -335,6 +346,14 @@ class EarlyTransfers:
             replaced.wake.set()
         session.path = key
         self._sessions[key] = session
+
+    def _rekey_candidate_locked(self, src: str, dst: str, resume: Callable[[str], Resume]) -> None:
+        candidate = self._candidates.pop(src, None)
+        if candidate is None:
+            return
+        if candidate.resume is not None:
+            candidate.resume = resume(dst)
+        self._candidates[dst] = candidate
 
     def deleted(self, path: str, *, is_directory: bool) -> None:
         """Discard what belongs to a deleted file or directory."""
@@ -477,7 +496,15 @@ class EarlyTransfers:
             candidate.grew = True
             candidate.active = now
         candidate.size = status.st_size
-        if now - candidate.active > CANDIDATE_IDLE_S:
+        stable_after = CONFIG.get("STABILITY_DELAY", FILE_STABILITY_INTERVAL_DEFAULT)
+        idle = now - candidate.active
+        if candidate.resume and idle >= min(stable_after, CANDIDATE_IDLE_S):
+            with self._lock:
+                settled, candidate.resume = candidate.resume, None
+            if settled is not None:
+                settled(True)
+            return
+        if idle > CANDIDATE_IDLE_S:
             with self._lock:
                 self._candidates.pop(path, None)
             return
@@ -497,7 +524,7 @@ class EarlyTransfers:
             if len(self._sessions) >= MAX_SESSIONS or path not in self._candidates:
                 return
             del self._candidates[path]
-            session = _Session(path, reads=reads)
+            session = _Session(path, reads=reads, resume=candidate.resume)
             self._sessions[path] = session
         threading.Thread(
             target=self._run, args=(session,), name="hsync-early-transfer", daemon=True
@@ -524,8 +551,10 @@ class EarlyTransfers:
 
     def _decline(self, path: str) -> None:
         with self._lock:
-            self._candidates.pop(path, None)
+            candidate = self._candidates.pop(path, None)
             self._declined.add(path)
+        if candidate is not None and candidate.resume is not None:
+            candidate.resume(False)
 
     # ----- streaming -----
 
@@ -651,6 +680,9 @@ class EarlyTransfers:
         key = _key(path)
         with self._lock:
             self._declined.discard(key)
+            candidate = self._candidates.get(key)
+            if candidate is not None:
+                candidate.resume = None
             session = self._sessions.get(key) if self._sessions else None
             if session is None or session.reads is None:
                 return

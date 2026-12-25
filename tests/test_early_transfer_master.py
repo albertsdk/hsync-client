@@ -24,6 +24,7 @@ from watchdog.events import (
 
 from hsync_client.config.model import CONFIG
 from hsync_client.p2p.ws.handlers import P2PMasterFileEventHandler
+from hsync_client.state import sync_state
 from hsync_client.transfer import early_transfer
 from hsync_client.transfer.early_transfer import EarlyTransfers, early_transfers
 
@@ -171,3 +172,50 @@ def test_the_end_of_the_role_ends_the_sessions(setup: Setup):
     early_transfers().serve_local(None)
     _wait(lambda: setup.of("stream_closed"))
     stream.close()
+
+
+class TestWithoutCloseEvents:
+    """macOS, Windows and the polling watcher report writes only."""
+
+    @pytest.fixture(autouse=True)
+    def _writes_only(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("hsync_client.sync.file_event_handler.SUPPORTS_ON_CLOSED", False)
+
+    def test_a_growing_file_is_shared_and_published_once_stable(self, setup: Setup):
+        path, stream = setup.start()
+        assert not setup.of("modified")
+        stream.write(b"tail")
+        stream.close()
+        setup.handler.on_modified(FileModifiedEvent(str(path)))
+        _wait(lambda: setup.of("modified"))
+        assert setup.of("stream_closed")[0]["outcome"] == "committed"
+        assert len(setup.of("modified")) == 1
+
+    def test_a_small_file_is_published_once_stable(self, setup: Setup):
+        path = setup.bucket / "note.txt"
+        path.write_bytes(b"half")
+        setup.handler.on_modified(FileModifiedEvent(str(path)))
+        assert not setup.of("modified")
+        path.write_bytes(b"half and the rest")
+        setup.handler.on_modified(FileModifiedEvent(str(path)))
+        _wait(lambda: setup.of("modified"))
+        assert setup.of("modified")[0]["src"]["size"] == path.stat().st_size
+        assert not setup.of("stream_open")
+
+    def test_a_waiting_file_is_published_under_its_new_name(self, setup: Setup):
+        path = setup.bucket / "a.txt"
+        path.write_bytes(b"text")
+        setup.handler.on_modified(FileModifiedEvent(str(path)))
+        target = path.rename(setup.bucket / "b.txt")
+        early_transfers().moved(
+            str(path), str(target), is_directory=False, resume=setup.handler._resume_early
+        )
+        _wait(lambda: setup.of("modified"))
+        assert setup.of("modified")[0]["src"]["filepath"].endswith("b.txt")
+
+    def test_a_known_file_is_announced_at_once(self, setup: Setup):
+        path = setup.bucket / "note.txt"
+        path.write_bytes(b"new version")
+        sync_state.record_base(str(path), "0" * 64)
+        setup.handler.on_modified(FileModifiedEvent(str(path)))
+        assert setup.of("modified")
