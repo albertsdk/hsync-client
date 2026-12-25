@@ -480,6 +480,17 @@ class TestApplyValidation:
         meta["compressed"] = True
         _apply(apply_handler, meta, b"this is not zstd data at all")
         assert apply_handler.sent[0][0] == 400
+        assert not list(apply_handler._tmp_dir.glob("*.decompressed"))
+
+    def test_invalid_ops_remove_the_decompressed_payload(self, p2p_config, apply_handler):
+        base = _base_bytes()
+        _master_file(p2p_config, data=base)
+        ops = [{"type": "data", "offset": 0, "length": len(base), "data_offset": 0}]
+        meta = _valid_metadata(base, base, ops=ops)
+        meta["compressed"] = True
+        _apply(apply_handler, meta, zstd.ZstdCompressor().compress(b"short"))
+        assert apply_handler.sent[0][0] == 422
+        assert not list(apply_handler._tmp_dir.glob("*.decompressed"))
 
     def test_compressed_bomb_is_400(self, p2p_config, apply_handler, monkeypatch):
         """A compressed payload decompressing past the cap is rejected."""

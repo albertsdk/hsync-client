@@ -10,6 +10,7 @@ import pytest
 import requests
 
 from hsync_client.config.model import CONFIG
+from hsync_client.p2p.endpoints.endpoints import P2PEndpointMixin
 from hsync_client.p2p.peers import get_free_port
 from hsync_client.p2p.server import P2PServer
 from hsync_client.state import sync_state
@@ -195,3 +196,32 @@ def test_a_winning_upload_is_refused_when_the_local_version_cannot_be_kept(maste
     assert path.read_bytes() == winner
     (copy,) = folder.glob("*_conflicted_copy_*")
     assert copy.read_bytes() == BASE
+
+
+@pytest.mark.parametrize(
+    ("refusal", "status"),
+    [("superseded", 409), ("conflict_lost", 409), ("destination_changed", 409), ("no_copy", 500)],
+)
+def test_a_refused_delta_leaves_nothing_before_the_answer(master, monkeypatch, refusal, status):
+    """A peer that reads the refusal must never find the rebuilt body on disk."""
+    folder, url = master
+    base_clock = {MASTER: 5, SLAVE: 5} if refusal == "superseded" else {MASTER: 1}
+    sync_state.merge_and_record(str(folder / "f.bin"), _sha(BASE), base_clock)
+    new, vclock = _content_against_base(incoming_wins=refusal != "conflict_lost"), {SLAVE: 1}
+    if refusal == "destination_changed":
+        monkeypatch.setattr(
+            "hsync_client.state.tombstones.destination_mutation_since", lambda *a: True
+        )
+    if refusal == "no_copy":
+        monkeypatch.setattr("hsync_client.p2p.delta.preserve_conflict_copy", lambda *a, **k: False)
+    leftovers: list[list[str]] = []
+    send = P2PEndpointMixin._send_json_response
+
+    def record_then_send(handler, *args, **kwargs):
+        leftovers.append([p.name for p in folder.glob("*.part")])
+        send(handler, *args, **kwargs)
+
+    monkeypatch.setattr(P2PEndpointMixin, "_send_json_response", record_then_send)
+
+    assert _delta(url, new, vclock).status_code == status
+    assert leftovers == [[]]

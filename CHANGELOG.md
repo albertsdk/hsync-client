@@ -17,7 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A P2P master removes the temporary file of a refused upload before answering the peer, not after.
+- A P2P master removes the temporary file of a refused upload or delta before answering the peer, not after.
+- A P2P master no longer leaves the decompressed payload of an invalid delta in the system temporary directory.
 
 ### Security
 
