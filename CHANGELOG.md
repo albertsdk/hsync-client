@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Device names: every device shows a readable name next to its device ID, by default the host name. Set it with `hsync device rename`, `--device-name` or `HSYNC_DEVICE_NAME`; `hsync device show [--json]` prints the name and the device ID. The device ID stays the only identity.
 - Peer names appear in the group roster, the connection log lines, `hsync trust peer list` and the UI events, and are remembered for offline devices.
-- Early transfer of large files (`--early-transfer`, `HSYNC_EARLY_TRANSFER`, off by default): when possible, a large new file is transferred while it is still being written, and appears on the other devices only when complete. Enable it on every device that should send or receive files early; the others still receive them once writing has finished. `--early-transfer-min-size` (`HSYNC_EARLY_TRANSFER_MIN_SIZE`, default `64MB`) sets the smallest file sent early.
+- Early transfer of large files (`--early-transfer`, `HSYNC_EARLY_TRANSFER`, off by default): when possible, a large new file is transferred while it is still being written, and appears on the other devices only when complete. Enable it on every device that should send or receive files early; the others still receive them once writing has finished. `--early-transfer-min-size` (`HSYNC_EARLY_TRANSFER_MIN_SIZE`, default `64MB`) sets the smallest file sent early. On a P2P master whose watcher does not report when a file is closed (macOS, Windows, polling), a new file is announced to the other devices once it has stopped changing.
 
 ### Changed
 
