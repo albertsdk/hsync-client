@@ -359,13 +359,16 @@ def _actions_from_remote(
             # differs from the stored base, so the advertised version is
             # causally honest without destroying the recorded common ancestor.
             # Persistence happens only after a successful sync (merge_and_record).
-            eff, base_hash = sync_state.local_version_and_base(abs_local, local_file.sha256sum)
-            local_vclock = eff["vclock"] if eff else None
-            local_corrected = eff.get("corrected_mtime", 0) if eff else 0
-            # Extract the remote advertised version (absent ⇒ empty clock).
+            # The remote advertised version comes first (absent ⇒ empty clock):
+            # its clock tells whether the peer holds an unconfirmed local edit.
             remote_vclock, remote_corrected = _parse_advertised_version(
                 remote_file_info.get("version")
             )
+            eff, base_hash = sync_state.local_version_and_base(
+                abs_local, local_file.sha256sum, remote_vclock
+            )
+            local_vclock = eff["vclock"] if eff else None
+            local_corrected = eff.get("corrected_mtime", 0) if eff else 0
             action, timedelta = _compare_files(
                 remote_file,
                 local_file,

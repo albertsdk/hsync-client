@@ -3,7 +3,7 @@
 
 """Black-box tests for offline bucket modifications (server mode).
 
-Verifies the two scenarios from the resilience analysis:
+Verifies the three scenarios from the resilience analysis:
 
 * **S1** — the client loses its WebSocket connection to the server (server
   stopped) while the local bucket is modified (create/modify/delete files and
@@ -13,6 +13,8 @@ Verifies the two scenarios from the resilience analysis:
   **including deletions** — the critical case: a file uploaded by the live
   watcher and then deleted while the process was dead must not be resurrected
   from the server.
+* **S3** — an upload is cut off by the server's or the client's death. The edit
+  must reach the server later, never be replaced by the version it was made from.
 
 Drives the real client/server through their public surfaces only (REST + the
 documented continuous-mode CLI, the default). No internal module is imported.
@@ -22,6 +24,7 @@ Requires ``HSYNC_BB_SERVER=1`` to run.
 
 import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -403,3 +406,61 @@ def _server_file_bytes(base_url: str, bucket: str, filename: str, headers: dict)
     if r.status_code != 200:
         return None
     return r.content
+
+
+# =============================================================================
+# S3 — an edit whose upload never completed
+# =============================================================================
+
+
+class TestInterruptedUpload:
+    @pytest.mark.parametrize("client_killed", [False, True])
+    def test_an_edit_whose_upload_failed_reaches_the_server(
+        self,
+        client_killed,
+        restartable_live_server,
+        bb_restartable_bucket,
+        local_dir,
+        watch_sync_restartable,
+        bb_restartable_server_files,
+    ):
+        """Regression: the next sync replaced the edit with the server's old version."""
+        bucket = bb_restartable_bucket
+        args = ("--interval", "20", "--log-file", _client_log_path(local_dir))
+        proc = watch_sync_restartable(bucket, local_dir, *args)
+        try:
+            assert _wait_for_client_ready(proc, _ready_path(local_dir)), _full_log(local_dir)
+            assert _wait_for_log_text(local_dir, "[READY]"), _full_log(local_dir)
+            _wait_for_watcher_pipeline(
+                bucket, local_dir, bb_restartable_server_files, log_tail=_full_log(local_dir)
+            )
+            doc = Path(local_dir) / "doc.txt"
+            doc.write_text("old version\n")
+            headers = {"Authorization": f"Bearer {restartable_live_server.api_key}"}
+
+            def on_server(content: str) -> bool:
+                return "doc.txt" in bb_restartable_server_files(bucket) and (
+                    _server_file_bytes(restartable_live_server.base_url, bucket, "doc.txt", headers)
+                    == content.encode()
+                )
+
+            assert _wait_for(lambda: on_server("old version\n"), timeout=30), _full_log(local_dir)
+
+            # The server hangs, so the upload of the edit starts and never ends.
+            restartable_live_server.suspend()
+            doc.write_text("my new edit\n")
+            time.sleep(5)
+            if client_killed:
+                _kill(proc)
+            restartable_live_server.kill()
+            if not client_killed:
+                assert _wait_for_log_text(local_dir, "Upload failed"), _full_log(local_dir)
+            restartable_live_server.restart()
+            if client_killed:
+                Path(_ready_path(local_dir)).unlink(missing_ok=True)
+                proc = watch_sync_restartable(bucket, local_dir, *args)
+
+            assert _wait_for(lambda: on_server("my new edit\n"), timeout=60), _full_log(local_dir)
+            assert doc.read_text() == "my new edit\n"
+        finally:
+            _terminate(proc)

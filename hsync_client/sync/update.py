@@ -145,8 +145,8 @@ def materialize_symlink_preserving(link_path: str, target: str, bucket: str) -> 
         and is_safe_symlink_target(link_path, target, bucket)
     ):
         local = File.get(link_path)
-        base_hash = sync_state.get_base_hash(link_path)
-        if local is not None and base_hash and local.sha256sum == base_hash:
+        synced_hash = sync_state.get_synced_hash(link_path)
+        if local is not None and synced_hash and local.sha256sum == synced_hash:
             delete_local_file(store_for_folder(bucket), link_path)
         else:
             _save_conflict_copy(File(filepath=link_path))
@@ -266,7 +266,9 @@ def _replace_local_with_remote(
     local_corrected = 0
     base_hash = None
     if file.filepath:
-        eff, base_hash = sync_state.local_version_and_base(file.filepath, file.sha256sum)
+        eff, base_hash = sync_state.local_version_and_base(
+            file.filepath, file.sha256sum, remote_vclock
+        )
         local_vclock = eff["vclock"] if eff else None
         local_corrected = eff.get("corrected_mtime", 0) if eff else 0
     local_corrected, remote_corrected, mtime_uncertainty = _chronological_inputs(

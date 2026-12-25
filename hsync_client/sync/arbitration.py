@@ -46,15 +46,15 @@ def preserve_conflict_copy(
     *,
     side: str,
     ensure_parent: bool = False,
-) -> bool:
+) -> str | None:
     """Move *source* aside as the conflicted copy of *dest_path*.
 
     A concurrent edit must never destroy the losing side, so the bytes are moved
     (``os.replace``) to ``<name>_conflicted_copy_<cid>_<ts>`` before the winner
     is committed. *side* names the losing side in the warning ("incoming" /
     "local"); *ensure_parent* creates the destination directory first (only the
-    accepted-winner site needs it). Returns ``True`` when the copy was stored; a
-    failed move is logged and returns ``False`` (the caller keeps its own
+    accepted-winner site needs it). Returns the name of the stored copy; a failed
+    move is logged and returns ``None`` (the caller keeps its own
     response/cleanup handling).
     """
     conflict_path = conflicted_copy_name(dest_path, loser_cid)
@@ -64,12 +64,12 @@ def preserve_conflict_copy(
         os.replace(source, conflict_path)
     except OSError as exc:
         log.error(f'Could not save conflict copy for "{dest_path}": {exc}')
-        return False
+        return None
     log.warning(
         f'{ActionLabel.CONFLICT} "{dest_path}" concurrent edit; '
         f'{side} version saved as "{conflict_path}"'
     )
-    return True
+    return Path(conflict_path).name
 
 
 def record_accepted_version(

@@ -193,6 +193,8 @@ See also [FAQ — p2p Mode → Device Identity](faq-p2p.md#device-identity).
   see a changed fingerprint for a known device and refuse the connection
   (`[FINGERPRINT CHANGED]`). Re-pin with `hsync trust peer add`, or forget the
   pin with `hsync trust peer remove` to be prompted again.
+- **An unreadable `device_id` stops hsync**: replacing it would turn this
+  device into another one for its peers. Fix the file permissions or the disk.
 - **Copying the device directory clones the device**: keep it private. If a
   clone appears on the network, hsync refuses to sync with it
   (`[SECURITY] Duplicate device identity`).

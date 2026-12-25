@@ -23,6 +23,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An edit whose upload failed or was interrupted is uploaded again, instead of being overwritten by the older remote version at the next sync.
+- An upload refused with an unrecognised `409`, such as a duplicate device identity after a network change, is reported and retried instead of being recorded as synced.
+- A P2P master names the conflicted copy that keeps a refused upload (`conflicted_copy`) and answers `500` when it cannot store one.
+- Two processes that start together for the first time share one device identity instead of creating two.
+- A device ID file that cannot be read stops the startup with an error instead of being replaced by a new identity; one that is not text no longer crashes it.
+- A P2P device that switches between the relay and a direct connection is no longer reported as a duplicate identity, and the log no longer says that a suspected duplicate was refused when it was admitted.
 - A P2P master removes the temporary file of a refused upload or delta before answering the peer, not after.
 - A P2P master no longer leaves the decompressed payload of an invalid delta in the system temporary directory.
 

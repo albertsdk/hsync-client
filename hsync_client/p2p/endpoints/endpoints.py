@@ -138,17 +138,25 @@ class P2PEndpointMixin(
         """Send an error response."""
         self._send_json_response(status, {"error": message}, extra_headers=extra_headers)
 
-    def _send_error_response_safe(self, status: int, message: str) -> None:
+    def _send_error_response_safe(
+        self, status: int, message: str, *, conflicted_copy: str = ""
+    ) -> None:
         """Send an error response, silently swallowing socket/SSL failures.
 
         Used when the peer may have already closed the connection (e.g. a
         client read timeout during a large upload); without this guard the
         write would raise ``SSLEOFError``/``BAD_LENGTH`` and pollute the log
-        with a secondary cascading error.
+        with a secondary cascading error. *conflicted_copy* names the copy that
+        keeps the bytes of a refused upload.
         """
 
         try:
-            self._send_error_response(status, message)
+            if conflicted_copy:
+                self._send_json_response(
+                    status, {"error": message, "conflicted_copy": conflicted_copy}
+                )
+            else:
+                self._send_error_response(status, message)
         except (ssl.SSLError, OSError, BrokenPipeError, ConnectionError) as e:
             log.debug(f"Suppressed error response on closed socket: {e}")
 

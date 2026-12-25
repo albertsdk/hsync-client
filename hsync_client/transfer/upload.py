@@ -57,6 +57,8 @@ from hsync_client.runtime.retry import (
 )
 from hsync_client.state.sync_state import (
     abs_in_bucket,
+    confirm_local_edit,
+    flush,
     get_sync_state_store,
     local_version_for_compare,
     note_local_edit,
@@ -769,12 +771,13 @@ def _record_201_upload(file: File, response) -> None:
 
 
 def _handle_upload_conflict_response(file: File, response) -> bool:
-    """Handle a 409 upload response.
+    """Handle a 409 upload response; return ``True`` when the file was refused.
 
-    Returns ``True`` when the 409 is a causal supersede/conflict-lost signal
-    (the caller should trigger a download of the current remote version on the
-    next cycle); ``False`` when the 409 is the legacy "already present" no-op
-    (the base is recorded as in-sync).
+    Only an explicit "already present" reply means the peer holds this content
+    (the base is recorded as in-sync, ``False``). Every other 409 leaves the edit
+    unconfirmed, so the next cycle uploads it again or resolves the conflict. A
+    hub that kept the losing bytes as a conflicted copy names it in the reply:
+    the edit is then safe there and the next cycle simply takes the winner.
     """
     body = (response.text or "")[:500]
     lower = body.lower()
@@ -790,6 +793,9 @@ def _handle_upload_conflict_response(file: File, response) -> bool:
             f"rejected by the remote arbitration; another cycle must reconcile it "
             f"({safe_body})"
         )
+        if '"conflicted_copy"' in (response.text or "") and file.sha256sum:
+            confirm_local_edit(abs_in_bucket(file.filepath), file.sha256sum)
+            flush()
         _suppress_temporary_conflict(file)
         emit_event(
             UiEventName.transfer_failed,
@@ -799,11 +805,18 @@ def _handle_upload_conflict_response(file: File, response) -> bool:
             transfer_id=current_transfer_id(),
         )
         return True
-    # Legacy / duplicate "already present": the server already holds this
-    # exact content, so local and remote agree — record the base and close the
-    # row. Without the terminal event a retried upload that lands here (common
-    # over a relay, where the commit can precede a dropped connection) would
-    # leave the Desktop row in flight at its last sample.
+    if "already present" not in lower:
+        reason = _refusal_reason(response, body)
+        log.error(
+            f'Upload of "{file.filepath}" refused by the peer, will retry: '
+            f"{escape_loguru_markup(reason)}"
+        )
+        _emit_transfer_failed("upload", file.filepath, reason)
+        return True
+    # The peer already holds this exact content, so local and remote agree —
+    # record the base and close the row. Without the terminal event a retried
+    # upload that lands here (common over a relay, where the commit can precede a
+    # dropped connection) would leave the Desktop row in flight at its last sample.
     log.debug(f'"{file.filepath}" (already present)')
     _record_synced_base(file)
     emit_completed_transfer("upload", file.filepath, file.size or 0)
@@ -880,6 +893,16 @@ def _handle_upload_response(file: File, response, t0: float) -> bool:
     return True
 
 
+def _refusal_reason(response: Any, body: str) -> str:
+    """The ``error`` text of a p2p refusal, or the start of its *body*."""
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = None
+    error = payload.get("error") if isinstance(payload, dict) else None
+    return error[:200] if isinstance(error, str) else body[:200] or "refused"
+
+
 def _server_error_message(response: Any) -> str:
     """The ``message`` of a server error envelope, or ``""`` when absent."""
     try:
@@ -910,7 +933,6 @@ def _post_streaming_body(uri: str, headers: dict[str, str], body: Any) -> Any:
 def _self_record_local_edit(file: File) -> None:
     """Record this node's content edit before advertising it (ADR-0022 §6)."""
     try:
-        from hsync_client.state.sync_state import flush, note_local_edit
         from hsync_client.sync.cycle_state import is_sync_cycle_active
 
         if file.sha256sum:

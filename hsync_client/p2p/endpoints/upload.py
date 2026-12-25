@@ -558,15 +558,25 @@ class _UploadEndpointsMixin(_EndpointHost):
         # Keep the .part (or the absence of one) for the peer's next attempt.
         ctx.tmp_path = None
 
-    def _refuse_upload(self, ctx: _UploadContext, status: int, message: str, reason: str) -> None:
+    def _refuse_upload(
+        self,
+        ctx: _UploadContext,
+        status: int,
+        message: str,
+        reason: str,
+        *,
+        conflicted_copy: str = "",
+    ) -> None:
         """Answer a refusal of a received body, its temp artifact already removed.
 
         *message* goes to the peer; *reason* closes the receiver's transfer row.
+        *conflicted_copy* names the copy that keeps the refused bytes: it tells the
+        peer that its version is safe here.
         See :meth:`_discard_temp_artifact` for why the removal comes first.
         """
         self._discard_temp_artifact(ctx.tmp_path, ctx.out_file, ctx.raw_file)
         ctx.fail_reason = reason
-        self._send_error_response_safe(status, message)
+        self._send_error_response_safe(status, message, conflicted_copy=conflicted_copy)
         ctx.response_sent = True
 
     def _check_upload_integrity(
@@ -650,13 +660,25 @@ class _UploadEndpointsMixin(_EndpointHost):
         if arb.outcome is ArbitrationOutcome.conflict_lost:
             # Concurrent: incoming loses the tie-break. Preserve the incoming
             # bytes as a conflicted copy, keep the local winner.
-            if preserve_conflict_copy(tmp_path, dest_path, arb.loser_cid, side="incoming"):
-                ctx.tmp_path = None
+            conflict_copy = preserve_conflict_copy(
+                tmp_path, dest_path, arb.loser_cid, side="incoming"
+            )
+            if not conflict_copy:
+                # Without a copy here the peer must keep its version.
+                self._refuse_upload(
+                    ctx,
+                    core.HTTP_INTERNAL_ERROR,
+                    "Could not preserve the conflicting version",
+                    "conflict: the incoming version could not be preserved",
+                )
+                return True
+            ctx.tmp_path = None
             self._refuse_upload(
                 ctx,
                 core.HTTP_CONFLICT,
                 "conflict_lost",
                 "conflict: the incoming version lost the tie-break",
+                conflicted_copy=conflict_copy,
             )
             return True
         # The destination must still be the entry the upload set out to write: a

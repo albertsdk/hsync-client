@@ -168,7 +168,7 @@ class TestUploadFile:
         )
 
     def test_conflict_409_already_exists(self, tmp_path):
-        """409 with an unhelpful body treats the file as already stored."""
+        """A 409 that says the content is already there ends the upload as done."""
         test_file = tmp_path / "file.txt"
         test_file.write_text("test content")
 
@@ -176,7 +176,7 @@ class TestUploadFile:
 
         mock_response = MagicMock()
         mock_response.status_code = 409
-        mock_response.text = ""
+        mock_response.text = '{"info": "File already present"}'
 
         with (
             patch(

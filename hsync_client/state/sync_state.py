@@ -7,10 +7,10 @@ Per-peer sync-state (version) management for HSYNC Client.
 Wraps :class:`hsync_common.models.version.SyncStateStore` with one persisted
 store per local bucket, backed by the installation ``state DB`` and keyed
 by the ``.hsyncfolder`` UUID (ADR-0025). The store records, per path, the
-content hash this peer last agreed on with the master (``base_hash``) plus its
-version lineage. Comparing local, remote and base lets reconciliation pick the
-right direction — or flag a true conflict — without trusting wall-clock
-timestamps.
+current version of the content (``base_hash``) with its lineage and, while a
+local edit is unconfirmed, the content hash last agreed on with the other side.
+Comparing local, remote and base lets reconciliation pick the right direction —
+or flag a true conflict — without trusting wall-clock timestamps.
 
 Writes are serialized with a re-entrant lock because transfers record their
 synced base from the parallel transfer thread pool; persistence is decoupled
@@ -31,7 +31,10 @@ from hsync_common.models.tombstone import relpath_in_bucket
 from hsync_common.models.version import (
     FileVersion,
     SyncStateStore,
+    VClockOrder,
     VersionInfo,
+    compare_vclocks,
+    confirmed_hash,
     merge_vclocks,
     new_version_id,
     tick_vclock,
@@ -78,8 +81,33 @@ def loaded_store(folder_id: str) -> SyncStateStore | None:
     return _registry.peek(folder_id)
 
 
+def get_synced_hash(abs_path: str) -> str | None:
+    """Return the content hash the other side is known to hold, if any.
+
+    Differs from :func:`get_base_hash` while a local edit is unconfirmed.
+    """
+    relpath = relpath_in_bucket(abs_path, bucket_dir())
+    if not relpath:
+        return None
+    with _lock:
+        return confirmed_hash(get_sync_state_store().get(relpath))
+
+
+def confirm_local_edit(abs_path: str, content_hash: str) -> bool:
+    """Mark the recorded edit as safely held by the other side.
+
+    For a hub that refused the edit but kept its bytes as a conflicted copy:
+    replacing the local file afterwards loses nothing.
+    """
+    relpath = relpath_in_bucket(abs_path, bucket_dir())
+    if not relpath or not content_hash:
+        return False
+    with _lock:
+        return get_sync_state_store().confirm(relpath, content_hash)
+
+
 def get_base_hash(abs_path: str) -> str | None:
-    """Return the recorded common-ancestor hash for an absolute path, if any."""
+    """Return the content hash of the recorded version for an absolute path, if any."""
     relpath = relpath_in_bucket(abs_path, bucket_dir())
     if not relpath:
         return None
@@ -203,17 +231,27 @@ def local_version_for_compare(abs_path: str, current_hash: str | None) -> FileVe
 def local_version_and_base(
     abs_path: str,
     current_hash: str | None,
+    remote_vclock: dict[str, int] | None = None,
 ) -> tuple[FileVersion | None, str | None]:
-    """Return ``(effective_version, stored_base_hash)`` in one store read.
+    """Return ``(effective_version, common_ancestor_hash)`` in one store read.
 
-    The reconcile core used to call :func:`local_version_for_compare` and then
-    :func:`get_base_hash` per file — two relpath resolutions, two lock
-    acquisitions and two reads of the same store entry. The single read returns
-    both: the *stored* ``base_hash`` is the common ancestor the causal matrix
-    needs (the effective dict's own ``base_hash`` is the would-be content hash,
-    not the ancestor, so it cannot stand in once the content differs).
+    The effective dict's own ``base_hash`` is the would-be content hash, not the
+    ancestor, so it cannot stand in once the content differs.
+
+    A recorded local edit is the ancestor only once the other side holds it: it
+    confirmed the edit, or its *remote_vclock* covers the edit's clock. Until then
+    the ancestor is the last confirmed content, so an edit whose upload failed is
+    uploaded again instead of being replaced by the version it was made from.
     """
-    return _local_compare(abs_path, current_hash)
+    effective, entry = _local_compare(abs_path, current_hash)
+    if entry is None:
+        return effective, None
+    if remote_vclock and compare_vclocks(entry["vclock"], remote_vclock) in (
+        VClockOrder.dominated,
+        VClockOrder.equal,
+    ):
+        return effective, entry["base_hash"]
+    return effective, confirmed_hash(entry)
 
 
 def _mint_clock(
@@ -253,14 +291,14 @@ def _mint_clock(
 def _local_compare(
     abs_path: str,
     current_hash: str | None,
-) -> tuple[FileVersion | None, str | None]:
+) -> tuple[FileVersion | None, FileVersion | None]:
+    """Return ``(effective_version, stored_version)`` for a path."""
     relpath = relpath_in_bucket(abs_path, bucket_dir())
     if not relpath:
         return None, None
     with _lock:
         store = get_sync_state_store()
         entry = store.get(relpath)
-        stored_base = entry["base_hash"] if entry else None
         if entry is None:
             # No recorded history: a never-synced file with content gets a
             # fresh tick so its provenance is honest.
@@ -276,9 +314,9 @@ def _local_compare(
                             "vclock": _mint_clock(relpath, None, cid, reserve=False),
                             "corrected_mtime": _corrected_mtime_of(abs_path),
                         },
-                        stored_base,
+                        None,
                     )
-            return None, stored_base
+            return None, None
         if current_hash and entry["base_hash"] != current_hash:
             cid = local_cid()
             if cid:
@@ -291,9 +329,9 @@ def _local_compare(
                         "vclock": _mint_clock(relpath, entry, cid, reserve=False),
                         "corrected_mtime": _corrected_mtime_of(abs_path),
                     },
-                    stored_base,
+                    entry,
                 )
-        return entry, stored_base
+        return entry, entry
 
 
 def note_local_edit_and_version(
@@ -344,11 +382,10 @@ def note_local_edit_and_version(
                 corrected_mtime, int(entry.get("corrected_mtime", 0) or 0)
             ):
                 return False, entry  # already current — no-op
-        store.record(
+        store.record_local_edit(
             relpath,
-            base_hash=current_hash,
+            current_hash,
             vclock=_mint_clock(relpath, entry, cid, reserve=True),
-            version_id=new_version_id(),
             origin_cid=cid,
             corrected_mtime=corrected_mtime,
         )
@@ -360,8 +397,9 @@ def note_local_edit(abs_path: str, current_hash: str, *, touch: bool = False) ->
 
     If the current content hash differs from the stored base, the store entry
     is advanced: clock ticked by this node's cid, new version_id, origin_cid
-    set to self. Idempotent between the watcher and reconcile (a second call
-    with the same hash is a no-op since base_hash now matches).
+    set to self. It stays unconfirmed until a transfer records it as synced.
+    Idempotent between the watcher and reconcile (a second call with the same
+    hash is a no-op since base_hash now matches).
 
     See :func:`note_local_edit_and_version` for the shared timing and ``touch``
     semantics. This entry point keeps the bool-only contract for callers that do

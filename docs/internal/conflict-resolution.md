@@ -55,9 +55,10 @@ Each file has a causal identity made of three pieces:
    own* counter by one for each local edit it authors or observes
    (`tick_vclock`), so clocks grow monotonically and two distinct versions can
    never alias the same clock (the anti-aliasing invariant).
-3. **Common ancestor** — the `base_hash` recorded after the last successful
-   sync. The base is what makes a three-way merge possible without trusting
-   timestamps.
+3. **Common ancestor** — the content hash both sides last agreed on. It is what
+   makes a three-way merge possible without trusting timestamps. An edit that
+   was only sent is not an ancestor yet: see [Unconfirmed
+   edits](#unconfirmed-edits).
 
 Comparing two clocks componentwise (`compare_vclocks`) yields `equal`,
 `dominates`, `dominated`, or `concurrent`. After every successful sync the
@@ -151,11 +152,12 @@ Every possible outcome falls into one of five decisions:
 
 ## The version (`FileVersion`)
 
-Each recorded version entry contains five fields:
+Each recorded version entry contains these fields:
 
 | Field | Type | Purpose |
 |-------|------|---------|
-| `base_hash` | `str` | SHA-256 of the file content at the last successful sync |
+| `base_hash` | `str` | SHA-256 of the content of this version |
+| `synced_hash` | `str`, optional | Present only while the version is an [unconfirmed edit](#unconfirmed-edits): the content hash both sides last agreed on (`""` if there was none) |
 | `version_id` | `str` | Opaque, random 128-bit id identifying this version lineage |
 | `origin_cid` | `str \| None` | Client ID that authored the version (`None` if unknown) |
 | `ts` | `int` | Wall-clock timestamp when the base was recorded (informational only) |
@@ -170,6 +172,21 @@ yields `equal`, `dominates`, `dominated`, or `concurrent`.
 On the wire (inside `FileDict["version"]`), the form is `VersionInfo`: the
 same `vclock`/`version_id`/`origin_cid`/`ts` but **without** `base_hash` — the
 content hash of the version is the `sha256sum` of the enclosing `FileDict`.
+
+### Unconfirmed edits
+
+A node records its own edit, with a new clock, before it sends it. Until the
+other side is known to hold that content, the edit is *unconfirmed* and the
+common ancestor stays the content of `synced_hash`. So an edit whose upload
+failed, or was cut off by a crash, is uploaded again instead of being replaced
+by the remote version it was made from.
+
+The edit becomes the common ancestor when:
+
+- a transfer records the version as synced;
+- the remote clock covers the clock of the edit: the upload arrived, only its
+  answer was lost;
+- the hub refused the edit but names the conflicted copy that keeps its bytes.
 
 ---
 
@@ -370,7 +387,7 @@ sequenceDiagram
     participant F as Hub storage
 
     C->>A: POST file (hash, vclock, version_id)
-    A->>A: self-record if disk ≠ stored base
+    A->>A: self-record if disk ≠ stored version
     A->>A: resolve_three_way(incoming, stored)  [no base]
     alt accepted
         A->>F: write incoming
@@ -384,15 +401,24 @@ sequenceDiagram
         Note over C: next cycle: download current remote version
     else conflict_lost
         A->>F: preserve incoming → _conflicted_copy_
-        A->>C: 409 conflict_lost
+        A->>C: 409 conflict_lost + name of the copy
         Note over C: next cycle: download winning version
     end
 ```
 
 The uploader handles the `409` responses through
-`_handle_upload_conflict_response`: `superseded`/`conflict_lost` mark the file
-for download on the next cycle; a legacy "already present" response records
-the base as in-sync.
+`_handle_upload_conflict_response`:
+
+- `superseded`: the remote clock covers the local one, so the next cycle
+  downloads the current version;
+- `conflict_lost` with a `conflicted_copy` name: the hub kept the bytes, so the
+  edit is confirmed and the next cycle downloads the winner;
+- "already present": the version is recorded as synced;
+- any other `409` (for example a duplicate device identity) is a refusal: it is
+  logged and the edit stays unconfirmed, so the next cycle sends it again.
+
+A p2p master that cannot store the conflicted copy answers `500` instead of
+`conflict_lost`.
 
 ---
 
@@ -464,6 +490,7 @@ folder here, `keep` leaves it in place.
 | **New file on both sides, different content** | Both clocks empty → concurrent → corrected-mtime tie-break, then hash fallback. |
 | **Base unknown, both clocks empty, differing content** | Equal-clock anomaly → concurrent → corrected-mtime tie-break, then hash fallback. |
 | **File replaced with empty content** | Hash `""` is treated as absent by `record_base()` — a no-op guard prevents corrupting the store. |
+| **Upload failed or interrupted** | The edit stays [unconfirmed](#unconfirmed-edits) and the next cycle uploads it again. |
 | **Upload superseded** | The hub arbitrates: a causally-dominated upload is rejected (`409 superseded`) and the client downloads the current remote version on the next cycle. |
 | **Upload loses tie-break** | The incoming bytes are preserved as a conflicted copy (`409 conflict_lost`); the stored winner is kept. |
 | **Malformed wire `version` / vclock** | Tolerantly parsed as absent (empty clock); the causal matrix handles it. A malformed stored row is dropped rather than masked. |

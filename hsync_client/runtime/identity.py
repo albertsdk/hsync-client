@@ -138,8 +138,12 @@ def load_or_create_device_identity() -> DeviceIdentity:
     Resolution order for the device ID:
 
     1. ``<device dir>/device_id`` containing a valid CID — reused;
-    2. anything else (missing, unreadable, invalid) — a fresh ID is
-       generated and persisted atomically.
+    2. a missing file or invalid content — a fresh ID is generated and
+       persisted atomically, under a lock so that two processes starting
+       together agree on it.
+
+    A file that exists but cannot be read is an error: replacing it would turn
+    this device into another one for every peer.
 
     The keypair is loaded/created via
     :func:`hsync_client.net.tls.load_or_create_master_cert`, which honours
@@ -147,6 +151,9 @@ def load_or_create_device_identity() -> DeviceIdentity:
 
     The result is cached process-wide: every caller in one run shares the
     same identity, and identity files are written at most once.
+
+    Raises:
+        OSError: The identity files cannot be read or written.
     """
     global _cached_identity
     if _cached_identity is not None:
@@ -157,32 +164,45 @@ def load_or_create_device_identity() -> DeviceIdentity:
     os.chmod(device_dir, 0o700)
 
     id_path = device_dir / _DEVICE_ID_FILENAME
-    device_id: str | None = None
-    try:
-        candidate = id_path.read_text(encoding="utf-8").strip()
-        if is_valid_cid(candidate):
-            device_id = candidate
-        else:
-            log.warning(
-                f"Ignoring invalid device ID in {id_path} (must match 21 alphanumeric "
-                "chars); generating a fresh device identity"
-            )
-    except OSError:
-        pass  # missing or unreadable: generate below
-
+    device_id = _load_device_id(id_path)
     if device_id is None:
-        from hsync_common.fs import atomic_write_text
-        from hsync_common.ids import mint_cid
-
-        device_id = mint_cid()
-        atomic_write_text(id_path, device_id + "\n")
-        log.info(f"Generated persistent device ID: {device_id}")
+        device_id = _create_device_id(id_path)
     else:
         log.info(f"Loaded persistent device ID: {device_id}")
 
     cert_info = load_or_create_master_cert()
     _cached_identity = DeviceIdentity(device_id=device_id, cert_info=cert_info)
     return _cached_identity
+
+
+def _load_device_id(id_path: Path) -> str | None:
+    """Return the ID stored at *id_path*, or ``None`` when it is missing or invalid."""
+    try:
+        candidate = id_path.read_bytes().decode("utf-8", errors="replace").strip()
+    except FileNotFoundError:
+        return None
+    return candidate if is_valid_cid(candidate) else None
+
+
+def _create_device_id(id_path: Path) -> str:
+    """Persist a fresh ID, or return the one another process has just stored."""
+    from hsync_common.filelock import exclusive_lock
+    from hsync_common.fs import atomic_write_text
+    from hsync_common.ids import mint_cid
+
+    with exclusive_lock(id_path.with_name(f".{id_path.name}.lock")):
+        device_id = _load_device_id(id_path)
+        if device_id is not None:
+            return device_id
+        if id_path.exists():
+            log.warning(
+                f"Ignoring invalid device ID in {id_path} (must match 21 alphanumeric "
+                "chars); generating a fresh device identity"
+            )
+        device_id = mint_cid()
+        atomic_write_text(id_path, device_id + "\n")
+    log.info(f"Generated persistent device ID: {device_id}")
+    return device_id
 
 
 def read_device_id() -> str | None:

@@ -10,6 +10,8 @@ identity cache, so these tests never touch the developer's real state dir.
 
 import os
 import stat
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -76,6 +78,62 @@ class TestDeviceIdentity:
 
         assert is_valid_cid(identity.device_id)
         assert id_file.read_text().strip() == identity.device_id
+
+    def test_a_device_id_that_is_not_text_is_regenerated(self):
+        device_dir = default_device_dir()
+        device_dir.mkdir(parents=True, exist_ok=True)
+        (device_dir / "device_id").write_bytes(b"\xff\xfe")
+
+        assert is_valid_cid(load_or_create_device_identity().device_id)
+
+    def test_an_unreadable_device_id_is_never_replaced(self, monkeypatch):
+        """Regression: one read error turned this device into another one."""
+        original = load_or_create_device_identity().device_id
+        reset_device_identity_cache()
+        id_file = default_device_dir() / "device_id"
+        real_read = Path.read_bytes
+
+        def _fail(path):
+            if path == id_file:
+                raise OSError("Input/output error")
+            return real_read(path)
+
+        with monkeypatch.context() as broken:
+            broken.setattr(Path, "read_bytes", _fail)
+            with pytest.raises(OSError, match="Input/output"):
+                load_or_create_device_identity()
+
+        assert load_or_create_device_identity().device_id == original
+
+    def test_two_first_starts_agree_on_one_identity(self):
+        """Regression: two processes starting together created two identities."""
+        script = (
+            "import sys; from hsync_client.runtime.identity import load_or_create_device_identity;"
+            "print('ready', flush=True); sys.stdin.readline(); i = load_or_create_device_identity();"
+            "print(i.device_id, i.cert_info.fingerprint)"
+        )
+        starts = [
+            subprocess.Popen(
+                [sys.executable, "-c", script],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                env={**os.environ, "HSYNC_DEVICE_DIR": str(default_device_dir())},
+            )
+            for _ in range(4)
+        ]
+        for start in starts:
+            assert start.stdout is not None
+            assert start.stdout.readline() == "ready\n"
+        for start in starts:
+            assert start.stdin is not None
+            start.stdin.write("\n")
+            start.stdin.flush()
+        identities = {start.communicate(timeout=60)[0].strip() for start in starts}
+
+        assert len(identities) == 1
+        assert identities != {""}
 
     def test_cert_rotation_keeps_device_id_changes_fingerprint(self):
         """Deleting the .pem files rotates the keypair; the device ID stays."""

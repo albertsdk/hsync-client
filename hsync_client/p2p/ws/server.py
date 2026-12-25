@@ -124,6 +124,11 @@ class SlaveCidRegistry:
             return ip.removeprefix("::ffff:")
         return ip
 
+    @staticmethod
+    def _is_loopback(address: str) -> bool:
+        """Whether *address* names no host: every relayed peer arrives from loopback."""
+        return address == "::1" or address.startswith("127.")
+
     def try_reserve(self, cid: str, peer_ip: str | None, websocket: Any) -> tuple[bool, Any | None]:
         """Atomically reserve *cid* for *websocket* arriving from *peer_ip*.
 
@@ -131,7 +136,8 @@ class SlaveCidRegistry:
         the superseded connection of any same-CID reconnect (the caller must
         close it) or ``None``; only the master's own CID is refused. A different
         source address is a legitimate network change, not a clone, so the
-        binding is replaced and the eviction recorded for thrash detection.
+        binding is replaced and the eviction recorded for thrash detection (unless
+        one side came through a relay, whose loopback address names no host).
         """
         if self._master_cid and cid == self._master_cid:
             return False, None
@@ -140,7 +146,12 @@ class SlaveCidRegistry:
         with self._lock:
             bound = self._entries.get(cid)
             stale = bound[1] if bound is not None else None
-            if bound is not None and bound[0] != normalized:
+            if (
+                bound is not None
+                and bound[0] != normalized
+                and not self._is_loopback(bound[0])
+                and not self._is_loopback(normalized)
+            ):
                 recent = self._takeovers.setdefault(cid, deque())
                 recent.append(now)
                 while recent and now - recent[0] > self.TAKEOVER_WINDOW_S:
@@ -471,7 +482,7 @@ class P2PWebSocketServer:
             # A cloned identity flips the binding between addresses: surface the
             # duplicate on the master, but still admit this session (at most one
             # live per CID is kept, so causality is not corrupted).
-            self._log_duplicate_identity(client_addr, client_cid)
+            self._log_duplicate_identity(client_addr, client_cid, refused=False)
 
         await asyncio.to_thread(remember_device, client_cid, label)
 
@@ -504,12 +515,18 @@ class P2PWebSocketServer:
                 await stale_ws.close(code=4000, message=b"Replaced by a newer connection")
         return True, inventory_token, inventory_rejection
 
-    def _log_duplicate_identity(self, client_addr, client_cid: str) -> None:
-        """Log a duplicated-device-identity rejection (shared by both paths)."""
+    def _log_duplicate_identity(
+        self, client_addr, client_cid: str, *, refused: bool = True
+    ) -> None:
+        """Report a duplicated device identity, refused or only suspected."""
+        outcome = (
+            "is already in use (this master or another connected slave). Refusing the connection."
+            if refused
+            else "keeps moving between addresses: two devices may share this identity."
+        )
         log.error(
             f"{ActionLabel.SECURITY} Duplicate device identity: slave at "
-            f"{client_addr} presents CID {client_cid} which is already in use "
-            f"(this master or another connected slave). Refusing the connection."
+            f"{client_addr} presents CID {client_cid}, which {outcome}"
         )
         emit_event(
             UiEventName.duplicate_identity,

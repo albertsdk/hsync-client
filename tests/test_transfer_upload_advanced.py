@@ -759,8 +759,9 @@ class TestUploadCompressedResponses:
         elif status_code == 403:
             failed.assert_called_once_with("upload", file.filepath, "access denied")
         elif status_code == 409:
-            completed.assert_called_once_with("upload", file.filepath, file.size)
-            assert result is True
+            failed.assert_called_once_with("upload", file.filepath, "refused")
+            completed.assert_not_called()
+            assert result is False
         else:
             assert result is False
             failed.assert_called_once()

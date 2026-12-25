@@ -179,7 +179,10 @@ def _resolve_identity(options: RunOptions, log) -> str:
     if options.p2p.p2p_mode:
         from hsync_client.runtime.identity import load_or_create_device_identity
 
-        cid = load_or_create_device_identity().device_id
+        try:
+            cid = load_or_create_device_identity().device_id
+        except OSError as exc:
+            _fatal_startup(f"Cannot read or create the device identity: {exc}", log=log)
         set_client_id(cid)
         log.info(f"Device ID: {cid}")
     else:

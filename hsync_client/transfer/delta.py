@@ -72,7 +72,11 @@ from loguru import logger as log
 
 from hsync_client.config.model import CONFIG, get_env_settings
 from hsync_client.runtime.errors import DownloadNotCommittedError, ServerError
-from hsync_client.state.sync_state import get_base_hash, resolve_upload_version_fields
+from hsync_client.state.sync_state import (
+    get_base_hash,
+    get_synced_hash,
+    resolve_upload_version_fields,
+)
 from hsync_client.telemetry.progress import ProgressReporter, progress_reporter
 from hsync_client.transfer.common import apply_remote_metadata
 from hsync_client.utils.http import bucket_uri, get_ssl_verify
@@ -155,7 +159,7 @@ def prepare_delta_upload(file: File, relpath: str) -> DeltaUploadContext | None:
         return None
     if file.size < _delta_min_size():
         return None
-    base_hash = get_base_hash(file.filepath)
+    base_hash = get_synced_hash(file.filepath)
     if not base_hash or file.sha256sum == base_hash:
         return None
     return DeltaUploadContext(relpath=relpath, base_hash=base_hash)

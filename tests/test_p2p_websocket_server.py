@@ -584,6 +584,14 @@ class TestSlaveCidRegistry:
         assert registry.consume_suspicion(SLAVE_CID) is True
         assert registry.consume_suspicion(SLAVE_CID) is False
 
+    def test_switching_between_relay_and_direct_is_not_a_clone(self):
+        """Every relayed peer arrives from loopback, which names no host."""
+        registry = self._registry()
+        for address in ("192.168.1.10", "127.0.0.1") * 4:
+            registry.try_reserve(SLAVE_CID, address, object())
+
+        assert registry.consume_suspicion(SLAVE_CID) is False
+
     def test_releasing_the_last_binding_clears_the_thrash_state(self):
         registry = self._registry()
         registry.try_reserve(SLAVE_CID, "192.168.1.10", object())

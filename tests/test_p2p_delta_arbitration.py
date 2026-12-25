@@ -225,3 +225,27 @@ def test_a_refused_delta_leaves_nothing_before_the_answer(master, monkeypatch, r
 
     assert _delta(url, new, vclock).status_code == status
     assert leftovers == [[]]
+
+
+def test_a_losing_upload_names_the_copy_that_keeps_it(master):
+    folder, url = master
+    sync_state.merge_and_record(str(folder / "f.bin"), _sha(BASE), {MASTER: 1})
+
+    response = _upload(url, _content_against_base(incoming_wins=False), {SLAVE: 1})
+
+    (copy,) = folder.glob("*_conflicted_copy_*")
+    assert response.json() == {"error": "conflict_lost", "conflicted_copy": copy.name}
+
+
+def test_a_losing_upload_without_a_copy_is_not_a_lost_conflict(master, monkeypatch):
+    """The sender drops its version on ``conflict_lost``: it must exist here first."""
+    folder, url = master
+    sync_state.merge_and_record(str(folder / "f.bin"), _sha(BASE), {MASTER: 1})
+    monkeypatch.setattr(
+        "hsync_client.p2p.endpoints.upload.preserve_conflict_copy", lambda *a, **k: None
+    )
+
+    response = _upload(url, _content_against_base(incoming_wins=False), {SLAVE: 1})
+
+    assert response.status_code == 500
+    assert _names(folder) == ["f.bin"]

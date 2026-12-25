@@ -9,7 +9,7 @@ The client owns **no wire models**: file/dir/action/tombstone/version/trash type
 | Area | Entry points | Role |
 | --- | --- | --- |
 | Folder identity | `hsync_client/state/backend.py::resolve_bucket_folder` | `.hsyncfolder` UUIDv4 at the bucket root re-anchors state across rename/move (ADR-0025); per-device `index.db` maps canonical path → UUID |
-| Merge base | `hsync_client/state/sync_state.py` (`get_sync_state_store`, `record_base`, `merge_and_record`, `local_version_for_compare`, `upload_version_fields`) | per-path `base_hash` + vector-clock lineage over `hsync-common/hsync_common/models/version_store.py::SyncStateStore` (ADR-0022) |
+| Merge base | `hsync_client/state/sync_state.py` (`get_sync_state_store`, `record_base`, `merge_and_record`, `local_version_for_compare`, `upload_version_fields`) | per-path version (`base_hash`, vector-clock lineage, unconfirmed `synced_hash`) over `hsync-common/hsync_common/models/version_store.py::SyncStateStore` (ADR-0022) |
 | Tombstones | `hsync_client/state/tombstones.py` (`record_deletion`, `merge_payload`, `destination_mutation_since`) | per-peer deletion markers over `hsync-common/hsync_common/models/tombstone_store.py`, gossiped across mastership changes (ADR-0003) |
 | State reset | `hsync_client/state/reset.py::reset_folder_state`, `hsync_client/state/reset.py::resolve_state_db`, `hsync_client/cli/app.py::state_reset` | `hsync state reset`: forget one folder's bases and markers |
 | Trash | `hsync_client/sync/trash.py::TrashStore`, `hsync_client/sync/trash.py::delete_local_file`, `hsync_client/sync/trash.py::prune_store` | device-local recoverable deletions (ADR-0056) |
@@ -25,10 +25,14 @@ and persistence is one flush per sync.
 
 - **No wall-clock trust for direction.** The causal matrix (`resolve_three_way`) picks direction/conflict;
   `corrected_mtime` (`hsync_client/state/sync_state.py::_corrected_mtime_of`, ADR-0023) only breaks ties.
-- **The watcher must NOT persist a pre-broadcast self-record** (`note_local_edit` is deliberately not wired
-  into it): it would advance `base_hash` to the edited content, and if the upload then fails the next
-  reconcile sees `local == base` ⇒ download and silently overwrites the edit. Anti-aliasing comes from the
-  *pure* `local_version_for_compare` tick plus the post-success `record_base`/`merge_and_record`.
+- **A recorded edit is not a common ancestor until the peer holds it.** `note_local_edit` advances
+  `base_hash` before the upload, so comparing against it would read a failed upload as "local unchanged" and
+  overwrite the edit. `local_version_and_base` returns the last confirmed hash instead, unless the remote
+  clock covers the edit; `record_base`/`merge_and_record`/`confirm_local_edit` confirm it. Use
+  `get_synced_hash` for what the peer holds (delta upload base, symlink replacement, metadata pushes) and
+  `get_base_hash` for the recorded version.
+- **Only a positive `409` confirms** (`hsync_client/transfer/upload.py::_handle_upload_conflict_response`):
+  "already present", or a named `conflicted_copy`. Any other `409` keeps the edit for the next cycle.
 - **A version minted for a path is seeded from its deletion marker**
   (`hsync_client/state/sync_state.py::_mint_clock`): a re-created path keeps the marker but loses its stored
   version; minting from an empty clock made the new file a causal ancestor of the marker and peers deleted it.

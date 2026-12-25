@@ -1214,7 +1214,7 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         """
         from requests import RequestException
 
-        from hsync_client.state.sync_state import get_base_hash
+        from hsync_client.state.sync_state import get_synced_hash
         from hsync_client.utils.http import http_patch
         from hsync_client.utils.paths import path_lock
 
@@ -1224,7 +1224,7 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
             if (
                 file_obj is None
                 or not file_obj.sha256sum
-                or not content_unchanged(file_obj.sha256sum, get_base_hash(src_path))
+                or not content_unchanged(file_obj.sha256sum, get_synced_hash(src_path))
             ):
                 self._settle_metadata(src_path)
                 return True

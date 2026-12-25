@@ -7,6 +7,7 @@ Shared pytest fixtures for the hsync-client test suite.
 
 import os
 import shutil
+import signal
 import subprocess
 import sys
 from collections.abc import Generator
@@ -785,7 +786,8 @@ class _RestartableServer:
     The buckets dir, state dir and TLS material are created once per server and
     reused across restarts so bucket data and the account store persist,
     exactly like a real deployment whose server process is restarted. Exposes
-    ``base_url`` / ``api_key`` / ``restart()`` / ``stop()``.
+    ``base_url`` / ``api_key`` / ``restart()`` / ``stop()`` / ``suspend()`` /
+    ``kill()``.
     """
 
     def __init__(
@@ -817,6 +819,15 @@ class _RestartableServer:
 
     def stop(self) -> None:
         _stop_proc(self._proc)
+
+    def suspend(self) -> None:
+        """Freeze the server: connections still open but no request is answered."""
+        self._proc.send_signal(signal.SIGSTOP)
+
+    def kill(self) -> None:
+        """End the server at once, also while suspended."""
+        self._proc.kill()
+        self._proc.wait(timeout=10)
 
 
 @pytest.fixture

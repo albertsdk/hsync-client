@@ -57,9 +57,8 @@ def client_config(monkeypatch, tmp_path):
     monkeypatch.setattr(dt, "CONFIG", cfg)
     # Lower the delta size floor so small fixtures are eligible.
     monkeypatch.setattr(dt, "_delta_min_size", lambda: 1024)
-    monkeypatch.setattr(
-        "hsync_client.transfer.delta.get_base_hash", lambda p: _FAKE_BASE_HASHES.get(p)
-    )
+    for getter in ("get_base_hash", "get_synced_hash"):
+        monkeypatch.setattr(f"hsync_client.transfer.delta.{getter}", _FAKE_BASE_HASHES.get)
     Path(cfg["LOCAL_BUCKET"]).mkdir(parents=True, exist_ok=True)
     return cfg
 
