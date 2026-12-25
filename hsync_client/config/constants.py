@@ -373,12 +373,10 @@ RDV_FAILURE_WARN_AFTER = 3
 RDV_FAILURE_BACKOFF_BASE_S = 5.0
 RDV_FAILURE_BACKOFF_MAX_S = 30.0
 
-# Data relay over rdv/1 (peers behind CGNAT). The forwarding chunk is fixed so a
-# session's memory is bounded; it is also the largest payload one multiplexed
-# substream frame carries. The node enforces the session idle timeout
-# (--relay-idle-timeout, default 120 s); the keepalive below keeps the session
-# alive.
-RELAY_BUFFER_BYTES = 64 * 1024
+# Data relay over rdv/1 (peers behind CGNAT). The forwarding chunk is the
+# substream frame's payload bound (hsync_common.protocol.relay_tunnel). The node
+# enforces the session idle timeout (--relay-idle-timeout, default 120 s); the
+# keepalive below keeps the session alive.
 RELAY_IDLE_TIMEOUT_S = 180.0
 # Keepalive cadence on the relay's QUIC connection. The effective QUIC idle
 # timeout is the minimum of the two peers' advertised values, and the node's is
