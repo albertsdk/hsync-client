@@ -123,7 +123,6 @@ readonly PYINSTALLER_COMMON_FLAGS="--clean --onedir --noconfirm --strip \
     --hidden-import websockets.exceptions \
     --hidden-import watchdog.observers \
     --hidden-import watchdog.observers.inotify \
-    --hidden-import watchdog.observers.inotify_buffer \
     --hidden-import watchdog.events \
     --hidden-import rich._unicode_data \
     --hidden-import rich._unicode_data._versions \
@@ -667,7 +666,6 @@ build_deb() {
         --hidden-import "websockets.exceptions" \
         --hidden-import "watchdog.observers" \
         --hidden-import "watchdog.observers.inotify" \
-        --hidden-import "watchdog.observers.inotify_buffer" \
         --hidden-import "watchdog.events" \
         --hidden-import "rich._unicode_data" \
         --hidden-import "rich._unicode_data._versions" \
@@ -839,7 +837,6 @@ build_deb_all() {
         --hidden-import websockets.exceptions \
         --hidden-import watchdog.observers \
         --hidden-import watchdog.observers.inotify \
-        --hidden-import watchdog.observers.inotify_buffer \
         --hidden-import watchdog.events \
         --hidden-import rich._unicode_data \
         --hidden-import rich._unicode_data._versions \
@@ -1136,7 +1133,6 @@ build_rpm() {
         --hidden-import "websockets.exceptions" \
         --hidden-import "watchdog.observers" \
         --hidden-import "watchdog.observers.inotify" \
-        --hidden-import "watchdog.observers.inotify_buffer" \
         --hidden-import "watchdog.events" \
         --hidden-import "rich._unicode_data" \
         --hidden-import "rich._unicode_data._versions" \
