@@ -3,12 +3,14 @@
 """Directory reconciliation and permissions."""
 
 import os
+from collections.abc import Iterable
 from contextlib import suppress
 from os import walk
 from pathlib import Path
 from typing import Any
 
 from hsync_common.models.dir import Dir, is_hidden_dir
+from hsync_common.models.sentinel import is_sentinel_file
 from hsync_common.path_validation import (
     validate_remote_relpath,
 )
@@ -20,11 +22,15 @@ from loguru import logger as log
 from requests import RequestException
 
 from hsync_client.config.constants import (
+    HSYNCKEEP_FILENAME,
     ActionLabel,
 )
 from hsync_client.config.model import deletions_are_kept
+from hsync_client.p2p.inventory import NOOP_INVENTORY_OBSERVER, InventoryObserver
 from hsync_client.sync import paths
+from hsync_client.sync.folder_size import _bucket_key
 from hsync_client.sync.paths import _directory_permissions_diverge, _in_subdir_rel
+from hsync_client.sync.sentinels import ensure_sentinel
 from hsync_client.utils.http import bucket_uri, remote_post
 from hsync_client.utils.paths import absolute_path_length_ok
 from hsync_client.utils.permissions import set_permissions_on_dir
@@ -149,7 +155,46 @@ def _remote_dir_rels(remote_dirs: list[dict]) -> set[str]:
     return rels
 
 
-def sweep_empty_local_dirs(remote_dirs: list[dict]) -> int:
+def _marked_dirs(local_files: Iterable[dict], local_bucket: str) -> set[str]:
+    """Bucket-relative directories whose ``.hsynckeep`` *local_files* names."""
+    dirs: set[str] = set()
+    for entry in local_files:
+        key = _bucket_key(str(entry.get("filepath") or ""), local_bucket)
+        if key and is_sentinel_file(key):
+            dirs.add(key.rpartition("/")[0])
+    return dirs
+
+
+def _remove_marked_dir(directory: str, inventory_observer: InventoryObserver) -> bool:
+    """Remove *directory* when its ``.hsynckeep`` is its only entry.
+
+    Ignored files count as entries here: they are user data the sync never saw.
+    """
+    marker = os.path.join(directory, HSYNCKEEP_FILENAME)
+    try:
+        if os.listdir(directory) != [HSYNCKEEP_FILENAME]:
+            return False
+        os.unlink(marker)
+    except OSError:
+        return False
+    try:
+        os.rmdir(directory)
+    except OSError:
+        ensure_sentinel(directory)
+        return False
+    # The watcher may not run yet (first cycle), so the inventory is told here:
+    # the master would otherwise keep reporting the directory as pending.
+    inventory_observer.remove_file(marker)
+    return True
+
+
+def sweep_empty_local_dirs(
+    remote_dirs: list[dict],
+    *,
+    local_files: Iterable[dict] = (),
+    p2p_mode: bool = False,
+    inventory_observer: InventoryObserver = NOOP_INVENTORY_OBSERVER,
+) -> int:
     """Remove local directories that are empty and absent from the peer.
 
     A directory has no tombstone, so a folder whose last file was deleted on
@@ -161,6 +206,13 @@ def sweep_empty_local_dirs(remote_dirs: list[dict]) -> int:
     because it is non-empty (``rmdir`` fails, nothing is touched), and is
     suspended when deletions are kept (``keep`` policy) or when this node is
     the source (``upload-only``, where a local empty folder is user intent).
+
+    A ``.hsynckeep`` marker keeps its directory, because it may be a folder
+    created here on purpose. The exception is a P2P ``download-only`` device: it
+    mirrors the master, so a directory holding only its marker goes like any
+    local-only file. Only markers named by *local_files* qualify: that listing
+    predates *remote_dirs*, so a directory a live event creates meanwhile is
+    never mistaken for one the master dropped.
 
     Consumers: hsync-client's ``sync()`` only (the desktop and Android drive the
     same engine, so they inherit it).
@@ -179,6 +231,8 @@ def sweep_empty_local_dirs(remote_dirs: list[dict]) -> int:
     remote_rels = _remote_dir_rels(remote_dirs)
     local_bucket = paths.CONFIG["LOCAL_BUCKET"]
     filter_path = paths.CONFIG.get("FILTER_PATH")
+    mirrors_master = p2p_mode and direction == "download-only"
+    marked = _marked_dirs(local_files, local_bucket) if mirrors_master else set()
     removed = 0
     for root, _dirs, _files in os.walk(local_bucket, topdown=False):
         rel = os.path.relpath(root, local_bucket).replace("\\", "/")
@@ -194,11 +248,15 @@ def sweep_empty_local_dirs(remote_dirs: list[dict]) -> int:
             continue
         if is_hidden_dir(root):
             continue
-        try:
-            os.rmdir(root)
-        except OSError:
-            # Non-empty (still holds content) or not removable: keep it.
-            continue
+        if rel in marked:
+            if not _remove_marked_dir(root, inventory_observer):
+                continue
+        else:
+            try:
+                os.rmdir(root)
+            except OSError:
+                # Non-empty (still holds content) or not removable: keep it.
+                continue
         # Reconciled, not watched: that is why the label carries no origin
         # prefix. INFO because a folder the user could see is gone.
         log.info(f'{ActionLabel.DELETE} "{root}" (empty directory not on the peer)')

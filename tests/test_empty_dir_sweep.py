@@ -7,8 +7,10 @@ deletions are not applied.
 """
 
 import asyncio
+from unittest.mock import MagicMock
 
 import pytest
+from hsync_common.constants import HSYNCKEEP_FILENAME
 
 from hsync_client.sync import paths as sync_module
 from hsync_client.sync.cycle import sync as sync_module_sync
@@ -112,6 +114,102 @@ class TestSweepEmptyLocalDirs:
         assert not (bucket / "gone").exists()
 
 
+class TestSweepMarkedDirs:
+    """A marker keeps an empty directory, except on a mirror of the P2P master."""
+
+    @pytest.fixture
+    def mirror(self, bucket, monkeypatch):
+        monkeypatch.setitem(sync_module.CONFIG, "SYNC_DIRECTION", "download-only")
+        return bucket
+
+    @staticmethod
+    def _mark(directory):
+        directory.mkdir(parents=True)
+        marker = directory / HSYNCKEEP_FILENAME
+        marker.touch()
+        return marker
+
+    @staticmethod
+    def _sweep(remote, *markers, p2p_mode=True, observer=None):
+        return sync_module_sweep_empty_local_dirs(
+            remote,
+            local_files=[{"filepath": str(marker)} for marker in markers],
+            p2p_mode=p2p_mode,
+            inventory_observer=observer or MagicMock(),
+        )
+
+    def test_mirror_removes_a_marked_dir_missing_on_the_master(self, mirror):
+        marker = self._mark(mirror / "dist" / "deb")
+        (mirror / "dist" / "file.txt").write_text("x")
+        observer = MagicMock()
+
+        assert self._sweep(_listing("dist"), marker, observer=observer) == 1
+        assert not (mirror / "dist" / "deb").exists()
+        assert (mirror / "dist" / "file.txt").exists()
+        observer.remove_file.assert_called_once_with(str(marker))
+
+    def test_mirror_removes_the_parents_the_sweep_emptied(self, mirror):
+        marker = self._mark(mirror / "a" / "b")
+
+        assert self._sweep([], marker) == 2
+        assert not (mirror / "a").exists()
+
+    def test_mirror_keeps_a_marked_dir_the_master_lists(self, mirror):
+        marker = self._mark(mirror / "kept")
+
+        assert self._sweep(_listing("kept"), marker) == 0
+        assert marker.exists()
+
+    @pytest.mark.parametrize("name", ["file.txt", ".ignored"])
+    def test_mirror_keeps_a_marked_dir_with_any_other_entry(self, mirror, name):
+        marker = self._mark(mirror / "gone")
+        (mirror / "gone" / name).write_text("x")
+
+        assert self._sweep([], marker) == 0
+        assert marker.exists()
+        assert (mirror / "gone" / name).exists()
+
+    def test_mirror_keeps_a_dir_marked_after_the_local_listing(self, mirror):
+        """A live event created it: the remote listing may predate it."""
+        marker = self._mark(mirror / "new")
+
+        assert self._sweep([]) == 0
+        assert marker.exists()
+
+    def test_mirror_restores_the_marker_when_the_removal_fails(self, mirror, monkeypatch):
+        marker = self._mark(mirror / "gone")
+        observer = MagicMock()
+
+        def _refuse(_path):
+            raise PermissionError
+
+        monkeypatch.setattr("hsync_client.sync.directories.os.rmdir", _refuse)
+
+        assert self._sweep([], marker, observer=observer) == 0
+        assert marker.exists()
+        observer.remove_file.assert_not_called()
+
+    def test_bidirectional_keeps_a_marked_dir(self, bucket):
+        """It may be a folder created here on purpose, not yet published."""
+        marker = self._mark(bucket / "mine")
+
+        assert self._sweep([], marker) == 0
+        assert marker.exists()
+
+    def test_server_mode_keeps_a_marked_dir(self, mirror):
+        marker = self._mark(mirror / "mine")
+
+        assert self._sweep([], marker, p2p_mode=False) == 0
+        assert marker.exists()
+
+    def test_keep_policy_keeps_a_marked_dir(self, mirror, monkeypatch):
+        monkeypatch.setitem(sync_module.CONFIG, "DELETION_POLICY", "keep")
+        marker = self._mark(mirror / "gone")
+
+        assert self._sweep([], marker) == 0
+        assert marker.exists()
+
+
 class TestSweepHook:
     """The cycle only sweeps on a successful listing (fail-closed)."""
 
@@ -134,8 +232,6 @@ class TestSweepHook:
             asyncio.run(sync_module_sync())
 
     def test_unavailable_listing_never_sweeps(self, tmp_path):
-        from unittest.mock import MagicMock
-
         sweep = MagicMock()
         self._cycle(tmp_path, None, sweep)
 
@@ -174,9 +270,35 @@ class TestSweepHook:
 
         assert order == ["sweep", "reconcile"]
 
-    def test_cycle_sweeps_with_a_successful_listing(self, tmp_path):
-        from unittest.mock import MagicMock
+    def test_mirror_cycle_removes_a_marked_dir(self, tmp_path):
+        """End to end: the markers the cycle itself creates do not stop it."""
+        (tmp_path / "dist" / "deb").mkdir(parents=True)
+        config = {
+            **sync_module.CONFIG,
+            "LOCAL_BUCKET": str(tmp_path),
+            "SYNC_DIRECTION": "download-only",
+            "DELETION_POLICY": "propagate",
+            "DRYRUN": False,
+            "FILTER_PATH": None,
+        }
+        observer = MagicMock()
+        with (
+            patch_sync("CONFIG", config),
+            patch_sync("get_files_remote", return_value=[]),
+            patch_sync("get_tombstones_remote", return_value={}),
+            patch_sync("push_tombstones_remote"),
+            patch_sync("sync_state"),
+            patch_sync("get_dirs_remote", return_value=_listing("dist")),
+        ):
+            asyncio.run(sync_module_sync(p2p_mode=True, inventory_observer=observer))
 
+        assert (tmp_path / "dist").is_dir()
+        assert not (tmp_path / "dist" / "deb").exists()
+        observer.remove_file.assert_called_once_with(
+            str(tmp_path / "dist" / "deb" / HSYNCKEEP_FILENAME)
+        )
+
+    def test_cycle_sweeps_with_a_successful_listing(self, tmp_path):
         sweep = MagicMock()
         self._cycle(tmp_path, [], sweep)
 

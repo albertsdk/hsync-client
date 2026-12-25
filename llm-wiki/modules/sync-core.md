@@ -43,7 +43,7 @@ Constraints that matter (see `hsync_client/sync/cycle.py::sync`):
 2. Fetch both listings, then publish link `connected` (remote mode) — before the event channel attaches.
 3. Tombstones are reconciled/minted (`_reconcile_tombstones`) against the **ignore-agnostic** disk snapshot, before actions are partitioned.
 4. Conflicted copies are saved first (`hsync_client/sync/deletions.py::_preserve_conflicts`: a rename can land on the path whose local version lost; a copy that fails drops the download and counts as failed). Offline renames are applied (`_apply_offline_renames`), then `emit_sync_plan`, then deletions (`_apply_deletions`), then transfers (`hsync_client/sync/transfers.py`), then `converge_directory_permissions` — after transfers, so directories created by downloads get corrected in the same cycle.
-5. `sweep_empty_local_dirs` runs **before** `reconcile_directories` (its peer listing predates the reconcile's pushes).
+5. `sweep_empty_local_dirs` runs **before** `reconcile_directories` (its peer listing predates the reconcile's pushes). A `.hsynckeep` protects its directory except on a p2p `download-only` mirror, and there only markers from the cycle's local listing are swept (it predates the peer's, so a directory created live is safe).
 6. `_finalize_cycle` flushes `sync_state` once (batch), then `hsync_client/state/maintenance.py::incremental_vacuum_if_due`.
 7. The whole cycle is bracketed on the `activity` axis in a `finally` (`hsync_client/telemetry/events.py::begin_activity`); it never touches link state.
 

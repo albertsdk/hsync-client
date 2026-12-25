@@ -594,7 +594,12 @@ async def sync(
                 # cycle's local→remote pushes, so a shell removed here must not
                 # be published to the peer first (and a directory the peer no
                 # longer has must not be re-created on it).
-                sweep_empty_local_dirs(remote_dirs)
+                sweep_empty_local_dirs(
+                    remote_dirs,
+                    local_files=local_files,
+                    p2p_mode=p2p_mode,
+                    inventory_observer=inventory_observer,
+                )
                 if reconcile_dirs:
                     reconcile_directories(remote_dirs, p2p_mode=p2p_mode)
             converge_directory_permissions(remote_dirs or [])

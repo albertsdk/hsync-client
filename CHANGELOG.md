@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A P2P device that switches between the relay and a direct connection is no longer reported as a duplicate identity, and the log no longer says that a suspected duplicate was refused when it was admitted.
 - A P2P master removes the temporary file of a refused upload or delta before answering the peer, not after.
 - A P2P master no longer leaves the decompressed payload of an invalid delta in the system temporary directory.
+- A P2P `download-only` device removes the empty folders the master no longer has, instead of keeping them and leaving them "To sync" on the master.
 
 ### Security
 

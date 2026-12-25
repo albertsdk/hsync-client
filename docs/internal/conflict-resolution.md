@@ -474,6 +474,11 @@ not applied on this device (`--deletion-policy keep`) and when this device is
 the source (`--sync-direction upload-only`), where a local empty folder is user
 intent. A dry run never sweeps either.
 
+A directory holding only its `.hsynckeep` marker is kept, since it may have been
+created on this device on purpose. A p2p `download-only` device mirrors the
+master, so there such a directory is removed too; one that also holds ignored
+files is not.
+
 This is the observable difference between the two deletion policies for a
 folder whose last file was deleted elsewhere: `propagate` removes the empty
 folder here, `keep` leaves it in place.

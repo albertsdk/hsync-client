@@ -124,7 +124,9 @@ mass-deletion guard until you confirm it.
 **Remedy.** Nothing to do: a pending deletion is applied as soon as the peer is
 reachable again and survives a restart of either device. An empty folder you
 *create on purpose* is kept on every device (it carries a `.hsynckeep` marker);
-only folders emptied by a deletion disappear.
+only folders emptied by a deletion disappear. The exception is a p2p device that
+only receives (`--sync-direction download-only`): it mirrors the primary device,
+so an empty folder the primary does not have is removed.
 
 If the log says **`Sync stopped: the outgoing deletion guard tripped`** and
 nothing changes, the folder lost *every* file it tracks: either a drive is
