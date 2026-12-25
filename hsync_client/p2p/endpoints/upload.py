@@ -512,15 +512,13 @@ class _UploadEndpointsMixin(_EndpointHost):
             written_bytes = Path(tmp_path).stat().st_size
             if written_bytes < declared_size:
                 if temporary_host_direction() == "download-only":
-                    # Receive-only never resumes: discard the staging file before
-                    # answering, so the peer cannot observe a torn artifact.
-                    self._discard_temp_artifact(ctx.tmp_path, ctx.out_file, ctx.raw_file)
-                    ctx.tmp_path = None
-                    ctx.out_file = None
-                    ctx.raw_file = None
-                    self._send_error_response(core.HTTP_BAD_REQUEST, "Incomplete upload")
-                    ctx.response_sent = True
-                    ctx.fail_reason = "incomplete upload (resume is disabled)"
+                    # Receive-only never resumes.
+                    self._refuse_upload(
+                        ctx,
+                        core.HTTP_BAD_REQUEST,
+                        "Incomplete upload",
+                        "incomplete upload (resume is disabled)",
+                    )
                     return True
                 self._send_json_response(
                     core.HTTP_ACCEPTED,
@@ -560,6 +558,17 @@ class _UploadEndpointsMixin(_EndpointHost):
         # Keep the .part (or the absence of one) for the peer's next attempt.
         ctx.tmp_path = None
 
+    def _refuse_upload(self, ctx: _UploadContext, status: int, message: str, reason: str) -> None:
+        """Answer a refusal of a received body, its temp artifact already removed.
+
+        *message* goes to the peer; *reason* closes the receiver's transfer row.
+        See :meth:`_discard_temp_artifact` for why the removal comes first.
+        """
+        self._discard_temp_artifact(ctx.tmp_path, ctx.out_file, ctx.raw_file)
+        ctx.fail_reason = reason
+        self._send_error_response_safe(status, message)
+        ctx.response_sent = True
+
     def _check_upload_integrity(
         self, form_fields: dict[str, str], tmp_path: str, ctx: _UploadContext
     ) -> str | None:
@@ -572,12 +581,17 @@ class _UploadEndpointsMixin(_EndpointHost):
         """
         expected_sha = form_fields.get("sha256sum", "")
         if not expected_sha:
-            self._send_error_response(core.HTTP_BAD_REQUEST, "Missing 'sha256sum' field")
-            ctx.fail_reason = "missing 'sha256sum' field"
+            self._refuse_upload(
+                ctx, core.HTTP_BAD_REQUEST, "Missing 'sha256sum' field", "missing 'sha256sum' field"
+            )
             return None
         if not is_sha256_hex(expected_sha):
-            self._send_error_response(core.HTTP_BAD_REQUEST, "Invalid 'sha256sum' format")
-            ctx.fail_reason = "invalid 'sha256sum' format"
+            self._refuse_upload(
+                ctx,
+                core.HTTP_BAD_REQUEST,
+                "Invalid 'sha256sum' format",
+                "invalid 'sha256sum' format",
+            )
             return None
         actual_sha = compute_sha256(tmp_path)
         if not verify_sha256_digest(expected_sha, actual_sha):
@@ -585,8 +599,9 @@ class _UploadEndpointsMixin(_EndpointHost):
                 f'Rejected upload "{ctx.dest_path}": checksum mismatch '
                 f"(declared {expected_sha}, computed {actual_sha})"
             )
-            self._send_error_response(core.HTTP_BAD_REQUEST, "Checksum mismatch")
-            ctx.fail_reason = "checksum mismatch"
+            self._refuse_upload(
+                ctx, core.HTTP_BAD_REQUEST, "Checksum mismatch", "checksum mismatch"
+            )
             return None
         return expected_sha
 
@@ -628,18 +643,21 @@ class _UploadEndpointsMixin(_EndpointHost):
                 f'{ActionLabel.CONFLICT} Upload of "{dest_path}" superseded '
                 f"by a newer local version"
             )
-            self._send_error_response(core.HTTP_CONFLICT, "superseded")
-            ctx.response_sent = True
-            ctx.fail_reason = "superseded by a newer local version"
+            self._refuse_upload(
+                ctx, core.HTTP_CONFLICT, "superseded", "superseded by a newer local version"
+            )
             return True
         if arb.outcome is ArbitrationOutcome.conflict_lost:
             # Concurrent: incoming loses the tie-break. Preserve the incoming
             # bytes as a conflicted copy, keep the local winner.
             if preserve_conflict_copy(tmp_path, dest_path, arb.loser_cid, side="incoming"):
                 ctx.tmp_path = None
-            self._send_error_response(core.HTTP_CONFLICT, "conflict_lost")
-            ctx.response_sent = True
-            ctx.fail_reason = "conflict: the incoming version lost the tie-break"
+            self._refuse_upload(
+                ctx,
+                core.HTTP_CONFLICT,
+                "conflict_lost",
+                "conflict: the incoming version lost the tie-break",
+            )
             return True
         # The destination must still be the entry the upload set out to write: a
         # deletion/rename that happened while the body streamed must neither be
@@ -653,17 +671,22 @@ class _UploadEndpointsMixin(_EndpointHost):
                 f'Upload of "{dest_path}" rejected: the destination was '
                 "deleted or renamed while uploading"
             )
-            self._send_error_response(core.HTTP_CONFLICT, "destination_changed")
-            ctx.response_sent = True
-            ctx.fail_reason = "destination deleted or renamed while uploading"
+            self._refuse_upload(
+                ctx,
+                core.HTTP_CONFLICT,
+                "destination_changed",
+                "destination deleted or renamed while uploading",
+            )
             return True
         return False
 
     def _finalize_upload(self, ctx: _UploadContext, form_fields: dict[str, str]) -> None:
         """Arbitrate, commit and answer a completed (non-partial) upload."""
         cid = form_fields.get("cid", "")
-        if self._reject_duplicate_cid(cid):
-            ctx.fail_reason = "duplicate device identity"
+        if self._claims_duplicate_cid(cid):
+            self._refuse_upload(
+                ctx, core.HTTP_CONFLICT, core.DUPLICATE_CID_ERROR, "duplicate device identity"
+            )
             return
 
         dest_path = ctx.dest_path
@@ -719,12 +742,12 @@ class _UploadEndpointsMixin(_EndpointHost):
             if not preserve_conflict_copy(
                 dest_path, dest_path, arb.loser_cid, side="local", ensure_parent=True
             ):
-                self._send_error_response(
+                self._refuse_upload(
+                    ctx,
                     core.HTTP_INTERNAL_ERROR,
                     "Cannot keep the replaced version as a conflicted copy",
+                    "the local version could not be kept as a conflicted copy",
                 )
-                ctx.response_sent = True
-                ctx.fail_reason = "the local version could not be kept as a conflicted copy"
                 return
 
         self._commit_upload_result(
@@ -790,16 +813,20 @@ class _UploadEndpointsMixin(_EndpointHost):
                 continue
             except OSError as exc:
                 log.error(f'Receive-only publish of "{dest_path}" failed: {exc}')
-                self._send_error_response_safe(
-                    core.HTTP_INTERNAL_ERROR, "The share cannot publish without replacing an entry"
+                self._refuse_upload(
+                    ctx,
+                    core.HTTP_INTERNAL_ERROR,
+                    "The share cannot publish without replacing an entry",
+                    f"cannot publish without replacement: {exc}",
                 )
-                ctx.response_sent = True
-                ctx.fail_reason = f"cannot publish without replacement: {exc}"
                 return
 
-        self._send_error_response_safe(core.HTTP_CONFLICT, "conflict_lost")
-        ctx.response_sent = True
-        ctx.fail_reason = "conflict: the destination changed during the upload"
+        self._refuse_upload(
+            ctx,
+            core.HTTP_CONFLICT,
+            "conflict_lost",
+            "conflict: the destination changed during the upload",
+        )
 
     def _temporary_existing_entry_response(
         self, dest_path: str, expected_sha: str, ctx: _UploadContext
@@ -816,11 +843,12 @@ class _UploadEndpointsMixin(_EndpointHost):
             return None
         except OSError as exc:
             log.error(f'Cannot inspect receive-only destination "{dest_path}": {exc}')
-            self._send_error_response_safe(
-                core.HTTP_INTERNAL_ERROR, "Cannot inspect the destination"
+            self._refuse_upload(
+                ctx,
+                core.HTTP_INTERNAL_ERROR,
+                "Cannot inspect the destination",
+                f"cannot inspect the destination: {exc}",
             )
-            ctx.response_sent = True
-            ctx.fail_reason = f"cannot inspect the destination: {exc}"
             return True
         if stat_module.S_ISREG(st.st_mode):
             existing_sha = compute_sha256(dest_path)
@@ -828,6 +856,7 @@ class _UploadEndpointsMixin(_EndpointHost):
                 # Idempotent success: the identical bytes are already present.
                 # Nothing on disk or in the causal state changes; the terminal
                 # event only closes a row the progress echo may have opened.
+                self._discard_temp_artifact(ctx.tmp_path)
                 emit_completed_transfer("download", dest_path, st.st_size)
                 ctx.terminal = True
                 self._send_json_response(
@@ -843,9 +872,12 @@ class _UploadEndpointsMixin(_EndpointHost):
             f"{ActionLabel.CONFLICT} Receive-only share kept the existing entry at "
             f'"{dest_path}"; the submitted version was not applied'
         )
-        self._send_error_response(core.HTTP_CONFLICT, "conflict_lost")
-        ctx.response_sent = True
-        ctx.fail_reason = "conflict: an existing entry with different content was kept"
+        self._refuse_upload(
+            ctx,
+            core.HTTP_CONFLICT,
+            "conflict_lost",
+            "conflict: an existing entry with different content was kept",
+        )
         return True
 
     def _commit_upload_result(

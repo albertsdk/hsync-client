@@ -257,6 +257,7 @@ class _EndpointHost(_HTTPTransportBase):
         def _resolve_confined_path(
             self, rel_path: str, *, resolve_final: bool = True
         ) -> tuple[str, str] | None: ...
+        def _claims_duplicate_cid(self, origin_cid: str | None) -> bool: ...
         def _reject_duplicate_cid(self, origin_cid: str | None) -> bool: ...
         def _require_bucket(self) -> str | None: ...
         def _send_json_response(
@@ -286,6 +287,8 @@ def _sync_and_close(raw_file: IO[bytes]) -> None:
         os.fsync(raw_file.fileno())
     raw_file.close()
 
+
+DUPLICATE_CID_ERROR = "Duplicate device identity"
 
 API_VERSION = "v1"
 API_PREFIX = f"/api/{API_VERSION}"

@@ -700,8 +700,8 @@ class P2PEndpointMixin(
         """Reject unsupported HEAD requests with the seeder's route policy."""
         self._send_method_not_allowed()
 
-    def _reject_duplicate_cid(self, origin_cid) -> bool:
-        """Refuse a write claiming a duplicated device identity (409).
+    def _claims_duplicate_cid(self, origin_cid) -> bool:
+        """Whether a write claims a duplicated device identity.
 
         A request whose ``cid`` is this master's own, or is bound to a
         *different* source address in the shared slave-CID registry, comes from
@@ -709,8 +709,6 @@ class P2PEndpointMixin(
         corrupt the causal vector-clock and tombstone authorship. The check
         runs after ``_check_auth``, so unauthenticated callers cannot probe
         which CIDs are in use.
-
-        Returns True (and sends the 409 response) on conflict.
         """
         guard = getattr(self.server, "cid_guard", None)
         if guard is None or not origin_cid or not is_valid_cid(origin_cid):
@@ -724,7 +722,13 @@ class P2PEndpointMixin(
                 f"{self.address_string()} claims CID {origin_cid} which is already in use "
                 f"(this master or another host). Refusing the request."
             )
-        self._send_error_response(core.HTTP_CONFLICT, "Duplicate device identity")
+        return True
+
+    def _reject_duplicate_cid(self, origin_cid) -> bool:
+        """Answer 409 to a write claiming a duplicated identity; True when refused."""
+        if not self._claims_duplicate_cid(origin_cid):
+            return False
+        self._send_error_response(core.HTTP_CONFLICT, core.DUPLICATE_CID_ERROR)
         return True
 
     def _valid_origin(self, query: dict) -> str | None:

@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
+from hsync_client.p2p.endpoints.endpoints import P2PEndpointMixin
 from hsync_client.p2p.peers import get_free_port
 from hsync_client.p2p.server import P2PServer
 from tests.peer_token import device_peer_auth
@@ -316,6 +317,60 @@ class TestConcurrentReceiveOnly:
         assert sorted(results) == [201, 409]
         assert (tmp_path / "race.txt").read_bytes() in bodies
         assert not list(tmp_path.glob("*.part"))
+
+
+class TestRefusalOrder:
+    """A peer that reads the answer must never find the refused body on disk."""
+
+    @pytest.mark.parametrize(
+        ("direction", "existing", "overrides", "status"),
+        [
+            ("download-only", b"kept", {}, 409),
+            ("download-only", b"incoming", {}, 200),
+            ("download-only", None, {"size": "99"}, 400),
+            ("bidirectional", None, {"sha256sum": "0" * 64}, 400),
+            ("bidirectional", None, {"sha256sum": "bad"}, 400),
+            ("bidirectional", None, {"sha256sum": ""}, 400),
+            ("bidirectional", None, {"duplicate_cid": True}, 409),
+        ],
+        ids=[
+            "conflict",
+            "identical",
+            "incomplete",
+            "checksum-mismatch",
+            "malformed-digest",
+            "missing-digest",
+            "duplicate-cid",
+        ],
+    )
+    def test_the_staging_file_is_gone_before_the_answer(
+        self, server, tmp_path, direction, existing, overrides, status
+    ):
+        import requests
+
+        _, port = server
+        if existing is not None:
+            (tmp_path / "f.txt").write_bytes(existing)
+        form = _form("f.txt", b"incoming")
+        duplicate = overrides.get("duplicate_cid", False)
+        form.update({k: v for k, v in overrides.items() if k != "duplicate_cid"})
+        leftovers: list[list[str]] = []
+        send = P2PEndpointMixin._send_json_response
+
+        def record_then_send(handler, *args, **kwargs):
+            leftovers.append([p.name for p in tmp_path.glob("*.part")])
+            send(handler, *args, **kwargs)
+
+        with (
+            _config(_temporary_config(tmp_path, direction)),
+            patch.object(P2PEndpointMixin, "_send_json_response", record_then_send),
+            patch.object(P2PEndpointMixin, "_claims_duplicate_cid", return_value=duplicate),
+        ):
+            response = requests.post(
+                _upload_url(port), files={"file": ("f.txt", b"incoming")}, data=form
+            )
+        assert response.status_code == status, response.text
+        assert leftovers == [[]]
 
 
 class TestTemporaryNoDelete:

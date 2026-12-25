@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dependencies: cryptography 51 (OpenSSL 4.1 in the prebuilt wheels) and zstandard 0.26 (zstd 1.6); the compressed format stays compatible.
 - Building cryptography from source needs Rust 1.85, which the package builder installs.
 
+### Fixed
+
+- A P2P master removes the temporary file of a refused upload before answering the peer, not after.
+
 ### Security
 
 - A P2P client refuses a keyless master that announces a different protocol version.
