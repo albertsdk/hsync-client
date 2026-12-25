@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import os
 import sys
+from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
 from time import monotonic
@@ -56,6 +57,7 @@ from hsync_client.sync.delete_coalescer import (
 from hsync_client.sync.sentinels import prune_parent_sentinel
 from hsync_client.sync.temporary import temporary_active
 from hsync_client.telemetry.events import UiEventName, emit_event
+from hsync_client.transfer.early_transfer import early_transfers
 from hsync_client.utils.cid import cid_suffix
 from hsync_client.utils.paths import ensure_str_path, is_same_paths
 
@@ -116,6 +118,14 @@ DEDUP_MAX_ENTRIES: int = 10_000
 TOUCH_FOLD_WINDOW = 0.5
 
 
+def uses_polling_backend(watcher: WatcherManager | None) -> bool:
+    """Whether *watcher* runs on the polling fallback, which reports no close.
+
+    Shared by ``BaseFileEventHandler`` and ``P2PSlaveFileEventHandler``.
+    """
+    return watcher is not None and getattr(watcher, "backend", "inotify") == "polling"
+
+
 def fold_metadata_touch(last_ts: dict[str, float], path: str) -> bool:
     """Return True when a metadata-only change is a repeat inside the fold window.
 
@@ -160,6 +170,10 @@ def touch_log_line(src_path: str, size: int, cid_suffix: str = "") -> str:
 
 class BaseFileEventHandler(FileSystemEventHandler):
     """Common watchdog handler shared by Remote sync and P2P master."""
+
+    # Whether this role uploads its local files, and so may start sending a large
+    # one while it is still written (ADR-0070). The p2p master does not.
+    _sends_early: ClassVar[bool] = False
 
     # Shared cache of resolved ``(prefix, name) -> label`` pairs. ``resolve_label``
     # is deterministic and the key space is tiny (both prefixes × a handful of
@@ -234,8 +248,7 @@ class BaseFileEventHandler(FileSystemEventHandler):
         watcher reference (unit-test construction) the inotify behavior is
         assumed.
         """
-        watcher = self._watcher
-        return watcher is not None and getattr(watcher, "backend", "inotify") == "polling"
+        return uses_polling_backend(self._watcher)
 
     def __init__(self, watcher: WatcherManager | None = None) -> None:
         self._deletes = DeleteCoalescer(self._flush_pending_deletes)
@@ -374,7 +387,7 @@ class BaseFileEventHandler(FileSystemEventHandler):
         """
         return (st.st_mtime_ns, st.st_size, st.st_mode & 0o7777)
 
-    def _process_permission_only(self, src_path: str) -> None:
+    def _process_permission_only(self, src_path: str, *, written: bool = False) -> None:
         """Handle a file event that may be a pure ``chmod`` or ``touch`` on Linux.
 
         On inotify platforms content changes propagate via ``on_closed``
@@ -390,12 +403,15 @@ class BaseFileEventHandler(FileSystemEventHandler):
           broadcasts it, the server-mode client pushes it).
         Content is NEVER uploaded from here (a partial write would be unsafe):
         the mtime branch only fires when the content hash still equals the last
-        propagated one, so a mid-write ``IN_MODIFY`` burst is not mistaken for a
-        touch (``on_closed`` handles the real content change).
+        propagated one, so a change made by a write is never mistaken for a touch
+        (``on_closed`` handles the real content change).
 
         The mode baseline lives in the dedicated ``_last_mode`` map — never in
         ``_last_broadcast_stat`` (see the init comment for why); ``_last_mtime``
         shares that lifecycle.
+
+        *written* marks a content write: its mtime is not a touch, and hashing a
+        file at every write would read a growing one over and over.
         """
         if CONFIG.get("SYNC_DIRECTION") == "download-only":
             return
@@ -403,6 +419,8 @@ class BaseFileEventHandler(FileSystemEventHandler):
             return
         change = classify_stat_change(src_path, self._last_mode, self._last_mtime)
         if change == "mode":
+            if self._sends_early and early_transfers().owns(src_path):
+                return  # the commit of the session carries the mode
             file_obj = File.get(src_path)
             if file_obj is None:
                 return
@@ -415,11 +433,10 @@ class BaseFileEventHandler(FileSystemEventHandler):
             log.info(f'[PERMISSION] mode change: "{src_path}"{self._cid_suffix(src_path)}')
             self._on_permissions_changed(file_obj, src_path)
             return
-        if change == "mtime":
-            # A newer mtime with no close: a plain ``touch``. Only propagate when
-            # the content is unchanged (a write's IN_MODIFY burst hashes
-            # differently and is handled by on_closed), so a partial read is
-            # never broadcast as a metadata-only change.
+        if change == "mtime" and not written:
+            # A newer mtime with no write: a plain ``touch``. Only propagate when
+            # the content is unchanged, so the metadata of an unfinished write
+            # (handled by on_closed) is never broadcast on its own.
             file_obj = File.get(src_path)
             if file_obj and content_unchanged(
                 file_obj.sha256sum, self._last_broadcast_hash.get(src_path)
@@ -678,8 +695,11 @@ class BaseFileEventHandler(FileSystemEventHandler):
         # routes here) drops the cached digest: a same-size rewrite in the same
         # timestamp tick leaves the identity unchanged, so only the event can
         # force a re-hash.
-        if event.event_type == "modified" and not is_hidden_file(src_path):
+        written = event.event_type == "modified" and not is_hidden_file(src_path)
+        if written:
             invalidate_sha256_cache(src_path)
+            if self._sends_early:
+                early_transfers().observe(src_path)
 
         if SUPPORTS_ON_CLOSED and not self._uses_polling_backend():
             # Content changes propagate via on_closed on the inotify backend;
@@ -689,7 +709,7 @@ class BaseFileEventHandler(FileSystemEventHandler):
             # _process_file_ready so content changes are still propagated
             # (the two-stage dedup collapses the repeated mid-write diffs).
             if not is_hidden_file(src_path):
-                self._process_permission_only(src_path)
+                self._process_permission_only(src_path, written=written)
             return
         if is_hidden_file(src_path):
             return
@@ -781,6 +801,12 @@ class BaseFileEventHandler(FileSystemEventHandler):
                 log.debug(f'Skip unchanged (stat): "{src_path}"')
                 return
 
+            if self._sends_early:
+                early = early_transfers()
+                if not from_closed and early.defer(src_path, self._resume_early(src_path)):
+                    return
+                early.note_closed(src_path)
+
             # Stage 2: hash compare (precise, catches mtime-touch without
             # content change and splits permission-only changes). File.get()
             # validates its own cache by the change identity
@@ -826,6 +852,10 @@ class BaseFileEventHandler(FileSystemEventHandler):
         except Exception as e:
             log.error(f'Error handling file event for "{src_path}": {e}')
 
+    def _resume_early(self, path: str) -> Callable[[bool], None]:
+        """The upload trigger an early-transfer session repeats for *path*."""
+        return lambda stable: self._process_file_ready(path, from_closed=stable)
+
     def _on_moved_dir(self, src_path: str, dest_path: str) -> Event | None:
         """Handle a directory move; the rename event, or None when reframed."""
         if not src_path:
@@ -844,6 +874,10 @@ class BaseFileEventHandler(FileSystemEventHandler):
         if is_hidden_dir(dest_path):
             self.on_deleted(DirDeletedEvent(src_path))
             return None
+        if self._sends_early:
+            early_transfers().moved(
+                src_path, dest_path, is_directory=True, resume=self._resume_early
+            )
         # A renamed directory vacates its source path: invalidate the dedup entry
         # so a later re-create at that path is re-evaluated (renaming preserves the
         # mtime, so an undone rename would otherwise be stat-suppressed).
@@ -886,6 +920,10 @@ class BaseFileEventHandler(FileSystemEventHandler):
         )
         invalidate_sha256_cache(src_path)
         invalidate_sha256_cache(dest_path)
+        if self._sends_early and early_transfers().moved(
+            src_path, dest_path, is_directory=False, resume=self._resume_early
+        ):
+            return None
         if Path(dest_path).is_symlink():
             # A symlink is replicated structurally, never as its target's bytes.
             self.on_deleted(FileDeletedEvent(src_path))
@@ -1068,6 +1106,9 @@ class BaseFileEventHandler(FileSystemEventHandler):
             return
         if not event.is_directory and is_hidden_file(src_path):
             return
+
+        if self._sends_early:
+            early_transfers().deleted(src_path, is_directory=event.is_directory)
 
         if not event.is_directory and Path(src_path).name == HSYNCKEEP_FILENAME:
             # The marker is per-device housekeeping, never user content: neither

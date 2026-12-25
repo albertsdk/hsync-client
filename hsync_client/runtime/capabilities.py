@@ -18,6 +18,8 @@ from hsync_common.protocol.handshake import Capability
 
 from hsync_client.config.model import CONFIG
 from hsync_client.p2p.peer_roles import publish_inventory, serve_blocks
+from hsync_client.sync.temporary import temporary_host_direction
+from hsync_client.transfer.early_download import reads_early
 
 __all__ = ["adopt_remote_capabilities", "local_capabilities"]
 
@@ -34,6 +36,11 @@ def local_capabilities() -> set[Capability]:
     while the device publishes its own inventory, ``peer_download`` only while
     it serves file blocks — so a front-end cannot advertise a role the device
     refuses. ``compression`` and ``delta`` are feature-toggled too.
+    ``early_transfer`` states that this device would accept transfer sessions as
+    a p2p master, whatever its own option says: it needs a group key and is not
+    available in a temporary share (ADR-0070).
+    ``early_download`` follows the device's own option: only then does it copy
+    those sessions before their commit (ADR-0071).
     ``readonly_permissions`` is advertised only by a lossy host (Windows): the
     reconciliation then projects permission-only comparisons to the owner-write
     bit.
@@ -53,6 +60,10 @@ def local_capabilities() -> set[Capability]:
         caps.add(Capability.delta)
     if local_permissions_are_lossy():
         caps.add(Capability.readonly_permissions)
+    if CONFIG.get("P2P_KEY") and temporary_host_direction() is None:
+        caps.add(Capability.early_transfer)
+    if reads_early():
+        caps.add(Capability.early_download)
     return caps
 
 
@@ -67,4 +78,5 @@ def adopt_remote_capabilities(remote: set[Capability]) -> None:
     """
     CONFIG["SERVER_COMPRESSION_ENABLED"] = Capability.compression in remote
     CONFIG["SERVER_DELTA_ENABLED"] = Capability.delta in remote
+    CONFIG["SERVER_EARLY_TRANSFER_ENABLED"] = Capability.early_transfer in remote
     CONFIG["REMOTE_READONLY_PERMISSIONS"] = Capability.readonly_permissions in remote

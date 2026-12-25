@@ -263,8 +263,10 @@ class _AuxEndpointsMixin(_EndpointHost):
     def _handle_tombstones(self) -> None:
         """Serve this peer's deletion markers so slaves avoid resurrection."""
         from hsync_client.state.tombstones import get_payload
+        from hsync_client.sync.delete_coalescer import flush_pending_deletes
 
         try:
+            flush_pending_deletes()
             self._send_json_response(core.HTTP_OK, get_payload())
         except Exception as e:  # pragma: no cover - defensive
             log.error(f"Error serving tombstones: {e}")

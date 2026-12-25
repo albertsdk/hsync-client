@@ -22,7 +22,7 @@ from loguru import logger as log
 from hsync_client.config.constants import (
     ActionLabel,
 )
-from hsync_client.config.model import is_debug
+from hsync_client.config.model import deletions_are_kept, is_debug
 from hsync_client.p2p.inventory import NOOP_INVENTORY_OBSERVER, InventoryObserver
 from hsync_client.p2p.sources import P2PSourceResolver
 from hsync_client.runtime.errors import (
@@ -163,6 +163,31 @@ async def periodic_resync(
         raise
 
 
+async def catchup_sync(
+    *,
+    p2p_mode: bool = False,
+    inventory_observer: InventoryObserver | None = None,
+    source_resolver: P2PSourceResolver | None = None,
+) -> None:
+    """One reconcile cycle right after the event channel is up.
+
+    The cycle that precedes the channel compares listings taken before the
+    channel existed: a change made in between is neither in them nor carried by
+    an event, so it would wait for the periodic safety net. Shared by remote
+    continuous mode and the P2P slave, once per link. It yields to a cycle
+    already in progress (the flag is advisory): two concurrent cycles would
+    fight over the same paths.
+    """
+    if is_sync_cycle_active():
+        log.debug("Catch-up sync skipped: a sync cycle is already running")
+        return
+    await sync(
+        p2p_mode=p2p_mode,
+        inventory_observer=inventory_observer,
+        source_resolver=source_resolver,
+    )
+
+
 @dataclass(frozen=True)
 class SyncCycleResult:
     """Outcome of a single sync cycle — the single source of truth for it.
@@ -196,6 +221,7 @@ class SyncCycleResult:
 def _replicate_symlinks(
     symlink_uploads: list,
     symlink_downloads: list,
+    symlink_deletes: list,
     inventory_observer: InventoryObserver,
 ) -> None:
     """Inline structural symlink replication (sequential, best-effort)."""
@@ -203,8 +229,19 @@ def _replicate_symlinks(
     # a single POST /symlinks or a local os.symlink each), so no thread
     # pool is needed. Execution is sequential and best-effort: a failure
     # leaves the action for the next cycle.
-    if symlink_uploads or symlink_downloads:
-        from hsync_client.transfer.symlink import download_symlink, upload_symlink
+    if symlink_uploads or symlink_downloads or symlink_deletes:
+        from hsync_client.transfer.symlink import (
+            delete_symlink_local,
+            download_symlink,
+            upload_symlink,
+        )
+
+        if not deletions_are_kept(paths.CONFIG):
+            for link in symlink_deletes:
+                try:
+                    delete_symlink_local(link, inventory_observer=inventory_observer)
+                except Exception as e:
+                    log.error(f'Error deleting symlink "{link.filepath}": {e}')
 
         for link in symlink_uploads:
             try:
@@ -551,7 +588,10 @@ async def sync(
         )
 
         _replicate_symlinks(
-            partition.symlink_uploads, partition.symlink_downloads, inventory_observer
+            partition.symlink_uploads,
+            partition.symlink_downloads,
+            partition.symlink_deletes,
+            inventory_observer,
         )
 
         # Execute transfers in parallel using thread pool

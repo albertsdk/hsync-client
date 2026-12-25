@@ -229,8 +229,16 @@ class P2PServer:
         # A role that serves events re-opens the control plane's push gate
         # (symmetric with stop_serving): the hub may have been left gated by an
         # earlier yield on this same reused listener.
-        if mode is P2PServerMode.master and self._websocket_server is not None:
-            self._websocket_server.set_publishing(True)
+        if mode is P2PServerMode.master:
+            if self._websocket_server is not None:
+                self._websocket_server.set_publishing(True)
+            # A master uploads to nobody: sessions towards the previous one end.
+            from hsync_client.transfer.early_transfer import early_transfers
+
+            early_transfers().reset()
+            from hsync_client.transfer.early_download import early_downloads
+
+            early_downloads().reset()
 
     def _install_role(
         self,
@@ -298,6 +306,12 @@ class P2PServer:
         from hsync_client.p2p.delta import reset_delta_p2p_state
 
         reset_delta_p2p_state()
+
+    def reset_stream_sessions(self) -> None:
+        """End the early-transfer sessions of the retired role (ADR-0070)."""
+        from hsync_client.p2p.endpoints.streams import reset_stream_sessions
+
+        reset_stream_sessions()
 
     # -- Lifecycle ----------------------------------------------------------
 

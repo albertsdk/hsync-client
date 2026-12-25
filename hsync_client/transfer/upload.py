@@ -93,6 +93,7 @@ from hsync_client.transfer.delta import (
     upload_file_delta,
 )
 from hsync_client.transfer.download import server_error
+from hsync_client.transfer.early_transfer import SourceChangedError, early_transfers
 from hsync_client.utils.http import bucket_uri, get_ssl_verify, parse_retry_after
 from hsync_client.utils.http import http_get as get
 from hsync_client.utils.http import http_patch as patch
@@ -216,6 +217,13 @@ def _wait_for_stable_file(file: File, from_closed: bool = False) -> bool:
             return False
         time_sleep(min(1.0, remaining))
     return True
+
+
+def _file_settled(file: File, from_closed: bool) -> bool:
+    """The quick half of :func:`_wait_for_stable_file`: no long poll."""
+    if from_closed:
+        return is_file_stable(file, STABILITY_DELAY_ON_CLOSED)
+    return _file_already_settled(file)
 
 
 def _reschedule_upload(
@@ -498,7 +506,22 @@ def upload_file(
             )
             return False
 
+    early = early_transfers()
+    if permissions_only and early.owns(file.filepath):
+        return True  # the commit of the session carries the mode
+
     if check_size:
+        if early.owns(file.filepath) and not _file_settled(file, from_closed):
+
+            def resume(stable: bool) -> None:
+                current = File.get(file.filepath)
+                if current is not None:
+                    upload_file(current, from_closed=stable, inventory_observer=inventory_observer)
+
+            # The session keeps streaming and completes the file once it is stable.
+            if early.defer(file.filepath, resume):
+                return True
+
         pre_identity = file_signature(file.filepath)
         if not _wait_for_stable_file(file, from_closed):
             # File never stopped being written within the wait window: defer the
@@ -525,9 +548,26 @@ def upload_file(
         log.debug(f'Written file: "{file.filepath}" ({format_bytes(file.size)})')
         inventory_observer.upsert(file)
 
+    try:
         return _dispatch_upload(file, permissions_only)
+    except SourceChangedError:
+        _reschedule_upload(file, _reschedules_left, permissions_only, inventory_observer)
+        return True
 
-    return _dispatch_upload(file, permissions_only)
+
+def _finish_early_transfer(file: File) -> bool:
+    """Complete and publish the early-transfer session of *file*, if it has one.
+
+    ``False`` sends the file with the ordinary upload (ADR-0070).
+    """
+    t0 = monotonic()
+    early = early_transfers()
+    session = early.complete(file)
+    if session is None:
+        return False
+    _self_record_local_edit(file)
+    response = early.commit(session, file, resolve_upload_version_fields(file))
+    return response is not None and _handle_upload_response(file, response, t0)
 
 
 def _dispatch_upload(file: File, permissions_only: bool) -> bool:
@@ -536,6 +576,9 @@ def _dispatch_upload(file: File, permissions_only: bool) -> bool:
     Returns ``False`` when the attempt fails after retries or the peer refuses the
     file (either way logged and surfaced as a ``transfer_failed`` event), ``True``
     otherwise.
+
+    Raises:
+        SourceChangedError: The file is being written again (early transfer only).
     """
     max_attempts, min_wait, max_wait = transfer_retry_params(CONFIG)
     attempt = retry_on_transient_transfer_error(max_attempts, min_wait, max_wait)(
@@ -544,7 +587,11 @@ def _dispatch_upload(file: File, permissions_only: bool) -> bool:
     try:
         # One logical upload attempt for the activity row, not one per retry:
         # every retry reuses the same transfer_id.
-        with transfer_attempt(), path_lock(file.filepath):
+        # An early transfer that gave up already has a row: continue that one.
+        row = early_transfers().take_transfer_id(file.filepath)
+        with transfer_attempt(row), path_lock(file.filepath):
+            if not permissions_only and _finish_early_transfer(file):
+                return True
             # Only an explicit False is a refusal the attempt already reported.
             return attempt(file, permissions_only=permissions_only) is not False
     except (RequestException, ServerError, PermanentUploadError) as exc:

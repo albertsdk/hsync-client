@@ -51,6 +51,7 @@ from hsync_client.sync.event_dispatch import EventDispatchContext
 from hsync_client.sync.inbound_queue import InboundEventQueue
 from hsync_client.sync.watcher import WatcherManager
 from hsync_client.telemetry.events import UiEventName, emit_event, set_link_status
+from hsync_client.transfer.early_download import early_downloads
 
 # One-shot guard for the slave-side ``cid_conflict`` UI event: the slave keeps
 # retrying the rejected connection, but the operator must see a single
@@ -304,7 +305,7 @@ async def _dispatch_master_message(
         if not isinstance(event_data, dict):
             log.warning("Invalid non-object event from master")
             return
-        if _apply_master_progress(event_data):
+        if _apply_master_progress(event_data) or early_downloads().handle_frame(event_data):
             return
         await inbound.submit(event_data)
     except json.JSONDecodeError as e:
@@ -381,13 +382,15 @@ async def p2p_websocket_client(
     # the SAME port (unified listener).
     http_port = port
     inventory_observer: InventoryObserver = inventory_publisher or NOOP_INVENTORY_OBSERVER
+    watch_path = runtime.CONFIG["LOCAL_BUCKET"]
+    watcher = WatcherManager(watch_path)
     _slave_event_handler = P2PSlaveFileEventHandler(
         host,
         http_port,
         use_https,
         inventory_observer=inventory_observer,
+        watcher=watcher,
     )
-    watch_path = runtime.CONFIG["LOCAL_BUCKET"]
 
     # Ensure watch_path exists: watchdog raises FileNotFoundError otherwise.
     # This can happen when the bucket has been emptied or removed externally.
@@ -395,7 +398,6 @@ async def p2p_websocket_client(
         log.warning(f"Watch path '{watch_path}' does not exist, creating it")
         Path(watch_path).mkdir(parents=True, exist_ok=True)
 
-    watcher = WatcherManager(watch_path)
     watcher.start(_slave_event_handler)
 
     # Periodic full resync as a safety net against silently missed
@@ -590,22 +592,10 @@ async def _p2p_catchup_sync(
     inventory_observer: InventoryObserver | None = None,
     source_resolver: P2PSourceResolver | None = None,
 ) -> None:
-    """One reconcile cycle right after the event channel is admitted.
+    """Reconcile what changed while the link was establishing."""
+    from hsync_client.sync.cycle import catchup_sync
 
-    The initial sync compares the master's listing from *before* this socket
-    existed: a change made in between is neither in that listing nor carried by
-    an event, so it would wait for the periodic safety net. This pass runs the
-    same cycle the net does, once per link. It yields to a cycle already in
-    progress (the flag is advisory): two concurrent cycles would fight over the
-    same paths.
-    """
-    from hsync_client.sync.cycle import sync
-    from hsync_client.sync.cycle_state import is_sync_cycle_active
-
-    if is_sync_cycle_active():
-        log.debug("Catch-up sync skipped: a sync cycle is already running")
-        return
-    await sync(
+    await catchup_sync(
         p2p_mode=True,
         inventory_observer=inventory_observer,
         source_resolver=source_resolver,

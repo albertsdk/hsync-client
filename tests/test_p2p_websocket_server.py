@@ -640,3 +640,66 @@ class TestCloseCodes:
         http.reset_mock()
         _stop_p2p_serving(None, http, close_code=P2P_WS_CLOSE_GOING_AWAY)
         http.stop_serving.assert_called_once_with(P2P_WS_CLOSE_GOING_AWAY)
+
+
+@pytest.mark.asyncio
+class TestSessionFrames:
+    """Who learns about a transfer session that is still open (ADR-0071)."""
+
+    @staticmethod
+    async def _join(session, server, cid: str, capabilities: list[Capability]):
+        ws = await session.ws_connect(_url(server, cid))
+        assert (await _recv_json(ws))["type"] == "auth_required"
+        auth = build_p2p_auth(
+            token=device_peer_token("secret"), cid=cid, label=cid[:3], capabilities=capabilities
+        )
+        await ws.send_str(json.dumps(auth))
+        assert (await _recv_json(ws))["status"] == "ok"
+        return ws
+
+    async def test_only_early_readers_other_than_the_sender(self):
+        import aiohttp
+
+        from hsync_client.p2p.endpoints.streams import (
+            reset_stream_sessions,
+            set_frame_sink,
+            stream_reads,
+        )
+
+        early = [Capability.early_download]
+        server, hub = _start(key="secret")
+        config = _config("secret") | {"LOCAL_BUCKET": "/bucket"}
+        hub._running = True
+        hub.set_publishing(True)
+        set_frame_sink(hub.publish_session_frame)
+        try:
+            with (
+                patch("hsync_client.p2p.ws.runtime.CONFIG", config),
+                patch("hsync_client.p2p.endpoints.core.CONFIG", config),
+            ):
+                async with aiohttp.ClientSession() as session:
+                    sender = await self._join(session, server, "a" * 21, early)
+                    plain = await self._join(session, server, "b" * 21, [])
+                    assert not hub.has_early_reader("a" * 21)
+                    reader = await self._join(session, server, "c" * 21, early)
+                    read_id = stream_reads().open(
+                        bucket="/bucket", path="film.mkv", origin="a" * 21, source="/x"
+                    )
+                    frame = await _recv_json(reader)
+                    assert (frame["type"], frame["read_id"]) == ("stream_open", read_id)
+                    # Sharing an upload needs somebody besides its sender.
+                    assert hub.has_early_reader("a" * 21)
+                    late = await self._join(session, server, "d" * 21, early)
+                    assert (await _recv_json(late))["read_id"] == read_id
+                    hub.broadcast_sync({"name": "marker"})
+                    for ws in (sender, plain):
+                        assert (await _recv_json(ws)) == {"name": "marker"}
+                    for ws in (reader, late):
+                        # A session opened during the admission may be announced twice.
+                        while (event := await _recv_json(ws)) != {"name": "marker"}:
+                            assert (event["type"], event["read_id"]) == ("stream_open", read_id)
+        finally:
+            set_frame_sink(None)
+            reset_stream_sessions()
+            hub._running = False
+            server.stop()

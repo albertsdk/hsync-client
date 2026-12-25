@@ -47,6 +47,9 @@ from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from hsync_client.config.constants import (
+    EARLY_TRANSFER_MIN_SIZE_DEFAULT,
+    EARLY_TRANSFER_MIN_SIZE_MAX,
+    EARLY_TRANSFER_MIN_SIZE_MIN,
     HEARTBEAT_INTERVAL,
     HEARTBEAT_INTERVAL_MAX,
     HEARTBEAT_INTERVAL_MIN,
@@ -421,6 +424,19 @@ class EnvSettings(BaseSettings):
         default=DELTA_MIN_FILE_SIZE_P2P,
         ge=0,
         description="Minimum file size in bytes for delta transfer in P2P mode",
+    )
+    early_transfer: bool = Field(
+        default=False,
+        description=(
+            "When possible, transfer large files while they are still being written "
+            "(enable it on every device that should send or receive them early)"
+        ),
+    )
+    early_transfer_min_size: int = Field(
+        default=EARLY_TRANSFER_MIN_SIZE_DEFAULT,
+        ge=EARLY_TRANSFER_MIN_SIZE_MIN,
+        le=EARLY_TRANSFER_MIN_SIZE_MAX,
+        description="Smallest file in bytes that is sent before its writer closes it",
     )
     ignore_patterns: str = Field(
         default="",
@@ -911,6 +927,11 @@ class HsyncConfig(TypedDict):
     DELTA_ENABLED: bool
     # Peer delta capability (set at runtime after handshake / master election)
     SERVER_DELTA_ENABLED: bool
+    # Send large files while they are still being written (ADR-0070)
+    EARLY_TRANSFER_ENABLED: bool
+    EARLY_TRANSFER_MIN_SIZE: int
+    # Peer accepts early-transfer sessions (set at runtime after the handshake)
+    SERVER_EARLY_TRANSFER_ENABLED: bool
     # Remote authority advertises lossy (owner-write/read-only only) modes
     # (set at runtime from the handshake / master election)
     REMOTE_READONLY_PERMISSIONS: bool

@@ -162,6 +162,17 @@ class DownloadNotCommittedError(DownloadError):
     default_message = "Download not committed"
 
 
+class DownloadPostponedError(DownloadError):
+    """The file is still being transferred to the source (ADR-0071).
+
+    Not a failure: this device already copies it, and the event that follows the
+    commit starts the download again.
+    """
+
+    error_code = "HSYNC-C3008"
+    default_message = "Download postponed"
+
+
 class RemoteVersionChangedError(DownloadError):
     """The copy a response carries is not the version the listing described.
 

@@ -3,6 +3,7 @@
 """Action planning and metadata comparison."""
 
 from os.path import basename
+from pathlib import Path
 from typing import Any
 
 from hsync_common.clock import (
@@ -163,6 +164,29 @@ def _apply_decided_metadata(
         _apply_local_raw_mtime(abs_path, raw_mtime)
 
 
+def _link_is_leftover(link: Symlink, bucket_root: str, tombstones: dict[str, dict]) -> bool:
+    """Whether a peer deleted the path of *link* after the link was put there.
+
+    A link has no content and no recorded version, so a marker's clock has nothing
+    to be compared with and the times decide (ADR-0003). Moving a directory leaves
+    the change time of the links in it alone, so the directories count too: when in
+    doubt the link stays. A tie is a link deleted within a second of its creation.
+    """
+    entry = tombstones.get(tombstone_key(str(link.filepath)))
+    if entry is None:
+        return False
+    placed_at = link.ctime or 0
+    root = Path(bucket_root)
+    for parent in (root / str(link.filepath)).parents:
+        if parent == root:
+            break
+        try:
+            placed_at = max(placed_at, int(parent.lstat().st_ctime))
+        except OSError:
+            return False
+    return int(entry["ts"]) >= placed_at
+
+
 def _actions_from_local(
     local_files: list[dict],
     remote_filepaths: set[str],
@@ -190,7 +214,12 @@ def _actions_from_local(
         if local_file_dict.get("type") == "symlink":
             link = Symlink.from_dict(local_file_dict, bucket_root)
             if link.filepath and str(link.filepath) not in remote_filepaths:
-                actions.append(SyncAction(link, SyncActionName.upload_symlink))
+                if _link_is_leftover(link, bucket_root, tombstones):
+                    actions.append(
+                        SyncAction(link, SyncActionName.delete, tombstone_confirmed=True)
+                    )
+                else:
+                    actions.append(SyncAction(link, SyncActionName.upload_symlink))
             continue
         local_file_info = File.from_dict(local_file_dict, bucket_root)
         if local_file_info.filepath and local_file_info.filepath not in remote_filepaths:

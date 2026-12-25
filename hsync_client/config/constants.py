@@ -539,3 +539,10 @@ POLL_BUDGET_NVME = 1024
 
 # Fraction of the soft RLIMIT_NOFILE at which warn_if_open_fds_high warns.
 OPEN_FDS_WARN_RATIO = 0.9
+
+# Smallest growing file sent before its writer closes it (ADR-0070): below this
+# the ordinary upload after the close is quick enough.
+EARLY_TRANSFER_MIN_SIZE_DEFAULT = 64 * 1024 * 1024
+# Two transfer blocks: only finished blocks are sent, one behind the end.
+EARLY_TRANSFER_MIN_SIZE_MIN = 8 * 1024 * 1024
+EARLY_TRANSFER_MIN_SIZE_MAX = 1024 * 1024 * 1024 * 1024  # 1 TiB

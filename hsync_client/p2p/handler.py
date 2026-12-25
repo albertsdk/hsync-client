@@ -1303,6 +1303,8 @@ def _connect_to_master(
     # Set compression capability based on master peer
     config["SERVER_COMPRESSION_ENABLED"] = master.compression_enabled
     config["SERVER_DELTA_ENABLED"] = master.delta_enabled
+    # Only the authenticated handshake switches it on (ADR-0070).
+    config["SERVER_EARLY_TRANSFER_ENABLED"] = False
     if master.readonly_permissions:
         # Advisory only: the mDNS TXT record is unauthenticated, so
         # ``REMOTE_READONLY_PERMISSIONS`` is switched on by the capability the

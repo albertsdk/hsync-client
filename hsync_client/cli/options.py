@@ -44,6 +44,9 @@ from hsync_client.cli.run_options import (
 from hsync_client.config.constants import (
     BANDWIDTH_MAX,
     BANDWIDTH_MIN,
+    EARLY_TRANSFER_MIN_SIZE_DEFAULT,
+    EARLY_TRANSFER_MIN_SIZE_MAX,
+    EARLY_TRANSFER_MIN_SIZE_MIN,
     HTTP_TIMEOUT_MAX,
     HTTP_TIMEOUT_MIN,
     MAX_CONCURRENT_TRANSFERS_MAX,
@@ -215,6 +218,19 @@ def _parse_trash_max_size(value: str | None) -> int | None:
     )
 
 
+def _parse_early_transfer_min_size(value: str | None) -> int | None:
+    """Parse ``--early-transfer-min-size`` (bytes); ``None`` keeps the env value."""
+    if value is None:
+        return None
+    return _parse_size_option(
+        value,
+        "--early-transfer-min-size",
+        minimum=EARLY_TRANSFER_MIN_SIZE_MIN,
+        maximum=EARLY_TRANSFER_MIN_SIZE_MAX,
+        default=EARLY_TRANSFER_MIN_SIZE_DEFAULT,
+    )
+
+
 def _parse_size_option(
     value: str | None,
     flag: str,
@@ -359,6 +375,10 @@ def _build_run_options(values: Mapping[str, Any], **overrides: Any) -> RunOption
             delta_enabled=not values["no_delta"],
             delta_min_file_size=values["delta_min_file_size"],
             delta_min_file_size_p2p=values["delta_min_file_size_p2p"],
+            early_transfer=values["early_transfer"],
+            early_transfer_min_size=_parse_early_transfer_min_size(
+                values["early_transfer_min_size"]
+            ),
             min_free_disk_space=values["parsed_min_free_disk_space"],
             max_inbound_size=values["max_inbound_size"],
             ignore_patterns=[p.strip() for p in (values["ignore_patterns"] or []) if p.strip()]
@@ -804,6 +824,27 @@ DeltaMinFileSizeP2POpt = Annotated[
         "--delta-min-file-size-p2p",
         help="Minimum file size in bytes for delta transfer (P2P mode). Default: 1048576 (1 MB).",
         metavar="BYTES",
+        rich_help_panel="Sync",
+    ),
+]
+EarlyTransferOpt = Annotated[
+    bool | None,
+    typer.Option(
+        "--early-transfer/--no-early-transfer",
+        help=(
+            "When possible, transfer large files while they are still being written "
+            "(default: disabled). Enable it on every device that should send or "
+            "receive them early."
+        ),
+        rich_help_panel="Sync",
+    ),
+]
+EarlyTransferMinSizeOpt = Annotated[
+    str | None,
+    typer.Option(
+        "--early-transfer-min-size",
+        help="Smallest file sent before its writing has finished (e.g. '64MB', the default).",
+        metavar="SIZE",
         rich_help_panel="Sync",
     ),
 ]

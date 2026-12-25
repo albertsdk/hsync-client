@@ -1497,6 +1497,8 @@ def test_build_run_options_maps_and_normalizes_shared_options():
         "no_delta": True,
         "delta_min_file_size": 1024,
         "delta_min_file_size_p2p": 1024,
+        "early_transfer": True,
+        "early_transfer_min_size": "128MB",
         "parsed_bw_upload": None,
         "parsed_bw_download": None,
         "verbose": False,
@@ -1527,6 +1529,8 @@ def test_build_run_options_maps_and_normalizes_shared_options():
     assert opts.sync.continuous is True
     assert opts.transfers.compression_enabled is True
     assert opts.transfers.delta_enabled is False
+    assert opts.transfers.early_transfer is True
+    assert opts.transfers.early_transfer_min_size == 128 * 1024 * 1024
     assert opts.transfers.ignore_patterns == ["a"]
     # Unset trash options stay None, so the env settings decide.
     assert opts.transfers.trash_enabled is None

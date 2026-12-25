@@ -73,15 +73,16 @@ from hsync_client.p2p.endpoints.core import (
 )
 from hsync_client.p2p.endpoints.download import _DownloadEndpointsMixin
 from hsync_client.p2p.endpoints.mutation import _MutationEndpointsMixin
-from hsync_client.p2p.endpoints.upload import _UploadEndpointsMixin
+from hsync_client.p2p.endpoints.streams import _StreamEndpointsMixin
 
 
 class P2PEndpointMixin(
-    _UploadEndpointsMixin, _DownloadEndpointsMixin, _MutationEndpointsMixin, _AuxEndpointsMixin
+    _StreamEndpointsMixin, _DownloadEndpointsMixin, _MutationEndpointsMixin, _AuxEndpointsMixin
 ):
     """Transport-agnostic P2P endpoint logic composed from the endpoint mixins.
 
-    The handlers live in :class:`_UploadEndpointsMixin`,
+    The handlers live in :class:`_StreamEndpointsMixin` (which extends
+    ``_UploadEndpointsMixin``),
     :class:`_DownloadEndpointsMixin`, :class:`_MutationEndpointsMixin` and
     :class:`_AuxEndpointsMixin`; this class owns the request dispatchers, the
     shared response/auth/path gates and depends only on the low-level HTTP
@@ -380,6 +381,14 @@ class P2PEndpointMixin(
                 return
             if self._reject_unknown_temporary_route(path, "GET"):
                 return
+            if core.ENDPOINT_FILES_STREAM_READS_SUFFIX + "/" in path:
+                self._dispatch_stream_read(path, query)
+                return
+            if core.ENDPOINT_FILES_STREAMS_SUFFIX + "/" in path:
+                # A session belongs to a writer, so reading it needs write access.
+                if self._check_mutation_auth():
+                    self._dispatch_stream("GET", path, query)
+                return
             if self._dispatch_bucket_get(path, query):
                 return
 
@@ -521,6 +530,8 @@ class P2PEndpointMixin(
 
         if not self._check_mutation_auth():
             return
+        if self._dispatch_stream("POST", path, _parse_request_query(self.path)):
+            return
         if self._dispatch_mutation_post(path):
             return
         self._send_error_response(core.HTTP_NOT_FOUND, "Not found")
@@ -651,6 +662,8 @@ class P2PEndpointMixin(
             return
         if self._reject_unknown_temporary_route(path, "DELETE"):
             return
+        if self._dispatch_stream("DELETE", path, query):
+            return
         # Delete file: /api/v1/buckets/{bucket}/files?path=...
         if path.endswith(core.ENDPOINT_FILES_SUFFIX) and core.ENDPOINT_BUCKETS_PREFIX in path:
             if self._reject_temporary_operation(OPERATION_DELETE, body=True):
@@ -698,11 +711,14 @@ class P2PEndpointMixin(
         self._send_error_response(core.HTTP_NOT_FOUND, "Not found")
 
     def do_PUT(self) -> None:
-        """Reject unsupported writes consistently in read-only seeder mode."""
-        if self._is_seeder():
-            self._send_method_not_allowed()
+        """Handle PUT requests: the block writes of a transfer session."""
+        request = self._begin_mutation()
+        if request is None:
             return
-        self._send_error_response(core.HTTP_NOT_FOUND, "Not found")
+        path, query = request
+        if self._dispatch_stream("PUT", path, query):
+            return
+        self._refuse(core.HTTP_NOT_FOUND, "Not found")
 
     def do_HEAD(self) -> None:
         """Reject unsupported HEAD requests with the seeder's route policy."""

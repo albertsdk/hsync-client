@@ -131,6 +131,9 @@ class TransferOptions:
     delta_enabled: bool = True
     delta_min_file_size: int | None = None
     delta_min_file_size_p2p: int | None = None
+    # Early transfer (ADR-0070): None = fall back to the env settings.
+    early_transfer: bool | None = None
+    early_transfer_min_size: int | None = None
     min_free_disk_space: int = MIN_FREE_DISK_SPACE_DEFAULT
     max_inbound_size: int = MAX_INBOUND_SIZE_MB_DEFAULT
     ignore_patterns: list[str] | None = None

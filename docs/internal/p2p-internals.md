@@ -376,6 +376,8 @@ opt-in was used. TTY state does not authorize writes.
 | `/api/v1/buckets/{bucket}/files/delta/signatures` | POST | Match client signatures, get delta instructions (download delta) |
 | `/api/v1/buckets/{bucket}/files/delta/apply` | POST | Apply a computed delta to update a file |
 | `/api/v1/buckets/{bucket}/files/delta/data/{token}` | GET | Download literal payload for a delta operation |
+| `/api/v1/buckets/{bucket}/files/streams…` | POST, PUT, GET, DELETE | Receive a file while it is still written (see `hsync-common/docs/protocol.md`) |
+| `/api/v1/buckets/{bucket}/files/stream-reads/{read_id}/…` | GET | Blocks and manifest of an open or just committed session |
 
 ### WebSocket API
 

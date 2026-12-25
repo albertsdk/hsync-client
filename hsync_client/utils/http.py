@@ -319,6 +319,16 @@ def http_delete(
     return _dispatch("delete", url, cert_fingerprint, kwargs)
 
 
+def http_put(
+    url: str,
+    *,
+    cert_fingerprint: str | object | None = _CONFIG_FINGERPRINT,
+    **kwargs,
+) -> "Response":
+    """PUT ``url`` through a fingerprint-pinned session."""
+    return _dispatch("put", url, cert_fingerprint, kwargs)
+
+
 def http_patch(
     url: str,
     *,

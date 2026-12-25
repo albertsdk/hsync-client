@@ -29,6 +29,7 @@ from hsync_client.p2p.inventory import NOOP_INVENTORY_OBSERVER, InventoryObserve
 from hsync_client.p2p.sources import P2PSourceResolver
 from hsync_client.runtime.errors import (
     ConflictCopyError,
+    DownloadPostponedError,
     PermanentDownloadError,
     RemoteVersionChangedError,
 )
@@ -241,6 +242,9 @@ def _download_remote_version(
             source_resolver=source_resolver,
             refresh_peer_sources=source_resolver is not None,
         )
+    except DownloadPostponedError as e:
+        log.debug(str(e))
+        return False
     except (RemoteVersionChangedError, PermanentDownloadError) as e:
         record_download_error(file_data, e)
         return False

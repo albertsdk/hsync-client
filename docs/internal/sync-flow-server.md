@@ -23,6 +23,9 @@ Once the initial sync completes, the client enters continuous mode (the default)
    delete, rename events.
 2. **WebSocket Listener**: Receives remote change events from the server.
 3. **Event Loop**: Both sources feed into a unified event queue.
+4. **Catch-up**: One more sync cycle runs as soon as the watcher and the
+   listener are live, for the changes made after the initial sync compared the
+   two sides and before either could report them.
 
 ### Event Flow (Server Mode)
 

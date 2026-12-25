@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import threading
+from collections.abc import Callable
 from concurrent.futures import Future, wait
 from functools import partial
 from pathlib import Path
@@ -78,8 +79,10 @@ from hsync_client.sync.file_event_handler import (
     content_unchanged,
     fold_metadata_touch,
     touch_log_line,
+    uses_polling_backend,
 )
 from hsync_client.telemetry.events import UiEventName, emit_event
+from hsync_client.transfer.early_transfer import early_transfers
 from hsync_client.transfer.upload_scheduler import PerPathUploadScheduler
 from hsync_client.utils.cid import cid_suffix
 from hsync_client.utils.http import request_headers
@@ -87,6 +90,7 @@ from hsync_client.utils.paths import consume_sync_made_dir, ensure_str_path
 
 if TYPE_CHECKING:
     from hsync_client.p2p.ws.server import P2PWebSocketServer
+    from hsync_client.sync.watcher import WatcherManager
 
 
 # Hard cap on the dynamic ``wait_pending`` timeout to avoid waiting forever
@@ -110,6 +114,8 @@ class P2PMasterFileEventHandler(BaseFileEventHandler):
     connected slaves via WebSocket. File contents are pulled by slaves, so
     ``_on_file_ready`` emits a ``modified`` event instead of uploading bytes.
     """
+
+    _sends_early = True
 
     def __init__(self, ws_server: P2PWebSocketServer, watcher=None) -> None:
         """
@@ -305,6 +311,7 @@ class P2PMasterFileEventHandler(BaseFileEventHandler):
         # of a peer via the HTTP API) are skipped — their clock was already
         # registered with the merged history at upload acceptance (ADR-0022 §5), and a
         # tick here would mis-attribute the edit to the master.
+        early_transfers().publish_local(file, src_path)
         self._publish_modified(file, src_path, "local edit")
         # Order matters: the broadcast resolves the file's version by reading
         # the path's deletion marker so the new clock can supersede it. Clearing
@@ -418,6 +425,7 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         master_port: int,
         use_https: bool = False,
         inventory_observer: InventoryObserver = NOOP_INVENTORY_OBSERVER,
+        watcher: WatcherManager | None = None,
     ) -> None:
         """
         Initialize the client file event handler.
@@ -427,7 +435,9 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
             master_port: The master's single HTTPS/WSS port (REST and the
                 realtime control plane share it).
             use_https: Whether to use HTTPS for uploads.
+            watcher: The event source, asked whether it is polling.
         """
+        self._watcher = watcher
         self._master_host = master_host
         self._master_port = master_port
         self._use_https = use_https
@@ -1124,7 +1134,12 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         if is_hidden_file(src_path):
             return
 
-        if SUPPORTS_ON_CLOSED:
+        written = event.event_type == "modified"
+        if written:
+            early_transfers().observe(src_path)
+
+        # The polling fallback reports no close, so there a write is the trigger.
+        if SUPPORTS_ON_CLOSED and not uses_polling_backend(self._watcher):
             # On inotify platforms content changes propagate via on_closed; a
             # chmod or a touch fires only IN_ATTRIB (no close). Inspect the mode
             # first (chmod -> permission-only upload), then the mtime (a
@@ -1135,15 +1150,17 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
                 log.info(f'[PERMISSION] mode change: "{src_path}"')
                 self._handle_file_upload(src_path)
                 return
-            if change == "mtime":
+            # A write also moves the mtime, but on_closed owns that change, and
+            # hashing here would read a growing file again at every write.
+            if change == "mtime" and not written:
                 file_obj = File.get(src_path)
                 if file_obj is None:
                     return
-                # Metadata-only propagation is for a content-identical touch:
-                # while a writer is still appending, the bytes differ from the
-                # version the peers hold, so the content path (on_closed →
-                # upload) owns the change — pushing the metadata here would
-                # advertise a version that never corresponded to real content.
+                # Metadata-only propagation is for a content-identical touch: if
+                # the bytes differ from the version the peers hold, the content
+                # path (on_closed → upload) owns the change — pushing the
+                # metadata here would advertise a version that never
+                # corresponded to real content.
                 from hsync_client.state.sync_state import get_base_hash
 
                 if not content_unchanged(file_obj.sha256sum, get_base_hash(src_path)):
@@ -1165,7 +1182,7 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
             return
         self._last_modified[src_path] = now
 
-        # On non-Linux, use on_modified as fallback for file completion
+        # Without close events, on_modified is the fallback for file completion
         self._handle_file_upload(src_path)
 
     def _propagate_dir_permission_change(self, src_path: str) -> None:
@@ -1456,6 +1473,10 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
             return
 
         invalidate_sha256_cache(src_path)
+        early = early_transfers()
+        if not from_closed and early.defer(src_path, self._resume_early(src_path)):
+            return
+        early.note_closed(src_path)
         file_obj = File.get(src_path)
         if file_obj:
             if runtime.CONFIG.get("SYNC_DIRECTION") == "download-only":
@@ -1473,6 +1494,10 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
             # scheduler tracks the future so ``wait_pending`` can scale its
             # timeout by the bytes still in flight.
             self._start_upload(file_obj, from_closed=from_closed)
+
+    def _resume_early(self, path: str) -> Callable[[bool], None]:
+        """The upload trigger an early-transfer session repeats for *path*."""
+        return lambda stable: self._handle_file_upload(path, from_closed=stable)
 
     def _ensure_sentinel(self, dir_path: str) -> None:
         """Create a ``.hsynckeep`` sentinel in *dir_path* if it is empty.
@@ -1570,6 +1595,7 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         if not event.is_directory and is_hidden_file(src_path):
             return
 
+        early_transfers().deleted(src_path, is_directory=event.is_directory)
         if event.is_directory:
             self._inventory_observer.remove_prefix(src_path)
         else:
@@ -1684,6 +1710,15 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         if self._ignore_watcher_paths(src_path, dest_path):
             return
 
+        # The peer does not have a file whose session is still open: the commit
+        # names its final path, so there is nothing to rename there.
+        kept = early_transfers().moved(
+            src_path,
+            dest_path,
+            is_directory=event.is_directory,
+            resume=self._resume_early,
+        )
+
         # Hidden vs visible transitions are handled as create/delete/ignore.
         if self._handle_hidden_move(src_path, dest_path, event):
             return
@@ -1692,6 +1727,8 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
             self._inventory_observer.rename_prefix(src_path, dest_path)
         else:
             self._inventory_observer.rename_file(src_path, dest_path)
+        if kept:
+            return
 
         # Inventory tracks local state even when this direction does not push
         # local renames to the master.

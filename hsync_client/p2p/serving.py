@@ -180,6 +180,7 @@ def _stop_p2p_serving(
         # Drop the retired role's parked delta payloads/tokens: the listener is
         # reused, so they must not survive into the next role (ADR-0027).
         http_server.reset_delta_state()
+        http_server.reset_stream_sessions()
     from hsync_client.p2p.presence import clear_active
 
     clear_active()

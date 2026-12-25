@@ -18,6 +18,7 @@ from hsync_client.net.autotune import update_bw_ema
 from hsync_client.p2p.inventory import NOOP_INVENTORY_OBSERVER, InventoryObserver
 from hsync_client.p2p.sources import P2PCandidateMap, P2PSourceResolver
 from hsync_client.runtime.errors import (
+    DownloadPostponedError,
     PermanentDownloadError,
     RemoteVersionChangedError,
 )
@@ -121,6 +122,8 @@ async def _execute_parallel_transfers(
             try:
                 # Run synchronous function in thread pool
                 transferred = await loop.run_in_executor(executor, func, file)
+            except DownloadPostponedError as e:
+                log.debug(str(e))
             except (RemoteVersionChangedError, PermanentDownloadError) as e:
                 # A deferral is not a failure while the source is still writing
                 # the file; a permanent failure (e.g. over the size cap) is

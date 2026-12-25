@@ -14,6 +14,7 @@ its single recursive event. Shared by the master/remote handler
 from __future__ import annotations
 
 import threading
+import weakref
 from collections.abc import Callable
 
 from loguru import logger as log
@@ -24,12 +25,29 @@ DELETE_COALESCE_WINDOW = 0.2
 
 DeleteEntry = tuple[str, bool]
 
+_coalescers: weakref.WeakSet[DeleteCoalescer] = weakref.WeakSet()
+
+
+def flush_pending_deletes() -> None:
+    """Process the deletes still in their coalescing window now.
+
+    A deleted path is already missing from this node's listing while its marker
+    is recorded only by the flush: a peer that compares in between would take its
+    own copy for a new file and bring the path back.
+
+    Consumer: the p2p master, before it serves its deletion markers.
+    """
+    for coalescer in list(_coalescers):
+        coalescer.flush_now()
+
 
 class DeleteCoalescer:
     """Thread-safe buffer of ``(path, is_directory)`` deletes with a flush timer."""
 
     def __init__(self, flush: Callable[[], None], window: float = DELETE_COALESCE_WINDOW) -> None:
-        self._flush = flush
+        self._run_flush = flush
+        # Held while a flush runs, so flush_now() returns after one in progress.
+        self._flushing = threading.RLock()
         self._window = window
         self._lock = threading.Lock()
         self._pending: list[DeleteEntry] = []
@@ -38,6 +56,19 @@ class DeleteCoalescer:
         # O(1) ancestor lookup: normalized (rstrip("/")) buffered directory paths.
         self._dir_paths: set[str] = set()
         self._timer: threading.Timer | None = None
+        _coalescers.add(self)
+
+    def _flush(self) -> None:
+        with self._flushing:
+            self._run_flush()
+
+    def flush_now(self) -> None:
+        """Flush the buffered deletes without waiting for the timer."""
+        with self._flushing:
+            with self._lock:
+                pending = bool(self._pending)
+            if pending:
+                self._run_flush()
 
     def add(self, path: str, is_dir: bool) -> bool:
         """Buffer a delete and arm the flush timer; False for a duplicate.

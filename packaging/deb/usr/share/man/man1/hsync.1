@@ -299,6 +299,18 @@ Minimum file size in bytes for delta transfer in p2p mode (default:
 1 MB). p2p mode uses a higher threshold because the bandwidth savings are
 less significant on fast local networks.
 .TP
+.BR \-\-early\-transfer / \-\-no\-early\-transfer
+When possible, transfer large new files while they are still being written; they
+appear on other devices only when complete (default: disabled). Enable it on
+every device that should send or receive them early.
+.TP
+.BR \-\-early\-transfer\-min\-size =\fISIZE\fP
+Smallest file sent before its writing has finished, as a size with a unit
+(default:
+.BR 64MB ;
+minimum:
+.BR 8MB ).
+.TP
 .BR \-\-min\-free\-disk\-space =\fISIZE\fP
 Minimum free disk space before sync is paused, as a size with an explicit
 unit (e.g.
@@ -1208,6 +1220,18 @@ Minimum file size in bytes for delta transfer in p2p mode (default:
 .BR 1048576 ,
 1 MB). p2p mode uses a higher threshold because bandwidth savings are less
 significant on fast local networks.
+.TP
+.B HSYNC_EARLY_TRANSFER
+When possible, transfer large new files while they are still being written
+(default:
+.BR false ).
+See
+.BR \-\-early\-transfer .
+.TP
+.B HSYNC_EARLY_TRANSFER_MIN_SIZE
+Smallest file in bytes that is sent before its writing has finished (default:
+.BR 67108864 ,
+64 MB).
 .TP
 .B HSYNC_HEARTBEAT_INTERVAL
 Heartbeat interval in seconds for p2p mode (default:

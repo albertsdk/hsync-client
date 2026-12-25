@@ -11,6 +11,7 @@ from watchdog.events import (
     DirCreatedEvent,
     DirDeletedEvent,
     DirMovedEvent,
+    FileAttribEvent,
     FileCreatedEvent,
     FileDeletedEvent,
     FileModifiedEvent,
@@ -1145,7 +1146,7 @@ class TestSlaveFileEventHandler:
         handler.on_modified(event)
         assert len(handler._pending_ops) == 0
 
-    def test_on_modified_touch_propagates_metadata(self, handler, tmp_path, monkeypatch):
+    def test_on_attrib_touch_propagates_metadata(self, handler, tmp_path, monkeypatch):
         """A slave-local content-identical touch is pushed."""
         from hsync_common.models.file import File
 
@@ -1161,7 +1162,39 @@ class TestSlaveFileEventHandler:
         monkeypatch.setattr(handler, "_propagate_metadata_change", seen.append)
 
         with patch("hsync_client.p2p.ws.handlers.SUPPORTS_ON_CLOSED", True):
+            handler.on_attrib(FileAttribEvent(str(p)))
+
+        assert seen == [str(p)]
+
+    @pytest.mark.parametrize("base", [None, "a" * 64])
+    def test_a_write_never_hashes_the_growing_file(self, handler, tmp_path, monkeypatch, base):
+        """Every IN_MODIFY of a growing file used to read it from the start."""
+        from hsync_client.p2p.ws import handlers as ws_handlers
+        from hsync_client.state import sync_state
+
+        monkeypatch.setattr(sync_state, "get_base_hash", lambda _p: base)
+        monkeypatch.setattr(ws_handlers, "SUPPORTS_ON_CLOSED", True)
+        monkeypatch.setattr(
+            ws_handlers.File, "get", lambda _p: pytest.fail("a write must not hash the file")
+        )
+        p = tmp_path / "recording.mkv"
+        for size in range(1, 4):
+            p.write_bytes(b"x" * size)
             handler.on_modified(FileModifiedEvent(str(p)))
+            handler._last_mtime[str(p)] = 1
+
+    def test_a_write_on_the_polling_fallback_uploads(self, handler, tmp_path, monkeypatch):
+        """Polling reports no close: without this the change waited for the resync."""
+        from hsync_client.p2p.ws import handlers as ws_handlers
+
+        monkeypatch.setattr(ws_handlers, "SUPPORTS_ON_CLOSED", True)
+        handler._watcher = MagicMock(backend="polling")
+        p = tmp_path / "f.txt"
+        p.write_bytes(b"content")
+        seen: list[str] = []
+        monkeypatch.setattr(handler, "_handle_file_upload", seen.append)
+
+        handler.on_modified(FileModifiedEvent(str(p)))
 
         assert seen == [str(p)]
 
@@ -1173,7 +1206,6 @@ class TestSlaveFileEventHandler:
         touch until the periodic master RESYNC.
         """
         from hsync_common.models.file import File
-        from watchdog.events import FileAttribEvent
 
         from hsync_client.state import sync_state
 
@@ -1191,7 +1223,7 @@ class TestSlaveFileEventHandler:
 
         assert seen == [str(p)]
 
-    def test_on_modified_mid_write_touch_does_not_propagate(self, handler, tmp_path, monkeypatch):
+    def test_on_attrib_mid_write_touch_does_not_propagate(self, handler, tmp_path, monkeypatch):
         """A touch on content the peers do not hold yet is not a metadata change."""
         from hsync_common.models.file import File
 
@@ -1207,7 +1239,7 @@ class TestSlaveFileEventHandler:
         seen: list[str] = []
         monkeypatch.setattr(handler, "_propagate_metadata_change", seen.append)
 
-        handler.on_modified(FileModifiedEvent(str(p)))
+        handler.on_attrib(FileAttribEvent(str(p)))
 
         assert seen == []
 
@@ -1225,7 +1257,7 @@ class TestSlaveFileEventHandler:
 
         assert seen == []
 
-    def test_on_modified_touch_folded_within_the_window(self, handler, tmp_path, monkeypatch):
+    def test_on_attrib_touch_folded_within_the_window(self, handler, tmp_path, monkeypatch):
         """A burst of slave-local touches logs and pushes once per fold window."""
         from hsync_common.models.file import File
 
@@ -1242,11 +1274,11 @@ class TestSlaveFileEventHandler:
             for _ in range(3):
                 handler._last_mode[str(p)] = p.stat().st_mode & 0o7777
                 handler._last_mtime[str(p)] = 1  # stale: every event classifies as mtime
-                handler.on_modified(FileModifiedEvent(str(p)))
+                handler.on_attrib(FileAttribEvent(str(p)))
 
         assert seen == [str(p)]
 
-    def test_on_modified_touch_propagates_again_after_the_window(
+    def test_on_attrib_touch_propagates_again_after_the_window(
         self, handler, tmp_path, monkeypatch
     ):
         from hsync_common.models.file import File
@@ -1266,7 +1298,7 @@ class TestSlaveFileEventHandler:
             for _ in range(2):
                 handler._last_mode[str(p)] = p.stat().st_mode & 0o7777
                 handler._last_mtime[str(p)] = 1
-                handler.on_modified(FileModifiedEvent(str(p)))
+                handler.on_attrib(FileAttribEvent(str(p)))
 
         assert seen == [str(p), str(p)]
 

@@ -7,7 +7,7 @@ Default mode: sync a local dir to an `hsync-server` bucket over REST (transfers)
 | Component | Entry points | Role |
 | --- | --- | --- |
 | Reconnect loop | `hsync_client/remote/websocket.py::remote_connect` | infinite loop: refresh tuning → full `sync()` → `remote_events` → backoff |
-| WS session | `hsync_client/remote/websocket.py::remote_events` | connect + auth handshake + watcher; logs `[READY]` once watcher is live and WS authenticated |
+| WS session | `hsync_client/remote/websocket.py::remote_events` | connect + auth handshake + watcher; logs `[READY]` once watcher is live and WS authenticated, then runs one `hsync_client/sync/cycle.py::catchup_sync` for the changes made between the preceding `sync()` and that moment |
 | Inbound loop | `hsync_client/remote/websocket.py::_process_remote_events`, `hsync_client/remote/websocket.py::_read_remote_events` | validates frames and submits to the `InboundEventQueue` |
 | Watcher uploads | `hsync_client/remote/websocket.py::RemoteFileEventHandler`, `hsync_client/transfer/upload_scheduler.py::PerPathUploadScheduler`, `hsync_client/transfer/upload.py::upload_file` | realtime uploads on a bounded pool |
 | Backoff waker | `hsync_client/net/watch.py::NetworkWaker` | network-monitor wake-up for the backoff (see [net-watch.md](net-watch.md)) |

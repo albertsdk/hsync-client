@@ -285,6 +285,8 @@ class P2PWebSocketServer:
         self._watcher: WatcherManager | None = None
         self._event_handler: P2PMasterFileEventHandler | None = None
         self._clients_lock = threading.Lock()
+        # Devices that copy transfer sessions before their commit (ADR-0071).
+        self._early_readers: set[str] = set()
         self._on_clients_changed: Callable[[int], None] | None = None
         self._on_peer_connection: Callable[[str, bool], None] | None = None
         self._on_peer_session: Callable[[str, bool, bool], None] | None = None
@@ -650,6 +652,11 @@ class P2PWebSocketServer:
             )
             if not admitted:
                 return False, client_cid, None, None
+            with self._clients_lock:
+                if Capability.early_download in slave_caps:
+                    self._early_readers.add(client_cid)
+                else:
+                    self._early_readers.discard(client_cid)
             log.debug(
                 f"WebSocket slave {client_cid} capabilities: "
                 f"{sorted(c.value for c in slave_caps) or 'none'}"
@@ -804,6 +811,8 @@ class P2PWebSocketServer:
                 # a superseded connection must not emit "disconnected" for a CID the
                 # replacement still holds.
                 if self._cid_registry.release(client_cid, websocket):
+                    with self._clients_lock:
+                        self._early_readers.discard(client_cid)
                     self._notify_peer_connection(client_cid, False)
                     if self._on_peer_session is not None:
                         self._on_peer_session(
@@ -886,6 +895,14 @@ class P2PWebSocketServer:
                         )
                     )
 
+            if client_cid in self._early_readers:
+                from hsync_client.p2p.endpoints.streams import stream_reads
+
+                for frame in stream_reads().open_frames(
+                    str(runtime.CONFIG["LOCAL_BUCKET"]), client_cid
+                ):
+                    await self.send_to(client_cid, frame)
+
         await self._serve_slave_messages(
             websocket, client_addr, client_cid, inventory_token, inventory_rejection
         )
@@ -946,6 +963,21 @@ class P2PWebSocketServer:
             with self._clients_lock:
                 self._clients.discard(websocket)
 
+    def publish_session_frame(self, frame: dict[str, Any], origin_cid: str) -> None:
+        """Send a transfer-session frame to the devices that read early.
+
+        Called from any thread. *origin_cid* sends the file and is left out.
+        """
+        with self._clients_lock:
+            readers = self._early_readers - {origin_cid}
+        for cid in readers:
+            self.send_to_sync(cid, frame)
+
+    def has_early_reader(self, origin_cid: str) -> bool:
+        """Whether a device other than *origin_cid* reads early."""
+        with self._clients_lock:
+            return bool(self._early_readers - {origin_cid})
+
     def send_to_sync(self, cid: str, event_dict: dict) -> None:
         """Send one frame to a single peer from a non-loop thread."""
         if self._loop and self._running and self._publishing:
@@ -979,6 +1011,11 @@ class P2PWebSocketServer:
 
         self._running = True
         self._publishing = True
+        from hsync_client.p2p.endpoints.streams import set_frame_sink, stream_reads
+        from hsync_client.transfer.early_transfer import early_transfers
+
+        set_frame_sink(self.publish_session_frame, self.has_early_reader)
+        early_transfers().serve_local(stream_reads())
 
         if watch_path is None:
             watch_path = runtime.CONFIG["LOCAL_BUCKET"]
@@ -1030,6 +1067,11 @@ class P2PWebSocketServer:
         if self._watcher:
             self._watcher.stop()
             self._watcher = None
+        from hsync_client.p2p.endpoints.streams import set_frame_sink
+        from hsync_client.transfer.early_transfer import early_transfers
+
+        early_transfers().serve_local(None)
+        set_frame_sink(None)
 
         # Close all client connections on the shared listener loop
         self.close_clients()
@@ -1042,5 +1084,7 @@ class P2PWebSocketServer:
         for cid in self._cid_registry.connected_cids():
             self._notify_peer_connection(cid, False)
         self._cid_registry.clear()
+        with self._clients_lock:
+            self._early_readers.clear()
 
         log.info("P2P WebSocket server stopped")

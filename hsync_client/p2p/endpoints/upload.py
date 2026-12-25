@@ -25,6 +25,7 @@ from hsync_common.constants import (
 from hsync_common.deletions import covered_by_tree_delete
 from hsync_common.disk import check_free_space
 from hsync_common.hashing import (
+    compute_block_digests,
     compute_sha256,
     content_digest_matches,
     is_sha256_hex,
@@ -33,6 +34,7 @@ from hsync_common.hashing import (
 from hsync_common.ids import is_valid_cid
 from hsync_common.models.version import decode_wire_vclock
 from hsync_common.path_validation import resolve_within
+from hsync_common.protocol.stream_sessions import STREAM_BLOCK_SIZE
 from hsync_common.protocol.transfer_progress import (
     build_p2p_file_progress,
 )
@@ -127,6 +129,10 @@ class _UploadContext:
     registered_partial: str | None = None
     # The declared total size (``0`` = undeclared), validated with the form.
     declared_size: int = 0
+    # Under which the other devices read this upload while it arrives (ADR-0071).
+    read_id: str | None = None
+    # The bucket-relative path the sender named.
+    wire_path: str = ""
     # The body can be continued by a later request (not compressed, not a
     # receive-only submission), so an interrupted one keeps its ``.part``.
     resumable: bool = False
@@ -303,6 +309,63 @@ class _UploadEndpointsMixin(_EndpointHost):
 
         return report
 
+    def _share_upload(
+        self, ctx: _UploadContext, form_fields: dict[str, str], rel_dest: str, received: int
+    ) -> Callable[[bytes], Any]:
+        """Let the other devices read a new file while it arrives (ADR-0071).
+
+        Returns the writer of the ``.part``: its bytes land in order, so whatever
+        it holds can be read. Without readers it is the file's own ``write``.
+        """
+        from hsync_client.p2p.endpoints.streams import stream_reads
+
+        raw = ctx.raw_file
+        assert raw is not None and ctx.dest_path is not None and ctx.tmp_path is not None
+        cid = form_fields.get("cid", "")
+        if (
+            ctx.resync is not None
+            or not core.CONFIG.get("P2P_KEY")
+            or temporary_host_direction() is not None
+            or os.path.lexists(ctx.dest_path)
+            or not is_valid_cid(cid)
+            or self._claims_duplicate_cid(cid)
+        ):
+            return raw.write
+        reads = stream_reads()
+        ctx.read_id = read_id = reads.open_upload(
+            bucket=str(core.CONFIG.get("LOCAL_BUCKET", "")),
+            path=rel_dest,
+            origin=cid,
+            source=ctx.tmp_path,
+            size=ctx.declared_size,
+            sha256sum=form_fields.get("sha256sum", ""),
+            available=received - received % STREAM_BLOCK_SIZE,
+        )
+        if read_id is None:
+            return raw.write
+
+        def write(data: bytes) -> int:
+            nonlocal received
+            written = raw.write(data)
+            received += len(data)
+            reads.advance(read_id, received - received % STREAM_BLOCK_SIZE)
+            return written
+
+        return write
+
+    @staticmethod
+    def _end_shared_upload(ctx: _UploadContext) -> None:
+        """Close what :meth:`_share_upload` announced; without effect once committed."""
+        if ctx.read_id is None:
+            return
+        from hsync_client.p2p.endpoints.streams import stream_reads
+
+        if ctx.registered_partial and Path(ctx.registered_partial).exists():
+            # Kept for the sender to resume: so do the readers with their copies.
+            stream_reads().suspend(ctx.read_id)
+        else:
+            stream_reads().discard(ctx.read_id)
+
     def _open_upload_destination(
         self,
         ctx: _UploadContext,
@@ -333,6 +396,7 @@ class _UploadEndpointsMixin(_EndpointHost):
         Path(dest_path_local).parent.mkdir(parents=True, exist_ok=True)
 
         ctx.dest_path = dest_path_local
+        ctx.wire_path = rel_dest
         temporary_receive_only = temporary_host_direction() == "download-only"
         if temporary_receive_only:
             # Each submission gets its own staging file (never a shared .part),
@@ -439,7 +503,7 @@ class _UploadEndpointsMixin(_EndpointHost):
             )
         )
         counted = ProgressWriter(
-            raw.write,
+            self._share_upload(ctx, form_fields, rel_dest, offset_val),
             reporter,
             start=0 if resync else (offset_val if is_resumable else 0),
         )
@@ -572,14 +636,20 @@ class _UploadEndpointsMixin(_EndpointHost):
         ctx.response_sent = True
 
     def _check_upload_integrity(
-        self, form_fields: dict[str, str], tmp_path: str, ctx: _UploadContext
+        self,
+        form_fields: dict[str, str],
+        tmp_path: str,
+        ctx: _UploadContext,
+        *,
+        actual_sha: str | None = None,
     ) -> str | None:
         """Verify the declared SHA-256 of the received bytes; None when refused.
 
         Integrity is mandatory: the bytes must hash to the declared digest before
         they are committed over the destination (a hostile or corrupt peer must
         not propagate content to slaves). The declared digest must be well-formed
-        (``compare_digest`` raises on non-ASCII input).
+        (``compare_digest`` raises on non-ASCII input). *actual_sha* is the digest of
+        the file when the caller has already read it.
         """
         expected_sha = form_fields.get("sha256sum", "")
         if not expected_sha:
@@ -595,7 +665,7 @@ class _UploadEndpointsMixin(_EndpointHost):
                 "invalid 'sha256sum' format",
             )
             return None
-        actual_sha = compute_sha256(tmp_path)
+        actual_sha = actual_sha or compute_sha256(tmp_path)
         if not verify_sha256_digest(expected_sha, actual_sha):
             log.warning(
                 f'Rejected upload "{ctx.dest_path}": checksum mismatch '
@@ -714,7 +784,13 @@ class _UploadEndpointsMixin(_EndpointHost):
         # (a hostile or corrupt peer must not propagate content to slaves).
         # The declared digest must be well-formed: compare_digest raises
         # TypeError on non-ASCII input.
-        expected_sha = self._check_upload_integrity(form_fields, tmp_path, ctx)
+        actual_sha, blocks = None, None
+        if ctx.read_id is not None:
+            with open(tmp_path, "rb") as received:
+                actual_sha, blocks = compute_block_digests(received, STREAM_BLOCK_SIZE)
+        expected_sha = self._check_upload_integrity(
+            form_fields, tmp_path, ctx, actual_sha=actual_sha
+        )
         if expected_sha is None:
             return
 
@@ -764,6 +840,20 @@ class _UploadEndpointsMixin(_EndpointHost):
                 )
                 return
 
+        def publish() -> None:
+            replace_with_retry(tmp_path, dest_path)
+            if ctx.read_id is not None and blocks is not None:
+                from hsync_client.p2p.endpoints.streams import stream_reads
+
+                # Before the watcher can announce the file.
+                stream_reads().commit(
+                    ctx.read_id,
+                    path=ctx.wire_path,
+                    size=ctx.declared_size,
+                    sha256sum=expected_sha.lower(),
+                    blocks=blocks,
+                )
+
         self._commit_upload_result(
             ctx=ctx,
             form_fields=form_fields,
@@ -771,7 +861,7 @@ class _UploadEndpointsMixin(_EndpointHost):
             cid=cid,
             arb=arb,
             incoming_version_id=incoming_version_id,
-            commit=lambda: replace_with_retry(tmp_path, dest_path),
+            commit=publish,
         )
 
     def _finalize_temporary_receive_only(
@@ -984,6 +1074,8 @@ class _UploadEndpointsMixin(_EndpointHost):
         must match the declared offset. Compressed uploads are not resumable.
         """
 
+        from hsync_client.p2p.endpoints.streams import stream_reads
+
         parsed = self._parse_multipart_request()
         if parsed is None:
             return
@@ -1026,7 +1118,8 @@ class _UploadEndpointsMixin(_EndpointHost):
             if self._maybe_partial_upload_response(ctx):
                 return
 
-            self._finalize_upload(ctx, form_fields)
+            with stream_reads().kept_alive(ctx.read_id):
+                self._finalize_upload(ctx, form_fields)
 
         except PermissionError:
             self._discard_temp_artifact(ctx.tmp_path, ctx.out_file, ctx.raw_file)
@@ -1056,6 +1149,7 @@ class _UploadEndpointsMixin(_EndpointHost):
             # Idempotent safety net for paths that did not go through an
             # error branch (on success ctx tmp_path/raw_file/out_file are None).
             self._discard_temp_artifact(ctx.tmp_path, ctx.out_file, ctx.raw_file)
+            self._end_shared_upload(ctx)
             # After the discard, so the sweep never sees the artifact as free
             # while the bytes are still being removed.
             self._release_inflight_partial(ctx)

@@ -137,7 +137,12 @@ class _DownloadEndpointsMixin(_EndpointHost):
         remaining = range_len
         # A resumed request serves only the tail: the reporter starts at the
         # resume offset so the percentage still refers to the whole file.
-        range_reporter = progress_reporter(display_path, file_size, "upload")
+        # A range that stops before the end repairs an early copy (ADR-0071): several
+        # of them are one download, and only the last one reaches the end.
+        reaches_end = end == file_size
+        range_reporter = (
+            progress_reporter(display_path, file_size, "upload") if reaches_end else None
+        )
         sent = start
         while remaining > 0:
             chunk = stream.read(min(core._P2P_UPLOAD_CHUNK_SIZE, remaining))
@@ -150,7 +155,8 @@ class _DownloadEndpointsMixin(_EndpointHost):
             sent = _write_served_chunk(self.wfile, chunk, range_reporter, sent)
             _throttle_upload(len(chunk))
             remaining -= len(chunk)
-        emit_completed_transfer("upload", display_path, file_size)
+        if reaches_end:
+            emit_completed_transfer("upload", display_path, file_size)
 
     def _serve_compressed_download(
         self,

@@ -141,6 +141,42 @@ Environment equivalents: `HSYNC_DELTA_MIN_FILE_SIZE` in
 `HSYNC_DELTA_MIN_FILE_SIZE_P2P` in
 [Configuration — p2p Mode](configuration-p2p.md).
 
+## Early Transfer of Large Files
+
+When possible, large new files start to transfer while they are still being
+written, for example a recording or a long export. They appear on other devices
+only when complete.
+
+**Enable it on every device that should send or receive files early.** The others
+still receive them once writing has finished.
+
+| Option | Variable | Description | Default |
+|---|---|---|---|
+| `--early-transfer` / `--no-early-transfer` | `HSYNC_EARLY_TRANSFER` | Send and receive large files while they are being written | `false` |
+| `--early-transfer-min-size` | `HSYNC_EARLY_TRANSFER_MIN_SIZE` (bytes) | Smallest file sent early, with a unit (at least `8MB`) | `64MB` |
+
+```bash
+# On the device that records and on each device that should follow along
+hsync server --server-url server.example.com -b media -p ~/Media --early-transfer
+```
+
+What is transferred early:
+
+- new files of 64 MB or more that are already complete, such as a film copied into the
+  folder: the other devices read them while the master or server is still receiving
+  them. Only the devices that receive need the option for this;
+- new files that keep growing. A new version of a file that is already synced
+  waits for the end of the writing, when delta transfer can reuse the old one;
+- not databases or virtual-machine disks, which are rewritten in place, and not
+  files whose application reserves the full size at the start.
+
+In p2p mode the group needs a shared password or key. A master that only passes
+files on does not need the option; one that writes them does. The master can
+change, so enable it on every device of the group.
+
+An early copy uses free space on each receiving device before the file is
+complete. If the writer gives up, the copy is deleted.
+
 ## Bandwidth Limiting
 
 CLI only (no environment variables). Sizes are binary: `1MB` is 1 MiB/s.

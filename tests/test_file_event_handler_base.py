@@ -347,6 +347,20 @@ class TestFileEventHandler:
         mock_perm.assert_called_once()
         mock_ready.assert_not_called()
 
+    def test_a_write_never_hashes_the_growing_file(self, tmp_path):
+        """Every IN_MODIFY of a growing file used to read it from the start."""
+        target = tmp_path / "recording.mkv"
+        with (
+            patch_sync("SUPPORTS_ON_CLOSED", True),
+            patch_sync("CONFIG", {"SYNC_DIRECTION": "bidirectional"}),
+            patch_sync("File") as file_model,
+        ):
+            for size in range(1, 4):
+                target.write_bytes(b"x" * size)
+                self.handler.on_modified(FileModifiedEvent(str(target)))
+                self.handler._last_mtime[str(target)] = 1
+        file_model.get.assert_not_called()
+
     def test_on_attrib_dispatched_reaches_file_permission_path(self):
         """watchdog >= 7 reports IN_ATTRIB as ``attrib``; dispatch reaches the chmod path.
 
@@ -366,7 +380,7 @@ class TestFileEventHandler:
         ):
             self.handler.dispatch(event)
 
-        mock_perm.assert_called_once_with("/bucket/changed.txt")
+        mock_perm.assert_called_once_with("/bucket/changed.txt", written=False)
 
     def test_on_attrib_directory_chmod_logs_permission(self):
         """A directory ``attrib`` event (watchdog >= 7) is handled as a chmod.

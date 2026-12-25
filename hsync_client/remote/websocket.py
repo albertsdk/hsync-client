@@ -14,6 +14,7 @@ from asyncio import (
     CancelledError,
     Task,
     create_task,
+    gather,
     get_running_loop,
     run_coroutine_threadsafe,
     sleep,
@@ -53,7 +54,7 @@ from hsync_client.net.watch import NetworkWaker
 from hsync_client.runtime.capabilities import adopt_remote_capabilities, local_capabilities
 from hsync_client.runtime.errors import WatcherStartError, WebSocketHandshakeError
 from hsync_client.runtime.pools import log_future_error
-from hsync_client.sync.cycle import periodic_resync, sync
+from hsync_client.sync.cycle import catchup_sync, periodic_resync, sync
 from hsync_client.sync.cycle_state import log_initial_sync_start
 from hsync_client.sync.event_dispatch import EventDispatchContext
 from hsync_client.sync.event_queue import EventQueue
@@ -67,6 +68,7 @@ from hsync_client.telemetry.events import (
     set_link_status,
 )
 from hsync_client.telemetry.presence import record_presence
+from hsync_client.transfer.early_download import early_downloads
 from hsync_client.transfer.upload import upload_file
 from hsync_client.transfer.upload_scheduler import PerPathUploadScheduler
 
@@ -284,6 +286,12 @@ async def remote_events() -> float:
             f"'{CONFIG['LOCAL_BUCKET']}', server events at {api_base}"
         )
 
+        # The preceding sync listed both sides before the watcher and this
+        # channel were live: reconcile once what changed in between.
+        log.info("Catch-up sync: reconciling changes made while the link was establishing")
+        catchup_task = create_task(catchup_sync())
+        catchup_task.add_done_callback(partial(log_future_error, label="Catch-up sync failed"))
+
         session_started = monotonic()
         try:
             # Main event loop - process incoming WebSocket messages
@@ -302,6 +310,8 @@ async def remote_events() -> float:
             log.error(f"Exception: {e}")
             emit_event(UiEventName.error, message=f"Exception: {e}")
         finally:
+            catchup_task.cancel()
+            await gather(catchup_task, return_exceptions=True)
             event_queue.stop()
             queue_task.cancel()
             try:
@@ -373,6 +383,9 @@ async def _read_remote_events(websocket, bucket: str, inbound: InboundEventQueue
         if message.get("type") == "ping":
             await websocket.send(dumps({"type": "pong"}))
             log.debug("Received ping, sent pong")
+            continue
+
+        if early_downloads().handle_frame(message):
             continue
 
         # Presence frame (broadcast on every join/leave): refresh the peers
@@ -640,6 +653,8 @@ class RemoteFileEventHandler(BaseFileEventHandler):
     """Watchdog handler for Remote sync: broadcasts events and uploads files
     to the central server via HTTP.
     """
+
+    _sends_early = True
 
     def __init__(
         self, websocket, loop, event_queue: EventQueue | None = None, watcher=None

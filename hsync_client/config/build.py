@@ -359,6 +359,15 @@ def _build_config(
         "SERVER_COMPRESSION_ENABLED": False,  # Set during WebSocket handshake
         "DELTA_ENABLED": (not temporary_mode) and transfers.delta_enabled and env.delta_enabled,
         "SERVER_DELTA_ENABLED": False,  # Set during WebSocket handshake / master election
+        "EARLY_TRANSFER_ENABLED": (
+            env.early_transfer if transfers.early_transfer is None else transfers.early_transfer
+        ),
+        "EARLY_TRANSFER_MIN_SIZE": (
+            env.early_transfer_min_size
+            if transfers.early_transfer_min_size is None
+            else transfers.early_transfer_min_size
+        ),
+        "SERVER_EARLY_TRANSFER_ENABLED": False,  # Set during the WebSocket handshake
         "REMOTE_READONLY_PERMISSIONS": False,  # Set from the handshake / master election
         # CLI overrides for the delta size floor (None = use env settings)
         "DELTA_MIN_FILE_SIZE": transfers.delta_min_file_size,

@@ -49,6 +49,7 @@ from hsync_client.config.constants import HSYNCKEEP_FILENAME
 from hsync_client.config.model import CONFIG, deletions_are_kept
 from hsync_client.p2p.inventory import NOOP_INVENTORY_OBSERVER, InventoryObserver
 from hsync_client.p2p.sources import P2PSourceResolver
+from hsync_client.runtime.errors import DownloadPostponedError
 from hsync_client.sync.paths import _in_subdir_rel
 from hsync_client.sync.trash import delete_local_file, delete_local_tree, store_for_local_bucket
 from hsync_client.sync.update import materialize_symlink_preserving, update_dir, update_file
@@ -548,19 +549,20 @@ async def _apply_rename(
         if src_local is None or dst_local is None:
             return
         dst_file = File.from_dict(dst, CONFIG["LOCAL_BUCKET"], False)
-        if ctx.inventory_observer is NOOP_INVENTORY_OBSERVER and ctx.source_resolver is None:
 
-            def recover() -> None:
-                download_file(dst_file)
-        else:
-
-            def recover() -> None:
-                download_file(
-                    dst_file,
-                    inventory_observer=ctx.inventory_observer,
-                    source_resolver=ctx.source_resolver,
-                    refresh_peer_sources=ctx.source_resolver is not None,
-                )
+        def recover() -> None:
+            try:
+                if ctx.inventory_observer is NOOP_INVENTORY_OBSERVER and not ctx.source_resolver:
+                    download_file(dst_file)
+                else:
+                    download_file(
+                        dst_file,
+                        inventory_observer=ctx.inventory_observer,
+                        source_resolver=ctx.source_resolver,
+                        refresh_peer_sources=ctx.source_resolver is not None,
+                    )
+            except DownloadPostponedError as exc:
+                log.debug(str(exc))
 
         await _rename_path(
             src_local,

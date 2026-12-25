@@ -11,6 +11,7 @@ from typing import cast
 from hsync_common.models.file import (
     File,
 )
+from hsync_common.models.symlink import Symlink
 from hsync_common.models.sync_action import SyncAction, SyncActionName
 from hsync_common.models.tombstone import TombstoneEntry, relpath_in_bucket, tombstone_key
 from hsync_common.models.version import (
@@ -408,6 +409,7 @@ class _SyncPartition:
     nothing: list = field(default_factory=list)
     symlink_uploads: list = field(default_factory=list)
     symlink_downloads: list = field(default_factory=list)
+    symlink_deletes: list = field(default_factory=list)
     tombstone_deletes: list = field(default_factory=list)
     guarded_deletes: list = field(default_factory=list)
     delete_remotes: list = field(default_factory=list)
@@ -424,6 +426,8 @@ def _partition_sync_actions(sync_actions: list[SyncAction]) -> _SyncPartition:
                 part.downloads.append(a.file)
             case SyncActionName.upload:
                 (part.permission_uploads if a.permissions_only else part.uploads).append(a.file)
+            case SyncActionName.delete if isinstance(a.file, Symlink):
+                part.symlink_deletes.append(a.file)
             case SyncActionName.delete:
                 (part.tombstone_deletes if a.tombstone_confirmed else part.guarded_deletes).append(
                     a.file

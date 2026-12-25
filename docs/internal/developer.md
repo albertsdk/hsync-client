@@ -241,7 +241,9 @@ transfer retries (`retry.py`) and the outbound `EventQueue`.
 
 ### Reconnect vs. periodic resync
 
-Every reconnect already runs a full `sync()` before listening again.
+Every reconnect already runs a full `sync()` before listening again, and one
+catch-up cycle as soon as the watcher and the event channel are live: it covers
+the changes made between that `sync()` and the channel.
 `HSYNC_RESYNC` (default 300 seconds) is a separate safety net that
 re-reconciles while the connection stays up, in case events were missed.
 

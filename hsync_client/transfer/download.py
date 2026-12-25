@@ -2,6 +2,7 @@
 # Copyright (c) 2025 Alberto Basso
 """File and symlink download path (streaming, resume, verification)."""
 
+import errno
 import hashlib
 import hmac
 import re
@@ -92,6 +93,7 @@ from hsync_client.transfer.delta import (
     download_file_delta,
     prepare_delta_download,
 )
+from hsync_client.transfer.early_download import early_downloads
 from hsync_client.utils.fs_ops import clear_read_only, replace_with_retry
 from hsync_client.utils.http import bucket_uri, get_ssl_verify, parse_retry_after, request_headers
 from hsync_client.utils.http import http_get as get
@@ -266,6 +268,10 @@ def download_file(
         ``False`` when the file did not arrive: the retries were exhausted, the
         source refused it, or the local copy changed meanwhile. ``True`` when it
         did, or when the path was skipped (platform limit, local deletion).
+
+    Raises:
+        DownloadPostponedError: The source is still receiving the file, which this
+            device already copies; its commit is announced by an event.
     """
     if not file.filepath or not file.name:
         log.error("Invalid file metadata: missing filepath or name")
@@ -308,7 +314,7 @@ def download_file(
         _download_file_attempt
     )
     try:
-        with transfer_attempt(), path_lock(dest):
+        with transfer_attempt(early_downloads().transfer_id(dest)), path_lock(dest):
             if not has_local_plan(file):
                 local = File.get(dest)
                 plan_local_content(file, local.sha256sum if local else None)
@@ -1159,6 +1165,57 @@ def _discard_partial_if(cleanup: bool, partial_file_path: str | None) -> None:
         log.debug(f"Cleaned up partial file: {partial_file_path}")
 
 
+def _move_into_place(
+    file: File, staging: str, full_save_path: str, *, dest_existed: bool, dest_marker
+) -> bool:
+    """Rename verified bytes onto the destination; ``False`` when it was deleted."""
+    if destination_mutation_since(full_save_path, dest_existed, dest_marker):
+        log.info(
+            f'Not committing "{file.filepath}": the destination was deleted '
+            "or renamed while downloading"
+        )
+        return False
+    if local_copy_changed(file, full_save_path):
+        raise DownloadNotCommittedError("the local file changed since it was compared")
+    try:
+        apply_remote_metadata(file, staging)
+    except OSError as exc:
+        log.error(f'Could not apply metadata to "{file.filepath}": {exc}')
+    clear_read_only(full_save_path)
+    replace_with_retry(staging, full_save_path)
+    return True
+
+
+def _try_early_copy(file: File, inventory_observer: InventoryObserver) -> bool:
+    """Commit the copy made while the source was receiving the file (ADR-0071).
+
+    ``False`` when there is none or it cannot be used: the file is then downloaded.
+    """
+    copies = early_downloads()
+    if not copies.active:
+        return False
+    dest = _local_dest_path(file)
+    if dest is None or copies.transfer_id(dest) is None:
+        return False
+    t0 = monotonic()
+    marker = deletion_marker_snapshot(dest)
+    staging = copies.take(file, dest)
+    if staging is None:
+        return False
+    try:
+        make_dirs_recorded(str(Path(dest).parent))
+        if _move_into_place(file, staging, dest, dest_existed=False, dest_marker=marker):
+            _finalize_download(file, dest, t0, inventory_observer=inventory_observer)
+    except OSError as exc:
+        if exc.errno == errno.EXDEV:
+            return False  # another filesystem: the download stages next to the file
+        log.error(f'Error saving file "{file.filepath}": {exc}')
+        raise DownloadNotCommittedError(str(exc)) from exc
+    finally:
+        copies.release(staging)
+    return True
+
+
 def _validate_and_commit_download(
     file: File,
     *,
@@ -1199,20 +1256,10 @@ def _validate_and_commit_download(
         source=source,
     ):
         raise DownloadNotCommittedError("the received body failed verification")
-    if destination_mutation_since(full_save_path, dest_existed, dest_marker):
-        log.info(
-            f'Not committing "{file.filepath}": the destination was deleted '
-            "or renamed while downloading"
-        )
+    if not _move_into_place(
+        file, partial_file_path, full_save_path, dest_existed=dest_existed, dest_marker=dest_marker
+    ):
         return True
-    if local_copy_changed(file, full_save_path):
-        raise DownloadNotCommittedError("the local file changed since it was compared")
-    try:
-        apply_remote_metadata(file, partial_file_path)
-    except OSError as exc:
-        log.error(f'Could not apply metadata to "{file.filepath}": {exc}')
-    clear_read_only(full_save_path)
-    replace_with_retry(partial_file_path, full_save_path)
     _finalize_download(
         file,
         full_save_path,
@@ -1500,6 +1547,8 @@ def _download_file_attempt_inner(
     source_resolver: P2PSourceResolver | None = None,
     refresh_peer_sources: bool = False,
 ) -> None:
+    if _try_early_copy(file, inventory_observer):
+        return
     if _download_from_source_attempt(
         file,
         inventory_observer,

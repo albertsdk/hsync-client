@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Device names: every device shows a readable name next to its device ID, by default the host name. Set it with `hsync device rename`, `--device-name` or `HSYNC_DEVICE_NAME`; `hsync device show [--json]` prints the name and the device ID. The device ID stays the only identity.
 - Peer names appear in the group roster, the connection log lines, `hsync trust peer list` and the UI events, and are remembered for offline devices.
+- Early transfer of large files (`--early-transfer`, `HSYNC_EARLY_TRANSFER`, off by default): when possible, a large new file is transferred while it is still being written, and appears on the other devices only when complete. Enable it on every device that should send or receive files early; the others still receive them once writing has finished. `--early-transfer-min-size` (`HSYNC_EARLY_TRANSFER_MIN_SIZE`, default `64MB`) sets the smallest file sent early.
 
 ### Changed
 
@@ -35,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A P2P master accepts an uppercase `expected_sha256` on metadata changes and renames, instead of answering `409`.
 - On a filesystem that does not support file locks, the startup error says so instead of naming another hsync process.
 - The periodic state database cleanup reclaims up to 1000 free pages per pass instead of one.
+- In server mode, a change made between the initial sync and the start of the real-time watch is synchronized at once instead of at the next full sync.
+- A symbolic link deleted on one device is no longer brought back by another one that reconnects or compares at that moment.
+- A P2P master no longer serves its deletion markers while recent deletions are still waiting to be recorded.
 
 ### Security
 

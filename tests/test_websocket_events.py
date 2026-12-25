@@ -35,6 +35,9 @@ class _CancelledTask:
 
         return _raise_cancelled().__await__()
 
+    def add_done_callback(self, _callback):
+        """The double never runs, so nothing is ever reported."""
+
 
 def _close_coro_and_return_task(coro, task: _CancelledTask | None = None) -> _CancelledTask:
     """Consume a coroutine passed to create_task without scheduling it."""

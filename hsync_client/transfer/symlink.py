@@ -22,6 +22,7 @@ from hsync_client.telemetry.events import (
     UiEventName,
     emit_event,
 )
+from hsync_client.utils.fs_ops import remove_with_retry
 from hsync_client.utils.http import bucket_uri, get_ssl_verify
 from hsync_client.utils.http import http_post as post
 from hsync_client.utils.paths import absolute_path_length_ok, path_lock
@@ -177,3 +178,19 @@ def download_symlink(
     with path_lock(str(Path(CONFIG["LOCAL_BUCKET"]) / (link.filepath or ""))):
         if materialize_symlink_local(link) and link.filepath:
             inventory_observer.remove_file(link.filepath)
+
+
+def delete_symlink_local(
+    link: Symlink,
+    inventory_observer: InventoryObserver = NOOP_INVENTORY_OBSERVER,
+) -> None:
+    """Remove a local link that a peer deleted; never its target."""
+    local = Path(CONFIG["LOCAL_BUCKET"]) / link.filepath
+    with path_lock(str(local)):
+        current = Symlink.get(str(local))
+        if current is None or (current.target, current.ctime) != (link.target, link.ctime):
+            return  # replaced since the listing
+        remove_with_retry(str(local))
+    log.info(f'{ActionLabel.DELETE} "{local}" (deleted by a peer)')
+    emit_event(UiEventName.transfer, op="delete", file=str(local))
+    inventory_observer.remove_file(link.filepath)

@@ -480,6 +480,27 @@ class TestLANRequestHandlerTombstones:
             assert set(entry) == {"sha256", "version_id", "origin_cid", "ts", "vclock"}
             conn.close()
 
+    def test_get_includes_a_delete_still_in_its_window(self, server, tmp_path):
+        """A listing without the file never precedes the marker of its deletion."""
+        from hsync_client.sync.delete_coalescer import DeleteCoalescer
+
+        _srv, port = server
+
+        def flush() -> None:
+            for path, _is_dir in coalescer.drain():
+                ts_mod.record_deletion(path, timestamp=int(time.time()))
+
+        coalescer = DeleteCoalescer(flush, window=60)
+        with (
+            patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))),
+            patch("hsync_client.state.backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+        ):
+            coalescer.add(str(tmp_path / "gone.txt"), False)
+            conn = HTTPConnection("localhost", port, timeout=5)
+            conn.request("GET", "/api/v1/buckets/test/tombstones")
+            assert tombstone_key("gone.txt") in json.loads(conn.getresponse().read())
+            conn.close()
+
     def test_post_merges_pushed_payload(self, server, tmp_path):
         """A pushed payload is merged and then visible through the GET endpoint."""
         import requests

@@ -36,6 +36,8 @@ COMMON_OPTIONS = frozenset(
         "delta_min_file_size_p2p",
         "device_name",
         "dryrun",
+        "early_transfer",
+        "early_transfer_min_size",
         "env_file",
         "events_json_fd",
         "filter_path",
