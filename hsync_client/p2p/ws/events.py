@@ -220,6 +220,7 @@ def _apply_slave_progress(event_data: dict, cid: str) -> bool:
         transferred=frame["transferred"],
         total=frame["total"],
         op="upload",
+        peer_cid=cid,
         transfer_id=str(frame.get("transfer_id") or ""),
     )
     return True

@@ -60,8 +60,8 @@ _delivery_paths: dict[str, float] = {}
 _delivery_lock = threading.Lock()
 
 # Peer attribution for the local engine's own transfers. A slave attributes
-# them to the master; the serving node leaves it empty (each upload/serve path
-# passes the requesting CID explicitly).
+# them to the master; the serving node leaves it empty (a serve is attributed to
+# the requesting CID through its ``transfer_attempt``).
 _default_peer_cid = ""
 
 
@@ -185,19 +185,29 @@ def stop_serving(rel: str, cid: str) -> None:
 _CURRENT_TRANSFER_ID: ContextVar[str | None] = ContextVar("hsync_transfer_id", default=None)
 
 
+# The device an attempt serves, "" when it is not a serve.
+_CURRENT_PEER_CID: ContextVar[str] = ContextVar("hsync_transfer_peer_cid", default="")
+
+
 def current_transfer_id() -> str | None:
     """The transfer id of the attempt being served in this context, if any."""
     return _CURRENT_TRANSFER_ID.get()
 
 
 @contextmanager
-def transfer_attempt(transfer_id: str | None = None) -> Iterator[str]:
-    """Run one reported attempt under a stable ``transfer_id``."""
+def transfer_attempt(transfer_id: str | None = None, *, peer_cid: str = "") -> Iterator[str]:
+    """Run one reported attempt under a stable ``transfer_id``.
+
+    ``peer_cid`` attributes its samples to the device being served, so a consumer
+    can tell a device fetching a file again from another one fetching it.
+    """
     active = transfer_id or current_transfer_id() or uuid.uuid4().hex
     token = _CURRENT_TRANSFER_ID.set(active)
+    peer_token = _CURRENT_PEER_CID.set(peer_cid or _CURRENT_PEER_CID.get())
     try:
         yield active
     finally:
+        _CURRENT_PEER_CID.reset(peer_token)
         _CURRENT_TRANSFER_ID.reset(token)
 
 
@@ -219,7 +229,7 @@ class ProgressReporter:
         self._path = path
         self._total = total
         self._op = op
-        self._peer_cid = peer_cid or _default_peer_cid
+        self._peer_cid = peer_cid or _CURRENT_PEER_CID.get() or _default_peer_cid
         self._transfer_id = transfer_id or current_transfer_id() or uuid.uuid4().hex
         self._last_ts = 0.0
         # Receiver-side report of the same sample: the master publishing the

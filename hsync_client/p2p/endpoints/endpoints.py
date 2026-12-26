@@ -339,7 +339,8 @@ class P2PEndpointMixin(
 
     def do_GET(self) -> None:
         """Serve one request; a data-plane serve is one reported attempt."""
-        with transfer_attempt():
+        requester = _first(_parse_request_query(self.path), "cid") or ""
+        with transfer_attempt(peer_cid=requester):
             self._do_get()
 
     def _do_get(self) -> None:

@@ -131,6 +131,20 @@ class TestServeProgress:
         assert transfers[0]["size"] == len(_PAYLOAD)
         assert transfers[0]["file"].endswith("served.bin")
 
+    @pytest.mark.parametrize("cid", ["PeerCid000000000000", ""])
+    def test_a_serve_names_the_requesting_device(self, server, tmp_path, events, cid):
+        _, port = server
+        (tmp_path / "served.bin").write_bytes(_PAYLOAD)
+
+        with patch(
+            "hsync_client.p2p.endpoints.core.CONFIG",
+            unauth_write_config(tmp_path, COMPRESSION_ENABLED=False),
+        ):
+            _download(port, f"served.bin&cid={cid}")
+        _wait_for_events(events, event="transfer", op="upload")
+
+        assert {e["peer_cid"] for e in events if e["event"] == "progress"} == {cid}
+
     def test_compressed_serve_reports_the_file_scale(self, server, tmp_path, events):
         """A streaming compressed serve reports the source bytes it has read.
 

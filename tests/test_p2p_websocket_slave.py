@@ -143,6 +143,7 @@ class TestServeProgressEcho:
                     "transferred": 40,
                     "total": 100,
                     "op": "upload",
+                    "peer_cid": "peer-a",
                     "transfer_id": "attempt-1",
                 },
             )

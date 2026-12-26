@@ -484,6 +484,8 @@ def download_file_delta(file: File, ctx: DeltaDownloadContext) -> None:
     try:
         with get(
             data_uri,
+            # Lets a serving device attribute the transfer it reports.
+            params={"cid": CONFIG["CID"]},
             headers=headers,
             stream=True,
             verify=get_ssl_verify(),
