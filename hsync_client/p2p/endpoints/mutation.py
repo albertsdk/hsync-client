@@ -568,7 +568,11 @@ class _MutationEndpointsMixin(_EndpointHost):
                     # returns None when the path crosses an escaping symlink.
                     mark_inbound_origin(full_path, origin_cid, authenticated=authenticated)
 
-            Path(full_path).mkdir(parents=True, exist_ok=True)
+            # The optional mode keeps the owner rwx floor, so a peer-supplied one
+            # like ``000`` can never lock the master out of its own storage.
+            from hsync_client.utils.permissions import make_dir_with_permissions
+
+            make_dir_with_permissions(full_path, _first(query, "permissions"))
 
             # The directory itself is born here, so its empty-directory sentinel is
             # created here too: the serving role's local pass
@@ -580,15 +584,6 @@ class _MutationEndpointsMixin(_EndpointHost):
             from hsync_client.sync.sentinels import ensure_sentinel
 
             ensure_sentinel(full_path)
-
-            # Apply optional permissions if provided. The directory-specific
-            # setter keeps the owner rwx floor so a peer-supplied mode like
-            # ``000`` can never lock the master out of its own storage.
-            permissions = _first(query, "permissions")
-            if permissions:
-                from hsync_client.utils.permissions import set_permissions_on_dir
-
-                set_permissions_on_dir(full_path, permissions)
 
             # This request path creates the directory directly (there is no
             # event-driven apply on a master), so it is the only place that can

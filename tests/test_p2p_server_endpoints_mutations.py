@@ -2,6 +2,8 @@
 Tests for P2P embedded HTTP server endpoints.
 """
 
+import os
+import stat
 from unittest.mock import patch
 
 import pytest
@@ -65,6 +67,31 @@ class TestLANRequestHandlerCreateDir:
             str(tmp_path / "a" / "b" / "c"),
         }
         _inbound_origin.clear()
+
+    def test_created_dir_never_shows_another_mode(self, server, tmp_path):
+        """A listing served right after the mkdir must already report the peer's mode."""
+        import requests
+
+        from hsync_client.utils import permissions
+
+        _srv, port = server
+        born_with = []
+        apply = permissions.apply_remote_permissions
+
+        def observe(path, *args, **kwargs):
+            born_with.append(stat.S_IMODE(os.stat(path).st_mode))
+            return apply(path, *args, **kwargs)
+
+        with (
+            patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))),
+            patch.object(permissions, "apply_remote_permissions", observe),
+        ):
+            url = f"http://localhost:{port}/api/v1/buckets/test/dirs"
+            params = {"path": "private", "cid": VALID_CID, "permissions": "700"}
+            assert requests.post(url, params=params, timeout=5).status_code == 201
+
+        assert born_with == [0o700]
+        assert stat.S_IMODE((tmp_path / "private").stat().st_mode) == 0o700
 
     def test_create_dir_invalid_cid_marks_nothing(self, server, tmp_path):
         """A malformed cid must not reach the inbound-origin map."""
