@@ -26,6 +26,7 @@ import threading
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
+from functools import partial
 from os import readlink
 from os.path import samefile
 from pathlib import Path
@@ -59,7 +60,7 @@ from hsync_client.state.lineage import (
     record_rename,
 )
 from hsync_client.sync.inbound_echo import InboundEchoes
-from hsync_client.sync.paths import _in_subdir_rel
+from hsync_client.sync.paths import _in_subdir_rel, _parse_advertised_version
 from hsync_client.sync.trash import delete_local_file, delete_local_tree, store_for_local_bucket
 from hsync_client.sync.update import materialize_symlink_preserving, update_dir, update_file
 from hsync_client.telemetry.events import UiEventName, emit_event
@@ -589,6 +590,7 @@ async def _apply_rename(
             ctx,
             is_directory=True,
             recover=lambda: update_dir(dst),
+            record=partial(record_dir_rename, confirmed=True),
             origin_cid=origin_cid,
         )
     elif "filepath" in src:
@@ -607,6 +609,14 @@ async def _apply_rename(
                 dst,
                 inventory_observer=ctx.inventory_observer,
                 source_resolver=ctx.source_resolver,
+            ),
+            record=partial(
+                record_rename,
+                confirmed=True,
+                advertised=(
+                    str(dst.get("sha256sum") or ""),
+                    _parse_advertised_version(dst.get("version"))[0],
+                ),
             ),
             origin_cid=origin_cid,
         )
@@ -638,6 +648,7 @@ async def _rename_path(
     ctx: EventDispatchContext,
     is_directory: bool,
     recover: Callable[[], object],
+    record: Callable[[str, str], object],
     origin_cid: object = None,
 ) -> None:
     """Rename ``src_path`` to ``dst_path``, with optional recovery on missing source."""
@@ -680,10 +691,9 @@ async def _rename_path(
             # see the file at its new path, not a transient missing state.
             emit_event(UiEventName.rename, src=src_path, dst=dst_path)
             await asyncio.to_thread(
-                record_dir_rename if is_directory else record_rename,
+                record,
                 src_path,
                 dst_path,
-                confirmed=True,
             )
             if is_directory:
                 ctx.inventory_observer.rename_prefix(src_path, dst_path)

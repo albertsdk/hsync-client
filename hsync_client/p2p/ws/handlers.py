@@ -60,12 +60,19 @@ from hsync_client.p2p.ws import runtime
 from hsync_client.p2p.ws.events import (
     _attach_effective_version,
     consume_inbound_origin,
+    deletion_mark,
     peek_inbound_origin,
+    rename_mark,
 )
 from hsync_client.p2p.ws.runtime import _get_realtime_executor
 from hsync_client.runtime.errors import ServerBusyError
 from hsync_client.runtime.pools import log_future_error
-from hsync_client.state.lineage import record_deletions, record_dir_rename, record_rename
+from hsync_client.state.lineage import (
+    confirm_rename,
+    record_deletions,
+    record_dir_rename,
+    record_rename,
+)
 from hsync_client.sync.delete_coalescer import (
     DeleteCoalescer,
     covered_by_deleted_ancestor_fn,
@@ -82,12 +89,13 @@ from hsync_client.sync.file_event_handler import (
     uses_polling_backend,
 )
 from hsync_client.sync.inbound_echo import InboundEchoes, TtlMap, rename_descendant_match
+from hsync_client.sync.paths import _parse_advertised_version
 from hsync_client.telemetry.events import UiEventName, emit_event
 from hsync_client.transfer.early_transfer import early_transfers
 from hsync_client.transfer.upload_scheduler import PerPathUploadScheduler
 from hsync_client.utils.cid import cid_suffix
 from hsync_client.utils.http import request_headers
-from hsync_client.utils.paths import consume_sync_made_dir, ensure_str_path
+from hsync_client.utils.paths import consume_sync_made_dir, ensure_str_path, path_present
 
 if TYPE_CHECKING:
     from hsync_client.p2p.ws.server import P2PWebSocketServer
@@ -161,13 +169,15 @@ class P2PMasterFileEventHandler(BaseFileEventHandler):
         The CID is *not* consumed here: the subsequent ``_broadcast_event``
         still needs it for echo suppression.
         """
-        if src_path:
-            cid = peek_inbound_origin(src_path)
-            if cid:
-                return cid
+        if not src_path:
+            return None
         if dst_path:
-            return peek_inbound_origin(dst_path)
-        return None
+            return peek_inbound_origin(rename_mark(src_path, dst_path))
+        return peek_inbound_origin(src_path if path_present(src_path) else deletion_mark(src_path))
+
+    def _on_delete_dropped(self, src_path: str) -> None:
+        """Forget who asked for a deletion that no event of its own will report."""
+        consume_inbound_origin(deletion_mark(src_path))
 
     def _broadcast_event(
         self,
@@ -184,10 +194,10 @@ class P2PMasterFileEventHandler(BaseFileEventHandler):
         device uploads land in the served share, so the status classification
         has to see them even when nothing is broadcast.
 
-        If ``src_abs_path`` (or ``dst_abs_path``) matches a path that was
-        recently written/deleted/renamed on behalf of a peer via the P2P
-        HTTP API, the originator's CID is substituted into the broadcast
-        so the sender can recognise and discard its own echo.
+        If the event is the one a peer caused via the P2P HTTP API (the same
+        deletion, the same rename, or a write to the same path), the
+        originator's CID is substituted into the broadcast so the sender can
+        recognise and discard its own echo.
         """
         self._ws_server._notify_local_change()
         if runtime.CONFIG.get("SYNC_DIRECTION") == "download-only":
@@ -202,15 +212,13 @@ class P2PMasterFileEventHandler(BaseFileEventHandler):
             _attach_effective_version(event.dst, dst_abs_path)
         event_dict = event.to_dict()
         origin_cid = None
-        origin_source = "none"
         if src_abs_path:
-            origin_cid = consume_inbound_origin(src_abs_path)
-            if origin_cid:
-                origin_source = "src"
-        if origin_cid is None and dst_abs_path:
-            origin_cid = consume_inbound_origin(dst_abs_path)
-            if origin_cid:
-                origin_source = "dst"
+            mark = src_abs_path
+            if event.name == EventName.deleted:
+                mark = deletion_mark(src_abs_path)
+            elif event.name == EventName.renamed and dst_abs_path:
+                mark = rename_mark(src_abs_path, dst_abs_path)
+            origin_cid = consume_inbound_origin(mark)
         if origin_cid:
             event_dict["cid"] = origin_cid
         # Diagnostic: a "master-fallback" cid means the originator will NOT
@@ -220,8 +228,7 @@ class P2PMasterFileEventHandler(BaseFileEventHandler):
         log.debug(
             f"[ECHO-SUPPR] name={event_dict.get('name')} "
             f"path={src_abs_path or dst_abs_path} "
-            f"cid={'substituted:' + origin_cid if origin_cid else 'master-fallback'} "
-            f"via={origin_source}"
+            f"cid={'substituted:' + origin_cid if origin_cid else 'master-fallback'}"
         )
         self._ws_server.broadcast_sync(event_dict)
 
@@ -859,6 +866,13 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
                     )
                 else:
                     log.warning(f"Rename request failed: {response.status_code}")
+                return
+            if response.status_code == 200:
+                moved = response.json()
+                content_hash = (moved.get("file") or {}).get("sha256sum")
+                if content_hash:
+                    vclock, _mtime = _parse_advertised_version(moved.get("version"))
+                    confirm_rename(dst_path, (content_hash, vclock))
         except Exception as e:
             log.error(f"Failed to rename on master: {e}")
 

@@ -12,6 +12,10 @@ The callers are the watchers, the inbound event dispatch and the P2P rename
 endpoint. Several of them may report the same rename, in any order, so every
 function here can be repeated. A bookkeeping failure is logged and never breaks
 the propagation of the event.
+
+A rename may return to a path that was deleted or renamed away before. Its version
+must then be newer than that marker: a device that still holds the marker would
+otherwise prove the file stale and delete it everywhere.
 """
 
 import os
@@ -23,7 +27,9 @@ from hsync_common.models.tombstone import relpath_in_bucket, tombstone_key
 from hsync_common.models.version import (
     FileVersion,
     SyncStateStore,
+    VClockOrder,
     VersionInfo,
+    compare_vclocks,
     merge_vclocks,
     tick_vclock,
     version_info_from_mapping,
@@ -35,6 +41,8 @@ from hsync_client.state.backend import bucket_dir, local_cid
 from hsync_client.state.sync_state import _lock, get_sync_state_store, move_base
 from hsync_client.utils.paths import path_present
 
+# ``(content_hash, vclock)`` of the version the other side holds.
+type Advertised = tuple[str, dict[str, int] | None]
 type _Marker = tuple[str, str | None, str | None, dict[str, int] | None, int | float | None]
 
 
@@ -108,12 +116,46 @@ def _recreated(abs_src: str, abs_dst: str) -> bool:
         return True
 
 
+def _set_vclock(store: SyncStateStore, relpath: str, vclock: dict[str, int]) -> None:
+    """Replace the clock of a recorded version, which keeps its confirmed state."""
+    entry = store.get(relpath)
+    if entry is None or entry["vclock"] == vclock:
+        return
+    store.record_local_edit(
+        relpath,
+        entry["base_hash"],
+        vclock=vclock,
+        origin_cid=entry["origin_cid"],
+        corrected_mtime=entry["corrected_mtime"],
+    )
+
+
+def _adopt(store: SyncStateStore, relpath: str, advertised: Advertised | None) -> None:
+    """Merge the clock the other side gave to the same content."""
+    entry = store.get(relpath)
+    if entry is not None and advertised is not None and entry["base_hash"] == advertised[0]:
+        _set_vclock(store, relpath, merge_vclocks(entry["vclock"], advertised[1]))
+
+
+def _supersede_marker(store: SyncStateStore, relpath: str) -> None:
+    """Make the version moved to *relpath* newer than the deletion it replaces."""
+    entry = store.get(relpath)
+    marker = tombstones.marker_vclock(relpath)
+    if entry is None or not marker:
+        return
+    vclock = merge_vclocks(entry["vclock"], marker)
+    if compare_vclocks(vclock, marker) is not VClockOrder.dominates and local_cid():
+        vclock = tick_vclock(vclock, local_cid())
+    _set_vclock(store, relpath, vclock)
+
+
 def _carry(
     store: SyncStateStore,
     abs_src: str,
     abs_dst: str,
     *,
     confirmed: bool,
+    advertised: Advertised | None = None,
 ) -> tuple[bool, list[_Marker]]:
     """Move one version; return ``(carried, markers to record)``."""
 
@@ -138,28 +180,29 @@ def _carry(
         # Already carried by another report of the same rename.
         if confirmed:
             store.confirm(dst, held["base_hash"])
+            _adopt(store, dst, advertised)
         return True, []
     if entry is not None:
         if confirmed:
             move_base(abs_src, abs_dst)
         else:
-            superseded = tombstones.marker_vclock(dst)
-            vclock = merge_vclocks(entry["vclock"], superseded)
-            if superseded and local_cid():
-                vclock = tick_vclock(vclock, local_cid())
             store.record_local_edit(
                 dst,
                 entry["base_hash"],
-                vclock=vclock,
+                vclock=entry["vclock"],
                 origin_cid=entry["origin_cid"],
                 corrected_mtime=entry["corrected_mtime"],
             )
+        _adopt(store, dst, advertised)
+        _supersede_marker(store, dst)
     if entry is not None or confirmed:
         tombstones.clear_deletion(abs_dst)
     return True, [_vacate(store, src, entry)] if vacated else []
 
 
-def record_rename(abs_src: str, abs_dst: str, *, confirmed: bool) -> bool:
+def record_rename(
+    abs_src: str, abs_dst: str, *, confirmed: bool, advertised: Advertised | None = None
+) -> bool:
     """Carry the version of a renamed file to its new path, vacating the old one.
 
     Args:
@@ -168,6 +211,8 @@ def record_rename(abs_src: str, abs_dst: str, *, confirmed: bool) -> bool:
         confirmed: Whether the other side already moved its copy. A rename made
             here is not confirmed: until it is, a different file the other side
             holds at *abs_dst* is a conflict, never a newer version.
+        advertised: The content hash and the clock the other side recorded at the
+            new path, when it said so.
 
     Returns:
         False when *abs_dst* already had a recorded version: the move replaced a
@@ -177,13 +222,28 @@ def record_rename(abs_src: str, abs_dst: str, *, confirmed: bool) -> bool:
     try:
         with _lock:
             store = get_sync_state_store()
-            carried, markers = _carry(store, abs_src, abs_dst, confirmed=confirmed)
+            carried, markers = _carry(
+                store, abs_src, abs_dst, confirmed=confirmed, advertised=advertised
+            )
             if carried:
                 _persist(store, markers)
             return carried
     except Exception as e:  # bookkeeping must never break event propagation
         log.warning(f'Could not record the rename "{abs_src}" -> "{abs_dst}": {e}')
         return True
+
+
+def confirm_rename(abs_dst: str, advertised: Advertised) -> None:
+    """Record that the other side moved its copy to *abs_dst* too."""
+    try:
+        relpath = relpath_in_bucket(abs_dst, bucket_dir())
+        with _lock:
+            store = get_sync_state_store()
+            if relpath and store.confirm(relpath, advertised[0]):
+                _adopt(store, relpath, advertised)
+                store.save()
+    except Exception as e:  # bookkeeping must never break event propagation
+        log.warning(f'Could not confirm the rename to "{abs_dst}": {e}')
 
 
 def record_dir_rename(abs_src: str, abs_dst: str, *, confirmed: bool) -> None:

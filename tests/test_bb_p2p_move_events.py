@@ -27,6 +27,7 @@ from .p2p_helpers import (
     _wait_for_file,
     _wait_for_slave_events,
     _wait_for_text_in_stderr,
+    _wait_until,
 )
 
 _P2P_ENABLED = os.environ.get("HSYNC_BB_P2P") == "1"
@@ -141,3 +142,78 @@ class TestP2PMoveEvents:
                 _terminate(slave)
         finally:
             _terminate(master)
+
+
+@pytest.fixture
+def three_devices(tmp_path, p2p_bucket):
+    """A serving master and two slaves: ``(folders, start, stop)`` by device name."""
+    folders = {name: tmp_path / name for name in ("master", "a", "b")}
+    running = {}
+
+    def start(name: str) -> None:
+        serving = name == "master"
+        running[name] = _p2p_start(
+            str(folders[name]), p2p_bucket, prefer_master=serving, never_master=not serving
+        )
+        if serving:
+            assert _wait_for_text_in_stderr(running[name], "Registered mDNS service", timeout=15)
+        else:
+            assert _wait_for_slave_events(running[name], timeout=90)
+
+    for folder in folders.values():
+        folder.mkdir()
+    try:
+        for name in folders:
+            start(name)
+        yield folders, start, lambda name: _terminate(running[name])
+    finally:
+        for process in running.values():
+            _terminate(process)
+
+
+def _assert_all_hold(folders, content: dict[str, bytes], timeout: float = 20) -> None:
+    def held(folder: Path) -> dict[str, bytes]:
+        files = (p for p in folder.rglob("*") if p.is_file() and not p.name.startswith("."))
+        return {str(p.relative_to(folder)): p.read_bytes() for p in files}
+
+    settled = _wait_until(lambda: all(held(f) == content for f in folders), timeout=timeout)
+    assert settled, {f.name: held(f) for f in folders}
+
+
+class TestChangesAfterARename:
+    """What follows a rename on the same path is a change of its own."""
+
+    def test_a_change_on_the_master_reaches_the_device_that_renamed(self, three_devices):
+        folders, _start, _stop = three_devices
+        master, a = folders["master"], folders["a"]
+        everyone = list(folders.values())
+        (a / "f").write_bytes(b"one")
+        _assert_all_hold(everyone, {"f": b"one"})
+        time.sleep(2)  # past the delete and touch coalescing windows
+
+        (a / "f").rename(a / "g")
+        _assert_all_hold(everyone, {"g": b"one"})
+        (master / "g").write_bytes(b"two")
+        # Well inside the 10 s an inbound origin is remembered for.
+        _assert_all_hold(everyone, {"g": b"two"}, timeout=8)
+
+    def test_a_rename_undone_while_a_device_is_offline_keeps_the_file(self, three_devices):
+        folders, start, stop = three_devices
+        a = folders["a"]
+        everyone = list(folders.values())
+        (a / "f").write_bytes(b"data")
+        _assert_all_hold(everyone, {"f": b"data"})
+        time.sleep(2)
+        (a / "f").rename(a / "g")
+        _assert_all_hold(everyone, {"g": b"data"})
+        time.sleep(2)
+
+        stop("b")
+        (a / "g").rename(a / "f")
+        _assert_all_hold([folders["master"], a], {"f": b"data"})
+        time.sleep(2)
+        start("b")
+
+        _assert_all_hold(everyone, {"f": b"data"})
+        time.sleep(5)
+        _assert_all_hold(everyone, {"f": b"data"}, timeout=1)

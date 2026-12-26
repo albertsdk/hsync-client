@@ -547,7 +547,9 @@ at startup. CIDs are used to:
 | `consume_inbound_origin(path)` | Return (and remove) the originator CID for `path` if still fresh |
 
 The master's HTTP handlers call `mark_inbound_origin` after receiving an
-upload/delete/rename. The master's filesystem watcher calls
+upload/delete/rename. A deletion and a rename are recorded under a key of their
+own, so a local change that follows on the same path is never attributed to that
+peer. The master's filesystem watcher calls
 `consume_inbound_origin` when it sees the resulting event — if a fresh entry
 exists, the broadcast uses the original peer's CID instead of the master's CID.
 

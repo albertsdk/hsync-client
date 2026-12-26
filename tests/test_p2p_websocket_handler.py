@@ -5,6 +5,7 @@ Tests for P2P file event handler (master side) functionality.
 from unittest.mock import MagicMock, patch
 
 import pytest
+from hsync_common.models.file import File
 from hsync_common.models.tombstone import tombstone_key
 from watchdog.events import (
     DirCreatedEvent,
@@ -418,13 +419,12 @@ class TestLANFileEventHandler:
         assert peek_inbound_origin("/tmp/test.txt") is None
 
     def test_origin_cid_on_rename_log(self, handler, tmp_path):
-        """Test _origin_cid returns the origin CID for a marked path."""
-        from hsync_client.p2p.ws.events import mark_inbound_origin
+        """Test _origin_cid returns the origin CID for a marked rename."""
+        from hsync_client.p2p.ws.events import mark_inbound_origin, rename_mark
 
         src = str(tmp_path / "old.txt")
         dst = str(tmp_path / "new.txt")
-        mark_inbound_origin(src, "peer-cid-456")
-        mark_inbound_origin(dst, "peer-cid-456")
+        mark_inbound_origin(rename_mark(src, dst), "peer-cid-456")
 
         assert handler._origin_cid(src, dst) == "peer-cid-456"
 
@@ -503,10 +503,10 @@ class TestLANFileEventHandler:
         the inbound-origin map attributes the resulting watchdog event to
         the peer: the label must be REMOTE-prefixed and carry the CID suffix.
         """
-        from hsync_client.p2p.ws.events import mark_inbound_origin
+        from hsync_client.p2p.ws.events import deletion_mark, mark_inbound_origin
 
         test_file = tmp_path / "deleted.txt"
-        mark_inbound_origin(str(test_file), "peer-cid-321")
+        mark_inbound_origin(deletion_mark(str(test_file)), "peer-cid-321")
 
         event = FileDeletedEvent(str(test_file))
 
@@ -530,6 +530,56 @@ class TestLANFileEventHandler:
             assert any("[REMOTE DELETE]" in m for m in msgs), msgs
             assert any("(CID: peer-cid-321)" in m for m in msgs), msgs
             ws_server.broadcast_sync.assert_called_once()
+
+    @pytest.mark.parametrize("cause", ["rename", "delete"])
+    def test_a_local_change_after_a_peers_one_is_not_its_echo(
+        self, handler, ws_server, tmp_path, cause
+    ):
+        """A file edited here right after a peer renamed it, or deleted and re-created.
+
+        Regression: the change went out with the peer's CID, and that peer
+        discarded it as its own echo until the next resync.
+        """
+        from hsync_client.p2p.ws.events import deletion_mark, mark_inbound_origin, rename_mark
+
+        peer, own = "p" * 21, "m" * 21
+        old, new = tmp_path / "old.txt", tmp_path / "new.txt"
+        config = {
+            "CID": own,
+            "LOCAL_BUCKET": str(tmp_path),
+            "REMOTE_BUCKET": "remote",
+            "SYNC_DIRECTION": "bidirectional",
+            "DELETION_POLICY": "propagate",
+        }
+        with (
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
+            patch("hsync_client.state.backend.CONFIG", config),
+            patch_sync("CONFIG", config),
+            patch("hsync_client.sync.delete_coalescer.threading.Timer"),
+        ):
+            new.write_text("moved")
+            if cause == "rename":
+                mark_inbound_origin(rename_mark(str(old), str(new)), peer)
+                handler.on_moved(FileMovedEvent(str(old), str(new)))
+                assert ws_server.broadcast_sync.call_args.args[0]["cid"] == peer
+            else:
+                mark_inbound_origin(deletion_mark(str(new)), peer)
+                new.unlink()
+                handler.on_deleted(FileDeletedEvent(str(new)))
+                new.write_text("re-created")
+                handler._flush_pending_deletes()
+                ws_server.broadcast_sync.assert_not_called()
+
+            new.write_text("edited here")
+            handler._on_file_ready(File.get(str(new)), str(new), from_closed=True)
+            assert ws_server.broadcast_sync.call_args.args[0]["name"] == "modified"
+            assert ws_server.broadcast_sync.call_args.args[0]["cid"] == own
+
+            new.unlink()
+            handler.on_deleted(FileDeletedEvent(str(new)))
+            handler._flush_pending_deletes()
+            assert ws_server.broadcast_sync.call_args.args[0]["name"] == "deleted"
+            assert ws_server.broadcast_sync.call_args.args[0]["cid"] == own
 
     def test_watcher_logs_local_when_origin_marker_expired(self, handler, ws_server, tmp_path):
         """An expired inbound-origin marker degrades the label to LOCAL.

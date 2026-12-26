@@ -361,6 +361,14 @@ class BaseFileEventHandler(FileSystemEventHandler):
         if not is_directory:
             record_deletions([src_path])
 
+    def _on_delete_dropped(self, src_path: str) -> None:
+        """Called for a buffered deletion that gets no event of its own.
+
+        Either the path was re-created in the meantime, or a deleted ancestor
+        already reports it.
+        """
+        return
+
     def _is_rename_echo(self, src_path: str, dest_path: str) -> bool:
         """Whether this rename is the watcher's report of one applied for a peer."""
         if self.echoes is None or not self.echoes.is_rename_echo(src_path, dest_path):
@@ -964,6 +972,11 @@ class BaseFileEventHandler(FileSystemEventHandler):
             self.on_deleted(FileDeletedEvent(src_path))
             self._process_file_ready(dest_path, trigger="rename")
             return None
+        content_hash, version = last_known_version(dest_path)
+        if content_hash == dst.sha256sum:
+            # The other side moves its copy with this clock: one that ignored a
+            # marker of the new path would lose to it on a device coming back.
+            dst.version = version
         return self._make_event(EventName.renamed, src, dst)
 
     def on_moved(self, event: DirMovedEvent | FileMovedEvent) -> None:
@@ -1077,7 +1090,9 @@ class BaseFileEventHandler(FileSystemEventHandler):
         for src_path, _is_directory in pending:
             self._invalidate_dedup(src_path)
 
-        pending, _stale = split_stale_deletes(pending)
+        pending, stale = split_stale_deletes(pending)
+        for src_path, _is_directory in stale:
+            self._on_delete_dropped(src_path)
         if not pending:
             return
 
@@ -1086,6 +1101,7 @@ class BaseFileEventHandler(FileSystemEventHandler):
         for src_path, is_directory in pending:
             if covered_by_deleted_ancestor(src_path):
                 log.debug(f'Folded into ancestor delete: "{src_path}"')
+                self._on_delete_dropped(src_path)
                 if not is_directory:
                     self._on_deleted(src_path, False)
                 continue

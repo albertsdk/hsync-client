@@ -75,7 +75,8 @@ def _get_realtime_executor() -> ThreadPoolExecutor:
 # Inbound File Origin Tracking (echo suppression for P2P master)
 # =============================================================================
 
-# Map of absolute filepath -> (originator_cid, expiration_timestamp, authenticated).
+# Map of absolute filepath, or ``deletion_mark``/``rename_mark`` key ->
+# (originator_cid, expiration_timestamp, authenticated).
 # The master populates this map every time it writes / deletes / renames a
 # path on behalf of a peer (via HTTP POST/DELETE/PATCH).  When the watchdog
 # fires the resulting filesystem event:

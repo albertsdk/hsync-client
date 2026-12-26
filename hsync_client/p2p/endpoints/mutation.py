@@ -277,6 +277,8 @@ class _MutationEndpointsMixin(_EndpointHost):
 
         from os import rename
 
+        from hsync_client.p2p.ws.events import deletion_mark, rename_mark
+
         src_rel = _first(query, "src")
         dst_rel = _first(query, "dst")
 
@@ -305,12 +307,16 @@ class _MutationEndpointsMixin(_EndpointHost):
             if dst_parent and not Path(dst_parent).exists():
                 Path(dst_parent).mkdir(parents=True, exist_ok=True)
 
-            # Mark both paths as inbound so the master's filesystem watcher
+            # Mark the rename as inbound so the master's filesystem watcher
             # broadcasts the resulting `renamed` event with the originator
             # CID, allowing the sender to discard its own echo.  The CID is
             # only honoured on authenticated requests: without P2P_KEY any P2P
             # peer could spoof another peer's CID and suppress its events.
-            self._mark_origin(query, src_path, dst_path)
+            if src.is_symlink():
+                # The watcher reports a moved link as a deletion plus a creation.
+                self._mark_origin(query, deletion_mark(src_path), dst_path)
+            else:
+                self._mark_origin(query, rename_mark(src_path, dst_path))
 
             rename(src_path, dst_path)
 
@@ -329,6 +335,7 @@ class _MutationEndpointsMixin(_EndpointHost):
                 # A directory keeps the owner rwx floor: a peer-supplied ``000``
                 # must never lock the master out of its own storage (ADR-0026).
                 if Path(dst_path).is_dir():
+                    self._mark_origin(query, dst_path)
                     set_permissions_on_dir(dst_path, permissions)
                 else:
                     set_permissions(dst_path, permissions)
@@ -361,6 +368,8 @@ class _MutationEndpointsMixin(_EndpointHost):
 
     def _handle_delete(self, query: dict) -> None:
         """Handle file/directory deletion from client."""
+        from hsync_client.p2p.ws.events import deletion_mark
+
         if self._reject_duplicate_cid(_first(query, "cid")):
             return
 
@@ -392,12 +401,12 @@ class _MutationEndpointsMixin(_EndpointHost):
             self._send_json_response(core.HTTP_OK, {"info": "File already deleted"})
             return
 
-        # Mark the path as inbound so the resulting `deleted` event from the
+        # Mark the deletion as inbound so the resulting `deleted` event from the
         # filesystem watcher is broadcast with the originator's CID.
         # The CID is always recorded for accurate logging; only authenticated
         # CIDs are used for echo suppression (consume_inbound_origin gate).
         origin_cid = self._valid_origin(query)
-        marked = self._mark_origin(query, full_path) is not None
+        marked = self._mark_origin(query, deletion_mark(full_path)) is not None
         log.debug(
             f"[DELETE-API] delete branch: path={full_path} is_dir={is_dir} "
             f"origin_cid={origin_cid} marked={marked} p2p_key_set={bool(core.CONFIG.get('P2P_KEY'))}"

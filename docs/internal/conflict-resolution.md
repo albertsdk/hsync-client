@@ -492,6 +492,7 @@ folder here, `keep` leaves it in place.
 | **File deleted locally, changed remotely** | Tombstone logic (ADR-0003, causal) handles the absent-file branch. |
 | **File deleted remotely, changed locally** | Tombstone logic; local edit is uploaded if direction allows. A live deletion follows the same rule: a file with unsent changes is kept, also inside a deleted folder. |
 | **File moved over another synced file** | Sent as a deletion of the old path plus an upload of the new content: a rename never overwrites on the other side. |
+| **Rename back to a former name** | The version at the new path is made newer than the deletion marker it replaces, so a device that was offline and still holds that marker keeps the file. |
 | **Folder that cannot be read** | Left out of the sync until its permissions allow it: its files count neither as deleted nor as missing. |
 | **New file on both sides with same content** | `local == remote` → `in_sync` |
 | **New file on both sides, different content** | Both clocks empty → concurrent → corrected-mtime tie-break, then hash fallback. |

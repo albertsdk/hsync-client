@@ -69,7 +69,7 @@ class TestLANRequestHandlerInboundOriginMarking:
     def test_delete_marks_inbound_origin(self, server, tmp_path):
         import requests
 
-        from hsync_client.p2p.ws.events import consume_inbound_origin
+        from hsync_client.p2p.ws.events import consume_inbound_origin, deletion_mark
 
         srv, port = server
         target = tmp_path / "gone.txt"
@@ -88,12 +88,13 @@ class TestLANRequestHandlerInboundOriginMarking:
                 timeout=5,
             )
             assert response.status_code == 200
-            assert consume_inbound_origin(str(target)) == "PeerCID1123456789abcd"
+            assert consume_inbound_origin(str(target)) is None
+            assert consume_inbound_origin(deletion_mark(str(target))) == "PeerCID1123456789abcd"
 
-    def test_rename_marks_inbound_origin_for_both_paths(self, server, tmp_path):
+    def test_rename_marks_inbound_origin(self, server, tmp_path):
         import requests
 
-        from hsync_client.p2p.ws.events import consume_inbound_origin
+        from hsync_client.p2p.ws.events import consume_inbound_origin, rename_mark
 
         srv, port = server
         src = tmp_path / "src.txt"
@@ -113,8 +114,10 @@ class TestLANRequestHandlerInboundOriginMarking:
                 timeout=5,
             )
             assert response.status_code == 200
-            assert consume_inbound_origin(str(src)) == "PeerCID2123456789abcd"
-            assert consume_inbound_origin(str(dst)) == "PeerCID2123456789abcd"
+            assert consume_inbound_origin(str(src)) is None
+            assert consume_inbound_origin(str(dst)) is None
+            mark = rename_mark(str(src), str(dst))
+            assert consume_inbound_origin(mark) == "PeerCID2123456789abcd"
 
     def test_upload_ignores_cid_when_unauthenticated(self, server, tmp_path):
         """Without P2P_KEY the CID is untrusted: the upload still succeeds but
@@ -144,7 +147,7 @@ class TestLANRequestHandlerInboundOriginMarking:
         """Without P2P_KEY the delete still happens but the CID is not recorded."""
         import requests
 
-        from hsync_client.p2p.ws.events import consume_inbound_origin
+        from hsync_client.p2p.ws.events import consume_inbound_origin, deletion_mark
 
         srv, port = server
         target = tmp_path / "gone.txt"
@@ -157,13 +160,13 @@ class TestLANRequestHandlerInboundOriginMarking:
             )
             assert response.status_code == 200
             assert not target.exists()
-            assert consume_inbound_origin(str(target)) is None
+            assert consume_inbound_origin(deletion_mark(str(target))) is None
 
     def test_rename_ignores_cid_when_unauthenticated(self, server, tmp_path):
         """Without P2P_KEY the rename still happens but the CID is not recorded."""
         import requests
 
-        from hsync_client.p2p.ws.events import consume_inbound_origin
+        from hsync_client.p2p.ws.events import consume_inbound_origin, rename_mark
 
         srv, port = server
         src = tmp_path / "src.txt"
@@ -179,8 +182,7 @@ class TestLANRequestHandlerInboundOriginMarking:
             )
             assert response.status_code == 200
             assert dst.exists()
-            assert consume_inbound_origin(str(src)) is None
-            assert consume_inbound_origin(str(dst)) is None
+            assert consume_inbound_origin(rename_mark(str(src), str(dst))) is None
 
 
 class TestLANRequestHandlerRange:

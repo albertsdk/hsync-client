@@ -19,6 +19,16 @@ from hsync_client.telemetry.events import UiEventName, emit_progress
 from hsync_client.telemetry.progress import mark_delivery_if_serving, note_delivery_progress
 
 
+def deletion_mark(path: str) -> str:
+    """The key that marks the deletion of *path*, not what is written there next."""
+    return f"{path}\0deleted"
+
+
+def rename_mark(src_path: str, dst_path: str) -> str:
+    """The key that marks one rename, not a later change of either path."""
+    return f"{src_path}\0{dst_path}"
+
+
 def mark_inbound_origin(
     filepath: str,
     cid: str,
@@ -26,6 +36,10 @@ def mark_inbound_origin(
     authenticated: bool = True,
 ) -> None:
     """Record that ``filepath`` was just written/changed on behalf of ``cid``.
+
+    A deletion and a rename are recorded under :func:`deletion_mark` and
+    :func:`rename_mark`: a local change that follows on the same path is another
+    event, and with the peer's CID that peer would discard it as its own echo.
 
     ``authenticated`` controls whether the CID can be used for echo
     suppression (only on authenticated requests).  The CID is always
