@@ -21,6 +21,7 @@ from watchdog.events import (
 from hsync_client.p2p.ws.handlers import P2PMasterFileEventHandler
 from hsync_client.p2p.ws.server import P2PWebSocketServer
 from hsync_client.state import tombstones
+from hsync_client.sync.arbitration import preserve_conflict_copy
 from tests.sync_owner import patch_sync
 
 
@@ -335,6 +336,33 @@ class TestLANFileEventHandler:
         ):
             handler.on_moved(FileMovedEvent(str(src), str(dst)))
             assert tombstones.get_payload().keys() == {tombstone_key("x.jpg")}
+
+    def test_version_set_aside_by_a_conflict_is_announced_as_a_new_file(
+        self, handler, ws_server, tmp_path
+    ):
+        """As a rename, it would move the winner away on the device that sent it."""
+        src = tmp_path / "shared.txt"
+        src.write_text("loser")
+        config = {
+            "CID": "test-client",
+            "LOCAL_BUCKET": str(tmp_path),
+            "REMOTE_BUCKET": "remote",
+            "SYNC_DIRECTION": "bidirectional",
+        }
+        with (
+            patch("hsync_client.state.backend.CONFIG", config),
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
+            patch_sync("CONFIG", config),
+        ):
+            copy = preserve_conflict_copy(str(src), str(src), "test-client", side="local")
+            assert copy
+            handler.on_moved(FileMovedEvent(str(src), str(tmp_path / copy)))
+
+            event = ws_server.broadcast_sync.call_args.args[0]
+            assert ws_server.broadcast_sync.call_count == 1
+            assert event["name"] in ("created", "modified")
+            assert event["src"]["filepath"].endswith(copy)
+            assert not tombstones.get_payload()
 
     def test_in_tree_directory_rename_marks_every_vacated_file(self, handler, tmp_path):
         """Directories carry no tombstones: each vacated child needs one."""

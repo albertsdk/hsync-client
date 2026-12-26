@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, ClassVar
 
 from hsync_common.format import format_bytes
 from hsync_common.labels import ActionLabel, resolve_label
+from hsync_common.models.arbitration import is_conflicted_copy
 from hsync_common.models.dir import Dir, is_hidden_dir
 from hsync_common.models.event import Event, EventName
 from hsync_common.models.file import File, invalidate_sha256_cache, is_hidden_file
@@ -941,7 +942,8 @@ class BaseFileEventHandler(FileSystemEventHandler):
                 self._process_file_ready(dest_path, trigger="safe-save")
             return None
         echo = self._is_rename_echo(src_path, dest_path)
-        if not echo:
+        set_aside = is_conflicted_copy(dest_path) and not is_conflicted_copy(src_path)
+        if not echo and not set_aside:
             log.info(
                 f'{self._label("RENAME", src_path, dest_path)} "{src_path}" -> "{dest_path}"'
                 f"{self._cid_suffix(src_path, dest_path)}"
@@ -954,6 +956,13 @@ class BaseFileEventHandler(FileSystemEventHandler):
             return None
         if echo:
             self._invalidate_dedup(src_path)
+            return None
+        if set_aside:
+            # The version that lost a conflict made room for the winner, which takes
+            # the old path next. Sent as a rename, it would move the winner away on
+            # the devices that already hold it.
+            self._invalidate_dedup(src_path)
+            self._process_file_ready(dest_path, trigger="conflict")
             return None
         if Path(dest_path).is_symlink():
             # A symlink is replicated structurally, never as its target's bytes.

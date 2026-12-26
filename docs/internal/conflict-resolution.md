@@ -316,6 +316,8 @@ tie-break):
 When `resolve_three_way` returns `conflict_upload` (the local won the
 tie-break), the local version is uploaded and the **receiver** preserves its
 losing copy — no conflict copy is made on the client side.
+An elected p2p master announces that copy as a **new file**: announced as a
+rename, it would move the winning version away on the devices that hold it.
 
 ### Naming convention
 
