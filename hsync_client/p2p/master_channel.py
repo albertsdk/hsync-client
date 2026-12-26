@@ -10,6 +10,8 @@ events and ``_MasterChannel`` (the master's stdin command loop) extracted from
 
 import threading
 
+from hsync_common.protocol.pairing import SYNC_DIRECTION_UPLOAD_ONLY
+
 from hsync_client.cli.stdin import StdinCommandHandler
 from hsync_client.p2p.link import master_link_status
 from hsync_client.p2p.master_status import MasterSyncStatus
@@ -96,6 +98,13 @@ class _MasterChannel:
                 Backlog(pending_here=pending_here, pending_there=pending_there, held=held),
             )
 
+        def send_only_devices() -> set[str]:
+            return {
+                peer.cid
+                for peer in self._peer_manager.get_alive_peers()
+                if peer.sync_direction == SYNC_DIRECTION_UPLOAD_ONLY
+            }
+
         def reset_device_backlog() -> None:
             coordinator = get_active()
             if coordinator is not None:
@@ -109,6 +118,7 @@ class _MasterChannel:
             presence_context_provider=presence_context,
             device_backlog_callback=device_backlog,
             device_backlog_reset_callback=reset_device_backlog,
+            send_only_provider=send_only_devices,
         )
         self._reader: StdinCommandHandler | None = None
         self._stop = threading.Event()

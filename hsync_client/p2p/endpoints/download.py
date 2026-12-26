@@ -45,6 +45,7 @@ from hsync_client.telemetry.progress import (
     ProgressReporter,
     current_transfer_id,
     emit_completed_transfer,
+    emit_deferred_transfer,
     emit_failed_transfer,
     note_serving,
     progress_reporter,
@@ -111,6 +112,15 @@ class _DownloadEndpointsMixin(_EndpointHost):
         self.close_connection = True
         emit_failed_transfer("upload", display_path, reason)
 
+    def _defer_changed_serve(self, display_path: str) -> None:
+        """End a serve whose file changed: the peer fetches the new version itself.
+
+        The truncated body is the peer's signal (its checksum fails); on this side
+        the attempt is over without being a failure.
+        """
+        self.close_connection = True
+        emit_deferred_transfer("upload", display_path, attempts=1, retry_in=0.0)
+
     def _serve_range_download(
         self,
         stream: Any,
@@ -147,10 +157,11 @@ class _DownloadEndpointsMixin(_EndpointHost):
         while remaining > 0:
             chunk = stream.read(min(core._P2P_UPLOAD_CHUNK_SIZE, remaining))
             if not chunk:
-                self._abort_served_transfer(display_path, "connection lost while serving")
+                # The range was within the file when it was opened: it shrank.
+                self._defer_changed_serve(display_path)
                 return
             if not _same_open_file(opened, os.fstat(stream.fileno())):
-                self._abort_served_transfer(display_path, "file changed while serving")
+                self._defer_changed_serve(display_path)
                 return
             sent = _write_served_chunk(self.wfile, chunk, range_reporter, sent)
             _throttle_upload(len(chunk))
@@ -208,11 +219,14 @@ class _DownloadEndpointsMixin(_EndpointHost):
             if tail:
                 self._write_chunk(tail)
             self._end_chunked()
-        except (_ServedFileChanged, OSError):
+        except _ServedFileChanged:
+            self._defer_changed_serve(display_path)
+            return
+        except OSError as exc:
             # The headers are gone, so a truncated body is the only failure signal
             # left: the receiver rejects it on the checksum and the next cycle
             # retries the file.
-            self._abort_served_transfer(display_path, "file changed while serving")
+            self._abort_served_transfer(display_path, f"serving failed: {exc}")
             return
         emit_completed_transfer("upload", display_path, file_size)
 
@@ -241,12 +255,12 @@ class _DownloadEndpointsMixin(_EndpointHost):
             if not chunk:
                 break
             if not _same_open_file(opened, os.fstat(stream.fileno())):
-                self._abort_served_transfer(display_path, "file changed while serving")
+                self._defer_changed_serve(display_path)
                 return
             sent = _write_served_chunk(self.wfile, chunk, identity_reporter, sent)
             _throttle_upload(len(chunk))
         if not _same_open_file(opened, os.fstat(stream.fileno())):
-            self._abort_served_transfer(display_path, "file changed while serving")
+            self._defer_changed_serve(display_path)
         else:
             # Completed identity serve: report the outgoing transfer so the
             # serving side's Sent counter (files and bytes) updates.

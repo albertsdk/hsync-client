@@ -17,7 +17,7 @@ import json
 import secrets
 import sqlite3
 import threading
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -183,11 +183,13 @@ class ShareComparison:
     ``holders`` how many live devices hold each identity (per-file coverage) and
     ``devices`` the per-device backlog. One consistent snapshot: a device joining
     or republishing mid-read cannot split the union from the tallies.
+    ``send_only_holders`` is the part of ``holders`` that are send-only devices.
     """
 
     devices: tuple[DeviceShareView, ...]
     held: dict[tuple[str, str], int]
     holders: dict[tuple[str, str], int]
+    send_only_holders: dict[tuple[str, str], int]
 
 
 def default_p2p_inventory_path(bucket: str) -> Path:
@@ -877,7 +879,11 @@ class P2PInventoryStore:
             rows = self._conn.execute(sql).fetchall()
         return tuple(str(row["cid"]) for row in rows)
 
-    def compare_share(self, local_identities: Iterable[tuple[str, str]]) -> ShareComparison:
+    def compare_share(
+        self,
+        local_identities: Iterable[tuple[str, str]],
+        send_only: Collection[str] = frozenset(),
+    ) -> ShareComparison:
         """Read every live device's inventory against the local identities.
 
         One query for the whole store, folded in memory into the union, the
@@ -912,6 +918,7 @@ class P2PInventoryStore:
             tallies: dict[str, list[int]] = {cid: [0, 0, 0] for cid in cids}
             held: dict[tuple[str, str], int] = {}
             holders: dict[tuple[str, str], int] = {}
+            send_only_holders: dict[tuple[str, str], int] = {}
             rows = self._conn.execute(
                 """
                 SELECT h.cid, h.path, h.sha256, h.size
@@ -929,6 +936,8 @@ class P2PInventoryStore:
                 identity = (str(row["path"]), str(row["sha256"]))
                 held.setdefault(identity, int(row["size"]))
                 holders[identity] = holders.get(identity, 0) + 1
+                if cid in send_only:
+                    send_only_holders[identity] = send_only_holders.get(identity, 0) + 1
                 # The empty-directory sentinel is internal (never user content):
                 # it stays out of the per-device backlog, so a device that
                 # already holds every user file reports no pending transfer.
@@ -949,7 +958,9 @@ class P2PInventoryStore:
             )
             for cid, (held_count, pending_here, local_held) in tallies.items()
         )
-        return ShareComparison(devices=devices, held=held, holders=holders)
+        return ShareComparison(
+            devices=devices, held=held, holders=holders, send_only_holders=send_only_holders
+        )
 
     def set_change_callback(self, callback: Callable[[], None] | None) -> None:
         """Notify *callback* whenever the committed inventory set changes.

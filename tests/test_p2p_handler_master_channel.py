@@ -96,6 +96,19 @@ class TestMasterChannel:
         channel.close()
         store.close()
 
+    def test_the_pass_learns_which_devices_only_send(self, tmp_path):
+        store = _store(tmp_path)
+        channel = _channel(store)
+        channel._peer_manager.get_alive_peers = lambda: [
+            SimpleNamespace(cid=CID_A, sync_direction="upload-only"),
+            SimpleNamespace(cid="other", sync_direction="bidirectional"),
+        ]
+
+        assert channel._status._send_only_provider() == {CID_A}
+
+        channel.close()
+        store.close()
+
     def test_retire_reports_a_pass_that_outlives_the_timeout(self, tmp_path, monkeypatch):
         """A role transition may start requester work only after the pass ends."""
         store = _store(tmp_path)

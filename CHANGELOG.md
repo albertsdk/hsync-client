@@ -39,6 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In server mode, a change made between the initial sync and the start of the real-time watch is synchronized at once instead of at the next full sync.
 - A symbolic link deleted on one device is no longer brought back by another one that reconnects or compares at that moment.
 - A P2P master no longer serves its deletion markers while recent deletions are still waiting to be recorded.
+- A file edited while a P2P master is sending it is no longer reported as a failed transfer: the other device fetches the new version.
+- A P2P master no longer waits for a send-only (`upload-only`) device to fetch files, so a file every other device holds is reported as synced.
 
 ### Security
 

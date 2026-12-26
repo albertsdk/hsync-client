@@ -12,6 +12,7 @@ at all, while the same transfers were visible on the slave side.
 from __future__ import annotations
 
 import hashlib
+import os
 from unittest.mock import patch
 
 import pytest
@@ -35,6 +36,8 @@ def events(monkeypatch):
 
     monkeypatch.setattr(progress_mod, "emit_progress", _record)
     monkeypatch.setattr(progress_mod, "emit_event", _record)
+    # Process-wide: a slave test leaves its master's CID here.
+    monkeypatch.setattr(progress_mod, "_default_peer_cid", "")
     return captured
 
 
@@ -228,6 +231,49 @@ class TestServeProgress:
         assert failed[0]["op"] == "upload"
         assert failed[0]["file"].endswith("served.bin")
         assert not [e for e in events if e["event"] == "transfer"]
+
+    @pytest.mark.parametrize(
+        ("compressed", "headers"),
+        [(False, {}), (False, {"Range": "bytes=10-"}), (True, {})],
+        ids=["identity", "range", "compressed"],
+    )
+    def test_a_file_edited_under_a_serve_is_deferred_not_failed(
+        self, server, tmp_path, events, monkeypatch, compressed, headers
+    ):
+        """The peer comes back for the new version, so nothing failed here."""
+        import http.client
+
+        from hsync_client.p2p.endpoints import download as server_mod
+
+        _, port = server
+        served = tmp_path / "edited.bin"
+        served.write_bytes(_PAYLOAD)
+        # Called after every chunk: the edit lands once the body is under way.
+        monkeypatch.setattr(server_mod, "_throttle_upload", lambda _n: os.utime(served, (0, 0)))
+
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            with patch(
+                "hsync_client.p2p.endpoints.core.CONFIG",
+                unauth_write_config(tmp_path, COMPRESSION_ENABLED=compressed),
+            ):
+                conn.request(
+                    "GET",
+                    "/api/v1/buckets/test/files/download?filename=edited.bin",
+                    headers={"Accept-Encoding": "zstd" if compressed else "identity", **headers},
+                )
+                try:
+                    conn.getresponse().read()
+                except http.client.IncompleteRead:
+                    pass  # the truncated body is the peer's signal
+        finally:
+            conn.close()
+
+        _wait_for_events(events, event="transfer_deferred", op="upload")
+        terminal = [e for e in events if e["event"] != "progress"]
+        assert [e["event"] for e in terminal] == ["transfer_deferred"]
+        assert terminal[0]["file"].endswith("edited.bin")
+        assert terminal[0]["transfer_id"]
 
 
 class TestReceivedUploadProgress:

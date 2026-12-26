@@ -26,7 +26,8 @@ the content cache is warm.
 The report is **per device**: the union answers "does any device hold this?",
 which hides which device is behind as soon as two are connected, so the pass
 emits one ``device_status`` row per live device and stamps every ``file_status``
-with its coverage (``holders`` out of ``devices``).
+with its coverage (``holders`` out of ``devices``). A send-only device never
+fetches, so it has no backlog and counts only for the files it holds.
 
 Consumers: ``hsync_client.p2p.handler`` (serving role) emits the events this
 module produces; ``hsync-desktop`` renders them (file table + sync summary).
@@ -45,6 +46,7 @@ from hsync_common.models.sentinel import is_sentinel_file
 
 from hsync_client.config.constants import RESYNC_DEFAULT
 from hsync_client.config.model import CONFIG
+from hsync_client.p2p.inventory import ShareComparison
 from hsync_client.state.sync_state import synced_at_for_relpath
 from hsync_client.sync.empty_dirs import direction_verdict, empty_dir_states
 from hsync_client.sync.folder_size import _bucket_key, emit_folder_size
@@ -167,6 +169,28 @@ def _classify_entries(
     return states, remote_like
 
 
+def _concerned_devices(
+    comparison: ShareComparison,
+    local: Iterable[LocalIdentity],
+    bucket_dir: str,
+    published: int,
+    send_only: set[str],
+) -> Callable[[str], int]:
+    """How many devices each row concerns: a send-only one only if it holds the file.
+
+    Counting it among the devices that lack the file would leave the row short of
+    full coverage for good, because it never fetches anything.
+    """
+    ignoring = sum(view.cid in send_only for view in comparison.devices)
+    if not ignoring:
+        return lambda _path: published
+    identities: dict[str, tuple[str, str]] = {path: identity for identity, path, _size in local}
+    for identity in comparison.held:
+        identities.setdefault(os.path.join(bucket_dir, identity[0]), identity)
+    holding = comparison.send_only_holders
+    return lambda path: published - ignoring + holding.get(identities.get(path, ("", "")), 0)
+
+
 class MasterSyncStatus:
     """Runs the master classification off the serving path.
 
@@ -194,6 +218,7 @@ class MasterSyncStatus:
         presence_context_provider: Callable[[], tuple[str, int]] | None = None,
         device_backlog_callback: Callable[[str, int, int, int], None] | None = None,
         device_backlog_reset_callback: Callable[[], None] | None = None,
+        send_only_provider: Callable[[], set[str]] | None = None,
     ) -> None:
         self._store_provider = store_provider
         self._log = log
@@ -207,6 +232,7 @@ class MasterSyncStatus:
         self._presence_context_provider = presence_context_provider
         self._device_backlog_callback = device_backlog_callback
         self._device_backlog_reset_callback = device_backlog_reset_callback
+        self._send_only_provider = send_only_provider or set
         self._active_comparison_id: str | None = None
         self._pending = threading.Event()
         self._stopped = threading.Event()
@@ -397,12 +423,14 @@ class MasterSyncStatus:
         expected = len(expected_ids)
         published = len(published_ids & expected_ids) if expected_ids else len(published_ids)
         missing = sorted(expected_ids - published_ids)
+        send_only = self._send_only_provider()
         if expected and missing:
             for cid in missing:
                 emit_event(
                     UiEventName.device_status,
                     comparison_id=self._active_comparison_id,
                     peer_cid=cid,
+                    receives=cid not in send_only,
                     inventory_state="pending",
                     connection="connected",
                 )
@@ -412,7 +440,9 @@ class MasterSyncStatus:
         local_files = self._local_listing()
         bucket_dir = str(CONFIG.get("LOCAL_BUCKET") or "")
         local = local_identities(local_files, bucket_dir)
-        comparison = store.compare_share(identity for identity, _path, _size in local)
+        comparison = store.compare_share(
+            (identity for identity, _path, _size in local), send_only=send_only
+        )
         direction = str(CONFIG.get("SYNC_DIRECTION", "bidirectional"))
         states, remote_like = _classify_entries(
             comparison.held,
@@ -428,7 +458,8 @@ class MasterSyncStatus:
             # the side it will not apply is reported as settled rather than as
             # work a front-end would show as pending.
             pending_here = view.pending_here if direction != "upload-only" else 0
-            pending_there = view.pending_there if direction != "download-only" else 0
+            receives = view.cid not in send_only
+            pending_there = view.pending_there if receives and direction != "download-only" else 0
             emit_event(
                 UiEventName.device_status,
                 comparison_id=self._active_comparison_id,
@@ -436,11 +467,13 @@ class MasterSyncStatus:
                 held=view.held,
                 pending_here=pending_here,
                 pending_there=pending_there,
+                receives=receives,
                 inventory_state="published",
                 connection="connected",
             )
             if self._device_backlog_callback is not None:
                 self._device_backlog_callback(view.cid, pending_here, pending_there, view.held)
+        concerned = _concerned_devices(comparison, local, bucket_dir, published, send_only)
         for state, path, size, holders in states:
             emit_event(
                 UiEventName.file_status,
@@ -449,7 +482,7 @@ class MasterSyncStatus:
                 file=path,
                 size=size,
                 holders=holders,
-                devices=published,
+                devices=concerned(path),
                 synced_at=synced_at_for_relpath(path),
             )
         # The empty directories: their sentinel never becomes a file row, so

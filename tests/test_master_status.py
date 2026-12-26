@@ -503,6 +503,43 @@ class TestMasterSyncStatus:
         ]
         assert coverage == [(1, 2)]
 
+    def test_a_send_only_device_counts_only_for_the_files_it_holds(
+        self, tmp_path, recorder, monkeypatch
+    ):
+        """It never fetches, so a file it lacks is not waiting for it."""
+        monkeypatch.setitem(CONFIG, "LOCAL_BUCKET", str(tmp_path))
+        shared = {"path": "a.bin", "sha256": DIGEST_A, "size": 4}
+        own = {"path": "own.bin", "sha256": DIGEST_B, "size": 7}
+        store = _store(tmp_path, [shared])
+        _publish(store, CID_B, [own])
+        status = self._status(
+            store,
+            [
+                _local(str(tmp_path / "a.bin"), DIGEST_A, 4),
+                _local(str(tmp_path / "own.bin"), DIGEST_B, 7),
+                _local(str(tmp_path / "new.bin"), DIGEST_A, 4),
+            ],
+            connected_provider=lambda: 2,
+            send_only_provider=lambda: {CID_B},
+        )
+
+        status.run_now()
+
+        status.stop()
+        store.close()
+        devices = {
+            payload["peer_cid"]: (payload["receives"], payload["pending_there"])
+            for name, payload in recorder.events
+            if name == "device_status"
+        }
+        assert devices == {CID_A: (True, 2), CID_B: (False, 0)}
+        coverage = {
+            Path(payload["file"]).name: (payload["holders"], payload["devices"])
+            for name, payload in recorder.events
+            if name == "file_status"
+        }
+        assert coverage == {"a.bin": (1, 1), "own.bin": (1, 2), "new.bin": (0, 1)}
+
     def test_a_device_without_a_published_inventory_blocks_the_verdict(
         self, tmp_path, recorder, monkeypatch
     ):
