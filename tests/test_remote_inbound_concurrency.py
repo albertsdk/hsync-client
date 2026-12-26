@@ -48,8 +48,8 @@ async def test_delete_is_applied_while_a_download_is_in_flight(tmp_path):
         time.sleep(0.3)
         order.append("download")
 
-    def recording_remove(path: str) -> bool:
-        removed = real_remove(path)
+    def recording_remove(path: str, *args) -> bool:
+        removed = real_remove(path, *args)
         order.append("delete")
         return removed
 
@@ -60,7 +60,7 @@ async def test_delete_is_applied_while_a_download_is_in_flight(tmp_path):
             "name": "deleted",
             "cid": "other_client",
             "bucket": "bucket",
-            "src": {"filepath": "other.txt", "sha256sum": "b" * 64},
+            "src": {"filepath": "other.txt", "sha256sum": None},
         },
     )
 

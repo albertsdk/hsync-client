@@ -4,6 +4,7 @@
 """Tests for rename handling in the unified ``event_dispatch`` module."""
 
 import os
+from unittest.mock import patch
 
 from hsync_client.remote.websocket import REMOTE_DISPATCH_CTX
 from hsync_client.sync.event_dispatch import _same_local_entry, apply_inbound_event
@@ -148,10 +149,11 @@ class TestApplyInboundRenameEvent:
 
         with (
             patch_sync("CONFIG", config),
-            patch_sync("download_file") as mock_dl,
+            patch("hsync_client.sync.event_dispatch.update_file") as update,
         ):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)
-            mock_dl.assert_called_once()
+
+        assert update.call_args.args == (event["dst"],)
 
 
 class TestRenameDestinationGuard:

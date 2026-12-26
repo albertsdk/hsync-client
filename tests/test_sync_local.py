@@ -26,7 +26,7 @@ from hsync_client.sync.deletions import (
 from hsync_client.sync.deletions import (
     _consume_emptied_deletion_override as sync_module__consume_emptied_deletion_override,
 )
-from hsync_client.sync.listings import get_files_local, push_tombstones_remote
+from hsync_client.sync.listings import DiskSnapshot, get_files_local, push_tombstones_remote
 from hsync_client.sync.paths import _tombstone_clock_dominates
 from hsync_client.sync.reconcile import get_sync_actions
 from hsync_client.sync.update import _save_conflict_copy
@@ -1187,7 +1187,7 @@ class TestEmptiedFolderDeletionOverride:
     def _plan(entries: int = 1) -> OfflineDeletionPlan:
         """An offline-deletion plan for a folder that still tracks *entries* files."""
         return OfflineDeletionPlan(
-            existing_paths=[],
+            disk=DiskSnapshot([], []),
             tracked=entries,
             present=0,
             entries=[("key", "hash", {})] * entries,
@@ -1206,7 +1206,7 @@ class TestEmptiedFolderDeletionOverride:
     def test_the_emptied_folder_is_refused_without_a_confirmation(self):
         """Nothing is minted: the drive may be gone, not the files."""
         recorder = MagicMock()
-        assert self._mint(self._plan(), recorder) == ([], False, True)
+        assert self._mint(self._plan(), recorder) == (([], []), False, True)
         recorder.assert_not_called()
 
     def test_the_confirmation_applies_the_deletion_once(self):
@@ -1214,9 +1214,9 @@ class TestEmptiedFolderDeletionOverride:
         recorder = MagicMock()
         allow_empty_folder_deletion_once()
 
-        assert self._mint(self._plan(), recorder) == ([], True, False)
+        assert self._mint(self._plan(), recorder) == (([], []), True, False)
         # Consumed: the next incident must be confirmed again.
-        assert self._mint(self._plan(), recorder) == ([], False, True)
+        assert self._mint(self._plan(), recorder) == (([], []), False, True)
         assert recorder.call_count == 1
 
     def test_a_quiet_pass_keeps_the_confirmation_armed(self):
@@ -1224,8 +1224,8 @@ class TestEmptiedFolderDeletionOverride:
         recorder = MagicMock()
         allow_empty_folder_deletion_once()
 
-        assert self._mint(self._plan(entries=0), recorder) == ([], False, False)
-        assert self._mint(self._plan(), recorder) == ([], True, False)
+        assert self._mint(self._plan(entries=0), recorder) == (([], []), False, False)
+        assert self._mint(self._plan(), recorder) == (([], []), True, False)
         assert recorder.call_count == 1
 
 

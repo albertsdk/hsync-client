@@ -45,7 +45,13 @@ from hsync_client.sync.deletions import (
     simulate_cycle_tombstones,
 )
 from hsync_client.sync.folder_size import emit_folder_size
-from hsync_client.sync.listings import get_files_local, get_files_remote, get_tombstones_remote
+from hsync_client.sync.listings import (
+    DiskSnapshot,
+    _outside_unreadable,
+    get_files_local,
+    get_files_remote,
+    get_tombstones_remote,
+)
 from hsync_client.sync.maintenance import bucket_availability
 from hsync_client.sync.reconcile import get_sync_actions
 from hsync_client.sync.sentinels import ensure_hsynckeep_files
@@ -206,8 +212,8 @@ def _emit_blocked_transfers(blocked: list[SyncAction], log) -> None:
 
 def _plan_preview_tombstones(
     remote_files: list[dict],
-) -> dict[str, dict]:
-    """Return the marker view the run would plan against, reporting both guards.
+) -> tuple[dict[str, dict], DiskSnapshot]:
+    """Return the marker view and the disk snapshot the run would plan against.
 
     Combines the local markers, the remote ones and the markers the run would
     mint for offline-detected deletions (in memory, never persisted), so the
@@ -233,9 +239,10 @@ def _plan_preview_tombstones(
             local=offline_plan.tracked,
             side="remote",
         )
-    return simulate_cycle_tombstones(
+    markers = simulate_cycle_tombstones(
         get_tombstones_remote(), offline_plan, guard_tripped=outgoing_blocked
     )
+    return markers, offline_plan.disk
 
 
 def _report_preview_deletions(
@@ -336,7 +343,8 @@ def _run_preview(log) -> bool:
         # Plan with the markers the run would converge to, not only the remote
         # ones: a file deleted while the engine was stopped becomes a remote
         # deletion in the run, and the confirmation must not promise a download.
-        tombstones = _plan_preview_tombstones(remote_files)
+        tombstones, disk = _plan_preview_tombstones(remote_files)
+        remote_files = _outside_unreadable(remote_files, disk)
         p2p_mode = CONFIG.get("P2P_MODE", False)
         not_applied: list[SyncAction] = []
         sync_actions = get_sync_actions(

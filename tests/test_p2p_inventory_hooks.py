@@ -160,7 +160,10 @@ async def test_inbound_rename_and_delete_update_explicit_observer(tmp_path: Path
         "src": {"filepath": "source.txt", **attrs},
         "dst": {"filepath": "dest.txt", **attrs},
     }
-    delete_event = {"name": "deleted", "src": {"filepath": "dest.txt", **attrs}}
+    delete_event = {
+        "name": "deleted",
+        "src": {"filepath": "dest.txt", **attrs, "sha256sum": None},
+    }
 
     with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
         await apply_inbound_event(rename_event, context)

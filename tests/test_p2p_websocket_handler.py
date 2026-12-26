@@ -5,6 +5,7 @@ Tests for P2P file event handler (master side) functionality.
 from unittest.mock import MagicMock, patch
 
 import pytest
+from hsync_common.models.tombstone import tombstone_key
 from watchdog.events import (
     DirCreatedEvent,
     DirDeletedEvent,
@@ -18,6 +19,7 @@ from watchdog.events import (
 
 from hsync_client.p2p.ws.handlers import P2PMasterFileEventHandler
 from hsync_client.p2p.ws.server import P2PWebSocketServer
+from hsync_client.state import tombstones
 from tests.sync_owner import patch_sync
 
 
@@ -326,15 +328,12 @@ class TestLANFileEventHandler:
         src.rename(dst)
 
         with (
-            patch.object(handler, "_on_deleted") as marker,
+            patch("hsync_client.state.backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
             patch.object(handler, "_make_event", return_value=MagicMock()),
             patch.object(handler, "_broadcast_event"),
-            patch_sync("File") as mock_file,
         ):
-            mock_file.get.return_value = MagicMock()
             handler.on_moved(FileMovedEvent(str(src), str(dst)))
-
-        marker.assert_called_once_with(str(src), is_directory=False)
+            assert tombstones.get_payload().keys() == {tombstone_key("x.jpg")}
 
     def test_in_tree_directory_rename_marks_every_vacated_file(self, handler, tmp_path):
         """Directories carry no tombstones: each vacated child needs one."""
@@ -346,17 +345,15 @@ class TestLANFileEventHandler:
         old_dir.rename(new_dir)
 
         with (
-            patch.object(handler, "_on_deleted") as marker,
+            patch("hsync_client.state.backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
             patch.object(handler, "_make_event", return_value=MagicMock()),
             patch.object(handler, "_broadcast_event"),
-            patch_sync("Dir") as mock_dir,
         ):
-            mock_dir.get.return_value = MagicMock()
             handler.on_moved(DirMovedEvent(str(old_dir), str(new_dir)))
-
-        marked = {call.args[0] for call in marker.call_args_list}
-        assert marked == {str(old_dir / "a.txt"), str(old_dir / "b.txt")}
-        assert all(call.kwargs["is_directory"] is False for call in marker.call_args_list)
+            assert tombstones.get_payload().keys() == {
+                tombstone_key("old/a.txt"),
+                tombstone_key("old/b.txt"),
+            }
 
     def test_in_tree_symlink_rename_publishes_the_link(self, handler, tmp_path):
         """A renamed symlink is replicated as a link, never as its target's bytes."""
@@ -388,8 +385,8 @@ class TestLANFileEventHandler:
         """
         from hsync_common.models.tombstone import tombstone_key
 
-        from hsync_client.p2p.ws.events import _record_deletion_marker
         from hsync_client.state import tombstones as ts_mod
+        from hsync_client.state.lineage import record_deletions
         from hsync_client.sync.paths import _tombstone_clock_dominates
 
         cid = "TestMaster12345678901"
@@ -398,7 +395,7 @@ class TestLANFileEventHandler:
             patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch("hsync_client.state.backend.CONFIG", config),
         ):
-            _record_deletion_marker(str(tmp_path / "x.jpg"))
+            record_deletions([str(tmp_path / "x.jpg")])
             entry = ts_mod.get_payload()[tombstone_key("x.jpg")]
 
         assert entry["vclock"] == {cid: 2}

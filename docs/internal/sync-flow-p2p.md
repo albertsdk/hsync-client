@@ -92,8 +92,10 @@ happened while the slave was not watching (both sides advertise the same
 SHA-256 and size, and the request carries the expected checksum). A peer that
 learns about a rename afterwards as "delete the old path + download the new
 one" applies it as a local move, so no peer downloads the file either. The
-master's watcher records the vacated path's deletion marker and its version
-store carries the clock to the new path — a rename is not a content edit.
+master records the vacated path's deletion marker and its version store carries
+the clock to the new path — a rename is not a content edit. A move over a file
+that is already synced is sent as a deletion plus an upload instead, because the
+master refuses a rename that would overwrite.
 
 ## 6. Deleting a folder
 

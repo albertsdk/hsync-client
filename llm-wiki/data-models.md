@@ -41,7 +41,7 @@ and persistence is one flush per sync.
   a stale ancestor; a concurrent local edit is an intentional re-creation and is kept.
 - **A marker is minted by every path that removes a name** (delete incl. files under a deleted dir, move out,
   file rename, every file vacated by a directory rename —
-  `hsync_client/sync/file_event_handler.py::BaseFileEventHandler._mark_dir_rename_vacated`); directories
+  `hsync_client/state/lineage.py::record_dir_rename`); directories
   themselves carry none. The clock starts from the stored version (or this node's first tick) and is ticked
   once, so a peer that downloaded the advertised version gets a dominating marker and removes the old path.
 - **Pre-commit re-validation of transfers**: the watcher mints markers immediately, so a download/delta commit

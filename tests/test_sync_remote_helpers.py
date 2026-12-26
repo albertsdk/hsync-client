@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from requests import RequestException
 
-from hsync_client.runtime.errors import AuthenticationError, NetworkError
+from hsync_client.runtime.errors import AuthenticationError, NetworkError, ServerError
 from hsync_client.sync.directories import _create_missing_local_dirs, _post_missing_remote_dirs
 from hsync_client.sync.listings import _get_single_file_metadata, get_tombstones_remote
 from tests.sync_owner import patch_sync
@@ -52,6 +52,13 @@ def test_tombstones_success_returns_the_mapping():
 
 def test_an_unavailable_endpoint_degrades_to_empty():
     assert _get_tombstones(_response(404, [])) == {}
+
+
+@pytest.mark.parametrize("status", [429, 500, 503])
+def test_a_failed_tombstone_request_stops_the_cycle(status):
+    """Planned without the markers, a cycle uploads back what was deleted elsewhere."""
+    with pytest.raises(ServerError):
+        _get_tombstones(_response(status))
 
 
 def test_a_non_mapping_payload_is_ignored():

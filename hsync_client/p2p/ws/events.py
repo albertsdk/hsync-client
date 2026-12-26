@@ -91,60 +91,18 @@ def peek_inbound_origin(filepath: str) -> str | None:
 # =============================================================================
 
 
-def _record_deletion_marker(src_path: str) -> None:
-    """Record a causal deletion marker and drop the path's merge base.
-
-    Shared chokepoint for deletions, used by the master's ``_on_deleted`` and
-    by the slave's watcher. The marker must survive locally even when the
-    transport is unavailable: the P2P master can be offline while a slave
-    deletes, and a slave can be unreachable while the master records. The
-    marker inherits the stored version clock and the recorded content hash
-    (``base_hash``), and is ticked by this peer BEFORE the merge-base entry is
-    cleared, so both delete-vs-recreate and delete-vs-delete resolve causally
-    (ADR-0003). The content hash lets a remote copy of the deleted file be
-    recognised and removed instead of being re-downloaded (resurrection guard).
-    Best-effort: a failure must never break event propagation.
-    """
-    try:
-        from hsync_client.state.sync_state import clear_base, flush, get_base_hash, get_vclock
-        from hsync_client.state.tombstones import record_deletion
-
-        cid = str(runtime.CONFIG.get("CID") or "") or None
-        prev_vclock = get_vclock(src_path)
-        if prev_vclock is None and cid:
-            # This node may only ever serve a path it owns, so it never recorded
-            # a clock for it. Peers pinned the version it advertised, which for
-            # an unrecorded path is this node's first tick; start from that so
-            # the marker (ticked below) dominates what they stored, instead of
-            # colliding with it and letting them resurrect the file.
-            prev_vclock = {cid: 1}
-
-        # Causal provenance (ADR-0003): the marker inherits the path's recorded
-        # clock and content hash and is ticked by this peer BEFORE the
-        # merge-base entry is cleared below.
-        record_deletion(
-            src_path,
-            sha256sum=get_base_hash(src_path),
-            origin_cid=cid,
-            prev_vclock=prev_vclock,
-        )
-        clear_base(src_path)
-        flush()
-    except Exception as e:  # pragma: no cover - defensive
-        log.debug(f"Could not record tombstone for {src_path}: {e}")
-
-
 def _attach_effective_version(entity, abs_path: str) -> None:
     """Attach the effective causal version to a File entity (in place).
 
     Only File entities carry a ``version`` field; Dir/Symlink are skipped. The
     version is resolved via ``sync_state.local_version_for_compare`` (pure: no
-    store mutation) so the broadcast advertises an honest clock (ADR-0022).
+    store mutation) so the broadcast advertises an honest clock (ADR-0022). A
+    deletion already names the version it removed, which is kept.
     """
     from hsync_common.models.file import File as _File
     from hsync_common.models.version import version_info_from_mapping
 
-    if not isinstance(entity, _File):
+    if not isinstance(entity, _File) or entity.version is not None:
         return
     try:
         from hsync_client.state.sync_state import local_version_for_compare

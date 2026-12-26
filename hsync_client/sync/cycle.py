@@ -56,7 +56,12 @@ from hsync_client.sync.directories import (
     sweep_empty_local_dirs,
 )
 from hsync_client.sync.failures import _reset_permanent_failures
-from hsync_client.sync.listings import _collect_listings, _retain_merge_bases, get_dirs_remote
+from hsync_client.sync.listings import (
+    _collect_listings,
+    _outside_unreadable,
+    _retain_merge_bases,
+    get_dirs_remote,
+)
 from hsync_client.sync.maintenance import (
     _cleanup_partial_files,
     _warn_disk_reserve,
@@ -509,7 +514,8 @@ async def sync(
         local_files, remote_files = _collect_listings(inventory_observer)
         local_files, remote_files = _drop_case_collisions(local_files, remote_files)
 
-        existing_paths, tombstones, outgoing_guard_tripped = _reconcile_tombstones(remote_files)
+        disk, tombstones, outgoing_guard_tripped = _reconcile_tombstones(remote_files)
+        remote_files = _outside_unreadable(remote_files, disk)
 
         if outgoing_guard_tripped:
             # The offline-detected deletions on this folder tripped the guard: the
@@ -547,7 +553,7 @@ async def sync(
 
         log.info(f"Sync actions: {len(sync_actions)} files to process")
 
-        _retain_merge_bases(local_files, existing_paths)
+        _retain_merge_bases(local_files, disk)
 
         partition = _partition_sync_actions(sync_actions)
 

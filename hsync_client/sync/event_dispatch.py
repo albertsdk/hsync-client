@@ -21,8 +21,10 @@ per-path ordering and bounded concurrency of the applied events live in
 from __future__ import annotations
 
 import asyncio
+import os
 import threading
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from os import readlink
 from os.path import samefile
@@ -49,12 +51,18 @@ from hsync_client.config.constants import HSYNCKEEP_FILENAME
 from hsync_client.config.model import CONFIG, deletions_are_kept
 from hsync_client.p2p.inventory import NOOP_INVENTORY_OBSERVER, InventoryObserver
 from hsync_client.p2p.sources import P2PSourceResolver
-from hsync_client.runtime.errors import DownloadPostponedError
+from hsync_client.state import sync_state
+from hsync_client.state.lineage import (
+    files_under,
+    record_deletions,
+    record_dir_rename,
+    record_rename,
+)
+from hsync_client.sync.inbound_echo import InboundEchoes
 from hsync_client.sync.paths import _in_subdir_rel
 from hsync_client.sync.trash import delete_local_file, delete_local_tree, store_for_local_bucket
 from hsync_client.sync.update import materialize_symlink_preserving, update_dir, update_file
 from hsync_client.telemetry.events import UiEventName, emit_event
-from hsync_client.transfer.download import download_file
 from hsync_client.utils.cid import cid_suffix
 from hsync_client.utils.fs_ops import (
     remove_with_retry,
@@ -68,7 +76,25 @@ from hsync_client.utils.paths import (
 )
 
 
-def _remove_locked(filepath: str) -> bool:
+def _holds_unsent_edit(filepath: str, deleted_hash: object = None) -> bool:
+    """Whether *filepath* holds content no peer has: deleting it would lose the edit.
+
+    The known content is the last one both sides agreed on and the one the peer
+    says it deleted. A path without either gives nothing to compare.
+    """
+    path = Path(filepath)
+    if path.name == HSYNCKEEP_FILENAME or path.is_symlink() or not path.is_file():
+        return False
+    synced = sync_state.get_synced_hash(filepath)
+    known = {h.lower() for h in (synced, deleted_hash) if isinstance(h, str) and h}
+    if not known and sync_state.get_base_hash(filepath) is None:
+        return False
+    current = File.get(filepath)
+    # No coherent snapshot: a program is still writing the file.
+    return current is None or (current.sha256sum or "").lower() not in known
+
+
+def _remove_locked(filepath: str, ctx: EventDispatchContext, deleted_hash: object = None) -> bool:
     """Park the bytes of *filepath*, then remove it, under its per-path lock.
 
     Re-checks existence inside the lock so a concurrent transfer that just
@@ -76,11 +102,44 @@ def _remove_locked(filepath: str) -> bool:
     a real directory entry and is removed too. The bytes go to the device-local
     trash first (ADR-0056): a deletion applied from an inbound event must stay as
     recoverable as one the periodic cycle applies.
+
+    Returns:
+        False when the file holds an edit no peer has: it is kept, and the next
+        reconcile uploads it (add-wins, ADR-0003).
     """
     with path_lock(filepath):
         if path_present(filepath):
-            return delete_local_file(store_for_local_bucket(CONFIG), filepath)
-    return False
+            if _holds_unsent_edit(filepath, deleted_hash):
+                log.info(f'{_tag("SKIP")} Not deleting "{filepath}": it has unsent changes')
+                return False
+            if ctx.echoes is not None:
+                ctx.echoes.record_delete(filepath, is_directory=False)
+            delete_local_file(store_for_local_bucket(CONFIG), filepath)
+            record_deletions([filepath], tracked_only=True)
+    return True
+
+
+def _remove_tree(root: str, ctx: EventDispatchContext) -> bool:
+    """Remove the tree at *root*, parking its files (ADR-0056).
+
+    Returns:
+        False when some files stay because they hold edits no peer has.
+    """
+    files = files_under(root)
+    if any(_holds_unsent_edit(path) for path in files):
+        for path in files:
+            if _remove_locked(path, ctx):
+                ctx.inventory_observer.remove_file(path)
+        for directory, _dirs, _files in os.walk(root, topdown=False):
+            with suppress(OSError):  # still holds a kept file
+                os.rmdir(directory)
+        return False
+    if ctx.echoes is not None:
+        ctx.echoes.record_delete(root, is_directory=True)
+    delete_local_tree(store_for_local_bucket(CONFIG), root)
+    rmtree(root)
+    record_deletions(files, tracked_only=True)
+    return True
 
 
 class _DirDedup:
@@ -133,17 +192,9 @@ class EventDispatchContext:
             to suppress the self-induced watchdog event.
         unmark_receiving: Optional callback invoked after a local write
             to release the suppression.
-        record_inbound_rename: Optional callback invoked after a local
-            rename with the exact ``(src_path, dst_path)`` pair, so a
-            later watchdog echo returning a 404 from the master can be
-            recognised as benign rather than a real divergence.
-        record_inbound_delete: Optional callback invoked with the confined
-            absolute directory path before a recursive delete is applied on
-            behalf of an inbound event. ``rmtree`` marks only the tree root
-            for echo suppression, so the applying node's own watcher fires
-            ``deleted`` events for every descendant; the callback lets the
-            caller recognise those echoes as benign (same pattern as the
-            inbound-rename echo cache).
+        echoes: Optional record of the renames and deletions about to be applied,
+            so the transport's own watcher can recognise the events they cause
+            (``hsync_client/sync/inbound_echo.py``).
         record_inbound_dir: Optional callback invoked with the confined
             absolute path of every directory this node *materialised* on behalf
             of an inbound event. The watcher's ``created`` event for that mkdir
@@ -176,8 +227,7 @@ class EventDispatchContext:
 
     mark_receiving: Callable[[str], None] | None = None
     unmark_receiving: Callable[[str], None] | None = None
-    record_inbound_rename: Callable[[str, str], None] | None = None
-    record_inbound_delete: Callable[[str], None] | None = None
+    echoes: InboundEchoes | None = None
     record_inbound_dir: Callable[[str], None] | None = None
     record_inbound_dir_mode: Callable[[str], None] | None = None
     settle_inbound_dir: Callable[[str], None] | None = None
@@ -548,28 +598,16 @@ async def _apply_rename(
         dst_local = _confined_local(dst.get("filepath"), EventName.renamed.value)
         if src_local is None or dst_local is None:
             return
-        dst_file = File.from_dict(dst, CONFIG["LOCAL_BUCKET"], False)
-
-        def recover() -> None:
-            try:
-                if ctx.inventory_observer is NOOP_INVENTORY_OBSERVER and not ctx.source_resolver:
-                    download_file(dst_file)
-                else:
-                    download_file(
-                        dst_file,
-                        inventory_observer=ctx.inventory_observer,
-                        source_resolver=ctx.source_resolver,
-                        refresh_peer_sources=ctx.source_resolver is not None,
-                    )
-            except DownloadPostponedError as exc:
-                log.debug(str(exc))
-
         await _rename_path(
             src_local,
             dst_local,
             ctx,
             is_directory=False,
-            recover=recover,
+            recover=lambda: update_file(
+                dst,
+                inventory_observer=ctx.inventory_observer,
+                source_resolver=ctx.source_resolver,
+            ),
             origin_cid=origin_cid,
         )
 
@@ -634,13 +672,19 @@ async def _rename_path(
                 return
             log.info(f'{_tag("RENAME")} "{src_path}" -> "{dst_path}"{cid_suffix(origin_cid)}')
             _ensure_parent_dir(dst_path)
+            if ctx.echoes is not None:
+                ctx.echoes.record_rename(src_path, dst_path, is_directory)
             await asyncio.to_thread(replace_with_retry, src_path, dst_path)
             # Emit only after the rename is applied: consumers that observe the
             # filesystem (e.g. the desktop reading the destination mtime) must
             # see the file at its new path, not a transient missing state.
             emit_event(UiEventName.rename, src=src_path, dst=dst_path)
-            if ctx.record_inbound_rename:
-                ctx.record_inbound_rename(src_path, dst_path)
+            await asyncio.to_thread(
+                record_dir_rename if is_directory else record_rename,
+                src_path,
+                dst_path,
+                confirmed=True,
+            )
             if is_directory:
                 ctx.inventory_observer.rename_prefix(src_path, dst_path)
             else:
@@ -673,28 +717,19 @@ async def _apply_delete(src: dict, ctx: EventDispatchContext, origin_cid: object
         # later with the same permissions would be wrongly skipped as a no-op.
         if ctx.dir_dedup is not None:
             ctx.dir_dedup.forget(local)
-        # Record the recursive delete BEFORE rmtree: the mark above only
-        # covers the tree root, so the applying node's own watcher will still
-        # fire `deleted` events for every descendant removed by rmtree. The
-        # callback lets the caller (P2P slave) recognise those descendant
-        # events as echoes and not re-send them to the master.
-        if ctx.record_inbound_delete is not None:
-            ctx.record_inbound_delete(local)
         _mark(ctx, local)
-        store = store_for_local_bucket(CONFIG)
         try:
             if path_present(local):
                 log.info(f'{_tag("DELETE")} "{local}"{cid_suffix(origin_cid)}')
-                emit_event(UiEventName.transfer, op="delete", file=local)
                 if Path(local).is_symlink():
                     # A symlinked directory arrives as a LINK entry: remove
                     # the link, never descend into its target.
+                    if ctx.echoes is not None:
+                        ctx.echoes.record_delete(local, is_directory=False)
                     await asyncio.to_thread(remove_with_retry, local)
-                else:
-                    # Park what the tree holds before removing it: a folder a peer
-                    # deleted must be as recoverable as a single file (ADR-0056).
-                    await asyncio.to_thread(delete_local_tree, store, local)
-                    await asyncio.to_thread(rmtree, local, False)
+                elif not await asyncio.to_thread(_remove_tree, local, ctx):
+                    return
+                emit_event(UiEventName.transfer, op="delete", file=local)
             else:
                 # The path is already absent locally: this is a benign echo
                 # (the originator deleted it, or a peer's delete converged
@@ -715,9 +750,10 @@ async def _apply_delete(src: dict, ctx: EventDispatchContext, origin_cid: object
         _mark(ctx, local)
         try:
             if path_present(local):
+                if not await asyncio.to_thread(_remove_locked, local, ctx, src.get("sha256sum")):
+                    return
                 log.info(f'{_tag("DELETE")} "{local}"{cid_suffix(origin_cid)}')
                 emit_event(UiEventName.transfer, op="delete", file=local)
-                await asyncio.to_thread(_remove_locked, local)
                 if Path(local).name == HSYNCKEEP_FILENAME:
                     parent = str(Path(local).parent)
                     if safe_rmdir_if_empty(parent):

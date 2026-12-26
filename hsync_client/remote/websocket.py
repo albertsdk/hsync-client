@@ -22,6 +22,7 @@ from asyncio import (
 )
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
+from dataclasses import replace
 from functools import partial
 from json import JSONDecodeError, dumps, loads
 from random import uniform
@@ -59,6 +60,7 @@ from hsync_client.sync.cycle_state import log_initial_sync_start
 from hsync_client.sync.event_dispatch import EventDispatchContext
 from hsync_client.sync.event_queue import EventQueue
 from hsync_client.sync.file_event_handler import BaseFileEventHandler
+from hsync_client.sync.inbound_echo import InboundEchoes
 from hsync_client.sync.inbound_queue import InboundEventQueue
 from hsync_client.sync.watcher import WatcherManager
 from hsync_client.telemetry.events import (
@@ -295,7 +297,9 @@ async def remote_events() -> float:
         session_started = monotonic()
         try:
             # Main event loop - process incoming WebSocket messages
-            await _process_remote_events(websocket, bucket)
+            await _process_remote_events(
+                websocket, bucket, replace(REMOTE_DISPATCH_CTX, echoes=event_handler.echoes)
+            )
         except ConnectionClosed as e:
             # WebSocket connection was closed. ``ConnectionClosed.reason`` is
             # deprecated since websockets 13.1; read the received close frame.
@@ -324,10 +328,9 @@ async def remote_events() -> float:
         return monotonic() - session_started
 
 
-# Inbound dispatch context for Remote sync: no slave-handler echo
-# suppression is needed (the watcher uses CID-based filtering), and a
-# missing rename source is recovered by fetching the destination from
-# the server.
+# Inbound dispatch context for Remote sync: a missing rename source is recovered
+# by fetching the destination from the server. Each connection adds the echo
+# record of its own watcher.
 REMOTE_DISPATCH_CTX = EventDispatchContext(
     recover_on_missing_rename_src=True,
 )
@@ -667,6 +670,7 @@ class RemoteFileEventHandler(BaseFileEventHandler):
             watcher: Optional WatcherManager for dynamic subdirectory watching.
         """
         super().__init__(watcher=watcher)
+        self.echoes = InboundEchoes()
         self.websocket = websocket
         self.loop = loop
         self.event_queue = event_queue

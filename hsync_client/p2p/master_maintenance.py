@@ -70,13 +70,13 @@ def local_reconcile() -> None:
         return
 
     _cleanup_partial_files()
-    existing_paths, _minted, guard_tripped = mint_missing_base_deletions()
+    disk, _minted, guard_tripped = mint_missing_base_deletions()
     if guard_tripped:
         return
     # The ignore-agnostic snapshot is the retention input: every path still on
     # disk keeps its merge base and a path that is gone drops it. Passing it as
     # the path set (no listing) keeps the pass to the walks it already pays for.
-    _retain_merge_bases([], existing_paths)
+    _retain_merge_bases([], disk)
     ensure_hsynckeep_files()
 
 

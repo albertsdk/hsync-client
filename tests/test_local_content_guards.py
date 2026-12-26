@@ -292,3 +292,147 @@ def test_the_p2p_master_keeps_an_edited_file_a_peer_replaces_with_a_link(bucket)
     assert response.status_code == 201
     assert (bucket / "doc.txt").is_symlink()
     assert b"MY DOC" in _contents(bucket)
+
+
+def _track(path: Path, data: bytes, clock: int = 1) -> Path:
+    """Write *path* and record it as agreed with the other side."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _write(path, data)
+    sync_state.merge_and_record(str(path), _sha(data), {PEER: clock})
+    return path
+
+
+async def _inbound(event: dict, download: MagicMock | None = None) -> None:
+    from hsync_client.remote.websocket import REMOTE_DISPATCH_CTX
+    from hsync_client.sync.event_dispatch import apply_inbound_event
+
+    with (
+        patch("hsync_client.transfer.download.get", return_value=download),
+        patch("hsync_client.transfer.download.get_ssl_verify", return_value=False),
+    ):
+        await apply_inbound_event({"cid": PEER, **event}, REMOTE_DISPATCH_CTX)
+
+
+async def test_an_event_on_the_old_content_keeps_the_unsent_edit(bucket):
+    """A peer's chmod carries the content the local edit was made from."""
+    target = _track(bucket / "a.txt", b"base")
+    target.write_bytes(b"unsent edit")
+
+    await _inbound({"name": "modified", "src": _entry("a.txt", b"base", 2)}, _response(b"base"))
+
+    assert target.read_bytes() == b"unsent edit"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any directory")
+async def test_an_unreadable_folder_is_not_a_deletion(bucket):
+    """Nothing in it is deleted elsewhere, downloaded again, or forgotten."""
+    from hsync_client.sync.deletions import plan_offline_deletions
+
+    _track(bucket / "keep.txt", b"k")
+    hidden = _track(bucket / "private" / "f.txt", b"x")
+    gone = _track(bucket / "gone.txt", b"g")
+    gone.unlink()
+    remote = [
+        _entry("keep.txt", b"k", 1),
+        _entry("private/f.txt", b"newer", 2),
+        _entry("gone.txt", b"g", 1),
+    ]
+    hidden.parent.chmod(0)
+    try:
+        plan = plan_offline_deletions(remote)
+        assert plan_offline_deletions().entries == []
+        with (
+            patch("hsync_client.utils.http.http_delete") as delete,
+            patch("hsync_client.utils.http.get_ssl_verify", return_value=False),
+            patch("hsync_client.transfer.download.get") as download,
+        ):
+            await _cycle(remote)
+    finally:
+        hidden.parent.chmod(0o755)
+
+    assert [key for key, _hash, _clock in plan.entries] == [tombstone_key("gone.txt")]
+    assert [call.kwargs["data"]["filename"] for call in delete.call_args_list] == ["gone.txt"]
+    download.assert_not_called()
+    assert hidden.read_bytes() == b"x"
+    assert sync_state.get_base_hash(str(hidden)) == _sha(b"x")
+
+
+@pytest.mark.parametrize(
+    ("deleted_hash", "kept"),
+    [(_sha(b"base"), True), (None, True), (_sha(b"unsent edit"), False)],
+    ids=["the-old-version", "unnamed", "this-very-content"],
+)
+async def test_an_inbound_deletion_keeps_the_unsent_edit(bucket, deleted_hash, kept):
+    target = _track(bucket / "a.txt", b"base")
+    target.write_bytes(b"unsent edit")
+
+    await _inbound({"name": "deleted", "src": {"filepath": "a.txt", "sha256sum": deleted_hash}})
+
+    assert target.exists() is kept
+
+
+async def test_an_inbound_folder_deletion_keeps_only_the_unsent_edits(bucket):
+    edited = _track(bucket / "d" / "sub" / "edited.txt", b"base")
+    _track(bucket / "d" / "same.txt", b"same")
+    _track(bucket / "d" / "other" / "same.txt", b"same")
+    edited.write_bytes(b"unsent edit")
+
+    await _inbound({"name": "deleted", "src": {"path": "d", "permissions": "755"}})
+
+    assert [p for p in (bucket / "d").rglob("*") if p.is_file()] == [edited]
+    assert not (bucket / "d" / "other").exists()
+
+
+@pytest.mark.parametrize("src", [{"filepath": "d/a.txt"}, {"path": "d"}], ids=["file", "folder"])
+async def test_a_file_recreated_after_an_inbound_deletion_is_a_new_version(bucket, src):
+    """Same bytes, same path: still not the version the peer deleted."""
+    from hsync_client.sync.paths import _tombstone_clock_dominates
+
+    target = _track(bucket / "d" / "a.txt", b"v1")
+
+    await _inbound({"name": "deleted", "src": src})
+    assert not target.exists()
+    _write(bucket / "again.txt", b"v1")
+    target.parent.mkdir(exist_ok=True)
+    (bucket / "again.txt").rename(target)
+
+    version = sync_state.local_version_for_compare(str(target), _sha(b"v1"))
+    assert version is not None
+    peer_marker = {"vclock": {PEER: 2}}
+    assert not _tombstone_clock_dominates(peer_marker, version["vclock"])
+
+
+async def test_a_touch_and_a_chmod_in_one_event_both_apply(bucket):
+    target = _track(bucket / "a.txt", b"v1")
+    target.chmod(0o644)
+    event = {**_entry("a.txt", b"v1", 5), "permissions": "600", "mtime": 90000}
+
+    await _inbound({"name": "modified", "src": event})
+
+    assert target.stat().st_mtime == 90000
+    assert target.stat().st_mode & 0o777 == 0o600
+
+
+async def test_a_rename_of_a_missing_file_downloads_the_destination(bucket):
+    event = {
+        "name": "renamed",
+        "src": {"filepath": "never-here.txt"},
+        "dst": _entry("b.txt", b"remote", 2),
+    }
+
+    await _inbound(event, _response(b"remote"))
+
+    assert (bucket / "b.txt").read_bytes() == b"remote"
+
+
+# Several contents: the tie-break of a false conflict depends on the hash.
+@pytest.mark.parametrize("edit", [b"edit-0", b"edit-1", b"edit-2", b"edit-3"])
+async def test_an_edit_after_an_inbound_rename_is_not_a_conflict(bucket, edit):
+    _track(bucket / "a.txt", b"v1")
+    remote = _entry("b.txt", b"v1", 1)
+
+    await _inbound({"name": "renamed", "src": {"filepath": "a.txt"}, "dst": remote})
+    (bucket / "b.txt").write_bytes(edit)
+
+    (action,) = get_sync_actions([remote], [], persist_state=False)
+    assert (action.name, action.conflict) == ("upload", False)

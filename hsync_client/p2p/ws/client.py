@@ -622,8 +622,7 @@ def _build_p2p_dispatch_ctx(
     return EventDispatchContext(
         mark_receiving=slave_handler.mark_receiving if slave_handler else None,
         unmark_receiving=slave_handler.unmark_receiving if slave_handler else None,
-        record_inbound_rename=(slave_handler.record_inbound_rename if slave_handler else None),
-        record_inbound_delete=(slave_handler.record_inbound_delete if slave_handler else None),
+        echoes=slave_handler.echoes if slave_handler else None,
         record_inbound_dir=(slave_handler.record_inbound_dir_created if slave_handler else None),
         record_inbound_dir_mode=(slave_handler.record_inbound_dir_mode if slave_handler else None),
         settle_inbound_dir=(slave_handler.settle_inbound_dir if slave_handler else None),

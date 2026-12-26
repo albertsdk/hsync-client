@@ -7,10 +7,11 @@ import stat
 import time
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from errno import EACCES, EBUSY, EIO, ENOENT
+from errno import EACCES, EBUSY, EIO, ENOENT, ENOTDIR
 from os import walk
 from pathlib import Path
-from typing import cast
+from typing import NamedTuple, cast
+from unicodedata import normalize
 
 from hsync_common.listing import iter_bucket_entries
 from hsync_common.models.file import File
@@ -35,6 +36,7 @@ from hsync_client.runtime.errors import (
 from hsync_client.runtime.retry import retry_on_network_error, transfer_retry_params
 from hsync_client.state import sync_state
 from hsync_client.sync import paths
+from hsync_client.sync.collisions import _raw_entry_relpath
 from hsync_client.sync.folder_size import emit_folder_size
 from hsync_client.sync.maintenance import (
     _count_unreadable_file,
@@ -68,8 +70,43 @@ def _collect_listings(
     return local_files, remote_files
 
 
-def _retain_merge_bases(local_files: list[dict], existing_paths: list[str]) -> None:
-    """Drop merge bases for vanished files so the version store stays bounded."""
+class DiskSnapshot(NamedTuple):
+    """What the disk holds, and the directories whose content could not be listed.
+
+    ``unreadable`` holds bucket-relative paths (``""`` is the bucket itself): a
+    file missing from ``paths`` may still exist under one of them, so its absence
+    is no proof of a deletion.
+    """
+
+    paths: list[str]
+    unreadable: list[str]
+
+    def hides(self, relpath: str) -> bool:
+        """Whether *relpath* lies under a directory that could not be listed."""
+        rel = normalize("NFC", relpath)
+        return any(not d or rel.startswith(f"{d}/") for d in self.unreadable)
+
+
+def _outside_unreadable(remote_files: list[dict], disk: DiskSnapshot) -> list[dict]:
+    """The remote entries this device can judge.
+
+    What sits in a directory it cannot list looks missing here: planning it would
+    download over a copy, maybe edited, that nobody could read.
+    """
+    if not disk.unreadable:
+        return remote_files
+    bucket = paths.CONFIG["LOCAL_BUCKET"]
+    return [e for e in remote_files if not disk.hides(_raw_entry_relpath(e, bucket) or "")]
+
+
+def _retain_merge_bases(local_files: list[dict], disk: DiskSnapshot) -> None:
+    """Drop merge bases for vanished files so the version store stays bounded.
+
+    An incomplete snapshot drops nothing: the store is keyed by hash, so the
+    entries of an unreadable directory cannot be told from the vanished ones.
+    """
+    if disk.unreadable:
+        return
     # Drop merge-base records for files that no longer exist locally so the
     # version store stays bounded (downloads re-record after transfer).
     # ``local_files`` entries carry bucket-relative paths, so resolve them
@@ -88,7 +125,7 @@ def _retain_merge_bases(local_files: list[dict], existing_paths: list[str]) -> N
         listed_abs.append(
             str(p) if p.is_absolute() else str(Path(paths.CONFIG["LOCAL_BUCKET"]) / fp)
         )
-    sync_state.retain(listed_abs + existing_paths)
+    sync_state.retain(listed_abs + disk.paths)
 
 
 # =============================================================================
@@ -421,9 +458,9 @@ def get_tombstones_remote() -> dict[str, dict]:
     they were offline: a marker whose vector clock dominates the local
     version is positive proof the deletion descends from the common history.
 
-    Degrades gracefully: a server that does not expose the endpoint (older
-    version) or any non-200 response yields an empty mapping, so the rest of
-    the sync proceeds unchanged.
+    A 404 (no such bucket yet) means no marker exists. Any other failure is
+    raised: a cycle planned without the markers would upload back every file
+    deleted elsewhere.
 
     Retries transient network errors with exponential backoff (attempt
     count, min/max wait read from CONFIG so autotune and env vars apply).
@@ -434,6 +471,7 @@ def get_tombstones_remote() -> dict[str, dict]:
     Raises:
         NetworkError: If the request fails after retries.
         AuthenticationError: If authentication fails (401/403).
+        ServerError: If the server returns any other error response.
     """
     max_attempts, min_wait, max_wait = transfer_retry_params(paths.CONFIG)
 
@@ -443,12 +481,13 @@ def get_tombstones_remote() -> dict[str, dict]:
             response = remote_get(uri)
 
             _check_auth_status(response.status_code)
-            if response.status_code != 200:
-                log.debug(
-                    f"Tombstones unavailable (status {response.status_code}); "
-                    "skipping deletion reconciliation"
-                )
+            if response.status_code == 404:
                 return {}
+            if response.status_code != 200:
+                raise ServerError(
+                    message=f"Tombstones unavailable (status {response.status_code})",
+                    details={"status_code": response.status_code},
+                )
 
             data = response.json()
             return data if isinstance(data, dict) else {}
@@ -485,8 +524,8 @@ def push_tombstones_remote(payload: Mapping[str, TombstoneEntry]) -> None:
         log.debug(f"Tombstone push failed (non-fatal): {e}")
 
 
-def _existing_file_paths(bucket_dir: str) -> list[str]:
-    """Absolute paths of every real file under ``bucket_dir``, ignore-agnostic.
+def _existing_file_paths(bucket_dir: str) -> DiskSnapshot:
+    """Snapshot every real file under ``bucket_dir``, ignore-agnostic.
 
     Deliberately bypasses the active :class:`hsync_common.ignore.IgnoreMatcher`:
     a file hidden by ``.hsyncignore`` still exists on disk and must never be
@@ -496,21 +535,29 @@ def _existing_file_paths(bucket_dir: str) -> list[str]:
     must never mint tombstones.
 
     Returns:
-        Absolute paths of physically present, non-engine files.
+        The absolute paths of the physically present, non-engine files, with the
+        directories that could not be listed.
     """
-    paths: list[str] = []
-    try:
-        for root, dirs, files in walk(bucket_dir):
-            # is_internal_name() covers engine side-cars AND the .part suffix.
-            dirs[:] = [d for d in dirs if not is_internal_name(d)]
-            for name in files:
-                if is_internal_name(name):
-                    continue
-                paths.append(os.path.join(root, name))
-    except OSError:
-        # An unreadable bucket must not be treated as "everything deleted".
-        return []
-    return paths
+    found: list[str] = []
+    unreadable: list[str] = []
+
+    def _unlisted(error: OSError) -> None:
+        # A directory removed during the walk is gone, not unreadable.
+        if error.errno not in (ENOENT, ENOTDIR):
+            unreadable.append(relpath_in_bucket(str(error.filename), bucket_dir) or "")
+
+    for root, dirs, files in walk(bucket_dir, onerror=_unlisted):
+        # is_internal_name() covers engine side-cars AND the .part suffix.
+        dirs[:] = [d for d in dirs if not is_internal_name(d)]
+        found.extend(os.path.join(root, name) for name in files if not is_internal_name(name))
+    if unreadable:
+        examples = ", ".join(f'"{rel or bucket_dir}"' for rel in unreadable[:3])
+        log.warning(
+            f"{len(unreadable)} folder(s) could not be read and stay out of the sync "
+            f"until their permissions allow it: {examples}"
+        )
+        _warn_unreadable_files(len(unreadable))
+    return DiskSnapshot(found, unreadable)
 
 
 def get_dirs_remote() -> list[dict] | None:

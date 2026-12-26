@@ -288,13 +288,14 @@ def _replace_local_with_remote(
         remote_corrected_mtime=remote_corrected,
         mtime_uncertainty=mtime_uncertainty,
     )
-    # conflict_upload: local wins tie-break — skip the download; the local change
-    # is uploaded on the next reconcile. No conflict copy is saved.
-    if decision is SyncDecision.conflict_upload:
+    # upload: the event carries content the local edit already descends from.
+    # conflict_upload: local wins the tie-break. Either way the local content stays
+    # and is uploaded on the next reconcile. No conflict copy is saved.
+    if decision in (SyncDecision.upload, SyncDecision.conflict_upload):
         log.debug(
-            'Causal conflict for "{}": local wins tie-break, skipping '
-            "download (will upload on next reconcile)",
+            'Keeping the local version of "{}" ({}): it is uploaded on the next reconcile',
             file_data.filepath,
+            decision.value,
         )
         inventory_observer.upsert(file)
         return
@@ -349,8 +350,6 @@ def _converge_identical_content(
                 raw_mtime=int(file_data.mtime or 0),
             )
             sync_state.merge_and_record(file.filepath, file.sha256sum, remote_vclock)
-            inventory_observer.upsert(file)
-            return
     if _permissions_diverge(file.permissions, file_data.permissions):
         # Only permissions differ - update them
         if file_data.permissions:

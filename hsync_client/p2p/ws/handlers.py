@@ -59,13 +59,13 @@ from hsync_client.p2p.inventory import (
 from hsync_client.p2p.ws import runtime
 from hsync_client.p2p.ws.events import (
     _attach_effective_version,
-    _record_deletion_marker,
     consume_inbound_origin,
     peek_inbound_origin,
 )
 from hsync_client.p2p.ws.runtime import _get_realtime_executor
 from hsync_client.runtime.errors import ServerBusyError
 from hsync_client.runtime.pools import log_future_error
+from hsync_client.state.lineage import record_deletions, record_dir_rename, record_rename
 from hsync_client.sync.delete_coalescer import (
     DeleteCoalescer,
     covered_by_deleted_ancestor_fn,
@@ -81,6 +81,7 @@ from hsync_client.sync.file_event_handler import (
     touch_log_line,
     uses_polling_backend,
 )
+from hsync_client.sync.inbound_echo import InboundEchoes, TtlMap, rename_descendant_match
 from hsync_client.telemetry.events import UiEventName, emit_event
 from hsync_client.transfer.early_transfer import early_transfers
 from hsync_client.transfer.upload_scheduler import PerPathUploadScheduler
@@ -326,69 +327,10 @@ class P2PMasterFileEventHandler(BaseFileEventHandler):
         except Exception as e:  # pragma: no cover - defensive
             log.debug(f"Could not clear tombstone for {src_path}: {e}")
 
-    def _on_deleted(self, src_path: str, is_directory: bool) -> None:
-        """Record a deletion marker so offline peers do not resurrect the path.
-
-        Fires both for the master's own local removals and for slave-initiated
-        deletes applied via the HTTP API (which trigger the same filesystem
-        event). Directories carry no content hash so only files are recorded.
-        """
-        if is_directory:
-            return
-        _record_deletion_marker(src_path)
-
 
 # =============================================================================
 # Client File Event Handler (for bidirectional sync)
 # =============================================================================
-
-
-class _TtlMap[K]:
-    """Lock-guarded map with prune-on-write TTL."""
-
-    def __init__(self, ttl: float) -> None:
-        self._ttl = ttl
-        self._lock = threading.Lock()
-        self._items: dict[K, float] = {}
-
-    def record(self, key: K) -> None:
-        now = time()
-        with self._lock:
-            self._items[key] = now
-            cutoff = now - self._ttl
-            expired = [k for k, ts in self._items.items() if ts < cutoff]
-            for k in expired:
-                del self._items[k]
-
-    def get_live(self, key: K) -> float | None:
-        now = time()
-        with self._lock:
-            ts = self._items.get(key)
-            if ts is None:
-                return None
-            if now - ts > self._ttl:
-                del self._items[key]
-                return None
-            return ts
-
-    def live_items(self) -> list[tuple[K, float]]:
-        now = time()
-        live: list[tuple[K, float]] = []
-        with self._lock:
-            for k, ts in list(self._items.items()):
-                if now - ts > self._ttl:
-                    del self._items[k]
-                else:
-                    live.append((k, ts))
-        return live
-
-
-def _rename_descendant_match(src: str, dst: str, r_src: str, r_dst: str) -> bool:
-    """True when ``(src, dst)`` is the same-suffix descendant of ``(r_src, r_dst)``."""
-    if not dst.startswith(r_dst):
-        return False
-    suffix = dst.removeprefix(r_dst)
-    return (not suffix or suffix.startswith("/")) and src == r_src + suffix
 
 
 class _MasterRefusal(ServerBusyError):
@@ -471,12 +413,9 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         # Track files we're currently receiving from master to avoid echo
         self._receiving_files: set[str] = set()
         self._receiving_lock = threading.Lock()
-        # Track recently applied inbound renames (exact (src,dst) pair) so
-        # a watchdog echo of the same rename can be distinguished from a real
-        # 404 divergence when the slave re-sends it to the master.  The echo
-        # always carries the identical (src,dst) of the inbound rename; a
-        # genuine user rename that collides with the source path does not.
-        self._inbound_renames: _TtlMap[tuple[str, str]] = _TtlMap(10.0)
+        # The renames and deletions applied for the master, whose watcher events
+        # must not be sent back to it.
+        self.echoes = InboundEchoes()
         # Track directory renames this slave has just sent to the master (or
         # about to send). When the local watcher renames a directory it emits
         # an `on_moved` for the directory AND one for each child (e.g. the
@@ -484,22 +423,14 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         # the master already renames the whole tree, so the child PATCHes are
         # redundant and fail with 404. This map lets `on_moved` skip those
         # redundant child PATCHes (outbound direction, same `/`-suffix guard).
-        self._outbound_dir_renames: _TtlMap[tuple[str, str]] = _TtlMap(10.0)
-        # Track inbound directory deletes this slave just applied on behalf of
-        # the master (recursive `deleted` → `rmtree`). The `rmtree` only
-        # marks the tree root for echo suppression, so the slave's own
-        # watcher fires `deleted` events for every descendant: those echoes
-        # must not be re-sent to the master. A path equal to, or under, a
-        # cached directory delete is recognised as a benign echo (same
-        # `/`-suffix guard as the rename descendant match).
-        self._inbound_deletes: _TtlMap[str] = _TtlMap(10.0)
+        self._outbound_dir_renames: TtlMap[tuple[str, str]] = TtlMap(10.0)
         # Track directories this slave just materialised on behalf of an
         # inbound event. The watcher's `created` for that mkdir arrives after
         # the apply returned (and after `mark_receiving` was released), so
         # without this record the slave would announce the master's own
         # directory back to it as a local create — and a *stale* directory
         # event would thereby ratify the resurrection of a removed tree.
-        self._applied_dirs: _TtlMap[str] = _TtlMap(10.0)
+        self._applied_dirs: TtlMap[str] = TtlMap(10.0)
         # Track pending operations (rename, upload, delete) for graceful
         # shutdown.  Each entry is ``(future, bytes_estimate)`` so that
         # ``wait_pending`` can derive a timeout proportional to the volume
@@ -542,17 +473,6 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         with self._receiving_lock:
             return filepath in self._receiving_files
 
-    def record_inbound_rename(self, src: str, dst: str) -> None:
-        """Record a rename applied locally on behalf of an inbound master event.
-
-        The exact ``(src, dst)`` pair is cached for a short TTL so a later
-        watchdog echo of the *same* rename can be recognised as benign when
-        the master responds 404 (source already renamed).  A genuine user
-        rename that re-uses one of the paths will have a different pair and
-        will not match.
-        """
-        self._inbound_renames.record((src, dst))
-
     def record_inbound_dir_created(self, path: str) -> None:
         """Record a directory this slave materialised for an inbound event.
 
@@ -573,53 +493,6 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         mode = _dir_mode(path)
         if mode is not None:
             self._last_dir_mode[path] = mode
-
-    def is_inbound_rename_echo(self, src: str, dst: str) -> bool:
-        """Return True if ``(src, dst)`` matches a recent inbound rename.
-
-        Matches either the exact ``(src, dst)`` pair cached when the rename
-        was applied on behalf of an inbound master event, or a *descendant*
-        echo of a cached directory rename: if the master renamed
-        ``r_src -> r_dst``, the slave's own watcher may also emit echo events
-        for children under the old path (e.g. ``r_src/.hsynckeep ->
-        r_dst/.hsynckeep``). A descendant is recognised only when the trailing
-        suffix (empty, or starting with ``/``) is byte-identical on both
-        sides, so a genuine rename that merely shares a path prefix
-        (``ABC-keeper -> ABC-123-keeper``) is never suppressed.
-        """
-        if self._inbound_renames.get_live((src, dst)) is not None:
-            return True
-        return any(
-            _rename_descendant_match(src, dst, r_src, r_dst)
-            for (r_src, r_dst), _ts in self._inbound_renames.live_items()
-        )
-
-    def record_inbound_delete(self, path: str) -> None:
-        """Record a directory delete applied locally on behalf of an inbound event.
-
-        Cached for a short TTL so the watchdog echo of the resulting
-        ``rmtree`` (one ``deleted`` event per descendant, fired by our own
-        watcher outside the mark/unmark window of the tree root) is
-        recognised as benign and not re-sent to the master.
-        """
-        self._inbound_deletes.record(path)
-
-    def is_inbound_delete_echo(self, path: str) -> bool:
-        """Return True if *path* is an echo of a recent inbound directory delete.
-
-        Matches the exact cached root or a descendant: ``rmtree(root)`` makes
-        the slave's own watcher report every removed child as a local delete.
-        A descendant is recognised only when the trailing suffix is empty or
-        starts with ``/``, so a genuine deletion that merely shares a path
-        prefix (``ABC -> ABC-1``) is never suppressed.
-        """
-        for root, _ts in self._inbound_deletes.live_items():
-            if path == root:
-                return True
-            suffix = path.removeprefix(root)
-            if suffix != path and (suffix.startswith("/") or not suffix):
-                return True
-        return False
 
     def _record_outbound_dir_rename(self, src: str, dst: str) -> None:
         """Record a directory rename this slave is about to send to the master.
@@ -642,8 +515,8 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         never suppressed.
         """
         return any(
-            _rename_descendant_match(src, dst, r_src, r_dst)
-            for (r_src, r_dst), _ts in self._outbound_dir_renames.live_items()
+            rename_descendant_match(src, dst, r_src, r_dst)
+            for r_src, r_dst in self._outbound_dir_renames.live_keys()
         )
 
     def _start_operation(
@@ -905,28 +778,24 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         ancestor's single ``DELETE`` request (``is_dir=true`` → the master
         applies ``rmtree``), so a whole tree removal costs ONE message.
 
-        A path re-created inside the window is dropped (and its causal
-        tombstone cleared) instead of being sent: the DELETE would make the
-        master remove the fresh file — the source losing data on a stale
-        delete echo.
-        """
-        from hsync_client.state.tombstones import clear_deletion
+        A path re-created inside the window is dropped instead of being sent:
+        the DELETE would make the master remove the fresh file — the source
+        losing data on a stale delete echo. Its recorded version stays, so the
+        new content travels as an edit of it.
 
+        The other files get their causal marker here (ADR-0003). The DELETE is
+        best-effort: when the master is unreachable, the marker is what stops the
+        next reconciliation from resurrecting the file from its listing.
+        """
         pending = self._deletes.drain()
         if not pending:
             return
 
-        pending, stale = split_stale_deletes(pending)
-        for src_path, is_directory in stale:
-            # Files only: directories never carry a tombstone marker (mirrors
-            # the record side in on_deleted).
-            if not is_directory:
-                try:
-                    clear_deletion(src_path)
-                except Exception as e:  # pragma: no cover - defensive
-                    log.debug(f"Could not clear tombstone for {src_path}: {e}")
+        pending, _stale = split_stale_deletes(pending)
         if not pending:
             return
+        # Directories never carry a marker of their own.
+        record_deletions([path for path, is_directory in pending if not is_directory])
 
         covered_by_deleted_ancestor = covered_by_deleted_ancestor_fn(pending)
 
@@ -981,7 +850,7 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
             response = self._call_master_retrying(http_patch, REST_FILES_SUFFIX, params)
             if response.status_code not in (200, 204):
                 if response.status_code == 404 and (
-                    self.is_inbound_rename_echo(src_path, dst_path)
+                    self.echoes.is_rename_echo(src_path, dst_path)
                     or self.is_outbound_dir_descendant(src_path, dst_path)
                 ):
                     log.debug(
@@ -1012,7 +881,7 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
 
             prune_parent_sentinel(src_path, label=ActionLabel.LOCAL_KEEP)
             self._ensure_sentinel(src_path)
-            if self._applied_dirs.get_live(src_path) or consume_sync_made_dir(src_path):
+            if src_path in self._applied_dirs.live_keys() or consume_sync_made_dir(src_path):
                 # Materialised by an inbound event or as the missing parent of
                 # a download a moment ago: the master owns this directory.
                 # Announcing it back would report a create nobody asked for
@@ -1126,7 +995,7 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
                 # under, a directory already cached as an inbound delete is
                 # noise, not a permission change, and must not be propagated
                 # to the master.
-                if self.is_inbound_delete_echo(src_path):
+                if self.echoes.is_in_deleted_tree(src_path):
                     return
                 self._propagate_dir_permission_change(src_path)
             return
@@ -1566,6 +1435,9 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         # The file no longer exists: cancel any on_created-deferred upload so
         # a stale timer does not try to upload a deleted file.
         self._reset_path_tracking(src_path)
+        # Asked first: a single-file record is consumed by its one event, also
+        # when the receiving mark below already covers it.
+        echo = self.echoes.is_delete_echo(src_path)
 
         # Skip temp files and the echo of an inbound receiving write.
         if self._ignore_watcher_paths(src_path):
@@ -1580,13 +1452,10 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
             log.debug(f'Skip sentinel delete: "{src_path}"')
             return
 
-        # Skip the echo of an inbound recursive delete: `apply_inbound_event`
-        # marks only the tree root (target of `rmtree`), so the slave's own
-        # watcher still fires `deleted` per descendant. Sending them back to
-        # the master is redundant noise (the master already deleted the whole
-        # tree; each request would just 404 as benign).
-        if self.is_inbound_delete_echo(src_path):
-            log.debug(f'Delete echo of inbound recursive delete skipped: "{src_path}"')
+        # The receiving mark covers neither the descendants of a removed tree nor
+        # an event read after the apply ended.
+        if echo:
+            log.debug(f'Echo of an inbound deletion skipped: "{src_path}"')
             return
 
         # Skip hidden files/dirs
@@ -1610,13 +1479,6 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         if deletions_are_kept(runtime.CONFIG):
             log.info(f'{ActionLabel.LOCAL_DEL_KEPT} "{src_path}" (deletion policy: keep)')
             return
-
-        # Causal tombstone (ADR-0003): the deletion must survive locally even
-        # when the master is unreachable. The DELETE below is best-effort, but
-        # the marker guarantees the next reconciliation recognises the deletion
-        # instead of resurrecting the file from the master's listing.
-        if not event.is_directory:
-            _record_deletion_marker(src_path)
 
         # Buffer instead of notifying immediately: the sibling descendant events
         # (and the directory event itself) arrive within the coalescing window
@@ -1664,7 +1526,7 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
                 # Causal tombstone (ADR-0003): a hide/move-away is a local deletion
                 # and must survive locally even when the master is unreachable.
                 if not event.is_directory:
-                    _record_deletion_marker(src_path)
+                    record_deletions([src_path])
                 self._start_operation(
                     target=self._delete_on_master,
                     args=(src_path, event.is_directory),
@@ -1705,6 +1567,8 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         # first event for it records the current mode instead of comparing
         # against the stale one from the source.
         self._reset_path_tracking(dest_path)
+        # Asked first, as in ``on_deleted``.
+        echo = self.echoes.is_rename_echo(src_path, dest_path)
 
         # Skip temp files and the echo of an inbound receiving write (both ends).
         if self._ignore_watcher_paths(src_path, dest_path):
@@ -1741,11 +1605,7 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         # - a child of a directory rename this slave just sent (the single
         #   PATCH of the directory already renamed the whole tree on the
         #   master, so the child PATCH would 404).
-        # `is_inbound_rename_echo` / `is_outbound_dir_descendant` cover both
-        # the exact pair and descendants (same `/`-suffix guard).
-        if self.is_inbound_rename_echo(src_path, dest_path) or self.is_outbound_dir_descendant(
-            src_path, dest_path
-        ):
+        if echo or self.is_outbound_dir_descendant(src_path, dest_path):
             own_cid = runtime.CONFIG.get("CID")
             log.debug(
                 f'{ActionLabel.LOCAL_RENAME} "{src_path}" -> "{dest_path}"'
@@ -1758,7 +1618,14 @@ class P2PSlaveFileEventHandler(FileSystemEventHandler):
         # the master already covers (renaming the whole tree). This lets those
         # child events be skipped above as redundant instead of 404-ing.
         if event.is_directory:
+            record_dir_rename(src_path, dest_path, confirmed=False)
             self._record_outbound_dir_rename(src_path, dest_path)
+        elif not record_rename(src_path, dest_path, confirmed=False):
+            # The move replaced a shared file, and the master refuses a rename
+            # that overwrites: send what happened to each path.
+            self.on_deleted(FileDeletedEvent(src_path))
+            self._handle_file_upload(dest_path)
+            return
 
         self._start_operation(
             target=self._rename_on_master,

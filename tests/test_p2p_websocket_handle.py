@@ -239,7 +239,7 @@ class TestHandleLanEvent:
             "name": "deleted",
             "src": {
                 "filepath": "todelete.txt",
-                "sha256sum": "abc123",
+                "sha256sum": None,
                 "mtime": 1000,
                 "ctime": 1000,
                 "size": 7,
@@ -581,7 +581,7 @@ class TestHandleLanEvent:
             await apply_inbound_event(event_data, _build_p2p_dispatch_ctx(handler))
         src_abs = str(tmp_path / "old.txt")
         dst_abs = str(tmp_path / "new.txt")
-        assert handler.is_inbound_rename_echo(src_abs, dst_abs)
+        assert handler.echoes.is_rename_echo(src_abs, dst_abs)
 
     @pytest.mark.asyncio
     async def test_handle_deleted_dir_records_inbound_delete(self, tmp_path):
@@ -589,7 +589,7 @@ class TestHandleLanEvent:
         handler so the rmtree echo it produces locally is recognised.
 
         The structural integration: ``_apply_delete`` passes the confined
-        root path to ``context.record_inbound_delete`` before ``rmtree``.
+        root path to ``context.echoes`` before ``rmtree``.
         """
         target = tmp_path / "deldir"
         target.mkdir()
@@ -609,7 +609,7 @@ class TestHandleLanEvent:
             await apply_inbound_event(event_data, _build_p2p_dispatch_ctx(handler))
 
         root_abs = str(tmp_path / "deldir")
-        assert handler.is_inbound_delete_echo(root_abs)
+        assert handler.echoes.is_delete_echo(root_abs)
 
     @pytest.mark.asyncio
     async def test_handle_deleted_file_not_exists(self, tmp_path):

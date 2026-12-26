@@ -370,26 +370,26 @@ class TestSlaveFileEventHandler:
         assert not handler.is_receiving("/path/to/file.txt")
 
     def test_inbound_rename_echo_match(self, handler):
-        """is_inbound_rename_echo matches the exact recorded pair."""
-        handler.record_inbound_rename("/b/old.txt", "/b/new.txt")
-        assert handler.is_inbound_rename_echo("/b/old.txt", "/b/new.txt")
+        """is_rename_echo matches the exact recorded pair."""
+        handler.echoes.record_rename("/b/old.txt", "/b/new.txt", is_directory=False)
+        assert handler.echoes.is_rename_echo("/b/old.txt", "/b/new.txt")
 
     def test_inbound_rename_echo_wrong_pair(self, handler):
         """A genuine user rename reusing one path has a different pair and
         must NOT match the echo cache."""
-        handler.record_inbound_rename("/b/old.txt", "/b/new.txt")
+        handler.echoes.record_rename("/b/old.txt", "/b/new.txt", is_directory=False)
         # user renames the destination further: (new.txt -> newer.txt)
-        assert not handler.is_inbound_rename_echo("/b/new.txt", "/b/newer.txt")
+        assert not handler.echoes.is_rename_echo("/b/new.txt", "/b/newer.txt")
         # user renames into the source: (other -> old.txt)
-        assert not handler.is_inbound_rename_echo("/b/other.txt", "/b/old.txt")
+        assert not handler.echoes.is_rename_echo("/b/other.txt", "/b/old.txt")
 
     def test_inbound_rename_echo_expired(self, handler):
         """An expired entry is evicted and no longer matches."""
-        handler.record_inbound_rename("/b/old.txt", "/b/new.txt")
+        handler.echoes.record_rename("/b/old.txt", "/b/new.txt", is_directory=False)
         # Force expiry by backdating the recorded timestamp
         key = ("/b/old.txt", "/b/new.txt")
-        handler._inbound_renames._items[key] -= handler._inbound_renames._ttl + 1
-        assert not handler.is_inbound_rename_echo("/b/old.txt", "/b/new.txt")
+        handler.echoes._file_renames._items[key] -= handler.echoes._file_renames._ttl + 1
+        assert not handler.echoes.is_rename_echo("/b/old.txt", "/b/new.txt")
 
     def test_inbound_rename_echo_descendant_match(self, handler):
         """A descendant echo of a cached directory rename is recognised.
@@ -399,10 +399,10 @@ class TestSlaveFileEventHandler:
         ``ABC/.hsynckeep -> ABC-123/.hsynckeep``). This must be treated as a
         benign echo so the redundant PATCH (and its 404 WARNING) are avoided.
         """
-        handler.record_inbound_rename("/b/ABC", "/b/ABC-123")
-        assert handler.is_inbound_rename_echo("/b/ABC", "/b/ABC-123")
-        assert handler.is_inbound_rename_echo("/b/ABC/.hsynckeep", "/b/ABC-123/.hsynckeep")
-        assert handler.is_inbound_rename_echo("/b/ABC/sub/x.txt", "/b/ABC-123/sub/x.txt")
+        handler.echoes.record_rename("/b/ABC", "/b/ABC-123", is_directory=True)
+        assert handler.echoes.is_rename_echo("/b/ABC", "/b/ABC-123")
+        assert handler.echoes.is_rename_echo("/b/ABC/.hsynckeep", "/b/ABC-123/.hsynckeep")
+        assert handler.echoes.is_rename_echo("/b/ABC/sub/x.txt", "/b/ABC-123/sub/x.txt")
 
     def test_inbound_rename_echo_prefix_collision_not_matched(self, handler):
         """A rename sharing a path prefix without a separator must NOT match.
@@ -411,10 +411,10 @@ class TestSlaveFileEventHandler:
         echo of ``ABC -> ABC-123``: the trailing suffix does not start with
         ``/``, so it must not be suppressed.
         """
-        handler.record_inbound_rename("/b/ABC", "/b/ABC-123")
-        assert not handler.is_inbound_rename_echo("/b/ABC-keeper", "/b/ABC-123-keeper")
-        assert not handler.is_inbound_rename_echo("/b/ABC", "/b/ABC-124")
-        assert not handler.is_inbound_rename_echo("/b/other", "/b/ABC-123/x")
+        handler.echoes.record_rename("/b/ABC", "/b/ABC-123", is_directory=True)
+        assert not handler.echoes.is_rename_echo("/b/ABC-keeper", "/b/ABC-123-keeper")
+        assert not handler.echoes.is_rename_echo("/b/ABC", "/b/ABC-124")
+        assert not handler.echoes.is_rename_echo("/b/other", "/b/ABC-123/x")
 
     def test_outbound_dir_descendant_match(self, handler):
         """A child of an outbound directory rename is recognised as redundant.
@@ -1005,7 +1005,7 @@ class TestSlaveFileEventHandler:
             patch("hsync_client.utils.http.http_patch") as mock_patch,
         ):
             mock_patch.return_value = MagicMock(status_code=404)
-            handler.record_inbound_rename("/bucket/old.txt", "/bucket/new.txt")
+            handler.echoes.record_rename("/bucket/old.txt", "/bucket/new.txt", is_directory=False)
             with patch("hsync_client.p2p.ws.handlers.log") as mock_log:
                 handler._rename_on_master("/bucket/old.txt", "/bucket/new.txt")
             # No warning call for this path
@@ -1313,7 +1313,7 @@ class TestSlaveFileEventHandler:
         permission_change).
         """
         root = str(tmp_path / "a")
-        handler.record_inbound_delete(root)
+        handler.echoes.record_delete(root, is_directory=True)
 
         # An IN_ATTRIB event for a directory under the inbound delete root.
         event = DirDeletedEvent(str(tmp_path / "a" / "sub"))
@@ -1508,14 +1508,51 @@ class TestSlaveFileEventHandler:
             handler._flush_pending_deletes()
         assert len(handler._pending_ops) >= 1
 
+    def test_rotation_over_a_synced_file_is_a_delete_plus_an_upload(self, handler, tmp_path):
+        """``mv log log.1`` over a synced ``log.1`` followed by a new ``log``.
+
+        The master refuses a rename that overwrites, and the new ``log`` must stay
+        an edit of the recorded version: vacating it made a false conflict copy.
+        """
+        from hsync_client.state import sync_state, tombstones
+
+        log, rotated = tmp_path / "log", tmp_path / "log.1"
+        config = {
+            "LOCAL_BUCKET": str(tmp_path),
+            "SYNC_DIRECTION": "bidirectional",
+            "DELETION_POLICY": "propagate",
+            "CID": "m" * 21,
+        }
+        with (
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
+            patch("hsync_client.state.backend.CONFIG", config),
+            patch.object(handler, "_delete_on_master") as delete,
+            patch.object(handler, "_rename_on_master") as rename,
+            patch.object(handler, "_handle_file_upload") as upload,
+            patch("hsync_client.sync.delete_coalescer.threading.Timer"),
+        ):
+            sync_state.merge_and_record(str(log), "aa" * 32, {"o" * 21: 1})
+            sync_state.merge_and_record(str(rotated), "bb" * 32, {"o" * 21: 1})
+            rotated.write_bytes(b"current")
+            log.write_bytes(b"new")
+            handler.on_moved(FileMovedEvent(str(log), str(rotated)))
+            handler._flush_pending_deletes()
+            handler.wait_pending()
+
+            rename.assert_not_called()
+            delete.assert_not_called()
+            upload.assert_called_once_with(str(rotated))
+            assert sync_state.get_base_hash(str(log)) == "aa" * 32
+            assert tombstones.marker_vclock("log") is None
+
     def test_stale_delete_dropped_when_path_recreated_inside_window(self, handler, tmp_path):
         """A delete buffered then re-created before the flush is not sent.
 
         Regression: a slave-local ``rm`` + immediate rewrite of the same name
         leaves the delete queued while the file exists again; sending it would
         make the master remove the fresh file (the source losing data on a
-        stale delete echo). The tombstone recorded at buffer time must be
-        cleared too, or the marker would outlive the deletion it refers to.
+        stale delete echo). No tombstone is recorded either: the path keeps its
+        version, so the new content is an edit of it and not a conflict.
         """
         live = tmp_path / "recreated.txt"
         live.write_bytes(b"old")
@@ -1530,7 +1567,7 @@ class TestSlaveFileEventHandler:
             patch("hsync_client.p2p.ws.runtime.CONFIG", config),
             patch.object(handler, "_delete_on_master") as mock_delete,
             patch("hsync_client.sync.delete_coalescer.threading.Timer"),
-            patch("hsync_client.state.tombstones.clear_deletion") as mock_clear,
+            patch("hsync_client.p2p.ws.handlers.record_deletions") as record,
         ):
             live.unlink()
             handler.on_deleted(event)
@@ -1539,7 +1576,7 @@ class TestSlaveFileEventHandler:
 
         mock_delete.assert_not_called()
         assert handler._pending_ops == []
-        mock_clear.assert_called_once_with(str(live))
+        record.assert_not_called()
 
     def test_on_deleted_temp_file_ignored(self, handler, tmp_path):
         """Test on_deleted ignores temp files."""
@@ -1706,7 +1743,7 @@ class TestSlaveFileEventHandler:
         so a PATCH would 404 and produce a spurious WARNING."""
         src = str(tmp_path / "ABC")
         dst = str(tmp_path / "ABC-123")
-        handler.record_inbound_rename(src, dst)
+        handler.echoes.record_rename(src, dst, is_directory=True)
 
         # Exact echo
         event = FileMovedEvent(src, dst)
@@ -1963,7 +2000,7 @@ class TestSlaveFileEventHandler:
         and dropped without deleting anything on the master.
         """
         root = str(tmp_path / "a")
-        handler.record_inbound_delete(root)
+        handler.echoes.record_delete(root, is_directory=True)
         event = FileDeletedEvent(str(tmp_path / "a" / "b"))
 
         config = {
@@ -1982,7 +2019,7 @@ class TestSlaveFileEventHandler:
     def test_on_deleted_inbound_root_echo_skipped(self, handler, tmp_path):
         """A delete on the exact cached inbound root is also an echo."""
         root = str(tmp_path / "a")
-        handler.record_inbound_delete(root)
+        handler.echoes.record_delete(root, is_directory=True)
         event = DirDeletedEvent(root)
 
         config = {
@@ -2004,7 +2041,7 @@ class TestSlaveFileEventHandler:
         Cached inbound delete ``/a`` must not suppress a user deletion of
         ``/abc`` (the trailing suffix must be empty or start with ``/``).
         """
-        handler.record_inbound_delete(str(tmp_path / "a"))
+        handler.echoes.record_delete(str(tmp_path / "a"), is_directory=True)
         event = FileDeletedEvent(str(tmp_path / "abc"))
 
         config = {
@@ -2028,9 +2065,11 @@ class TestSlaveFileEventHandler:
     def test_on_deleted_inbound_echo_expired_goes_through(self, handler, tmp_path):
         """After the TTL expires, a delete on the same path propagates."""
         root = str(tmp_path / "a")
-        handler.record_inbound_delete(root)
+        handler.echoes.record_delete(root, is_directory=True)
         # Expire the cache entry (recorded `now`); simulate an old timestamp.
-        handler._inbound_deletes._items[root] = time.time() - (handler._inbound_deletes._ttl + 1)
+        handler.echoes._tree_deletes._items[root] = time.time() - (
+            handler.echoes._tree_deletes._ttl + 1
+        )
 
         event = DirDeletedEvent(root)
         config = {

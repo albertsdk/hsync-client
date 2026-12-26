@@ -30,6 +30,7 @@ from hsync_client.sync import paths
 from hsync_client.sync.collisions import _raw_entry_relpath
 from hsync_client.sync.failures import should_skip_download
 from hsync_client.sync.listings import (
+    DiskSnapshot,
     _existing_file_paths,
     get_tombstones_remote,
     push_tombstones_remote,
@@ -142,14 +143,14 @@ def _mass_deletion_blocked(
 class OfflineDeletionPlan:
     """The deletion markers a pass would mint for tracked paths the disk lacks.
 
-    ``existing_paths`` is the ignore-agnostic on-disk snapshot (the caller's
-    merge-base retention input). ``tracked`` counts the merge bases examined and
+    ``disk`` is the ignore-agnostic on-disk snapshot (the caller's merge-base
+    retention input). ``tracked`` counts the merge bases examined and
     ``present`` the ones still on disk; the outgoing guard uses both. ``entries``
     is ``(key, base_hash, inherited_vclock)`` for every path to delete, so the
     preview can simulate the very markers the run would record (ADR-0043).
     """
 
-    existing_paths: list[str]
+    disk: DiskSnapshot
     tracked: int
     present: int
     entries: list[tuple[str, str, dict[str, int]]]
@@ -179,16 +180,20 @@ def plan_offline_deletions(remote_files: list[dict] | None = None) -> OfflineDel
     stale marker. The serving role passes ``None``: it holds the reference copy, so
     its own clock is the authority.
 
+    A tracked path that may sit in a directory the disk would not list is no
+    deletion. The store keeps no readable path, so while such a directory exists
+    only the paths *remote_files* names elsewhere are judged.
+
     Pure and read-only: the run records the plan through
     :func:`mint_missing_base_deletions`, and the preview simulates it (ADR-0043).
     """
     # get_files_local() yields *absolute* filepaths while the store keys hash
     # *bucket-relative* paths: normalize through relpath_in_bucket (a raw path
     # hash would never match, mistaking every visible file for a deletion).
-    existing_paths = _existing_file_paths(paths.CONFIG["LOCAL_BUCKET"])
+    disk = _existing_file_paths(paths.CONFIG["LOCAL_BUCKET"])
     existing_keys = {
         tombstone_key(rp)
-        for p in existing_paths
+        for p in disk.paths
         if (rp := relpath_in_bucket(p, paths.CONFIG["LOCAL_BUCKET"]))
     }
     # The existence check uses the ignore-agnostic ``existing_keys`` snapshot
@@ -201,12 +206,15 @@ def plan_offline_deletions(remote_files: list[dict] | None = None) -> OfflineDel
     # so it reflects the live filesystem at mint time.
     remote_clock_by_key: dict[str, dict[str, int]] = {}
     remote_hash_by_key: dict[str, str] = {}
+    hidden_keys: set[str] = set()
     for info in remote_files or []:
         rel = _raw_entry_relpath(info, paths.CONFIG["LOCAL_BUCKET"])
         sha = str(info.get("sha256sum") or "")
         if not rel or not sha:
             continue
         remote_hash_by_key[tombstone_key(rel)] = sha
+        if disk.hides(rel):
+            hidden_keys.add(tombstone_key(rel))
         clock, _corrected = _parse_advertised_version(info.get("version"))
         if clock:
             remote_clock_by_key[tombstone_key(rel)] = clock
@@ -224,6 +232,8 @@ def plan_offline_deletions(remote_files: list[dict] | None = None) -> OfflineDel
         if key in existing_keys:
             present += 1
             continue
+        if disk.unreadable and (key in hidden_keys or key not in remote_hash_by_key):
+            continue
         inherited = vclock
         if (
             base_hash
@@ -233,7 +243,7 @@ def plan_offline_deletions(remote_files: list[dict] | None = None) -> OfflineDel
             inherited = merge_vclocks(inherited, remote_clock_by_key.get(key))
         entries.append((key, base_hash or "", inherited))
     return OfflineDeletionPlan(
-        existing_paths=existing_paths,
+        disk=disk,
         tracked=tracked,
         present=present,
         entries=entries,
@@ -242,7 +252,7 @@ def plan_offline_deletions(remote_files: list[dict] | None = None) -> OfflineDel
 
 def mint_missing_base_deletions(
     remote_files: list[dict] | None = None,
-) -> tuple[list[str], bool, bool]:
+) -> tuple[DiskSnapshot, bool, bool]:
     """Record the plan's markers, unless the deletion policy or a guard forbids it.
 
     ``keep`` never records a deletion: a file the user removed on this device
@@ -256,7 +266,7 @@ def mint_missing_base_deletions(
     as the one-shot override armed by :func:`allow_empty_folder_deletion_once`.
 
     Returns:
-        ``(existing_paths, minted, guard_tripped)``: the ignore-agnostic on-disk
+        ``(disk, minted, guard_tripped)``: the ignore-agnostic on-disk
         snapshot (the caller's merge-base retention input), whether anything was
         recorded, and whether the outgoing guard stopped the recording.
 
@@ -265,7 +275,7 @@ def mint_missing_base_deletions(
     """
     plan = plan_offline_deletions(remote_files)
     if not plan.has_deletions or deletions_are_kept(paths.CONFIG):
-        return plan.existing_paths, False, False
+        return plan.disk, False, False
 
     # The offline-detected removals pass only the guard's always-suspect rule
     # (ADR-0015): a folder that still tracks files while its disk holds none is an
@@ -306,7 +316,7 @@ def mint_missing_base_deletions(
             local=plan.tracked,
             side="remote",
         )
-        return plan.existing_paths, False, True
+        return plan.disk, False, True
 
     from hsync_client.state.tombstones import flush as flush_tombstones
     from hsync_client.state.tombstones import record_deletions_by_key
@@ -322,7 +332,7 @@ def mint_missing_base_deletions(
     # One store resolution, one counter write and one SQLite transaction for the
     # whole bulk mint instead of one per marker.
     flush_tombstones()
-    return plan.existing_paths, True, False
+    return plan.disk, True, False
 
 
 def simulate_cycle_tombstones(
@@ -361,10 +371,10 @@ def simulate_cycle_tombstones(
 
 def _reconcile_tombstones(
     remote_files: list[dict] | None = None,
-) -> tuple[list[str], dict[str, dict], bool]:
+) -> tuple[DiskSnapshot, dict[str, dict], bool]:
     """Merge remote deletion markers, mint offline-deletion markers, push the union.
 
-    Returns the ignore-agnostic on-disk path snapshot (used by merge-base
+    Returns the ignore-agnostic on-disk snapshot (used by merge-base
     retention), the merged marker payload the reconciliation consumes, and
     whether the outgoing mass-deletion guard stopped the mint.
 
@@ -389,14 +399,14 @@ def _reconcile_tombstones(
     push_tombstones_remote(union)
     tombstones = cast("dict[str, dict]", union)
 
-    existing_paths, minted, guard_tripped = mint_missing_base_deletions(remote_files)
+    disk, minted, guard_tripped = mint_missing_base_deletions(remote_files)
     if minted:
         # Push the union once after the bulk mint: the master only ever consumes
         # the final union, and each push is a full HTTP round-trip.
         union = get_payload()
         push_tombstones_remote(union)
         tombstones = cast("dict[str, dict]", union)
-    return existing_paths, tombstones, guard_tripped
+    return disk, tombstones, guard_tripped
 
 
 @dataclass(slots=True)

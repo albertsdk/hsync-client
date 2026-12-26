@@ -472,8 +472,7 @@ def move_base(abs_src: str, abs_dst: str) -> None:
     :meth:`hsync_common.models.version_store.SyncStateStore.move`; this wrapper
     only resolves the two paths against the local bucket and takes the lock.
 
-    Consumers: the P2P master's rename endpoint (``p2p_server._handle_rename``),
-    which applies a slave's move and must keep its arbitration view coherent.
+    Consumer: :mod:`hsync_client.state.lineage`, which also vacates the old path.
     """
     src_rel = relpath_in_bucket(abs_src, bucket_dir())
     dst_rel = relpath_in_bucket(abs_dst, bucket_dir())

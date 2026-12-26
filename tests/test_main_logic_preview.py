@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from hsync_client.main_logic import _run_preview
+from hsync_client.sync.listings import DiskSnapshot
 from tests.sync_owner import patch_sync
 
 
@@ -30,6 +31,7 @@ def _static_folder():
         patch_sync("plan_offline_deletions") as plan,
     ):
         plan.return_value.entries = []
+        plan.return_value.disk = DiskSnapshot([], [])
         plan.return_value.tracked = 0
         plan.return_value.present = 0
         yield
@@ -713,7 +715,7 @@ class TestPreviewPlansTheRunTombstones:
         from hsync_client.sync.deletions import OfflineDeletionPlan, simulate_cycle_tombstones
 
         plan = OfflineDeletionPlan(
-            existing_paths=[],
+            disk=DiskSnapshot([], []),
             tracked=2,
             present=1,
             entries=[("deadbeef", "abc", {"cid-a": 1})],
@@ -748,7 +750,7 @@ class TestPreviewPlansTheRunTombstones:
         from hsync_client.sync.deletions import OfflineDeletionPlan
 
         plan = OfflineDeletionPlan(
-            existing_paths=[],
+            disk=DiskSnapshot([], []),
             tracked=2,
             present=0,
             entries=[("a", "x", {}), ("b", "y", {})],

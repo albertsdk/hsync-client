@@ -144,7 +144,7 @@ class TestApplyInboundDeleteEvent:
             "name": "deleted",
             "src": {
                 "filepath": "to_delete.txt",
-                "sha256sum": "abc123",
+                "sha256sum": None,
                 "mtime": 1000,
                 "ctime": 1000,
                 "size": 7,
@@ -277,7 +277,7 @@ class TestApplyInboundDeleteKeepsTheBytes:
             "name": "deleted",
             "src": {
                 "filepath": "gone.txt",
-                "sha256sum": "abc123",
+                "sha256sum": None,
                 "mtime": 1000,
                 "ctime": 1000,
                 "size": 3,

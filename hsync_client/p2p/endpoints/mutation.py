@@ -268,10 +268,9 @@ class _MutationEndpointsMixin(_EndpointHost):
         converges without re-uploading the bytes.
 
         A rename vacates the source exactly like a delete and repopulates the
-        destination exactly like a creation: the master's watcher mints the
-        source tombstone (``on_moved`` → ``_on_deleted``), while this handler
-        carries the stored version lineage to the new path and refuses to
-        overwrite an existing destination.
+        destination exactly like a creation: this handler records the source
+        tombstone, carries the stored version lineage to the new path and refuses
+        to overwrite an existing destination.
         """
         if self._reject_duplicate_cid(_first(query, "cid")):
             return
@@ -317,9 +316,12 @@ class _MutationEndpointsMixin(_EndpointHost):
 
             # A rename is not an edit: carry the stored version lineage to the
             # destination so the master's arbitration view follows the content.
-            from hsync_client.state.sync_state import move_base
+            from hsync_client.state.lineage import record_dir_rename, record_rename
 
-            move_base(src_path, dst_path)
+            if Path(dst_path).is_dir() and not Path(dst_path).is_symlink():
+                record_dir_rename(src_path, dst_path, confirmed=True)
+            else:
+                record_rename(src_path, dst_path, confirmed=True)
 
             if permissions:
                 from hsync_client.utils.permissions import set_permissions, set_permissions_on_dir

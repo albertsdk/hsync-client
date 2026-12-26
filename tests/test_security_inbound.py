@@ -284,7 +284,7 @@ class TestInboundEventPathValidation:
         target.write_text("data")
         event = {
             "name": "deleted",
-            "src": {"filepath": "old.txt", "sha256sum": "a" * 64},
+            "src": {"filepath": "old.txt", "sha256sum": None},
         }
 
         captured: list[str] = []

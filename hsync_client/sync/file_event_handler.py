@@ -49,11 +49,18 @@ from watchdog.events import (
 
 from hsync_client.config.constants import HSYNCKEEP_FILENAME
 from hsync_client.config.model import CONFIG, deletions_are_kept
+from hsync_client.state.lineage import (
+    last_known_version,
+    record_deletions,
+    record_dir_rename,
+    record_rename,
+)
 from hsync_client.sync.delete_coalescer import (
     DeleteCoalescer,
     covered_by_deleted_ancestor_fn,
     split_stale_deletes,
 )
+from hsync_client.sync.inbound_echo import InboundEchoes
 from hsync_client.sync.sentinels import prune_parent_sentinel
 from hsync_client.sync.temporary import temporary_active
 from hsync_client.telemetry.events import UiEventName, emit_event
@@ -252,6 +259,9 @@ class BaseFileEventHandler(FileSystemEventHandler):
 
     def __init__(self, watcher: WatcherManager | None = None) -> None:
         self._deletes = DeleteCoalescer(self._flush_pending_deletes)
+        # The mutations this transport applies for its peers, when their watcher
+        # events must not be sent back.
+        self.echoes: InboundEchoes | None = None
 
         # Two-stage content dedup for file-ready events:
         # 1. stat pre-check (mtime, size, mode): cheap filter that avoids
@@ -342,13 +352,21 @@ class BaseFileEventHandler(FileSystemEventHandler):
         raise NotImplementedError
 
     def _on_deleted(self, src_path: str, is_directory: bool) -> None:
-        """Called after a non-hidden deletion has been observed and broadcast.
+        """Record a deletion marker after a visible deletion was broadcast.
 
-        Default no-op. The P2P master overrides this to record a deletion
-        marker (tombstone); the Remote handler leaves it unimplemented because
-        the central server records tombstones itself.
+        The marker keeps offline peers from resurrecting the path, survives a
+        broadcast that never arrives, and starts a new version for a file
+        re-created there. Directories hold no version, so only files are recorded.
         """
-        return
+        if not is_directory:
+            record_deletions([src_path])
+
+    def _is_rename_echo(self, src_path: str, dest_path: str) -> bool:
+        """Whether this rename is the watcher's report of one applied for a peer."""
+        if self.echoes is None or not self.echoes.is_rename_echo(src_path, dest_path):
+            return False
+        log.debug(f'Echo of an inbound rename skipped: "{src_path}" -> "{dest_path}"')
+        return True
 
     def _is_covered_by_pending_delete(self, path: str) -> bool:
         """Return True when *path* equals or descends from a buffered dir delete,
@@ -882,6 +900,8 @@ class BaseFileEventHandler(FileSystemEventHandler):
         # so a later re-create at that path is re-evaluated (renaming preserves the
         # mtime, so an undone rename would otherwise be stat-suppressed).
         self._invalidate_dedup(src_path)
+        if self._is_rename_echo(src_path, dest_path):
+            return None
         log.info(
             f'{self._label("RENAME", src_path, dest_path)} "{src_path}" -> "{dest_path}"'
             f"{self._cid_suffix(src_path, dest_path)}"
@@ -891,9 +911,7 @@ class BaseFileEventHandler(FileSystemEventHandler):
             return None
         src = deepcopy(dst)
         src.path = src_path
-        # Directories carry no tombstones: mark every file the rename vacated under
-        # the old prefix, or an offline peer re-uploads the whole subtree.
-        self._mark_dir_rename_vacated(src_path, dest_path)
+        record_dir_rename(src_path, dest_path, confirmed=False)
         return self._make_event(EventName.renamed, src, dst)
 
     def _on_moved_file(self, src_path: str, dest_path: str) -> Event | None:
@@ -914,15 +932,20 @@ class BaseFileEventHandler(FileSystemEventHandler):
             if not is_hidden_file(dest_path):
                 self._process_file_ready(dest_path, trigger="safe-save")
             return None
-        log.info(
-            f'{self._label("RENAME", src_path, dest_path)} "{src_path}" -> "{dest_path}"'
-            f"{self._cid_suffix(src_path, dest_path)}"
-        )
+        echo = self._is_rename_echo(src_path, dest_path)
+        if not echo:
+            log.info(
+                f'{self._label("RENAME", src_path, dest_path)} "{src_path}" -> "{dest_path}"'
+                f"{self._cid_suffix(src_path, dest_path)}"
+            )
         invalidate_sha256_cache(src_path)
         invalidate_sha256_cache(dest_path)
         if self._sends_early and early_transfers().moved(
             src_path, dest_path, is_directory=False, resume=self._resume_early
         ):
+            return None
+        if echo:
+            self._invalidate_dedup(src_path)
             return None
         if Path(dest_path).is_symlink():
             # A symlink is replicated structurally, never as its target's bytes.
@@ -934,10 +957,13 @@ class BaseFileEventHandler(FileSystemEventHandler):
             return None
         src = deepcopy(dst)
         src.filepath = src_path
-        # A rename vacates the source path exactly like a delete: record the causal
-        # marker or an offline peer re-uploads it (resurrection).
-        self._on_deleted(src_path, is_directory=False)
         self._invalidate_dedup(src_path)
+        if not record_rename(src_path, dest_path, confirmed=False):
+            # The move replaced a shared file. A rename never overwrites on the
+            # other side, so send what happened to each path.
+            self.on_deleted(FileDeletedEvent(src_path))
+            self._process_file_ready(dest_path, trigger="rename")
+            return None
         return self._make_event(EventName.renamed, src, dst)
 
     def on_moved(self, event: DirMovedEvent | FileMovedEvent) -> None:
@@ -1016,21 +1042,6 @@ class BaseFileEventHandler(FileSystemEventHandler):
                 emit_event(UiEventName.rename, src=src_path, dst=dest_path)
             self._broadcast_event(message, src_abs_path=src_path, dst_abs_path=dest_path)
 
-    def _mark_dir_rename_vacated(self, src_path: str, dest_path: str) -> None:
-        """Record a deletion marker for each file a directory rename vacated.
-
-        Directories never carry tombstones, so without one marker per vacated
-        file an offline peer would treat the old paths as newly missing and
-        re-upload them, resurrecting the renamed subtree. One walk of the new
-        tree costs what a directory delete already pays.
-        """
-        for dirpath, _dirnames, filenames in os.walk(dest_path):
-            for name in filenames:
-                old_path = os.path.join(
-                    src_path, os.path.relpath(os.path.join(dirpath, name), dest_path)
-                )
-                self._on_deleted(old_path, is_directory=False)
-
     def _flush_pending_deletes(self) -> None:
         """Flush the coalesced delete buffer at most once per window.
 
@@ -1039,8 +1050,8 @@ class BaseFileEventHandler(FileSystemEventHandler):
         removed directory is present in the buffer. Any path covered by a
         deleted ancestor directory is folded into that ancestor's single
         recursive ``deleted`` event (one message instead of N+1). Folded
-        FILE paths still pass through :meth:`_on_deleted` so the P2P master
-        records their tombstones; folded directory paths need no marker
+        FILE paths still pass through :meth:`_on_deleted`, which records their
+        tombstones; folded directory paths need no marker
         (directories never carry tombstones).
 
         The filesystem is re-checked at flush time: a buffered path that
@@ -1089,6 +1100,7 @@ class BaseFileEventHandler(FileSystemEventHandler):
                 obj = dir_obj
             else:
                 obj = File(src_path)
+                obj.sha256sum, obj.version = last_known_version(src_path)
             self._broadcast_event(
                 self._make_event(EventName.deleted, obj),
                 src_abs_path=src_path,
@@ -1109,6 +1121,11 @@ class BaseFileEventHandler(FileSystemEventHandler):
 
         if self._sends_early:
             early_transfers().deleted(src_path, is_directory=event.is_directory)
+
+        if self.echoes is not None and self.echoes.is_delete_echo(src_path):
+            self._invalidate_dedup(src_path)
+            log.debug(f'Echo of an inbound deletion skipped: "{src_path}"')
+            return
 
         if not event.is_directory and Path(src_path).name == HSYNCKEEP_FILENAME:
             # The marker is per-device housekeeping, never user content: neither
