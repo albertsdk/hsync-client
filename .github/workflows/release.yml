@@ -44,7 +44,7 @@ jobs:
           path: hsync-common
           persist-credentials: false
       - uses: actions/setup-python@v7.1.0
-        with: { python-version: "3.13" }
+        with: { python-version: "3.14.11" }
       - run: pipx install poetry==2.4.1
       - name: Lint and test
         working-directory: hsync-client
@@ -80,7 +80,7 @@ jobs:
           path: hsync-common
           persist-credentials: false
       - uses: actions/setup-python@v7.1.0
-        with: { python-version: "3.13" }
+        with: { python-version: "3.14.11" }
       - run: pipx install poetry==2.4.1
       - name: Determine version
         id: version

@@ -789,7 +789,7 @@ readonly DEB_ALL_BUILDER_IMAGE_PREFIX="hsync-deb-builder"
 # Build .deb packages for all 3 Debian/Ubuntu architectures (amd64, arm64, armhf).
 #
 # Docker cross-compilation is used — one build per arch (the builder base is
-# the multi-arch ``python:3.12-bookworm`` image, selected via --platform):
+# the multi-arch ``python:3.14.11-bookworm`` image, selected via --platform):
 #
 #   amd64 → linux/amd64
 #   arm64 → linux/arm64
@@ -851,7 +851,7 @@ build_deb_all() {
         ${ENTRY_POINT}"
 
     # Architecture definitions: deb_arch → docker_platform. The builder base
-    # image is the multi-arch ``python:3.12-bookworm`` (Dockerfile default), so
+    # image is the multi-arch ``python:3.14.11-bookworm`` (Dockerfile default), so
     # ``--platform`` alone selects the architecture.
     local -A arch_docker_platform
     arch_docker_platform["amd64"]="linux/amd64"
@@ -1337,7 +1337,7 @@ build_rpm_all() {
 # -----------------------------------------------------------------------------
 
 # Configuration for the rpi target. The Debian builder image already carries
-# Python 3.12 + Poetry + the armhf source-build toolchain (Rust, libssl-dev,
+# Python 3.14 + Poetry + the armhf source-build toolchain (Rust, libssl-dev,
 # …) required by the project's native dependencies, so it doubles as the
 # Raspberry Pi cross-build image. Raspberry Pi OS Bookworm is Debian 12
 # (glibc 2.36), matching the bookworm base images.
@@ -1348,7 +1348,7 @@ readonly RPI_BUILDER_IMAGE_PREFIX="hsync-client-rpi-builder"
 # Build standalone executables for Raspberry Pi OS, one per supported
 # architecture: armhf (32-bit, armv7) and arm64 (64-bit, aarch64). PyInstaller
 # cannot cross-compile, so each binary is produced by running it inside an
-# emulated python:3.12-bookworm container for the target CPU family.
+# emulated python:3.14.11-bookworm container for the target CPU family.
 #
 # Output: dist/rpi/<arch>/hsync
 build_rpi() {

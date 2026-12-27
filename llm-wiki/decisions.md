@@ -276,7 +276,7 @@ code in `hsync_client/trust/pinning.py` and `hsync_client/net/ssl_utils.py`.
 - **Raspberry Pi (`rpi`)** cross-builds via Docker + qemu with the shared onefile flags
   (`_onefile_pyi_flags`, so host and container builds cannot drift). Build inputs are pinned: the
   `qemu-user-static` binfmt image by digest (it runs `--privileged`), a SHA256-verified `rustup-init` (never
-  piping `sh.rustup.rs`), and the official multi-arch `python:3.12-bookworm` base (keeps CPython compilation
+  piping `sh.rustup.rs`), and the official multi-arch `python:3.14.11-bookworm` base (keeps CPython compilation
   out of qemu emulation, where qemu-aarch64 7.2.0 segfaulted).
 - **A frozen bundle is verified at build time, not trusted**: lazy/platform-selected imports (e.g. `ifaddr`
   picks `_posix`/`_win32` at import) are invisible to `hsync --version`, so `compile.sh` `verify_frozen_bundle`
