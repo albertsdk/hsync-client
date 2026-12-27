@@ -39,6 +39,7 @@ from tests.p2p_helpers import (
     _terminate,
     _wait_for_client_ready,
     _wait_for_file_gone,
+    response_body,
 )
 
 _BB_SERVER_ENABLED = os.environ.get("HSYNC_BB_SERVER") == "1"
@@ -405,7 +406,7 @@ def _server_file_bytes(base_url: str, bucket: str, filename: str, headers: dict)
         return None
     if r.status_code != 200:
         return None
-    return r.content
+    return response_body(r)
 
 
 # =============================================================================

@@ -34,6 +34,7 @@ import urllib3.exceptions
 
 from tests import conftest
 from tests.conftest import BB_CLIENT_CID
+from tests.p2p_helpers import response_chunks
 
 from . import stress_tree
 
@@ -92,7 +93,7 @@ def _verify_downloaded_files(
         with requests.get(
             f"{base}/api/v1/buckets/{bucket}/files/download",
             params={"filename": rel, "cid": BB_CLIENT_CID},
-            headers={**headers, "Accept-Encoding": "identity"},
+            headers=headers,
             timeout=300,
             verify=False,
             stream=True,
@@ -104,7 +105,7 @@ def _verify_downloaded_files(
                 continue
             h = hashlib.sha256()
             size = 0
-            for chunk in resp.iter_content(chunk_size=stress_tree.CHUNK):
+            for chunk in response_chunks(resp, stress_tree.CHUNK):
                 h.update(chunk)
                 size += len(chunk)
         if size != m["size"]:
@@ -119,9 +120,8 @@ def _wire_verify(
     """Primary server-mode verification over the public REST surface (plan §6).
 
     Structure + metadata parity from the ``/files`` and ``/dirs`` listings,
-    then one download per file re-hashed on arrival (``Accept-Encoding:
-    identity`` so the digest is computed over the stored bytes whatever the
-    server's compression decision). Content is thus verified as any real
+    then one download per file, decoded and re-hashed on arrival so the digest
+    covers the file's own bytes whatever the server's compression decision. Content is thus verified as any real
     client would observe it — no internal server state is consulted.
     """
     base, api_key = live_server

@@ -1248,7 +1248,10 @@ class TestRemoteLargeFile:
         # Then the upload succeeds, the server lists it, and the download matches byte-for-byte
         assert result.exit_code == 0, s.ctx
         assert name in bb_server_files(bb_bucket), s.ctx
-        assert bb_server_download(bb_bucket, name) == content, s.ctx
+        # Compared outside the assert: under CI pytest renders the full diff of
+        # two different payloads, which takes longer than the job's time limit.
+        intact = bb_server_download(bb_bucket, name) == content
+        assert intact, s.ctx
 
 
 class TestRemoteSymlinkDeleteKeepsTarget:
@@ -1304,7 +1307,8 @@ class TestRemoteBandwidthThrottle:
         # Then the upload succeeds and the content round-trips
         assert result.exit_code == 0, s.ctx
         assert name in bb_server_files(bb_bucket), s.ctx
-        assert bb_server_download(bb_bucket, name) == content, s.ctx
+        intact = bb_server_download(bb_bucket, name) == content
+        assert intact, s.ctx
 
 
 class TestRemoteFilterPath:

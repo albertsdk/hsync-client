@@ -67,6 +67,13 @@ floor on the primary Python 3.13 entry**; it must stay fast. The live server and
 - **Weekly** — the full p2p suite, including the sibling rendezvous.
 - **Manual** — `workflow_dispatch` runs all of them.
 
+A test stuck for 10 minutes ends its job and prints every thread's stack
+(`PYTEST_ADDOPTS` in the workflow). Compare payloads above a few KB outside the
+`assert` (`intact = a == b; assert intact`): under CI pytest renders the full
+diff of two different payloads, which can take longer than the job. Read a
+downloaded file with `response_body` / `response_chunks` (`p2p_helpers.py`):
+`requests` decodes zstd only from Python 3.14.
+
 The p2p jobs are `continue-on-error: true`: loopback mDNS/election timing is
 environment-sensitive, so they collect signal without making a single retry
 block the project. Add a new black-box file to the nightly/weekly lists rather

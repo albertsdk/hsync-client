@@ -23,6 +23,7 @@ from .p2p_helpers import (  # noqa: F401
     p2p_bucket,
     p2p_master_dir,
     p2p_slave_dir,
+    response_body,
 )
 
 
@@ -1027,7 +1028,7 @@ def bb_server_download(live_server):
             verify=False,
         )
         assert r.status_code == 200, f"Server download failed: {r.status_code} {r.text}"
-        return r.content
+        return response_body(r)
 
     return _download
 

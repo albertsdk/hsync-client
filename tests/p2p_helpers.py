@@ -39,10 +39,15 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from hsync_common.labels import ActionLabel
+
+if TYPE_CHECKING:
+    import requests
 
 _P2P_ENABLED = os.environ.get("HSYNC_BB_P2P") == "1"
 _P2P_REASON = (
@@ -746,6 +751,35 @@ def _p2p_serving_master(
         _terminate(master)
 
 
+def response_chunks(
+    response: "requests.Response", chunk_size: int = 1024 * 1024
+) -> Iterator[bytes]:
+    """Yield the file bytes of a download response, whatever its encoding.
+
+    A download may carry ``Content-Encoding: zstd`` (ADR-0010). ``requests``
+    decodes it only where urllib3 finds a zstd module (the standard library has
+    one from Python 3.14) and says so in its default ``Accept-Encoding``;
+    elsewhere the body arrives compressed and is decoded here.
+    """
+    import requests
+    import zstandard
+
+    encoding = response.headers.get("Content-Encoding", "").lower()
+    decoded = "zstd" in requests.utils.default_headers()["Accept-Encoding"]
+    chunks = response.iter_content(chunk_size)
+    if encoding != "zstd" or decoded:
+        yield from chunks
+        return
+    decoder = zstandard.ZstdDecompressor().decompressobj()
+    for chunk in chunks:
+        yield decoder.decompress(chunk)
+
+
+def response_body(response: "requests.Response") -> bytes:
+    """Return the whole file carried by a download response."""
+    return b"".join(response_chunks(response))
+
+
 def _p2p_download(base_url: str, bucket: str, filename: str) -> bytes:
     """Download a file's content from a serving P2P master over REST."""
     import requests
@@ -758,7 +792,7 @@ def _p2p_download(base_url: str, bucket: str, filename: str) -> bytes:
         verify=False,
     )
     assert r.status_code == 200, f"P2P download failed: {r.status_code} {r.text}"
-    return r.content
+    return response_body(r)
 
 
 def _p2p_files(base_url: str, bucket: str) -> set[str]:
