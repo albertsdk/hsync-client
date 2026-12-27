@@ -230,8 +230,10 @@ def _init_runtime(options: RunOptions) -> "Any":
     log.info(f"HSYNC Client v{HSYNC_VERSION}")
     log.info(runtime_summary())
 
-    if not Path(options.sync.local_path).exists():
-        log.error(f"Directory '{options.sync.local_path}' does not exist")
+    local_path = Path(options.sync.local_path)
+    if not local_path.is_dir():
+        problem = "is not a directory" if local_path.exists() else "does not exist"
+        log.error(f"Directory '{local_path}' {problem}")
         emit_event(UiEventName.path_not_found, path=options.sync.local_path)
         sys.exit(1)
 

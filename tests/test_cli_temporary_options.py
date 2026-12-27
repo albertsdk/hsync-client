@@ -83,8 +83,11 @@ class TestTemporaryHost:
         assert options.endpoints.rendezvous_server_endpoints
 
     @patch("hsync_client.main_logic.run_sync")
-    def test_host_rejects_disabled_inventory(self, mock_run_sync):
-        result = _p2p("--temporary-host", "--no-publish-inventory")
+    @pytest.mark.parametrize(
+        "flags", [("--no-publish-inventory",), ("--peer-role", "leech"), ("--peer-role", "off")]
+    )
+    def test_host_rejects_disabled_inventory(self, mock_run_sync, flags):
+        result = _p2p("--temporary-host", *flags)
         assert result.exit_code != 0
         assert "inventory" in result.output
         mock_run_sync.assert_not_called()

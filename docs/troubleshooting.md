@@ -358,8 +358,8 @@ old primary is there.
 - `[NO MASTER] No master elected after 60s: no other device was found.` — no
   second device is running: start the client on it with the same shared password.
 - `[NO MASTER] No master elected after 60s. All discovered peers may be
-  configured with --never-master …` — the devices are there but none may serve:
-  drop `--never-master` (or enable the primary role) on one of them.
+  configured with --never-master or --subdir …` — the devices are there but none
+  may serve: drop those options (or enable the primary role) on one of them.
 - `Network connection lost: no local address` followed by
   `Network link restored: local address …` — the host itself had no network. The
   client recovers on its own.

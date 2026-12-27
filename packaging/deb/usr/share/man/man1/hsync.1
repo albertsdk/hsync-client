@@ -1,7 +1,7 @@
 .\" Man page for HSYNC - file synchronization client
 .\" =====================================================================
 
-.TH HSYNC 1 "2026-12-25" "hsync 1.2.6" "User Commands"
+.TH HSYNC 1 "2026-12-27" "hsync 1.2.6" "User Commands"
 .
 .\" ---------------------------------------------------------------------
 .SH NAME
@@ -224,7 +224,11 @@ files are not delayed; if the file is still changing at the cap the upload
 is deferred and retried after the write ends, never uploaded half-written.
 .TP
 .BR \-\-subdir =\fIPATH\fP
-Sync only files within this subdirectory path.
+Sync only files within this subdirectory, given relative to the synced folder.
+Changes and deletions outside it are neither sent nor applied. In p2p mode it
+implies \fB\-\-never\-master\fP, because the master serves its whole folder: at
+least one device of the group must run without it. Incompatible with
+\fB\-\-prefer\-master\fP and \fB\-\-temporary\-host\fP.
 .TP
 .BR \-n ", " \-\-dry\-run
 Show what would be done without making any changes.
@@ -1046,7 +1050,7 @@ Already-idle files skip the wait.
 .B HSYNC_RESYNC
 Periodic resync interval in seconds (default:
 .BR 300 ;
-0 = disabled).
+range: 20\(en3600; 0 = disabled).
 .TP
 .B HSYNC_RENDEZVOUS_SERVER_ENDPOINTS
 Optional rendezvous endpoint for cross-network rendezvous: a bare hostname/IPv4, a

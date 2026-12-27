@@ -1098,6 +1098,35 @@ class TestCommands:
         assert result.exit_code == 0, result.output
         assert json.loads(result.output) == {"dry_run": False, "freed": 3, "removed": 1}
 
+    def test_empty_refuses_a_negative_window(self, monkeypatch, tmp_path):
+        """A cutoff in the future would match every entry."""
+        folder = self._folder(tmp_path)
+        self._park(monkeypatch, tmp_path, folder)
+
+        result = self._run(monkeypatch, tmp_path, "empty", "--all", "--older-than", "-1", "--yes")
+
+        assert result.exit_code == 2, result.output
+        assert self._store(folder, tmp_path).entries()
+
+    def test_restore_refuses_an_unknown_direction(self, monkeypatch, tmp_path):
+        """A typo must not bypass the download-only refusal."""
+        folder = self._folder(tmp_path)
+        self._park(monkeypatch, tmp_path, folder)
+
+        result = self._run(
+            monkeypatch,
+            tmp_path,
+            "restore",
+            "--folder",
+            str(folder),
+            "--all",
+            "--direction",
+            "down",
+        )
+
+        assert result.exit_code == 2, result.output
+        assert not (folder / "gone.txt").exists()
+
     def test_prune_applies_the_window_without_a_folder(self, monkeypatch, tmp_path):
         """A stopped or ``--once`` client never reaches the hourly gate."""
         folder = self._folder(tmp_path)

@@ -115,7 +115,7 @@ class TestGetStabilityDelayValue:
         """CLI argument overrides environment variable."""
         get_env_settings.cache_clear()
         old = os.environ.get("HSYNC_STABILITY_DELAY")
-        os.environ["HSYNC_STABILITY_DELAY"] = "99"
+        os.environ["HSYNC_STABILITY_DELAY"] = "50"
         try:
             get_env_settings.cache_clear()
             result = _get_stability_delay_value(5)
@@ -551,6 +551,19 @@ class TestRunSync:
             mock_logger.error.assert_called()
             assert any("does not exist" in str(c) for c in mock_logger.error.call_args_list)
 
+    def test_returns_early_if_local_path_is_a_file(self, tmp_path):
+        """run_sync names the problem when the path is not a directory."""
+        target = tmp_path / "file.txt"
+        target.touch()
+        kwargs = _default_run_sync_kwargs(tmp_path, local_path=str(target))
+
+        with patch("hsync_client.main_logic.setup_logging") as mock_log_setup:
+            mock_logger = mock_log_setup.return_value
+            with pytest.raises(SystemExit) as exc_info:
+                run_sync(kwargs)
+        assert exc_info.value.code != 0
+        assert any("is not a directory" in str(c) for c in mock_logger.error.call_args_list)
+
     def test_returns_early_if_no_server_url(self, tmp_path):
         """run_sync exits non-zero when no server URL and not in P2P mode."""
         kwargs = _default_run_sync_kwargs(tmp_path, server_url=None)
@@ -825,6 +838,35 @@ class TestRunSync:
             assert config_arg["REQUEST_HEADERS"][HEADER_CLIENT_VERSION] == HSYNC_VERSION
             # Central mode sends no CID header (the server does not key on it).
             assert "X-Client-Id" not in config_arg["REQUEST_HEADERS"]
+
+    @pytest.mark.parametrize("closed", [True, False])
+    @pytest.mark.parametrize(
+        ("option", "flag"),
+        [("api_key_fd", "--api-key-fd"), ("p2p_key_fd", "--p2p-key-fd")],
+    )
+    def test_an_unusable_secret_fd_never_falls_back_to_the_env(
+        self, tmp_path, monkeypatch, closed, option, flag
+    ):
+        """Another credential in the environment must not be used instead."""
+        monkeypatch.setenv("HSYNC_API_KEY", "env-key")
+        r_fd, w_fd = os.pipe()
+        os.close(w_fd)
+        if closed:
+            os.close(r_fd)
+        kwargs = _default_run_sync_kwargs(
+            tmp_path, server_url="https://localhost:8000", **{option: r_fd}
+        )
+
+        with (
+            patch("hsync_client.main_logic.setup_logging") as mock_log_setup,
+            patch("hsync_client.main_logic.set_config") as mock_set_cfg,
+            pytest.raises(SystemExit) as exc_info,
+        ):
+            run_sync(kwargs)
+
+        assert exc_info.value.code == 1
+        mock_set_cfg.assert_not_called()
+        assert any(flag in str(c) for c in mock_log_setup.return_value.error.call_args_list)
 
     def test_api_key_over_http_aborts(self, tmp_path):
         """run_sync refuses to send an API key over an unencrypted http:// URL."""

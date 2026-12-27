@@ -468,7 +468,7 @@ def _warn_no_master(state: _P2PLoopState, peer_manager, log) -> None:
             if reason == "no_eligible":
                 log.warning(
                     f"{ActionLabel.NO_MASTER} No master elected after {elapsed}s. All "
-                    "discovered peers may be configured with --never-master; no node "
+                    "discovered peers may be configured with --never-master or --subdir; no node "
                     "will serve files and synchronization cannot proceed."
                 )
             else:

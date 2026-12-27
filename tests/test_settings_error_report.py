@@ -66,8 +66,10 @@ def _run_hsync(tmp_path, extra_env, *args) -> subprocess.CompletedProcess[str]:
     [
         (RELATION, "HSYNC_PEER_TIMEOUT (5s) must be at least 2x HSYNC_HEARTBEAT_INTERVAL (5s)"),
         (WRONG_TYPE, "HSYNC_HTTP_TIMEOUT: Input should be a valid integer"),
+        ({"HSYNC_STABILITY_DELAY": "-3"}, "HSYNC_STABILITY_DELAY:"),
+        ({"HSYNC_RESYNC": "5"}, "0 (disabled) or between 20 and 3600"),
     ],
-    ids=["relation", "type"],
+    ids=["relation", "type", "stability-range", "resync-range"],
 )
 def test_the_cli_reports_one_clean_error(tmp_path, mode, invalid, expected):
     folder = tmp_path / "sync"

@@ -117,6 +117,8 @@ All p2p options and `HSYNC_*` variables are in
 > - `--prefer-master` is combined with `--sync-direction upload-only` or
 >   `download-only` (the master must stay bidirectional).
 > - `--prefer-master` and `--never-master` are used together.
+> - `--prefer-master` is combined with `--subdir` (the master serves its whole
+>   folder).
 
 ## Security & Pairing
 
@@ -253,7 +255,7 @@ Criteria, highest priority first:
 | 4 | Bidirectional | `bidirectional` peers beat `upload-only` / `download-only` |
 | 5 | Lowest CID | Final tiebreaker: the lowest Client ID wins |
 
-Peers started with `--never-master` are removed from the candidate pool first,
+Peers started with `--never-master` or `--subdir` are removed from the candidate pool first,
 so they are never elected.
 
 - The election works the same on a local network and across networks.
@@ -265,7 +267,7 @@ so they are never elected.
 - If the master goes offline, a new election takes place among the others.
 - If a non-bidirectional peer is elected (no bidirectional peers available), a
   **WARNING** is logged.
-- If **all** peers are `--never-master`, no master is elected; after 60 s a
+- If **all** peers are `--never-master` or `--subdir`, no master is elected; after 60 s a
   `[NO MASTER]` warning is logged.
 
 Examples:

@@ -55,8 +55,12 @@ from hsync_client.utils.http import _suppress_insecure_warning
 _SERVER_PORT_PROBE_TIMEOUT_S = 3.0
 
 
-def _read_secret_from_fd(fd: int | None) -> str | None:
-    """Read a secret string from a file descriptor, or None if unavailable."""
+def _read_secret_from_fd(fd: int | None, flag: str, log) -> str | None:
+    """Read the secret of *flag* from a descriptor; None when the flag is not given.
+
+    A descriptor that yields no secret ends the run: the environment could hold
+    another credential, and using it instead would go unnoticed.
+    """
     if fd is None:
         return None
     import os
@@ -64,9 +68,11 @@ def _read_secret_from_fd(fd: int | None) -> str | None:
     try:
         with os.fdopen(fd, "r") as f:
             value = f.read().strip()
-            return value or None
-    except Exception:
-        return None
+    except (OSError, ValueError) as exc:
+        _fatal_startup(f"Cannot read {flag} {fd}: {exc}", log=log)
+    if not value:
+        _fatal_startup(f"No secret received on {flag} {fd}.", log=log)
+    return value
 
 
 def _server_health_status(base_url: str, *, verify: bool | str, timeout: float) -> int:
@@ -196,9 +202,11 @@ def _resolve_identity(options: RunOptions, log) -> str:
 def _resolve_secrets(options: RunOptions, log, effective_server_url: str) -> _ResolvedSecrets:
     """Resolve API/P2P keys, passphrase derivation and the security gates."""
     # Resolve API key once: FD-pipe value takes precedence over env var
-    api_key_from_fd = _read_secret_from_fd(options.secrets.api_key_fd)
-    p2p_key_from_fd = _read_secret_from_fd(options.secrets.p2p_key_fd)
-    p2p_passphrase_from_fd = _read_secret_from_fd(options.secrets.p2p_passphrase_fd)
+    api_key_from_fd = _read_secret_from_fd(options.secrets.api_key_fd, "--api-key-fd", log)
+    p2p_key_from_fd = _read_secret_from_fd(options.secrets.p2p_key_fd, "--p2p-key-fd", log)
+    p2p_passphrase_from_fd = _read_secret_from_fd(
+        options.secrets.p2p_passphrase_fd, "--p2p-passphrase-fd", log
+    )
     resolved_api_key = api_key_from_fd or get_api_key()
     resolved_p2p_key = p2p_key_from_fd or get_p2p_key() or None
     resolved_p2p_passphrase = p2p_passphrase_from_fd or get_p2p_passphrase() or None

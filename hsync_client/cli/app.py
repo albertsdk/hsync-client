@@ -26,7 +26,9 @@ from hsync_common.endpoint import (
     format_authority,
 )
 from hsync_common.exit_codes import ExitCode
+from hsync_common.ids import is_valid_cid
 from hsync_common.protocol.pairing import (
+    SYNC_DIRECTIONS,
     parse_fingerprint,
 )
 from hsync_common.protocol.tls_trust import TrustPolicy
@@ -115,10 +117,13 @@ from hsync_client.cli.options import (
     _build_server_url,
     _load_env_file_or_exit,
     _parse_host_port,
+    _parse_subdir,
+    _validate_choice,
     _validate_shared_options,
 )
 from hsync_client.cli.p2p_validation import (
     normalize_group,
+    validate_listen_port,
     validate_mdns_request,
     validate_p2p_trust,
     validate_rendezvous_trust,
@@ -133,6 +138,7 @@ from hsync_client.config.constants import (
     SERVER_DEFAULT_PORT,
     SYNC_DIRECTION_DEFAULT,
 )
+from hsync_client.p2p.peer_roles import peer_role_capabilities
 from hsync_client.trust.pinning import PinStore
 from hsync_client.trust.rendezvous import RendezvousTrustStore
 from hsync_client.trust.server import ServerTrustStore, fetch_server_fingerprint
@@ -410,13 +416,18 @@ def p2p(
         HSYNC_P2P_KEY         Raw shared key (>=32 chars), used as-is
         HSYNC_P2P_TRUST       P2P master trust policy: ask | accept-new | strict
     """
+    # Loaded first so an --env-file value is visible to every check below
+    # (run_sync loads it again later).
+    _load_env_file_or_exit(env_file)
     (
         parsed_bw_upload,
         parsed_bw_download,
         parsed_min_free_disk_space,
     ) = _validate_shared_options(locals())
 
+    validate_listen_port(p2p_listen_port)
     never_master = validate_role_flags(
+        subdir=_parse_subdir(filter_path),
         peer_rendezvous_timeout=peer_rendezvous_timeout,
         sync_direction=sync_direction,
         prefer_master=prefer_master,
@@ -424,10 +435,6 @@ def p2p(
         temporary_host=temporary_host,
         temporary_creator_cid=temporary_creator_cid,
     )
-
-    # Loaded here so an --env-file value is visible to the endpoint and mDNS
-    # resolution below (run_sync loads it again later).
-    _load_env_file_or_exit(env_file)
 
     rendezvous_endpoints = _build_rendezvous_servers(rendezvous_server, use_env=True)
     from hsync_client.config.model import get_env_settings
@@ -445,7 +452,7 @@ def p2p(
             rendezvous_transport=rendezvous_transport,
             rendezvous_server_trust=rendezvous_server_trust,
             effective_mdns=effective_mdns,
-            no_publish_inventory=no_publish_inventory,
+            no_publish_inventory=no_publish_inventory or not peer_role_capabilities(peer_role)[2],
         )
 
     pins = validate_rendezvous_trust(
@@ -455,6 +462,7 @@ def p2p(
         rendezvous_server_fingerprint=rendezvous_server_fingerprint,
         rendezvous_server_tofu=rendezvous_server_tofu,
         rendezvous_transport=rendezvous_transport,
+        rendezvous_server_trust=rendezvous_server_trust,
     )
     validate_p2p_trust(p2p_trust)
     p2p_group = normalize_group(p2p_group)
@@ -522,8 +530,12 @@ def derive_group_key_command(
     )
 
     if passphrase_fd is not None:
-        with os.fdopen(passphrase_fd, "r") as handle:
-            passphrase = handle.read()
+        try:
+            with os.fdopen(passphrase_fd, "r") as handle:
+                passphrase = handle.read()
+        except (OSError, ValueError) as exc:
+            typer.echo(f"Error: cannot read --passphrase-fd {passphrase_fd}: {exc}", err=True)
+            raise typer.Exit(1) from None
     else:
         passphrase = typer.prompt("Shared password", hide_input=True)
 
@@ -758,6 +770,9 @@ def peer_trust_add(
     fingerprint: str = typer.Argument(..., metavar="FINGERPRINT"),
 ) -> None:
     """Pin a P2P peer fingerprint (verify it out of band first)."""
+    if not is_valid_cid(cid):
+        typer.echo("Not a valid device ID (expected 21 letters or digits).", err=True)
+        raise typer.Exit(code=1)
     normalized = parse_fingerprint(fingerprint)
     if normalized is None:
         typer.echo("Not a valid sha256 fingerprint (expected 64 hex digits).", err=True)
@@ -908,6 +923,9 @@ def server(
         [dim]# Reverse proxy on the standard HTTPS port, behind a path[/dim]
         $ hsync server --server-url https://server.example.com/hsync -b photos
     """
+    # Loaded first so an --env-file value is visible to every check below
+    # (run_sync loads it again later).
+    _load_env_file_or_exit(env_file)
     # Bare-endpoint or full URL: normalize to the https:// URL the sync core
     # consumes. None → the documented HSYNC_SERVER_URL env fallback.
     resolved_url = _build_server_url(server_url)
@@ -917,7 +935,6 @@ def server(
     # here so a missing server fails fast with a clean usage error instead of
     # deep inside run_sync, after the banner and logging are already up.
     if resolved_url is None:
-        _load_env_file_or_exit(env_file)
         from hsync_client.config.model import get_env_settings
 
         resolved_url = get_env_settings().server_url
@@ -947,6 +964,8 @@ def server(
         raise typer.BadParameter(
             "--insecure is mutually exclusive with --server-fingerprint/--server-tofu."
         )
+
+    _validate_choice(server_trust, "--server-trust", TrustPolicy)
 
     from hsync_client.main_logic import run_sync
 
@@ -1384,6 +1403,7 @@ def trash_restore(
         raise typer.BadParameter("choose one of a PATH argument, --all or --prefix.")
     if dry_run and relpath is not None:
         raise typer.BadParameter("--dry-run needs --all or --prefix.")
+    _validate_choice(direction, "--direction", SYNC_DIRECTIONS)
     store = _trash_store(str(target), trash_dir)
     if all_entries or prefix is not None:
         bulk = store.restore_all(direction=direction, force=force, dry_run=dry_run, prefix=prefix)
@@ -1446,6 +1466,7 @@ def trash_empty(
             "--older-than",
             help="Only remove entries older than this many days.",
             metavar="DAYS",
+            min=0,
         ),
     ] = None,
     yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask for confirmation."),

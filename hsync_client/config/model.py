@@ -10,6 +10,7 @@ and provides typed configuration structures for the application.
 
 from collections.abc import Mapping
 from functools import lru_cache
+from pathlib import Path
 from typing import Any, Literal, NotRequired, TypedDict, cast
 
 from hsync_common import defaults as hsync_defaults
@@ -83,7 +84,12 @@ def load_env_file(file_path: str) -> None:
 
     Thin wrapper around :func:`hsync_common.env.load_env_file` that binds
     the local cache invalidation callback.
+
+    Raises:
+        OSError: The file is missing, is a directory or cannot be read.
     """
+    if Path(file_path).is_dir():
+        raise IsADirectoryError(f"Environment file is a directory: {file_path}")
     _load_env_file(file_path, on_loaded=get_env_settings.cache_clear)
 
 
@@ -192,12 +198,25 @@ class EnvSettings(BaseSettings):
     api_key: SecretStr = Field(default=SecretStr(""), description="API key for authentication")
 
     # Sync Settings
-    stability_delay: int | None = Field(default=None, description="File stability delay in seconds")
+    stability_delay: int | None = Field(
+        default=None,
+        ge=hsync_defaults.STABILITY_DELAY_MIN,
+        le=hsync_defaults.STABILITY_DELAY_MAX,
+        description="File stability delay in seconds",
+    )
     resync: int | None = Field(
         default=None,
-        ge=0,
         description="Periodic resync interval in seconds (0 = disabled, unset = default)",
     )
+
+    @field_validator("resync")
+    @classmethod
+    def _validate_resync(cls, v: int | None) -> int | None:
+        """Apply the ``--interval`` range; ``0`` disables the resync."""
+        lo, hi = hsync_defaults.RESYNC_MIN, hsync_defaults.RESYNC_MAX
+        if v and not lo <= v <= hi:
+            raise ValueError(f"must be 0 (disabled) or between {lo} and {hi}")
+        return v
 
     # P2P Mode Settings
     p2p_key: SecretStr | None = Field(default=None, description="P2P shared secret key")

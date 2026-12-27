@@ -549,8 +549,10 @@ class TestTyperCli:
         assert "0 = wait indefinitely" in result.output
 
     @patch("hsync_client.main_logic.run_sync")
-    def test_env_file_option(self, mock_run_sync):
+    def test_env_file_option(self, mock_run_sync, tmp_path):
         """CLI accepts --env-file option."""
+        env_file = tmp_path / "hsync.env"
+        env_file.touch()
         result = runner.invoke(
             app,
             [
@@ -560,12 +562,12 @@ class TestTyperCli:
                 "--server-url",
                 "test.example.com",
                 "--env-file",
-                "/path/to/env",
+                str(env_file),
             ],
         )
         assert result.exit_code == 0
         call_kwargs = _run_options(mock_run_sync)
-        assert call_kwargs.secrets.env_file == "/path/to/env"
+        assert call_kwargs.secrets.env_file == str(env_file)
 
     @patch("hsync_client.main_logic.run_sync")
     def test_p2p_mode_option(self, mock_run_sync):
@@ -1374,40 +1376,62 @@ class TestPeerTrustCommands:
 
         added = runner.invoke(
             app,
-            ["trust", "peer", "add", "--bucket", "photos", "master-1", f"sha256:{fingerprint}"],
+            [
+                "trust",
+                "peer",
+                "add",
+                "--bucket",
+                "photos",
+                "TestMasterA1234567890",
+                f"sha256:{fingerprint}",
+            ],
         )
         assert added.exit_code == 0, added.output
         assert str(tmp_path / "pins.json") in added.output
 
         listed = runner.invoke(app, ["trust", "peer", "list"])
         assert listed.exit_code == 0
-        assert "master-1|photos" in listed.output
+        assert "TestMasterA1234567890|photos" in listed.output
         assert fingerprint in listed.output
 
-        removed = runner.invoke(app, ["trust", "peer", "remove", "--bucket", "photos", "master-1"])
+        removed = runner.invoke(
+            app, ["trust", "peer", "remove", "--bucket", "photos", "TestMasterA1234567890"]
+        )
         assert removed.exit_code == 0
 
-        missing = runner.invoke(app, ["trust", "peer", "remove", "--bucket", "photos", "master-1"])
+        missing = runner.invoke(
+            app, ["trust", "peer", "remove", "--bucket", "photos", "TestMasterA1234567890"]
+        )
         assert missing.exit_code == 0
         assert "was not in the known-peers store" in missing.output
 
     def test_add_rejects_an_invalid_fingerprint(self, tmp_path, monkeypatch):
         monkeypatch.setenv("HSYNC_P2P_PIN_FILE", str(tmp_path / "pins.json"))
         result = runner.invoke(
-            app, ["trust", "peer", "add", "--bucket", "photos", "master-1", "nope"]
+            app, ["trust", "peer", "add", "--bucket", "photos", "TestMasterA1234567890", "nope"]
         )
         assert result.exit_code == 1
+
+    def test_add_rejects_a_malformed_device_id(self, tmp_path, monkeypatch):
+        """A pin no peer can match would leave the operator falsely reassured."""
+        monkeypatch.setenv("HSYNC_P2P_PIN_FILE", str(tmp_path / "pins.json"))
+        result = runner.invoke(app, ["trust", "peer", "add", "--bucket", "p", "short", "a" * 64])
+        assert result.exit_code == 1
+        assert "Not a valid device ID" in result.output
+        assert not (tmp_path / "pins.json").exists()
 
     def test_list_json(self, tmp_path, monkeypatch):
         import json
 
         monkeypatch.setenv("HSYNC_P2P_PIN_FILE", str(tmp_path / "pins.json"))
-        runner.invoke(app, ["trust", "peer", "add", "--bucket", "photos", "master-1", "a" * 64])
+        runner.invoke(
+            app, ["trust", "peer", "add", "--bucket", "photos", "TestMasterA1234567890", "a" * 64]
+        )
         listed = runner.invoke(app, ["trust", "peer", "list", "--json"])
         assert listed.exit_code == 0
         entries = json.loads(listed.output)
         assert [(e["cid"], e["bucket"], e["fingerprint"]) for e in entries] == [
-            ("master-1", "photos", "a" * 64)
+            ("TestMasterA1234567890", "photos", "a" * 64)
         ]
         assert entries[0]["first_seen"]
 

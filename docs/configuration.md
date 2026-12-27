@@ -89,14 +89,19 @@ Either way you can recover: deleted files go to the device's trash first (see
 
 | Option | Description | Default |
 |---|---|---|
-| `--stability-delay` | Seconds a file must stay unchanged before upload. Env: `HSYNC_STABILITY_DELAY` | `5` |
+| `--stability-delay` | Seconds a file must stay unchanged before upload (`1`–`60`). Env: `HSYNC_STABILITY_DELAY` | `5` |
 | `--max-wait-timeout` | Maximum seconds an upload waits for a file to stop changing; it is deferred when exceeded | `120` |
-| `--subdir` | Sync only this subdirectory | — (everything) |
+| `--subdir` | Sync only this subdirectory, given relative to the synced folder | — (everything) |
 | `--min-free-disk-space` | Free space below which sync pauses, with a unit (`500MB`, `2GB`; `0` = disabled) | `500MB` |
 | `--max-inbound-size` | Maximum size in MB of a single inbound file (`0` = disabled) | `10240` |
 
 `--subdir`, `--max-wait-timeout`, `--min-free-disk-space` and
 `--max-inbound-size` have no environment variables.
+
+`--subdir` limits both directions: changes and deletions outside the subdirectory
+are neither sent nor applied. In `p2p` mode it implies `--never-master`, because
+the master serves its whole folder: at least one device of the group must run
+without it.
 
 ## Output & Logging
 
@@ -204,7 +209,7 @@ syncing the file again.
 
 | Variable | Description | Default |
 |---|---|---|
-| `HSYNC_RESYNC` | Full-resync interval in seconds; `0` disables | `300` |
+| `HSYNC_RESYNC` | Full-resync interval in seconds (`20`–`3600`); `0` disables | `300` |
 
 In continuous mode this periodic full sync is a safety net that recovers any
 file-system event the watcher missed. The device that serves the share runs its

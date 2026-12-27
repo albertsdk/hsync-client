@@ -9,7 +9,7 @@ parsed CLI values and never register anything.
 """
 
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Annotated, Any, TypedDict, cast
 
 import typer
@@ -272,10 +272,32 @@ def _parse_device_name(value: str | None) -> str | None:
         raise typer.BadParameter(str(exc)) from None
 
 
-def _load_env_file_or_exit(env_file: str | None) -> None:
-    """Load ``--env-file`` before option resolution, exiting on a missing file.
+def _validate_choice(value: str | None, flag: str, allowed: Iterable[str]) -> None:
+    """Refuse a *value* outside the *allowed* ones (``None`` = flag not given)."""
+    choices = tuple(allowed)
+    if value is not None and value not in choices:
+        raise typer.BadParameter(
+            f"invalid {flag} value: {value!r}; use one of: {', '.join(choices)}"
+        )
 
-    Both commands resolve some options from the environment after this point
+
+def _parse_subdir(value: str | None) -> str | None:
+    """Normalize ``--subdir`` to a bucket-relative path (``None`` = whole folder)."""
+    if value is None:
+        return None
+    path = value.strip().replace("\\", "/")
+    parts = [part for part in path.split("/") if part not in ("", ".")]
+    if ".." in parts or (parts and (path.startswith("/") or ":" in parts[0])):
+        raise typer.BadParameter(
+            f"invalid --subdir value: {value!r}; use a path relative to the synced folder."
+        )
+    return "/".join(parts) or None
+
+
+def _load_env_file_or_exit(env_file: str | None) -> None:
+    """Load ``--env-file`` before option resolution, exiting on an unusable file.
+
+    Both commands validate and resolve options from the environment after this point
     (the client would otherwise load the file only later, inside ``run_sync``),
     so an ``--env-file`` value must be visible here. Kept in one place so the
     two commands cannot drift on the failure wording or the exit code.
@@ -286,7 +308,7 @@ def _load_env_file_or_exit(env_file: str | None) -> None:
 
     try:
         load_env_file(env_file)
-    except FileNotFoundError as e:
+    except OSError as e:
         print(f"Error: {e}", file=sys.stderr)
         raise typer.Exit(1) from None
 
@@ -335,7 +357,7 @@ def _build_run_options(values: Mapping[str, Any], **overrides: Any) -> RunOption
             resync=values["resync"],
             stability_delay=values["stability_delay"],
             max_wait_timeout=values["max_wait_timeout"],
-            filter_path=values["filter_path"],
+            filter_path=_parse_subdir(values["filter_path"]),
             dryrun=values["dryrun"],
             deletion_policy=values["deletion_policy"],
             sync_direction=values["sync_direction"],

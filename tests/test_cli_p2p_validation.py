@@ -21,6 +21,7 @@ def _roles(**overrides: object) -> bool:
         "never_master": False,
         "temporary_host": False,
         "temporary_creator_cid": None,
+        "subdir": None,
     }
     values.update(overrides)
     return validate_role_flags(**values)  # type: ignore[arg-type]
@@ -34,6 +35,10 @@ class TestValidateRoleFlags:
     def test_participant_is_forced_out_of_the_election(self) -> None:
         assert _roles(temporary_creator_cid=_VALID_CID) is True
 
+    def test_a_subdir_run_is_forced_out_of_the_election(self) -> None:
+        """The master serves its whole folder, so a scoped device never is one."""
+        assert _roles(subdir="docs") is True
+
     @pytest.mark.parametrize(
         "overrides",
         [
@@ -44,6 +49,8 @@ class TestValidateRoleFlags:
             {"temporary_creator_cid": "not-a-cid"},
             {"temporary_creator_cid": _VALID_CID, "prefer_master": True},
             {"temporary_host": True, "never_master": True},
+            {"subdir": "docs", "prefer_master": True},
+            {"subdir": "docs", "temporary_host": True},
         ],
     )
     def test_contradictory_flags_are_refused(self, overrides: dict[str, object]) -> None:

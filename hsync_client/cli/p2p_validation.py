@@ -9,13 +9,22 @@ command applies them, so the first reported error is stable.
 from __future__ import annotations
 
 import typer
+from hsync_common.defaults import TCP_PORT_MAX
 from hsync_common.endpoint import HostPort
 from hsync_common.ids import is_valid_cid
 from hsync_common.path_validation import INVALID_GROUP_NAME_MESSAGE, normalize_group_name
 from hsync_common.protocol.pairing import FingerprintPins
-from hsync_common.protocol.tls_trust import resolve_self_signed_policy
+from hsync_common.protocol.tls_trust import (
+    PINNING_POLICIES,
+    TrustPolicy,
+    resolve_self_signed_policy,
+)
 
-from hsync_client.cli.options import _build_rendezvous_server_pins
+from hsync_client.cli.options import (
+    _build_rendezvous_server_pins,
+    _require_in_range,
+    _validate_choice,
+)
 
 
 def validate_role_flags(
@@ -26,12 +35,14 @@ def validate_role_flags(
     never_master: bool,
     temporary_host: bool,
     temporary_creator_cid: str | None,
+    subdir: str | None,
 ) -> bool:
     """Check the master-election and temporary-share role flags.
 
     Returns the effective ``never_master``: a temporary-share participant is
     forced out of the election, since a participant that could win would
-    become a second coordinator and the invite names the only eligible one.
+    become a second coordinator and the invite names the only eligible one. A
+    ``--subdir`` run is too: the master serves its whole folder to the group.
     """
     if peer_rendezvous_timeout is not None and peer_rendezvous_timeout < 0:
         raise typer.BadParameter(
@@ -47,6 +58,14 @@ def validate_role_flags(
             "--prefer-master and --never-master are mutually exclusive: a client "
             "cannot both prefer the master role and be forbidden from it."
         )
+    if subdir is not None:
+        if prefer_master or temporary_host:
+            flag = "--prefer-master" if prefer_master else "--temporary-host"
+            raise typer.BadParameter(
+                f"--subdir is incompatible with {flag}: the P2P master serves its "
+                "whole folder to every device."
+            )
+        never_master = True
     if temporary_host and temporary_creator_cid is not None:
         raise typer.BadParameter(
             "--temporary-host and --temporary-creator-cid are mutually exclusive: "
@@ -70,6 +89,13 @@ def validate_role_flags(
             "the only eligible coordinator of its temporary share."
         )
     return never_master
+
+
+def validate_listen_port(port: int) -> None:
+    """Refuse a ``--listen-port`` no socket can bind (0 = auto)."""
+    _require_in_range(
+        port, 0, TCP_PORT_MAX, f"--listen-port must be between 0 and {TCP_PORT_MAX} (0 = auto)."
+    )
 
 
 def validate_mdns_request(*, no_mdns: bool, rendezvous_endpoints: tuple[HostPort, ...]) -> None:
@@ -136,7 +162,8 @@ def validate_temporary_share(
     if no_publish_inventory:
         raise typer.BadParameter(
             "temporary sharing requires inventory publication for its completion "
-            "detection; --no-publish-inventory is incompatible with it."
+            "detection; --no-publish-inventory and --peer-role leech/off are "
+            "incompatible with it."
         )
 
 
@@ -148,6 +175,7 @@ def validate_rendezvous_trust(
     rendezvous_server_fingerprint: list[str] | None,
     rendezvous_server_tofu: bool,
     rendezvous_transport: str | None,
+    rendezvous_server_trust: str | None,
 ) -> FingerprintPins | None:
     """Check the rendezvous-server TLS trust options (ADR-0034).
 
@@ -172,6 +200,11 @@ def validate_rendezvous_trust(
             "--rendezvous-server-fingerprint/--rendezvous-server-tofu require at least "
             "one --rendezvous-server endpoint."
         )
+    # A rendezvous certificate is self-signed: ``chain`` would proceed without
+    # verifying anything, so only an explicit ``none`` may disable the check.
+    _validate_choice(
+        rendezvous_server_trust, "--rendezvous-server-trust", (*PINNING_POLICIES, TrustPolicy.none)
+    )
     if rendezvous_transport is not None:
         from hsync_common.constants import RDV_TRANSPORTS
 

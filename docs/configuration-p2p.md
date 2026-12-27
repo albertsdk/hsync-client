@@ -66,7 +66,7 @@ you do not share the key with, use a random key or a long random password.
 | Option | Description |
 |---|---|
 | `--prefer-master` | Preferred in the election; a primary already serving keeps the role. Ties between several preferring peers are broken deterministically |
-| `--never-master` | Always a slave. If every peer is never-master, no master is elected and syncing stops |
+| `--never-master` | Always a slave; implied by `--subdir`. If every peer is never-master, no master is elected and syncing stops |
 
 ## Temporary sessions
 

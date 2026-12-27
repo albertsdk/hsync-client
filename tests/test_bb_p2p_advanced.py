@@ -735,11 +735,10 @@ class TestP2PFilterPath:
             # Start a slave so the master discovers it and runs the election.
             _wait_for_master(master, p2p_slave_dir, p2p_bucket)
 
-            # When the slave starts with --subdir sub_a
+            # When a device starts with --subdir sub_a, which alone makes it a slave
             slave = _p2p_start(
                 p2p_slave_dir,
                 p2p_bucket,
-                never_master=True,
                 extra_args=("--subdir", "sub_a"),
             )
             try:

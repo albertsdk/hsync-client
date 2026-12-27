@@ -27,7 +27,7 @@ How flags/env become the running `CONFIG`, and how `run_sync` drives a session.
 ## Invariants & gotchas
 
 **Precedence and sources**
-- Precedence is CLI > env > (autotune) > default; the `_get_*_value` resolvers in `hsync_client/config/build.py` implement it and tag provenance. `--env-file` is the only dotenv path (`./.env` is never auto-loaded) and only fills `EnvSettings` fields; bucket, path, direction, subcommand, `--prefer-master`, `--server-url` stay CLI-only.
+- Precedence is CLI > env > (autotune) > default; the `_get_*_value` resolvers in `hsync_client/config/build.py` implement it and tag provenance. `--env-file` is the only dotenv path (`./.env` is never auto-loaded), is loaded before any other validation (a check may read the environment, as the trash-root one does), and only fills `EnvSettings` fields; bucket, path, direction, subcommand, `--prefer-master`, `--server-url` stay CLI-only.
 - An invalid `HSYNC_*` value ends every command with one `Error: invalid configuration: …` line and `ExitCode.FATAL`: `hsync_client/cli/app.py::run` formats it with `hsync_client/config/model.py::describe_settings_error`. `EnvSettings` sets `hide_input_in_errors`, because the input of a model-level error is the raw environment with the secrets in plain text.
 - Secrets are never plain CLI flags: env (`HSYNC_API_KEY`, `HSYNC_P2P_PASSPHRASE`, `HSYNC_P2P_KEY`) or hidden `--*-fd` options for a parent process. Setting both p2p forms is an error; a passphrase is derived to the group key.
 - `--server-url` accepts a full `https://…` URL or bare `HOST[:PORT]`; non-HTTPS is a usage error; there is no `--port`. `server` with no URL from flag, shell env or `--env-file` fails at parse time (`typer.BadParameter`), before banner/logging/`run_sync`.
