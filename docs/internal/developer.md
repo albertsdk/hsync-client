@@ -120,10 +120,12 @@ Override with `HSYNC_MAX_FILE_WORKERS` environment variable.
 
 ### Bandwidth Limiting
 
-Upload and download bandwidth can be limited via `--limit-upload` and `--limit-download` CLI options. The implementation uses a **token bucket** algorithm for smooth rate control:
+Upload and download bandwidth can be limited via `--limit-upload` and `--limit-download` CLI options. Each direction has one timeline shared by all its transfers (`hsync_client/utils/throttle.py::get_throttle_delay`), so idle time earns no burst:
 
 - **Uploads**: `_ThrottledFileReader` wraps file handles and injects delays after each `read()` call
 - **Downloads**: Throttle delay is applied after each downloaded chunk in the streaming loop
+- **Delta transfers**: The literal payload is paced like a full transfer
+- **P2P master**: Responses count as uploads and request bodies as downloads
 - Throttle state is reset between sync sessions via `reset_bandwidth_throttle()`
 
 For usage details, see [Configuration > Bandwidth Limiting](../configuration.md#bandwidth-limiting).

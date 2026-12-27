@@ -5,17 +5,22 @@
 
 from __future__ import annotations
 
+import io
 import json
 import random
+from collections import Counter
 from hashlib import sha256
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+import zstandard as zstd
 from hsync_common.delta import compute_signatures
 from hsync_common.models.file import File
+from requests import Response
 
 from hsync_client.runtime.errors import DownloadNotCommittedError
+from hsync_client.transfer import common as transfer_common
 from hsync_client.transfer import delta as dt
 from hsync_client.transfer.delta import (
     DeltaTransferError,
@@ -179,6 +184,21 @@ def _parse_streaming_multipart(body, content_type: str):
     return fields, file_bytes
 
 
+def _record_pacing(monkeypatch, limit_key: str) -> Counter[str]:
+    """Bytes charged to each bandwidth limit once *limit_key* is configured."""
+    paced: Counter[str] = Counter()
+
+    def _charge(nbytes: int, limit: int | None, direction: str) -> float:
+        assert limit == 4096
+        paced[direction] += nbytes
+        return 0.0
+
+    monkeypatch.setitem(dt.CONFIG, limit_key, 4096)
+    monkeypatch.setattr(dt, "get_throttle_delay", _charge)
+    monkeypatch.setattr(transfer_common, "get_throttle_delay", _charge)
+    return paced
+
+
 class TestUploadDelta:
     def test_full_flow(self, client_config, tmp_path, monkeypatch):
         base = _base_bytes()
@@ -225,12 +245,14 @@ class TestUploadDelta:
 
         monkeypatch.setattr(dt, "get", fake_get)
         monkeypatch.setattr(dt, "post", fake_post)
+        paced = _record_pacing(monkeypatch, "MAX_BANDWIDTH_UPLOAD")
 
         f = File(filepath=abs_path, size=len(new), sha256sum=sha256(bytes(new)).hexdigest())
         ctx = prepare_delta_upload(f, "big.bin")
         assert ctx is not None
         upload_file_delta(f, ctx)
 
+        assert paced["upload"] >= len(calls["post_payload"])
         assert calls["get_uri"].endswith("/files/delta/signatures")
         assert calls["post_uri"].endswith("/files/delta/apply")
         metadata = calls["metadata"]
@@ -446,6 +468,24 @@ class TestUploadDelta:
 
 
 class TestDownloadDelta:
+    @pytest.mark.parametrize("compressed", [False, True])
+    def test_the_payload_is_paced_by_the_download_limit(
+        self, client_config, tmp_path, monkeypatch, compressed
+    ):
+        literals = _base_bytes()
+        wire = zstd.ZstdCompressor().compress(literals) if compressed else literals
+        response = Response()
+        response.raw = io.BytesIO(wire)
+        if compressed:
+            response.headers["Content-Encoding"] = "zstd"
+        paced = _record_pacing(monkeypatch, "MAX_BANDWIDTH_DOWNLOAD")
+        target = tmp_path / "payload"
+
+        dt._receive_literals(response, str(target), len(literals), MagicMock())
+
+        assert target.read_bytes() == literals
+        assert paced == {"download": len(wire)}
+
     @pytest.mark.parametrize("edited_meanwhile", [False, True])
     def test_full_flow(self, client_config, tmp_path, monkeypatch, edited_meanwhile):
         base = _base_bytes()

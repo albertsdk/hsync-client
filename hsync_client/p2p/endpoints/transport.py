@@ -151,7 +151,7 @@ class _AiohttpTransport(P2PEndpointMixin):
         return b"".join(chunks)
 
     def _note_progress(self, count: int) -> None:
-        """Account request-body bytes read and run the throughput floor.
+        """Account request-body bytes read, pace them and run the throughput floor.
 
         Only the read path calls this: a trickled request body is what pins a
         worker slot, while response writes must not be compared against the
@@ -163,6 +163,8 @@ class _AiohttpTransport(P2PEndpointMixin):
         self._moved += count
         if self._first_move_at is None:
             self._first_move_at = time.monotonic()
+        # The peer is not slow while this device holds the body back.
+        self._first_move_at += core._throttle_download(count)
         self._check_progress()
 
     def _check_progress(self) -> None:

@@ -31,8 +31,8 @@ from dataclasses import dataclass
 from os import fdopen, fsync, remove, replace
 from pathlib import Path
 from tempfile import mkstemp
-from time import monotonic
-from typing import cast
+from time import monotonic, sleep
+from typing import IO, cast
 from uuid import uuid4
 
 import zstandard as zstd
@@ -69,6 +69,7 @@ from hsync_common.models.file import File
 from hsync_common.protocol.rest import REST_BUCKETS_PREFIX, REST_DELTA_DATA_SUFFIX
 from hsync_common.transfer_paths import transfer_sidecar
 from loguru import logger as log
+from requests import Response
 
 from hsync_client.config.model import CONFIG, get_env_settings
 from hsync_client.runtime.errors import DownloadNotCommittedError, ServerError
@@ -78,7 +79,7 @@ from hsync_client.state.sync_state import (
     resolve_upload_version_fields,
 )
 from hsync_client.telemetry.progress import ProgressReporter, progress_reporter
-from hsync_client.transfer.common import apply_remote_metadata
+from hsync_client.transfer.common import _CountingReader, apply_remote_metadata
 from hsync_client.utils.http import bucket_uri, get_ssl_verify
 from hsync_client.utils.http import http_connect_timeout as _timeout
 from hsync_client.utils.http import http_get as get
@@ -89,6 +90,7 @@ from hsync_client.utils.paths import (
     register_inflight_partial,
     unregister_inflight_partial,
 )
+from hsync_client.utils.throttle import get_throttle_delay
 
 
 class DeltaTransferError(Exception):
@@ -352,6 +354,7 @@ def upload_file_delta(file: File, ctx: DeltaUploadContext) -> None:
             {"path": ctx.relpath, "metadata": json.dumps(metadata)},
             boundary=uuid4().hex,
             filename="delta.bin",
+            bandwidth_limit=CONFIG.get("MAX_BANDWIDTH_UPLOAD"),
             on_progress=reporter.update if reporter is not None else None,
         )
         headers["Content-Type"] = content_type
@@ -433,6 +436,46 @@ def _require_unchanged_base(ctx: DeltaDownloadContext) -> None:
         )
 
 
+def _receive_literals(
+    response: Response, payload_path: str, write_cap: int | None, reporter: ProgressReporter
+) -> None:
+    """Write the literal payload to *payload_path*, paced by the download limit.
+
+    Raises:
+        DeltaTransferError: The payload is corrupt or exceeds *write_cap*.
+    """
+    is_compressed = response.headers.get("Content-Encoding", "").lower() == CONTENT_ENCODING_ZSTD
+    bandwidth_limit = CONFIG.get("MAX_BANDWIDTH_DOWNLOAD")
+    response.raw.decode_content = False
+    written = 0
+    try:
+        with open(payload_path, "wb") as payload_file:
+            if is_compressed:
+                for chunk in decompress_stream(
+                    cast(IO[bytes], _CountingReader(response.raw, bandwidth_limit)),
+                    max_output_size=write_cap if write_cap is not None else 0,
+                ):
+                    written += len(chunk)
+                    payload_file.write(chunk)
+                    reporter.update(written)
+            else:
+                for chunk in response.iter_content(chunk_size=CHUNK_SIZE_SMALL):
+                    if not chunk:
+                        break
+                    written += len(chunk)
+                    if write_cap is not None and written > write_cap:
+                        raise DeltaTransferError("payload exceeds size cap")
+                    payload_file.write(chunk)
+                    reporter.update(written)
+                    delay = get_throttle_delay(len(chunk), bandwidth_limit, "download")
+                    if delay > 0:
+                        sleep(delay)
+            payload_file.flush()
+            fsync(payload_file.fileno())
+    except zstd.ZstdError as exc:
+        raise DeltaTransferError(f"payload decompression failed: {exc}") from exc
+
+
 def download_file_delta(file: File, ctx: DeltaDownloadContext) -> None:
     """Perform a download-delta, rebuilding the new file from the local base.
 
@@ -497,9 +540,6 @@ def download_file_delta(file: File, ctx: DeltaDownloadContext) -> None:
                 # 404/410: token lost or expired → full-download fallback.
                 raise DeltaTransferError(f"payload unavailable ({response.status_code})")
 
-            is_compressed = (
-                response.headers.get("Content-Encoding", "").lower() == CONTENT_ENCODING_ZSTD
-            )
             # Anti decompression-bomb: expansion capped at the peer-declared
             # literal size (it must match exactly) plus the configured cap.
             declared_size = body.get("data_size")
@@ -515,30 +555,7 @@ def download_file_delta(file: File, ctx: DeltaDownloadContext) -> None:
                 declared_size if isinstance(declared_size, int) else 0,
                 "download",
             )
-            response.raw.decode_content = False
-            try:
-                with open(payload_path, "wb") as payload_file:
-                    written = 0
-                    if is_compressed:
-                        for chunk in decompress_stream(
-                            response.raw, max_output_size=write_cap if write_cap is not None else 0
-                        ):
-                            written += len(chunk)
-                            payload_file.write(chunk)
-                            reporter.update(written)
-                    else:
-                        for chunk in response.iter_content(chunk_size=CHUNK_SIZE_SMALL):
-                            if not chunk:
-                                break
-                            written += len(chunk)
-                            if write_cap is not None and written > write_cap:
-                                raise DeltaTransferError("payload exceeds size cap")
-                            payload_file.write(chunk)
-                            reporter.update(written)
-                    payload_file.flush()
-                    fsync(payload_file.fileno())
-            except zstd.ZstdError as exc:
-                raise DeltaTransferError(f"payload decompression failed: {exc}") from exc
+            _receive_literals(response, payload_path, write_cap, reporter)
 
         with open(payload_path, "rb") as literal_stream:
             try:

@@ -151,3 +151,21 @@ def test_a_loopback_request_without_a_valid_cid_falls_back_to_the_address() -> N
 
     assert _admission_key("127.0.0.1", _AdmissionRequest({})) == "127.0.0.1"
     assert _admission_key("127.0.0.1", _AdmissionRequest({"cid": "not-a-cid"})) == "127.0.0.1"
+
+
+def test_our_own_download_limit_is_not_peer_slowness(monkeypatch) -> None:
+    """The wait this device imposes on a received body must not abort the upload."""
+    from hsync_client.p2p.endpoints import core
+
+    now = [1000.0]
+    monkeypatch.setattr(core.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(core.time, "sleep", lambda delay: now.__setitem__(0, now[0] + delay))
+    monkeypatch.setitem(core.CONFIG, "MAX_BANDWIDTH_DOWNLOAD", 1024)
+    monkeypatch.setattr(core, "get_throttle_delay", lambda n, limit, direction: 1000.0)
+    transport = _transport()
+
+    for _ in range(3):
+        transport._note_progress(1024)
+
+    assert now[0] == 4000.0
+    assert transport._moved == 3072

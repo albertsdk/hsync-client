@@ -105,12 +105,21 @@ _P2P_UPLOAD_CHUNK_SIZE = CHUNK_SIZE_SMALL
 
 def _throttle_upload(nbytes: int) -> None:
     """Apply the configured upload limit to bytes served to a peer."""
-    limit = CONFIG.get("MAX_BANDWIDTH_UPLOAD")
+    _throttle(nbytes, CONFIG.get("MAX_BANDWIDTH_UPLOAD"), "upload")
+
+
+def _throttle_download(nbytes: int) -> float:
+    """Apply the download limit to bytes received from a peer; return the wait."""
+    return _throttle(nbytes, CONFIG.get("MAX_BANDWIDTH_DOWNLOAD"), "download")
+
+
+def _throttle(nbytes: int, limit: int | None, direction: str) -> float:
     if not limit:
-        return
-    delay = get_throttle_delay(nbytes, limit, "upload")
+        return 0.0
+    delay = get_throttle_delay(nbytes, limit, direction)
     if delay > 0:
         time.sleep(delay)
+    return delay
 
 
 class P2PServerMode(StrEnum):
