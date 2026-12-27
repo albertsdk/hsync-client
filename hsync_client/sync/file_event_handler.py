@@ -25,6 +25,7 @@ import os
 import sys
 from collections.abc import Callable
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING, ClassVar
@@ -62,6 +63,7 @@ from hsync_client.sync.delete_coalescer import (
     split_stale_deletes,
 )
 from hsync_client.sync.inbound_echo import InboundEchoes
+from hsync_client.sync.paths import _in_subdir
 from hsync_client.sync.sentinels import prune_parent_sentinel
 from hsync_client.sync.temporary import temporary_active
 from hsync_client.telemetry.events import UiEventName, emit_event
@@ -174,6 +176,27 @@ def touch_log_line(src_path: str, size: int, cid_suffix: str = "") -> str:
     p2p slave handler so the label reads identically in every mode.
     """
     return f'[TOUCH] mtime change: "{src_path}" {format_bytes(size)}{cid_suffix}'
+
+
+class SubdirScopedEventHandler(FileSystemEventHandler):
+    """Drops the local events outside ``--subdir`` before any handler sees them.
+
+    A move across the boundary becomes the half that concerns the scope, in the
+    shape the emitter gives a move across the watched tree: no destination when
+    the path left, no source when it entered.
+    """
+
+    def dispatch(self, event: FileSystemEvent) -> None:
+        filter_path = CONFIG.get("FILTER_PATH")
+        if not filter_path:
+            super().dispatch(event)
+            return
+        src, dest = (
+            path if path and _in_subdir(path, filter_path) else ""
+            for path in (ensure_str_path(event.src_path), ensure_str_path(event.dest_path))
+        )
+        if src or dest:
+            super().dispatch(replace(event, src_path=src, dest_path=dest))
 
 
 class BaseFileEventHandler(FileSystemEventHandler):

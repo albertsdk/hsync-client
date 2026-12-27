@@ -182,7 +182,9 @@ def plan_offline_deletions(remote_files: list[dict] | None = None) -> OfflineDel
 
     A tracked path that may sit in a directory the disk would not list is no
     deletion. The store keeps no readable path, so while such a directory exists
-    only the paths *remote_files* names elsewhere are judged.
+    only the paths *remote_files* names elsewhere are judged. A ``--subdir`` run
+    is in the same position with the paths outside its scope, which are not its to
+    delete: it judges only what the scoped *remote_files* names.
 
     Pure and read-only: the run records the plan through
     :func:`mint_missing_base_deletions`, and the preview simulates it (ADR-0043).
@@ -207,9 +209,12 @@ def plan_offline_deletions(remote_files: list[dict] | None = None) -> OfflineDel
     remote_clock_by_key: dict[str, dict[str, int]] = {}
     remote_hash_by_key: dict[str, str] = {}
     hidden_keys: set[str] = set()
+    listed_keys: set[str] = set()
     for info in remote_files or []:
         rel = _raw_entry_relpath(info, paths.CONFIG["LOCAL_BUCKET"])
         sha = str(info.get("sha256sum") or "")
+        if rel:
+            listed_keys.add(tombstone_key(rel))
         if not rel or not sha:
             continue
         remote_hash_by_key[tombstone_key(rel)] = sha
@@ -222,6 +227,7 @@ def plan_offline_deletions(remote_files: list[dict] | None = None) -> OfflineDel
     # merge base as an extra list would cost O(N) memory on top of the store's own
     # snapshot.
     local_cid = str(paths.CONFIG.get("CID") or "")
+    scoped = remote_files is not None and bool(paths.CONFIG.get("FILTER_PATH"))
     entries: list[tuple[str, str, dict[str, int]]] = []
     tracked = 0
     present = 0
@@ -233,6 +239,8 @@ def plan_offline_deletions(remote_files: list[dict] | None = None) -> OfflineDel
             present += 1
             continue
         if disk.unreadable and (key in hidden_keys or key not in remote_hash_by_key):
+            continue
+        if scoped and key not in listed_keys:
             continue
         inherited = vclock
         if (

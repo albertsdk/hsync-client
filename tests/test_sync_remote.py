@@ -48,6 +48,7 @@ class TestGetFilesRemote:
         config = {
             "API": {"buckets": "http://localhost:8000/api/v1/buckets"},
             "REMOTE_BUCKET": "testbucket",
+            "LOCAL_BUCKET": "/data",
             "FILTER_PATH": "subdir",
             "REQUEST_HEADERS": {"X-API-Key": "test"},
             "NO_VERIFY_SSL": True,

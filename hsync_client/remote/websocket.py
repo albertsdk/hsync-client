@@ -59,7 +59,7 @@ from hsync_client.sync.cycle import catchup_sync, periodic_resync, sync
 from hsync_client.sync.cycle_state import log_initial_sync_start
 from hsync_client.sync.event_dispatch import EventDispatchContext
 from hsync_client.sync.event_queue import EventQueue
-from hsync_client.sync.file_event_handler import BaseFileEventHandler
+from hsync_client.sync.file_event_handler import BaseFileEventHandler, SubdirScopedEventHandler
 from hsync_client.sync.inbound_echo import InboundEchoes
 from hsync_client.sync.inbound_queue import InboundEventQueue
 from hsync_client.sync.watcher import WatcherManager
@@ -652,7 +652,7 @@ async def remote_connect() -> None:
 # =============================================================================
 
 
-class RemoteFileEventHandler(BaseFileEventHandler):
+class RemoteFileEventHandler(SubdirScopedEventHandler, BaseFileEventHandler):
     """Watchdog handler for Remote sync: broadcasts events and uploads files
     to the central server via HTTP.
     """

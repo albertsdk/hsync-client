@@ -38,7 +38,6 @@ from watchdog.events import (
     FileDeletedEvent,
     FileMovedEvent,
     FileSystemEvent,
-    FileSystemEventHandler,
 )
 
 from hsync_client.config.constants import (
@@ -82,6 +81,7 @@ from hsync_client.sync.file_event_handler import (
     MODIFIED_DEBOUNCE_INTERVAL,
     SUPPORTS_ON_CLOSED,
     BaseFileEventHandler,
+    SubdirScopedEventHandler,
     classify_stat_change,
     content_unchanged,
     fold_metadata_touch,
@@ -360,7 +360,7 @@ def _dir_mode(path: str) -> int | None:
         return None
 
 
-class P2PSlaveFileEventHandler(FileSystemEventHandler):
+class P2PSlaveFileEventHandler(SubdirScopedEventHandler):
     """
     File system event handler for P2P client mode.
 

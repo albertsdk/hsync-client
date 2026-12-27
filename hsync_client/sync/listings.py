@@ -45,7 +45,7 @@ from hsync_client.sync.maintenance import (
     _warn_invalid_names,
     _warn_unreadable_files,
 )
-from hsync_client.sync.paths import _check_auth_status, _in_subdir
+from hsync_client.sync.paths import _check_auth_status, _in_subdir, _in_subdir_rel
 from hsync_client.telemetry.events import (
     emit_warning_cleared,
     event_channel_ready,
@@ -104,8 +104,9 @@ def _retain_merge_bases(local_files: list[dict], disk: DiskSnapshot) -> None:
 
     An incomplete snapshot drops nothing: the store is keyed by hash, so the
     entries of an unreadable directory cannot be told from the vanished ones.
+    Neither can those outside ``--subdir``, whose deletions wait for a full run.
     """
-    if disk.unreadable:
+    if disk.unreadable or paths.CONFIG.get("FILTER_PATH"):
         return
     # Drop merge-base records for files that no longer exist locally so the
     # version store stays bounded (downloads re-record after transfer).
@@ -396,11 +397,18 @@ def get_files_remote() -> list[dict]:
         try:
             # Build query parameters
             params: dict[str, str] = {}
-            # Add path filter if specified
-            if (filter_path := paths.CONFIG.get("FILTER_PATH")) is not None:
+            filter_path = paths.CONFIG.get("FILTER_PATH")
+            if filter_path:
                 params["path"] = filter_path
 
             response = remote_get(uri, params=params)
+
+            if response.status_code == 404 and filter_path:
+                # Also the answer for a subdirectory the bucket does not hold
+                # yet: only the bucket's own answer tells the two apart.
+                response = remote_get(bucket_uri(paths.CONFIG, "dirs"))
+                if response.status_code == 200:
+                    return []
 
             _check_auth_status(response.status_code)
             if response.status_code == 404:
@@ -429,6 +437,14 @@ def get_files_remote() -> list[dict]:
             # written against, and surface a truncated body (invalid JSON) as the
             # normal download error instead of an unhandled decode error.
             files.sort(key=lambda entry: entry.get("mtime", 0))
+            if filter_path:
+                # The peer's own filter is a transfer saving, not the scope.
+                bucket_dir = paths.CONFIG["LOCAL_BUCKET"]
+                return [
+                    entry
+                    for entry in files
+                    if _in_subdir_rel(_raw_entry_relpath(entry, bucket_dir) or "", filter_path)
+                ]
             return files
         except RequestException as e:
             raise NetworkError(

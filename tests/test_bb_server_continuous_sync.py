@@ -205,6 +205,45 @@ class TestContinuousSync:
         finally:
             _terminate(proc)
 
+    def test_subdir_scopes_what_is_uploaded(
+        self, live_server, bb_bucket, local_dir, watch_sync, bb_server_files, bb_server_upload
+    ):
+        """--subdir uploads a folder the server lacks and nothing outside it."""
+        # Given a client scoped to a folder that exists only locally
+        docs = Path(local_dir) / "docs"
+        docs.mkdir()
+        (docs / "first.txt").write_bytes(b"first\n")
+        outside = Path(local_dir) / "outside.txt"
+        outside.write_bytes(b"outside\n")
+        bb_server_upload(bb_bucket, "remote.txt", b"remote\n")
+        log_path = _client_log_path(local_dir)
+        proc = watch_sync(bb_bucket, local_dir, "--subdir", "docs/", "--log-file", log_path)
+        try:
+            assert _wait_for(lambda: "docs/first.txt" in bb_server_files(bb_bucket)), (
+                f"folder not uploaded\n{_watch_client_log_tail(log_path)}"
+            )
+            assert _wait_for_client_ready(proc, _ready_path(local_dir))
+
+            # When files change on both sides of the boundary, the inner one last
+            outside.write_bytes(b"changed\n")
+            (Path(local_dir) / "new.txt").write_bytes(b"new\n")
+            time.sleep(1)
+            (docs / "second.txt").write_bytes(b"second\n")
+
+            # Then only the folder reaches the server
+            assert _wait_for(lambda: "docs/second.txt" in bb_server_files(bb_bucket)), (
+                f"change not uploaded\n{_watch_client_log_tail(log_path)}"
+            )
+            time.sleep(8)  # longer than the stability delay of an earlier write
+            assert set(bb_server_files(bb_bucket)) == {
+                "docs/first.txt",
+                "docs/second.txt",
+                "remote.txt",
+            }
+            assert not (Path(local_dir) / "remote.txt").exists()
+        finally:
+            _terminate(proc)
+
     def test_remote_file_uploaded_then_downloaded_via_ws(
         self, live_server, bb_bucket, local_dir, watch_sync, bb_server_upload
     ):

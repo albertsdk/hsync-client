@@ -187,9 +187,11 @@ class _AuxEndpointsMixin(_EndpointHost):
             return
 
         from hsync_common.listing import iter_bucket_entries
+        from hsync_common.models.tombstone import relpath_in_bucket
 
         from hsync_client.state.sync_state import flush as _flush_state
         from hsync_client.state.sync_state import note_local_edit_and_version
+        from hsync_client.sync.paths import _in_subdir_rel
 
         self_recorded = False
         self._begin_chunked_json()
@@ -197,6 +199,10 @@ class _AuxEndpointsMixin(_EndpointHost):
         try:
             first = True
             for file_path, link in iter_bucket_entries(local_bucket):
+                if filter_path and not _in_subdir_rel(
+                    relpath_in_bucket(file_path, local_bucket) or "", filter_path
+                ):
+                    continue
                 # Symlinks are emitted as structural entries (path + target),
                 # never dereferenced: File.get() (exists/stat/sha256) would
                 # follow the link and the listing would either exfiltrate an
@@ -229,12 +235,6 @@ class _AuxEndpointsMixin(_EndpointHost):
                     version = version_info_from_mapping(eff)
                     if version is not None:
                         file_normalized["version"] = version
-
-                    # Apply path filter if specified
-                    if filter_path:
-                        rel_path = file_normalized.get("filepath", "")
-                        if not rel_path.startswith(filter_path):
-                            continue
                     entry = file_normalized
 
                 if first:
