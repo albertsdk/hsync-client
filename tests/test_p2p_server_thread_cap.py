@@ -42,17 +42,19 @@ def test_concurrent_requests_are_served():
         statuses: list[int] = []
 
         def worker() -> None:
-            with patch("hsync_client.p2p.endpoints.core.CONFIG", {"P2P_KEY": None}):
-                with urllib.request.urlopen(
-                    f"http://127.0.0.1:{port}/api/v1/health", timeout=10
-                ) as resp:
-                    statuses.append(resp.status)
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{port}/api/v1/health", timeout=10
+            ) as resp:
+                statuses.append(resp.status)
 
         threads = [threading.Thread(target=worker) for _ in range(5)]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join(timeout=15)
+        # Patched once, around the threads: overlapping patches of one attribute
+        # restore each other's value and leak it into the following tests.
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", {"P2P_KEY": None}):
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=15)
 
         assert statuses == [200] * 5
     finally:
