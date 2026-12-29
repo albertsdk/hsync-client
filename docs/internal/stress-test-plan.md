@@ -1,148 +1,9 @@
 # HSYNC Client — Stress Test Plan (p2p + Client-Server)
 
-> **Status: Implemented (Rev. 9).** The harness described here is implemented
-> — `tests/stress_tree.py`, `tests/test_bb_server_stress.py`,
-> `tests/test_bb_p2p_stress.py`, root `Makefile` target `test-stress`. See
-> `docs/internal/testing.md` ("Stress suites") for usage and for the engine
-> defects the bring-up runs surfaced. Rev. 2 verified §13/§15 anchors against
-> HEAD `da9b1f6`; Rev. 3 refreshes them against the working tree (the BB
-> helpers moved) and records two design corrections found while bringing the
-> harness up: the §5 permission pool drops `0o200` (the engine deliberately
-> skips owner-unreadable files on upload — `transfer.py` logs "Permission
-> denied reading" — so a write-only file can never reach the replica), and the
-> §7 LAN quiet-poll signal excludes engine-artifact names (`.hsynckeep`,
-> `.hsyncfolder`, …): they live *inside* the LAN synced tree and would make the
-> replica signal overshoot the manifest forever. All claims about engine
-> behaviour below were verified against the codebase — do not re-derive them
-> blindly.
->
-> **Rev. 4 → Rev. 5 (2026-09-19) — full-scale LAN bring-up.** Pushed-scale LAN
-> runs (6000 files / 400 dirs / ~1.5 GB) surfaced three engine defects, all
-> fixed with regressions: a shared `ZstdDecompressor` corrupted streams under
-> parallel transfer threads (`hsync-common` per-thread decompressors), LAN
-> directory permissions never converged for directories created by a cycle's
-> own downloads (converge pass moved after transfers and gated for LAN), and
-> the p2p download path hashed every file 2–3 times (bounded checksum cache).
-> The LAN full-scale suite now passes at 0 mismatches (see
-> `docs/internal/testing.md`).
->
-> **Rev. 5 → Rev. 6 (2026-09-20) — mutation-wave defect + stale-delete guard.**
-> A pushed-scale LAN run (6000 files / 400 dirs, mutation wave) failed on one
-> permanently diverged path (`condivisi170`): the harness mutation deletes *and
-> re-creates* paths in the same wave, and the delete coalescing window
-> (`DELETE_COALESCE_WINDOW`) outlived the path — the master broadcast a delete
-> for a file that already existed again, the slave removed it, and the slave's
-> delete echo came back through the master's DELETE API and removed the source
-> too. Both flushes now re-check existence at flush time
-> (`file_event_handler.split_stale_deletes`), the slave clears the tombstone it
-> recorded when buffering, and the folding prefixes use the surviving entries
-> only. Three regressions added. The validation run then passed **3/3
-> iterations** (511 s, was 1 failing iteration after an 8-minute convergence
-> timeout) and measured the throughput work: the initial 6000-file burst
-> converges in a median **80.7 s** (74.3 files/s; best 69.2 s / 86.7 files/s)
-> and the mutation wave in a median **13.2 s** (454.7 files/s), against a
-> ~10 min / ~50 files/s serial baseline with the nanosecond SHA-256 cache, the
-> asynchronous log sinks and the inotify event-filter trim in place. A follow-up
-> investigation of the residual ~90 files/s ceiling eliminated every
-> single-component candidate (master HTTP capacity, event origination, checksum
-> cache, watchdog echo, inventory publisher, per-event CPU) and found **negative
-> scaling on both peers** instead — `sys._is_gil_enabled()` is True here, so more
-> threads make the burst *slower* (1 worker 501 files/s vs 5 workers 269 in the
-> slave replica). Do **not** raise `MAX_CONCURRENT_TRANSFERS` hoping for LAN
-> burst throughput; details and the measurement table are in
-> `docs/internal/testing.md`.
->
-> **Rev. 7 → Rev. 8 (2026-09-21) — p2p burst attributed per thread; two wastes
-> removed.** The residual ceiling is now measured, not inferred: the real slave
-> spends **~12–15 ms CPU per transferred file** (83 % user / 17 % syscall), 72 %
-> of it on the eight `asyncio_*` apply workers, and the Python side serialises on
-> ~1 core because of the GIL — throughput ≈ 1 core ÷ CPU-per-file, which *is* the
-> ~90 files/s ceiling. A deterministic `cProfile` inside the workers (run with
-> concurrency 1 so per-thread profiles cannot collide) named the composition and
-> two pure wastes were fixed: the pinned LAN session resolved the environment
-> proxies on **every** request (~0.6–0.85 ms CPU/file) and every library DEBUG
-> line built a `LogRecord` only to be dropped by the INFO sink (~0.1–0.17 ms/file).
-> Burst probe, 3 runs per arm: **88.6 → 113.1 files/s** (median) and **12.95 →
-> 10.92 ms CPU/file**; every post-fix run stayed ≥ 100 files/s, which no pre-fix
-> run did. At the documented full scale (6000 files / 400 dirs) the initial burst
-> goes from the recorded **74.3 files/s (t_sync 80.7 s)** to **120.7 files/s
-> (t_sync 49.7 s)**, suite green (3 iterations, 0 mismatches). Two candidates were
-> measured and rejected with numbers: caching
-> `resolve_within`'s base directory (~0.08 ms/file, 0.6 %) and treating
-> `os.path.realpath` as the hot spot (0.11 ms/file — the statistical sampler's
-> 44 % share was GIL-contention bias). The peer-offload block remains the only
-> large lever (+47 % without it), and its remaining ~3 ms/file is *not* the
-> source lookup. Details, per-file tables and four new measurement pitfalls are
-> in `docs/internal/testing.md`.
->
-> **Rev. 8 → Rev. 9 (2026-09-21) — the §13 realtime-loss item is closed.** A
-> standalone mutation probe (burst → converge → full verify → wave →
-> re-verification, `/tmp/p2p_mutate.py` pattern) re-tested the previously
-> failing scale on the post-fix build: at 3000 files / 300 dirs a 20 % wave
-> (600 changed paths) converges realtime-only in **4.6 s** with 0 residual
-> mismatches, a 50 % wave (1500 paths) in **13.4 s**, and the full-scale suite
-> (6000/400, wave included) passes 3/3. The loss reported in Rev. 6 was an
-> artefact of the pre-fix GIL-saturated apply path (~12-15 ms CPU/file then;
-> the same burst now runs ~35-60 % faster), not of watcher/broadcast
-> backpressure — see the revised §13 scale note for the two mechanism caveats
-> that remain (silent `IN_Q_OVERFLOW` discard in watchdog, `HSYNC_RESYNC`
-> safety net).
->
-> **Rev. 6 → Rev. 7 (2026-09-20) — server-mode baseline + reliability pass.**
-> The 83 server-mode black-box tests (`HSYNC_BB_SERVER=1`) were executed for
-> the first time: **80 passed, 1 failed**, and the failure was a real
-> user-visible regression from the asynchronous log sinks (the instance-lock
-> refusal printed nothing, because the record died with the process). Fixed
-> with `logger.flush_logs()` drained by every fatal exit. A second defect was
-> confirmed and fixed in the same pass: `sync._cleanup_partial_files` deleted
-> the `.part` of a transfer still streaming (a RESYNC landing mid-download),
-> which failed the transfer at its final rename with no retry — writers now
-> register their artifacts and the sweep skips them.
->
-> The server-mode stress now has a recorded baseline at 2000 files / 300 dirs
-> (all 12 tests pass, 0 mismatches): initial burst **9.34 s** (214 files/s),
-> mutation wave **3.09 s** (647 files/s), and a concurrency sweep that
-> **scales** — 1 → 75, 4 → 171, 8 → 211 files/s. That last number corrects the
-> earlier note: the negative scaling belongs to the **LAN inbound-apply path**
-> only, not to reconcile transfers, so the two knobs must not be conflated.
-> Note also that `t_verify` (~32 s) dominates the harness wall clock: the
-> REST-primary verdict re-downloads and re-hashes every file, so it measures
-> the *verification*, not the sync.
->
-> **Rev. 3 → Rev. 4 (2026-09-18) — completeness close-out.** Three documented
-> features were completed: the §13.5 `HSYNC_BB_STRESS_SUBPROCESS=1` wall-clock
-> subprocess driver (server mode, `_subprocess_run` + the `sync_runner`
-> fixture), the §7 cross-iteration median + min/max aggregate (records collected
-> in `stress_tree.RECORDS`, rendered by
-> `tests/conftest.py::pytest_terminal_summary`), and the §11 Makefile wiring
-> correction to include `test-bb-python`. The `SUBPROCESS` knob is now listed in
-> §10 and §13.5; §15 anchors updated. Verified at bounded scale in both runner
-> modes (server in-process and subprocess) and in p2p mode.
->
-> **Rev. 2 (2026-08-29) — accuracy review pass.** All §13/§15 anchors re-verified
-> against the `hsync-client` working tree at HEAD `da9b1f6` (three line-drifts
-> corrected). Changes from the review: server-bucket artifact whitelist extended
-> — `.backup`, `.delta.part.lit`, single-writer / conflict-copies stance
-> (§6.2, §13.8); LAN convergence measurement reworked to quiet-poll + one full
-> verify (§7); per-iteration / per-sweep isolation and seed derivation specified
-> (§7, §9, §16); server-mode verification hierarchy REST-primary /
-> FS-secondary made explicit (§4, §6, §16); generator depth semantics and leaf
-> invariant tightened (§5); `HSYNC_BB_STRESS_POLL_INTERVAL` knob added (§10).
->
-> Scope: `hsync-client` (Python). Reuses the existing black-box harnesses; no
-> changes to engine code are required.
-
-> **Related tooling (implemented)** — `scripts/benchmark_p2p_transfers.py`
-> is the lightweight HTTP-level micro-benchmark that complements this plan:
-> it measures the p2p master's per-request overhead (keep-alive vs
-> connection-per-request, TCP_NODELAY effect), the per-file upload-status
-> round trip and compressed/uncompressed download throughput, against an
-> in-process master on loopback. `bench/bench_p2p_peer_transfer.py` and
-> `bench/bench_p2p_sources.py` (see `bench/README.md`) cover the ADR-0028
-> peer-assisted download path the same way — cold/warm peer fetch vs master
-> fallback, source lookup and seeder read-cap saturation. This full e2e stress
-> harness remains the tool for convergence/throughput under real two-peer
-> topologies.
+> The harness described here is `tests/stress_tree.py`,
+> `tests/test_bb_server_stress.py` and `tests/test_bb_p2p_stress.py`, run by the
+> root `Makefile` target `test-stress`. See `docs/internal/testing.md`
+> ("Stress suites") for usage.
 
 ## 1. Goal & acceptance criteria
 
@@ -290,13 +151,13 @@ but it must never be the sole verdict.
    - client/common engine names (`hsync-common/constants.py`,
      `path_validation.py:413`): `.hsyncfolder`, `.hsyncignore`, `.hsyncstate`,
      `.hsynctombstones`, `.hsynckeep`;
-   - partial-transfer leftovers: `<name>.part`, `<name>.delta.part` and the
-     parked literal suffix `<name>.delta.part.lit` (`models/file.py:116`,
+   - partial-transfer leftovers: `<name>.hsync-part`, `<name>.delta.hsync-part` and the
+     parked literal suffix `<name>.delta.lit.hsync-part` (`models/file.py:116`,
      `is_partial_file`);
-   - server-bucket overwrite snapshot `<file>.backup.part.part`
+   - server-bucket overwrite snapshot `<file>.backup.hsync-part`
      (`hsync-server/hsync_server/constants.py::BACKUP_SUFFIX`, created before
      every overwrite, skipped by the `/files` listing, removed/restored on the
-     success/failure paths); it ends in `.part`, so the partial-transfer
+     success/failure paths); it ends in `.hsync-part`, so the partial-transfer
      suffix covers it. A plain `<file>.backup` is ordinary user content.
    Whitelisted entries found on disk are **counted** in `VerificationStats`
    (never silently dropped) so lingering artifacts stay observable in the
@@ -501,16 +362,12 @@ scale down for CI (`HSYNC_BB_STRESS_FILES=300 HSYNC_BB_STRESS_DIRS=50`,
 
 ## 13. Contract caveats (verified against the code)
 
-1. **Always-active default ignore patterns** (`hsync-common/constants.py:93`
-   `DEFAULT_IGNORE_PATTERNS`): `.DS_Store`, `._*`, `.Spotlight-V100`,
-   `.Trashes`, `Thumbs.db`, `Thumbs.db:encryptable`, `ehthumbs.db`,
-   `ehthumbs_vista.db`, `desktop.ini`, `~$*`, `.*.sw?`, `*~`, `4913`,
-   `.~lock.*#`, `.goutputstream-*`, `*.crdownload`, `*.tmp`, `*.temp`,
-   `*.bak`, `*-????-??-??-??????`. The generator must never emit names matching
+1. **Always-active default ignore patterns** (`DEFAULT_IGNORE_PATTERNS`, listed
+   in `hsync-common/docs/ignore-file.md`). The generator must never emit names matching
    these — such files are silently excluded from sync and would fail the
    "exact replica" check. Also excluded always: `INTERNAL_FILENAMES`
    (`path_validation.py:413`: `.hsyncignore`, `.hsyncfolder`, `.hsyncstate`,
-   `.hsynctombstones`) and partial-transfer suffixes (`.part`, `.delta.part`).
+   `.hsynctombstones`) and partial-transfer suffixes (`.hsync-part`, `.delta.hsync-part`).
 2. **Empty directories are not replicated in server mode.** Server storage is
    file-backed: dirs materialize as parents of uploaded files
    (`upload.py:311 mkdir(parents=True)`), so a dir with no file in the tree has
@@ -556,7 +413,7 @@ scale down for CI (`HSYNC_BB_STRESS_FILES=300 HSYNC_BB_STRESS_DIRS=50`,
 7. **File metadata keys on the wire** (server `/files`): `filepath`, `name`,
    `ctime`, `mtime`, `size`, `sha256sum`, `permissions`, optional `version`.
 8. **Server-bucket artifacts** (`hsync-server`): the upload path writes
-   `<file>.backup.part.part` before every overwrite
+   `<file>.backup.hsync-part` before every overwrite
    (`hsync_server/constants.py::BACKUP_SUFFIX`); the `/files` listing skips it
    but a direct-FS `verify_tree` on the bucket would see it →
    whitelisted in §6.2 (counted, never silently dropped). Conflicted copies

@@ -196,7 +196,7 @@ class TestCaseOnlyRename:
         assert destination.exists()
         assert destination.read_text(encoding="utf-8") == "content"
         assert not (tmp_path / f"old.txt{PARTIAL_DOWNLOAD_SUFFIX}").exists()
-        assert not (tmp_path / "old.txt.hsync-rename.part").exists()
+        assert not (tmp_path / "old.txt.hsync-rename.hsync-part").exists()
 
     def test_local_rename_resolves_a_relative_new_path_inside_the_bucket(
         self, tmp_path, monkeypatch
@@ -237,7 +237,7 @@ class TestInterruptedRenameRecovery:
     def test_the_sweep_restores_a_stranded_rename_marker(self, tmp_path):
         from hsync_client.sync.maintenance import _cleanup_partial_files
 
-        stranded = tmp_path / "a.txt.hsync-rename.part"
+        stranded = tmp_path / "a.txt.hsync-rename.hsync-part"
         stranded.write_text("content", encoding="utf-8")
 
         with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
@@ -251,7 +251,7 @@ class TestInterruptedRenameRecovery:
         from hsync_client.sync.maintenance import _cleanup_partial_files
 
         (tmp_path / "a.txt").write_text("new", encoding="utf-8")
-        stranded = tmp_path / "a.txt.hsync-rename.part"
+        stranded = tmp_path / "a.txt.hsync-rename.hsync-part"
         stranded.write_text("old", encoding="utf-8")
 
         with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
@@ -276,7 +276,7 @@ class TestLongPath:
         mock_get.assert_not_called()
 
     def test_download_skips_when_the_partial_name_exceeds_the_limit(self, tmp_path):
-        """The gate must cover the .part temporary, not just the final path."""
+        """The gate must cover the .hsync-part temporary, not just the final path."""
         from hsync_client.transfer.download import download_file
 
         file = File(filepath="x.bin", sha256sum="a" * 64, size=3)
@@ -299,7 +299,7 @@ class TestLongPath:
         file = File(filepath="x.bin", sha256sum="a" * 64, size=3)
 
         def length_ok(_base, rel):
-            return not rel.endswith(".delta.part.lit")
+            return not rel.endswith(".delta.lit.hsync-part")
 
         with (
             patch("hsync_client.transfer.download.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),

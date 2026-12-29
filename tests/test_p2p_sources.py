@@ -15,7 +15,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from hsync_common.models.file import File
-from hsync_common.protocol.peer_auth import peer_bearer
 from hsync_common.protocol.peer_download import (
     P2P_SOURCES_MAX_BODY_BYTES,
     P2PSourceFile,
@@ -23,9 +22,11 @@ from hsync_common.protocol.peer_download import (
     build_p2p_inventory_frame,
     build_p2p_sources_response,
 )
+from hsync_common.protocol.tls_trust import TrustPolicy
 from hsync_common.text import compact_json_bytes
 
 from hsync_client.net.nat import TCP_PROTO, CandidateEndpoint
+from hsync_client.p2p import peer_session
 from hsync_client.p2p.inventory import P2PInventoryStore
 from hsync_client.p2p.peers import Peer, PeerManager, PeerSnapshot
 from hsync_client.p2p.server import P2PServer
@@ -394,8 +395,15 @@ def _source_resolver(tmp_path: Path, **overrides) -> P2PSourceResolver:
         "local_bucket": str(tmp_path),
         "enabled": True,
         "pin_store": PinStore(tmp_path / "pins.json"),
+        "source_pin_store": PinStore(tmp_path / "source-pins.json"),
+        "trust_policy": TrustPolicy.accept_new,
     }
     values.update(overrides)
+    for url, fingerprint in (
+        ("https://10.0.0.1:8443", "f" * 64),
+        *(("https://10.0.0.2:8443", digit * 64) for digit in "bcd"),
+    ):
+        peer_session._cache[(url, fingerprint)] = fingerprint[0] * 64
     return P2PSourceResolver(**values)
 
 
@@ -443,7 +451,7 @@ def test_requester_batches_once_per_500_and_pins_master_session(tmp_path: Path) 
         assert len(call.kwargs["data"]) <= P2P_SOURCES_MAX_BODY_BYTES
         assert "json" not in call.kwargs
         assert call.kwargs["cert_fingerprint"] == "f" * 64
-        assert call.kwargs["headers"]["Authorization"] == peer_bearer("shared-key", "f" * 64)
+        assert call.kwargs["headers"]["Authorization"] == f"Bearer {'f' * 64}"
         assert call.kwargs["stream"] is True
 
 
@@ -626,7 +634,8 @@ def test_requester_tofu_pins_each_source_and_refuses_rotation(tmp_path: Path) ->
     )
 
     assert resolver.authorize(source) is True
-    assert PinStore(tmp_path / "pins.json").get(PEER_B, "bucket") == "b" * 64
+    assert PinStore(tmp_path / "source-pins.json").get(PEER_B, "bucket") == "b" * 64
+    assert PinStore(tmp_path / "pins.json").get(PEER_B, "bucket") is None
 
     rotated = P2PPeerSource(
         cid=PEER_B,
@@ -664,12 +673,20 @@ def test_source_request_headers_never_leak_master_session_state(tmp_path: Path) 
         source,
         resumed=False,
         compression_enabled=True,
-    ) == {"Authorization": peer_bearer("shared-key", "b" * 64), "Accept-Encoding": "zstd"}
+    ) == {
+        "X-Client-Id": REQUESTER_CID,
+        "Authorization": f"Bearer {'b' * 64}",
+        "Accept-Encoding": "zstd",
+    }
     assert resolver.request_headers(
         source,
         resumed=True,
         compression_enabled=True,
-    ) == {"Authorization": peer_bearer("shared-key", "b" * 64), "Accept-Encoding": "identity"}
+    ) == {
+        "X-Client-Id": REQUESTER_CID,
+        "Authorization": f"Bearer {'b' * 64}",
+        "Accept-Encoding": "identity",
+    }
 
 
 def test_permanent_source_failure_lasts_for_role_session(tmp_path: Path) -> None:
@@ -683,6 +700,11 @@ def test_permanent_source_failure_lasts_for_role_session(tmp_path: Path) -> None
         serve_slots=2,
     )
     candidates = {("docs/file.bin", DIGEST): (source,)}
+    # A first refusal renews the session; a second one excludes the source.
+    resolver.record_failure(source, PeerFailureKind.unauthorized)
+    assert "Authorization" not in resolver.request_headers(
+        source, resumed=False, compression_enabled=False
+    )
     resolver.record_failure(source, PeerFailureKind.unauthorized)
     assert resolver.candidates_for(file, candidates) == ()
 

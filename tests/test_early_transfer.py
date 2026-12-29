@@ -14,7 +14,6 @@ from unittest.mock import patch
 
 import pytest
 from hsync_common.models.file import File
-from hsync_common.protocol.peer_auth import peer_bearer
 from hsync_common.protocol.stream_sessions import STREAM_BLOCK_SIZE as BLOCK
 from hsync_common.stream_store import is_stream_staging
 from watchdog.events import FileClosedEvent, FileMovedEvent
@@ -24,13 +23,13 @@ from hsync_client.p2p.endpoints.streams import reset_stream_sessions, stream_ses
 from hsync_client.p2p.peers import get_free_port
 from hsync_client.p2p.server import P2PServer
 from hsync_client.p2p.ws.handlers import P2PSlaveFileEventHandler
-from hsync_client.runtime.identity import load_or_create_device_identity
 from hsync_client.state import sync_state
 from hsync_client.transfer import early_transfer, upload
 from hsync_client.transfer.early_transfer import EarlyTransfers, early_transfers
 from hsync_client.transfer.upload import upload_file
 
 from .p2p_helpers import _P2P_KEY
+from .peer_session import session_headers
 
 CID = "TestClientX1234567890"
 
@@ -110,7 +109,6 @@ def setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Setup]:
     state = Setup(tmp_path)
     port = get_free_port()
     server = P2PServer(port=port)
-    fingerprint = load_or_create_device_identity().cert_info.fingerprint
     values = {
         "API": {"buckets": f"http://localhost:{port}/api/v1/buckets"},
         "REMOTE_BUCKET": "test",
@@ -118,7 +116,7 @@ def setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Setup]:
         "CID": CID,
         "P2P_MODE": True,
         "P2P_KEY": _P2P_KEY,
-        "REQUEST_HEADERS": {"Authorization": peer_bearer(_P2P_KEY, fingerprint)},
+        "REQUEST_HEADERS": session_headers(CID),
         "SYNC_DIRECTION": "bidirectional",
         "EARLY_TRANSFER_ENABLED": True,
         "EARLY_TRANSFER_MIN_SIZE": 2 * BLOCK,
@@ -362,7 +360,7 @@ def test_a_rename_to_an_ignored_name_discards_the_session(setup: Setup):
     writer.close()
     assert not early_transfers().moved(
         str(writer.path),
-        str(setup.local / "a.mkv.part"),
+        str(setup.local / "a.mkv.hsync-part"),
         is_directory=False,
         resume=lambda _path: lambda _stable: None,
     )

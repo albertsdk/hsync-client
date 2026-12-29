@@ -34,7 +34,7 @@ from hsync_client.utils.throttle import get_throttle_delay
 
 
 def apply_remote_metadata(file: File, part_path: str) -> None:
-    """Apply the listing's mtime and mode to a verified ``.part`` before its commit.
+    """Apply the listing's mtime and mode to a verified ``.hsync-part`` before its commit.
 
     Applied before the rename so the file enters the watched tree with its final
     metadata in one event: a ``chmod`` after the rename raises a separate
@@ -126,7 +126,7 @@ def _record_synced_base(
     or absolute (real-time events). ``record_base`` keys by absolute path, so a
     relative path is resolved against ``LOCAL_BUCKET`` first — a raw relative
     path would silently produce a no-op and the merge base would never exist,
-    degrading every later reconciliation to the legacy mtime heuristic.
+    degrading every later reconciliation to the mtime heuristic.
 
     ``vclock`` is the merged clock the receiver should record on accept
     (convergence invariant, ADR-0022 §5). On download it is the remote-advertised clock;

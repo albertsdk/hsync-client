@@ -72,7 +72,9 @@ keep working, but a write-capable sync is refused with `[AUTH REQUIRED]` unless
 it runs `--sync-direction download-only` or the dangerous
 `--allow-unauthenticated-writes` opt-in is explicit on both sides. A keyless run
 also asks for confirmation at start-up (or requires
-`--allow-unauthenticated-p2p`) and fails closed without a terminal.
+`--allow-unauthenticated-p2p`) and fails closed without a terminal. With a
+discovery server the flag is mandatory: anyone who knows the bucket name can
+read it.
 
 The slave only tells the master its device ID and name, for log attribution. The
 master marks it in the log as `(CID: <CID>, "<name>", unauthenticated)`. If a

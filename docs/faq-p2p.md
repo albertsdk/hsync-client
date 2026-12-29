@@ -164,8 +164,8 @@ Yes, as long as the devices are on the same subnet.
 Not for local-network sync. For cross-network groups, the master's sync port
 must be reachable: the client can map it with UPnP when you opt in
 (`--map-data-port` / `HSYNC_MAP_DATA_PORT=true`), otherwise forward it on the
-router. If the discovery server's relay is enabled (the default; `--no-relay`
-disables it), the master need not be reachable at all: see
+router. If the discovery server relays the bucket (by default, one protected with
+group keys), the master need not be reachable at all: see
 [Sync across networks](p2p-rendezvous.md).
 
 **Q: What happens when the network has no UPnP gateway, or the router refuses the mapping?**
@@ -176,7 +176,9 @@ forward by hand. See
 [Troubleshooting → The router refused the automatic port mapping](troubleshooting.md#the-router-refused-the-automatic-port-mapping-upnp_refused).
 
 **Q: Can two devices on mobile data (hotspot, data SIM) sync with each other?**
-Yes, through a discovery server with its relay enabled (the default). The
+Yes, through a discovery server that relays the bucket: by default one protected
+with group keys on the server, or any bucket if the server runs with
+`--relay-open-buckets`. The
 client logs `[RELAY]` when that path is in use. It is the last resort, after
 every direct address failed, because it adds a network hop and uses the
 server's bandwidth.

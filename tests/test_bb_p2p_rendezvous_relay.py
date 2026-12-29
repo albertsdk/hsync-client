@@ -27,6 +27,7 @@ from pathlib import Path
 import pytest
 
 from .p2p_helpers import (
+    _P2P_KEY,
     _p2p_start,
     _rendezvous_start,
     _reserve_udp_port,
@@ -47,9 +48,32 @@ _ADV_ENV = "HSYNC_P2P_TEST_ADVERTISED_ENDPOINTS"
 pytestmark = pytest.mark.skipif(not _P2P_ENABLED, reason=_P2P_REASON)
 
 
+def _start_relay_node(tmp_path: Path, port: int, bucket: str, *, gated: bool, extra=()):
+    """Spawn a relaying node: on its defaults for a gated bucket, else opened to all.
+
+    ``--no-rate-limit`` (which also disables the per-IP connection guard) keeps
+    admission policy out of tests that verify the relay path.
+    """
+    args: tuple[str, ...] = ("--no-rate-limit", *extra)
+    if gated:
+        keys_file = tmp_path / "group-keys"
+        keys_file.write_text(f"{bucket}={_P2P_KEY}\n", encoding="utf-8")
+        keys_file.chmod(0o600)
+        args += ("--protected-bucket", bucket, "--keys-file", str(keys_file))
+    ready_file = tmp_path / "rendezvous.ready"
+    try:
+        node = _rendezvous_start(
+            port, ready_file, relay=True, relay_open_buckets=not gated, extra_args=args
+        )
+    except FileNotFoundError:
+        pytest.skip("hsync-rendezvous is not built (sibling repo venv missing)")
+    return node, ready_file
+
+
 class TestRendezvousRelay:
+    @pytest.mark.parametrize("gated", [True, False], ids=["gated", "open"])
     def test_master_with_no_dialable_candidate_syncs_through_the_relay(
-        self, p2p_master_dir, p2p_slave_dir, p2p_bucket, tmp_path
+        self, p2p_master_dir, p2p_slave_dir, p2p_bucket, tmp_path, gated
     ):
         """Two peers on \"different networks\" exchange a file via the node.
 
@@ -59,22 +83,11 @@ class TestRendezvousRelay:
         guesses of a CGNAT master. All probes fail, so the slave's data plane is
         forced through the rendezvous.
         """
-        # Given a loopback rendezvous with the relay enabled and the rate limit off
+        # Given a loopback rendezvous relaying this bucket
         rendezvous_port = _reserve_udp_port()
-        ready_file = tmp_path / "rendezvous.ready"
-        try:
-            # ``--no-rate-limit`` (which also disables the per-IP connection
-            # guard): this test verifies the relay path, not admission policy,
-            # and a rate-limited query would otherwise delay discovery until
-            # the relayed-tunnel assertion timed out.
-            rendezvous = _rendezvous_start(
-                rendezvous_port,
-                ready_file,
-                relay=True,
-                extra_args=("--no-rate-limit",),
-            )
-        except FileNotFoundError:
-            pytest.skip("hsync-rendezvous is not built (sibling repo venv missing)")
+        rendezvous, ready_file = _start_relay_node(
+            tmp_path, rendezvous_port, p2p_bucket, gated=gated
+        )
         try:
             assert _wait_for_rendezvous(rendezvous, ready_file), "rendezvous did not become ready"
             # When both peers start with mDNS disabled and the master advertises
@@ -154,6 +167,57 @@ class TestRendezvousRelay:
                     )
                     assert (Path(p2p_slave_dir) / "notes.txt").read_bytes() == content
                     assert master.poll() is None, "the master exited while relaying"
+                finally:
+                    _terminate(slave)
+            finally:
+                _terminate(master)
+        finally:
+            _stop_rendezvous(rendezvous)
+
+    def test_a_transfer_longer_than_a_relay_session_completes(
+        self, p2p_master_dir, p2p_slave_dir, p2p_bucket, tmp_path
+    ):
+        """The node caps every relay session: the tunnel pairs again and resumes."""
+        # Given a node closing each relay session after 6 MiB
+        rendezvous_port = _reserve_udp_port()
+        rendezvous, ready_file = _start_relay_node(
+            tmp_path,
+            rendezvous_port,
+            p2p_bucket,
+            gated=True,
+            extra=("--relay-session-bytes", str(6 * 1024 * 1024)),
+        )
+        # and a master holding more than one session can carry
+        content = os.urandom(16 * 1024 * 1024)
+        (Path(p2p_master_dir) / "big.bin").write_bytes(content)
+        try:
+            assert _wait_for_rendezvous(rendezvous, ready_file), "rendezvous did not become ready"
+            args = (
+                "--rendezvous-server",
+                f"127.0.0.1:{rendezvous_port}",
+                "--insecure",
+                "--no-mdns",
+            )
+            master = _p2p_start(
+                p2p_master_dir,
+                p2p_bucket,
+                prefer_master=True,
+                extra_args=args,
+                extra_env={_ADV_ENV: "198.51.100.7:8443"},
+            )
+            try:
+                assert _wait_for_text_in_stderr(
+                    master, "[RELAY] listening on the rendezvous", timeout=60
+                )
+                # When a slave downloads it through the relay
+                slave = _p2p_start(p2p_slave_dir, p2p_bucket, never_master=True, extra_args=args)
+                try:
+                    target = Path(p2p_slave_dir) / "big.bin"
+                    # Then the whole file lands, across several relay sessions
+                    assert _wait_for_file(str(target), timeout=240), (
+                        "the transfer did not survive the relay session cap"
+                    )
+                    assert target.read_bytes() == content
                 finally:
                     _terminate(slave)
             finally:

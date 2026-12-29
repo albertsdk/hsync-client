@@ -11,6 +11,8 @@ from hsync_client.p2p.ws.handlers import P2PSlaveFileEventHandler
 from hsync_client.sync.event_dispatch import apply_inbound_event
 from tests.sync_owner import patch_sync
 
+from .tree_files import listed
+
 
 class TestHandleLanEvent:
     """Tests for inbound P2P event dispatch."""
@@ -466,7 +468,7 @@ class TestHandleLanEvent:
 
         event_data = {
             "name": "deleted",
-            "src": {"path": "deldir", "permissions": "755"},
+            "src": {"path": "deldir", "files": listed(tmp_path, "deldir")},
         }
 
         config = {
@@ -548,7 +550,7 @@ class TestHandleLanEvent:
         """Test deleted dir event when dir doesn't exist (no crash)."""
         event_data = {
             "name": "deleted",
-            "src": {"path": "nonexistent", "permissions": "755"},
+            "src": {"path": "nonexistent", "files": []},
         }
 
         keep = tmp_path / "keep.txt"
@@ -597,7 +599,7 @@ class TestHandleLanEvent:
 
         event_data = {
             "name": "deleted",
-            "src": {"path": "deldir", "permissions": "755"},
+            "src": {"path": "deldir", "files": listed(tmp_path, "deldir")},
         }
         config = {
             "LOCAL_BUCKET": str(tmp_path),

@@ -20,7 +20,6 @@ from watchdog.events import (
     FileDeletedEvent,
     FileMovedEvent,
     FileSystemEvent,
-    FileSystemEventHandler,
 )
 
 from hsync_client.p2p.peers import get_free_port
@@ -79,7 +78,7 @@ class TestLocalEvents:
         """The p2p master serves the whole folder to every device of the group."""
         assert issubclass(RemoteFileEventHandler, SubdirScopedEventHandler)
         assert issubclass(P2PSlaveFileEventHandler, SubdirScopedEventHandler)
-        assert P2PMasterFileEventHandler.dispatch is FileSystemEventHandler.dispatch
+        assert not issubclass(P2PMasterFileEventHandler, SubdirScopedEventHandler)
 
 
 def _response(status: int, body: object = None) -> MagicMock:

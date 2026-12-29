@@ -15,7 +15,7 @@ import pytest
 from hsync_client.p2p.endpoints.endpoints import P2PEndpointMixin
 from hsync_client.p2p.peers import get_free_port
 from hsync_client.p2p.server import P2PServer
-from tests.peer_token import device_peer_auth
+from tests.peer_session import session_headers
 from tests.sync_owner import patch_sync
 
 from .p2p_helpers import unauth_write_config
@@ -87,7 +87,7 @@ class TestReceiveOnly:
             )
         assert response.status_code == 201, response.text
         assert (tmp_path / "new.txt").read_bytes() == b"hello"
-        assert not list(tmp_path.glob("*.part"))
+        assert not list(tmp_path.glob("*.hsync-part"))
 
     def test_same_bytes_are_an_idempotent_success(self, server, tmp_path):
         import requests
@@ -160,7 +160,7 @@ class TestReceiveOnly:
             )
         assert response.status_code == 400
         assert not (tmp_path / "partial.txt").exists()
-        assert not list(tmp_path.glob("*.part"))
+        assert not list(tmp_path.glob("*.hsync-part"))
 
     def test_downloads_are_refused(self, server, tmp_path):
         import requests
@@ -275,12 +275,12 @@ class TestProtectedTemporaryHost:
                 _upload_url(port),
                 files={"file": ("p.txt", content)},
                 data=_form("p.txt", content),
-                headers=device_peer_auth("share-secret"),
+                headers=session_headers(_CID),
             )
             forbidden = requests.get(
                 f"{_upload_url(port)}/download",
                 params={"filename": "p.txt", "sha256": "a" * 64, "cid": _CID},
-                headers=device_peer_auth("share-secret"),
+                headers=session_headers(_CID),
             )
         assert missing.status_code == 401
         assert allowed.status_code == 201
@@ -316,7 +316,7 @@ class TestConcurrentReceiveOnly:
                 thread.join()
         assert sorted(results) == [201, 409]
         assert (tmp_path / "race.txt").read_bytes() in bodies
-        assert not list(tmp_path.glob("*.part"))
+        assert not list(tmp_path.glob("*.hsync-part"))
 
 
 class TestRefusalOrder:
@@ -358,7 +358,7 @@ class TestRefusalOrder:
         send = P2PEndpointMixin._send_json_response
 
         def record_then_send(handler, *args, **kwargs):
-            leftovers.append([p.name for p in tmp_path.glob("*.part")])
+            leftovers.append([p.name for p in tmp_path.glob("*.hsync-part")])
             send(handler, *args, **kwargs)
 
         with (

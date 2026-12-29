@@ -44,8 +44,8 @@ other:
   device's changes, **deletions included** (unless `--deletion-policy keep`),
   and applies nothing from the remote. `download-only` is the mirror: it sends
   nothing and applies the other side's changes and deletions.
-- **Mass-deletion guard** — limits how many deletions one cycle may apply (see
-  below).
+- **Mass-deletion guard** — holds large batches of deletions, incoming and
+  outgoing, until you confirm them (see below).
 
 Each deletion leaves a marker so a device that was offline does not bring the
 file back. `HSYNC_TOMBSTONE_TTL_DAYS` sets how long markers are kept (default
@@ -57,33 +57,38 @@ tombstones](internal/conflict-resolution.md#deletions-and-tombstones-adr-0003).
 
 ## Mass-Deletion Guard
 
-The guard is a safety net against a mass wipe. It trips on a single sync
-cycle, by absolute count or by percentage of local files.
+The guard is a safety net against a mass wipe. It judges every batch of
+deletions, both those this device would apply and those it would send to the
+others: a cycle's deletions, those made while HSYNC was not running, and those
+happening live (counted over 10 seconds). A renamed or edited file is not a
+deletion.
 
 | Option | Description | Default |
 |---|---|---|
 | `--mass-delete-guard` / `--no-mass-delete-guard` | Enable or disable the guard | enabled |
-| `--mass-delete-threshold` | Deletions per cycle that trip the guard (`0` = disabled) | `50` |
-| `--mass-delete-percent` | Percentage of local files deleted that trips the guard (`0` = disabled) | `50` |
+| `--mass-delete-threshold` | Deletions in one batch that trip the guard (`0` = disabled) | `50` |
+| `--mass-delete-percent` | Percentage of the folder's files deleted that trips the guard, counted from 10 deletions up (`0` = disabled) | `50` |
 
 Environment equivalents: `HSYNC_MASS_DELETE_GUARD`,
 `HSYNC_MASS_DELETE_THRESHOLD`, `HSYNC_MASS_DELETE_PERCENT`.
 
-A cycle that would delete more than the limits allow pauses the deletions
-(uploads and downloads still run) and retries next cycle.
+A batch over a limit is **held**: its deletions wait, while uploads and
+downloads go on. The files are not downloaded back, and the hold lasts until
+you confirm it or restore the files. Because live deletions are sent as they
+happen, a few (fewer than the limit) may leave before the guard holds the rest.
 
 A folder that lost **every** tracked file (for example a drive that is not
-mounted) is stopped before anything changes, whatever the limits say. Only you
-can tell an unmounted drive from an intentional wipe:
+mounted) stops the whole cycle before anything changes, whatever the limits say.
 
-- if the content was removed on purpose, **confirm it**: HSYNC Desktop offers
-  the confirmation in its ⚠ problems badge, and on the CLI you pass
-  `--no-mass-delete-guard` (it turns the whole guard off for that run);
-- if the drive is not mounted, reconnect it: the cycle resumes and nothing is
-  deleted.
+To confirm deletions made on purpose:
 
-Either way you can recover: deleted files go to the device's trash first (see
-[Trash](trash.md)).
+- in HSYNC Desktop, use the confirmation in the ⚠ problems badge (it confirms
+  one batch);
+- on the CLI, with `--once`, cron or a service, run with
+  `--no-mass-delete-guard`, which turns the guard off for that run.
+
+If the drive is not mounted, reconnect it: nothing is deleted. Deleted files go
+to the device's trash first (see [Trash](trash.md)).
 
 ## File Stability & Safety Limits
 

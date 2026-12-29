@@ -15,7 +15,6 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from hsync_common.protocol.peer_auth import peer_bearer
 from hsync_common.protocol.tls_trust import TrustPolicy
 
 from hsync_client.config.constants import HEARTBEAT_INTERVAL
@@ -833,12 +832,15 @@ class TestRunAsSlave:
             patch("hsync_client.p2p.handler.set_config"),
             patch("hsync_client.p2p.handler.sync", new=MagicMock()),
             patch("asyncio.run"),
+            patch("hsync_client.p2p.handler.challenge_peer") as challenge,
+            patch("hsync_client.p2p.handler.open_session", return_value="t" * 64),
         ):
+            challenge.return_value.state.server_ready = True
             result = _run_as_slave(config, MagicMock(), True, peer_mgr)
 
         assert result == (False, 0)
         assert config["MASTER_CERT_FINGERPRINT"] == "f" * 64
-        assert config["REQUEST_HEADERS"]["Authorization"] == peer_bearer("secret", "f" * 64)
+        assert config["REQUEST_HEADERS"]["Authorization"] == f"Bearer {'t' * 64}"
         assert config["SERVER_COMPRESSION_ENABLED"] is True
         assert config["API"]["events"]
 
@@ -860,6 +862,8 @@ class TestRunAsSlave:
 
         with (
             patch("hsync_client.p2p.handler.set_config"),
+            patch("hsync_client.p2p.handler.challenge_peer"),
+            patch("hsync_client.p2p.handler.open_session", return_value="t" * 64),
             patch("hsync_client.p2p.handler.sync", new=MagicMock()),
             patch("asyncio.run"),
         ):
@@ -910,6 +914,8 @@ class TestRunAsSlave:
 
         with (
             patch("hsync_client.p2p.handler.set_config"),
+            patch("hsync_client.p2p.handler.challenge_peer"),
+            patch("hsync_client.p2p.handler.open_session", return_value="t" * 64),
             patch("hsync_client.p2p.handler.sync", new=mock_sync),
             patch("asyncio.run") as mock_run,
         ):
@@ -940,6 +946,8 @@ class TestRunAsSlave:
 
         with (
             patch("hsync_client.p2p.handler.set_config"),
+            patch("hsync_client.p2p.handler.challenge_peer"),
+            patch("hsync_client.p2p.handler.open_session", return_value="t" * 64),
             patch("hsync_client.p2p.handler.sync", new=MagicMock()),
             patch("asyncio.run") as mock_run,
         ):
@@ -1248,7 +1256,7 @@ class TestStdinCommands:
 
             # The operator's confirmation arms the one-shot guard override and
             # syncs immediately instead of waiting for the resync interval.
-            with patch_sync("allow_empty_folder_deletion_once") as arm:
+            with patch_sync("allow_deletion_once") as arm:
                 asyncio.run(registered["ALLOW_EMPTY_FOLDER_DELETION"]())
             arm.assert_called_once()
             assert mock_sync.await_count == 2

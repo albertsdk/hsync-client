@@ -698,3 +698,56 @@ class TestWindowsBlockingReader:
                 if fd >= 0:
                     with contextlib.suppress(OSError):
                         os.close(fd)
+
+
+_PARENT_WATCH_SCRIPT = """
+import signal, sys, threading, time
+from hsync_client.cli.stdin import exit_when_parent_is_gone
+
+def stop(*_a):
+    print("stopped", flush=True)
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM, stop)
+signal.signal(signal.SIGINT, stop)
+watching = exit_when_parent_is_gone()
+print("watching" if watching else "not watching", flush=True)
+if watching:
+    # Commands still reach the readers, which dup fd 0 after the watch starts.
+    print(sys.stdin.readline().strip(), flush=True)
+    time.sleep(20)
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM delivery is POSIX-only")
+def test_a_closed_parent_pipe_stops_the_client() -> None:
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _PARENT_WATCH_SCRIPT],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert proc.stdin is not None and proc.stdout is not None
+        assert proc.stdout.readline().strip() == "watching"
+        proc.stdin.write("PING\n")
+        proc.stdin.flush()
+        assert proc.stdout.readline().strip() == "PING"
+        proc.stdin.close()
+        assert proc.wait(timeout=10) == 0
+        assert proc.stdout.read().strip() == "stopped"
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def test_a_non_pipe_stdin_is_never_watched() -> None:
+    result = subprocess.run(
+        [sys.executable, "-c", _PARENT_WATCH_SCRIPT],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    assert result.stdout.strip() == "not watching"

@@ -46,7 +46,6 @@ from watchdog.events import (
     FileDeletedEvent,
     FileMovedEvent,
     FileSystemEvent,
-    FileSystemEventHandler,
 )
 
 from hsync_client.config.constants import HSYNCKEEP_FILENAME
@@ -62,10 +61,13 @@ from hsync_client.sync.delete_coalescer import (
     covered_by_deleted_ancestor_fn,
     split_stale_deletes,
 )
+from hsync_client.sync.deletion_live import live_batch_held_for
 from hsync_client.sync.inbound_echo import InboundEchoes
+from hsync_client.sync.known_files import TracksKnownFiles
 from hsync_client.sync.paths import _in_subdir
 from hsync_client.sync.sentinels import prune_parent_sentinel
 from hsync_client.sync.temporary import temporary_active
+from hsync_client.sync.tree_delete import deleted_entries, split_oversize
 from hsync_client.telemetry.events import UiEventName, emit_event
 from hsync_client.transfer.early_transfer import early_transfers
 from hsync_client.utils.cid import cid_suffix
@@ -178,7 +180,7 @@ def touch_log_line(src_path: str, size: int, cid_suffix: str = "") -> str:
     return f'[TOUCH] mtime change: "{src_path}" {format_bytes(size)}{cid_suffix}'
 
 
-class SubdirScopedEventHandler(FileSystemEventHandler):
+class SubdirScopedEventHandler(TracksKnownFiles):
     """Drops the local events outside ``--subdir`` before any handler sees them.
 
     A move across the boundary becomes the half that concerns the scope, in the
@@ -199,7 +201,7 @@ class SubdirScopedEventHandler(FileSystemEventHandler):
             super().dispatch(replace(event, src_path=src, dest_path=dest))
 
 
-class BaseFileEventHandler(FileSystemEventHandler):
+class BaseFileEventHandler(TracksKnownFiles):
     """Common watchdog handler shared by Remote sync and P2P master."""
 
     # Whether this role uploads its local files, and so may start sending a large
@@ -516,18 +518,11 @@ class BaseFileEventHandler(FileSystemEventHandler):
             self._invalidate_dedup(oldest)
         self._last_broadcast_stat[src_path] = stat
         self._last_broadcast_hash[src_path] = sha256
-        # Keep the mode baseline in step with the last PROPAGATED content, so a
-        # later chmod is detected relative to the uploaded mode and not to a
-        # stale pre-upload observation. stat is the 3-tuple produced by
-        # _stat_key; tolerate a 2-tuple (legacy callers/tests) by skipping the
-        # mode baseline update (the _last_mode map is only read by the chmod
-        # path, which always goes through _stat_key).
-        if len(stat) >= 3:
-            self._last_mode[src_path] = stat[2]
-            # Keep the mtime baseline in step with the propagated content so a
-            # later touch is detected against the propagated mtime, not a stale
-            # pre-upload observation.
-            self._last_mtime[src_path] = stat[0]
+        # Keep the mode and mtime baselines in step with the PROPAGATED content,
+        # so a later chmod or touch is detected against what was uploaded and not
+        # against a stale pre-upload observation.
+        self._last_mode[src_path] = stat[2]
+        self._last_mtime[src_path] = stat[0]
 
     # ----- watchdog event handlers -----
 
@@ -1087,6 +1082,18 @@ class BaseFileEventHandler(FileSystemEventHandler):
                 emit_event(UiEventName.rename, src=src_path, dst=dest_path)
             self._broadcast_event(message, src_abs_path=src_path, dst_abs_path=dest_path)
 
+    def _held_by_guard(self, pending: list[tuple[str, bool]]) -> bool:
+        """Hold a batch over the mass-deletion limits: nothing recorded or sent.
+
+        The merge bases stay, so the next cycle still sees the files as deleted
+        here and judges them again (ADR-0015).
+        """
+        if not live_batch_held_for(pending, CONFIG):
+            return False
+        for src_path, _is_directory in pending:
+            self._on_delete_dropped(src_path)
+        return True
+
     def _flush_pending_deletes(self) -> None:
         """Flush the coalesced delete buffer at most once per window.
 
@@ -1094,7 +1101,9 @@ class BaseFileEventHandler(FileSystemEventHandler):
         event itself, so by the time the timer fires every path under a
         removed directory is present in the buffer. Any path covered by a
         deleted ancestor directory is folded into that ancestor's single
-        recursive ``deleted`` event (one message instead of N+1). Folded
+        recursive ``deleted`` event, which lists the folded files with the
+        version this device last knew (one message instead of N+1; a list too
+        large for one message sends the first files on their own). Folded
         FILE paths still pass through :meth:`_on_deleted`, which records their
         tombstones; folded directory paths need no marker
         (directories never carry tombstones).
@@ -1125,10 +1134,18 @@ class BaseFileEventHandler(FileSystemEventHandler):
         pending, stale = split_stale_deletes(pending)
         for src_path, _is_directory in stale:
             self._on_delete_dropped(src_path)
-        if not pending:
+        pending = self.known.expand(pending)
+        if not pending or self._held_by_guard(pending):
             return
 
+        self.known.discard([path for path, _is_directory in pending])
         covered_by_deleted_ancestor = covered_by_deleted_ancestor_fn(pending)
+        # Read before anything is recorded: see ``deleted_entries``.
+        trees = {
+            path: deleted_entries(path, pending, CONFIG["LOCAL_BUCKET"])
+            for path, is_directory in pending
+            if is_directory and not covered_by_deleted_ancestor(path)
+        }
 
         for src_path, is_directory in pending:
             if covered_by_deleted_ancestor(src_path):
@@ -1141,10 +1158,15 @@ class BaseFileEventHandler(FileSystemEventHandler):
             log.info(f'{self._label("DELETE", src_path)} "{src_path}"{self._cid_suffix(src_path)}')
             obj: Dir | File
             if is_directory:
+                sent_first, listed = split_oversize(trees[src_path])
+                for entry in sent_first:
+                    self._broadcast_event(
+                        self._make_event(EventName.deleted, entry),
+                        src_abs_path=str(Path(CONFIG["LOCAL_BUCKET"]) / str(entry.filepath)),
+                    )
                 dir_obj = Dir(src_path)
-                # A directory `deleted` event is recursive (single message per tree) —
-                # every descendant is removed along with the directory itself.
                 dir_obj.recursive = True
+                dir_obj.files = listed
                 obj = dir_obj
             else:
                 obj = File(src_path)

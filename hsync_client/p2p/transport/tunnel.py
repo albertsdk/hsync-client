@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import threading
 from collections.abc import Callable
 from typing import Any, Protocol
@@ -313,6 +314,19 @@ async def _teardown_session(
     close_writer(writer)
 
 
+# Source port of each bridged local connection -> the tunnelled session it
+# carries. Every relayed or direct peer reaches the listener from loopback; this
+# is what tells them apart before they authenticate. A peer obtains a new
+# identifier only by pairing a new tunnel.
+_tunnel_origins: dict[int, int] = {}
+_tunnel_session_ids = itertools.count(1)
+
+
+def tunnel_origin(local_port: int) -> int | None:
+    """The tunnelled session behind the loopback connection from *local_port*."""
+    return _tunnel_origins.get(local_port)
+
+
 async def bridge_stream_to_local(reader: Any, writer: Any, *, local_port: int) -> None:
     """Bridge one tunneled stream onto the local listener at *local_port*.
 
@@ -325,9 +339,17 @@ async def bridge_stream_to_local(reader: Any, writer: Any, *, local_port: int) -
     local_writers: dict[int, Any] = {}
     closed_streams: set[int] = set()
     pumps: set[asyncio.Task[Any]] = set()
+    session_id = next(_tunnel_session_ids)
+    source_ports: dict[int, int] = {}
+
+    def _forget_origin(stream_id: int) -> None:
+        port = source_ports.pop(stream_id, None)
+        if port is not None and _tunnel_origins.get(port) == session_id:
+            del _tunnel_origins[port]
 
     async def _close_stream(stream_id: int) -> None:
         """Drop one local connection and tell the peer it is finished."""
+        _forget_origin(stream_id)
         close_writer(local_writers.pop(stream_id, None))
         if stream_id in closed_streams:
             return
@@ -360,6 +382,10 @@ async def bridge_stream_to_local(reader: Any, writer: Any, *, local_port: int) -
             # instead of stranding the peer's connection.
             await _close_stream(stream_id)
             return None
+        source = local_writer.get_extra_info("sockname")
+        if source:
+            source_ports[stream_id] = source[1]
+            _tunnel_origins[source[1]] = session_id
         local_writers[stream_id] = local_writer
         task = asyncio.create_task(_local_to_session(stream_id, local_reader))
         pumps.add(task)
@@ -369,6 +395,8 @@ async def bridge_stream_to_local(reader: Any, writer: Any, *, local_port: int) -
     try:
         await _pump_frames(reader, local_writers, closed_streams, _close_stream, _start_pump)
     finally:
+        for stream_id in list(source_ports):
+            _forget_origin(stream_id)
         await _teardown_session(writer, local_writers, pumps)
 
 

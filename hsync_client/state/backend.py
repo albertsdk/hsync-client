@@ -15,6 +15,7 @@ DB for the process.
 from __future__ import annotations
 
 import os
+import sqlite3
 import uuid
 from enum import StrEnum
 from pathlib import Path
@@ -164,6 +165,19 @@ def folder_availability(bucket_dir_path: str) -> FolderAvailability:
     return FolderAvailability.available
 
 
+def _open_folder_db(db_path: str, bucket_dir: str) -> StateDb:
+    """Open a folder's state DB; an unreadable one names the command that resets it."""
+    try:
+        return get_state_db(db_path)
+    except sqlite3.OperationalError:
+        raise
+    except sqlite3.DatabaseError as exc:
+        raise sqlite3.DatabaseError(
+            f'State DB "{db_path}" is unreadable ({exc}). Move it aside with: '
+            f'hsync state reset --folder "{bucket_dir}" --quarantine'
+        ) from exc
+
+
 def resolve_bucket_folder(bucket_dir: str) -> tuple[str, str] | None:
     """Return ``(folder_id, db_path)`` for *bucket_dir*, or ``None`` if unset.
 
@@ -193,7 +207,7 @@ def resolve_bucket_folder(bucket_dir: str) -> tuple[str, str] | None:
     override = state_db_override()
     if override is not None:
         db_path = str(override)
-        db = get_state_db(db_path)
+        db = _open_folder_db(db_path, bucket_dir)
         marker = read_folder_marker(bucket_dir)
         if marker is None:
             existing = db.find_folder_by_path(current)
@@ -244,7 +258,7 @@ def resolve_bucket_folder(bucket_dir: str) -> tuple[str, str] | None:
     db_path = str(client_state_db_path(folder_id, device_dir))
     # The per-folder DB needs its own ``folders`` row for the version/tombstone
     # foreign keys (one folder per file).
-    get_state_db(db_path).ensure_folder(folder_id, current)
+    _open_folder_db(db_path, bucket_dir).ensure_folder(folder_id, current)
 
     result = (folder_id, db_path)
     _folder_cache[bucket_dir] = result

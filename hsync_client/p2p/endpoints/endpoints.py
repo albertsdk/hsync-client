@@ -10,16 +10,19 @@ import ssl
 import tempfile
 from collections.abc import Callable, Mapping
 from http import HTTPStatus
+from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from hsync_common.constants import (
     CONTENT_TYPE_JSON,
+    HEADER_CLIENT_ID,
 )
 from hsync_common.hashing import (
     is_sha256_hex,
 )
 from hsync_common.ids import is_valid_cid
+from hsync_common.ignore import should_skip
 from hsync_common.path_validation import resolve_within
 from hsync_common.protocol.peer_download import (
     P2P_SOURCES_MAX_BODY_BYTES,
@@ -35,7 +38,6 @@ from hsync_client.config.constants import ActionLabel
 from hsync_client.config.model import deletions_are_kept
 from hsync_client.p2p.endpoints import core
 from hsync_client.p2p.link import note_master_datapath_activity
-from hsync_client.runtime.identity import verify_presented_peer_token
 from hsync_client.sync.temporary import (
     OPERATION_CREATE_DIR,
     OPERATION_DELETE,
@@ -74,6 +76,7 @@ from hsync_client.p2p.endpoints.core import (
 from hsync_client.p2p.endpoints.download import _DownloadEndpointsMixin
 from hsync_client.p2p.endpoints.mutation import _MutationEndpointsMixin
 from hsync_client.p2p.endpoints.streams import _StreamEndpointsMixin
+from hsync_client.p2p.peer_session import authority
 
 
 class P2PEndpointMixin(
@@ -196,9 +199,10 @@ class P2PEndpointMixin(
             self._touch_presence_session()
             return True
 
-        auth_header = self.headers.get("Authorization", "")
-        if auth_header.startswith("Bearer ") and verify_presented_peer_token(
-            str(p2p_key), auth_header.removeprefix("Bearer ")
+        cid = self.headers.get(HEADER_CLIENT_ID)
+        query_cid = _first(_parse_request_query(self.path), "cid")
+        if (query_cid is None or query_cid == cid) and authority.authorize(
+            self.headers.get("Authorization", ""), cid
         ):
             self._touch_presence_session()
             return True
@@ -678,7 +682,7 @@ class P2PEndpointMixin(
                 log.info(
                     f"{ActionLabel.REMOTE_DEL_KEPT} Refused peer DELETE (deletion policy: keep)"
                 )
-                self._send_error_response(core.HTTP_CONFLICT, "Deletions are kept on this device")
+                self._refuse(core.HTTP_CONFLICT, "Deletions are kept on this device")
                 return
             self._handle_delete(query)
             return
@@ -798,6 +802,9 @@ class P2PEndpointMixin(
         full_path = resolve_within(local_bucket, rel_path, resolve_final=resolve_final)
         if not full_path:
             self._send_error_response(core.HTTP_BAD_REQUEST, "Invalid path")
+            return None
+        if should_skip(rel_path, is_dir=Path(full_path).is_dir()):
+            self._send_error_response(core.HTTP_FORBIDDEN, "Excluded by the ignore rules")
             return None
         return full_path, local_bucket
 

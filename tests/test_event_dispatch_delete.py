@@ -9,6 +9,8 @@ from hsync_client.remote.websocket import REMOTE_DISPATCH_CTX
 from hsync_client.sync.event_dispatch import apply_inbound_event
 from tests.sync_owner import patch_sync
 
+from .tree_files import listed
+
 
 class TestApplyInboundDeleteEvent:
     """Tests for the ``deleted`` branch of :func:`apply_inbound_event`."""
@@ -102,7 +104,7 @@ class TestApplyInboundDeleteEvent:
 
         event = {
             "name": "deleted",
-            "src": {"path": "to_delete", "permissions": "755"},
+            "src": {"path": "to_delete", "files": listed(tmp_path, "to_delete")},
         }
         config = {"LOCAL_BUCKET": str(tmp_path)}
 
@@ -122,7 +124,7 @@ class TestApplyInboundDeleteEvent:
         """
         event = {
             "name": "deleted",
-            "src": {"path": "missing", "permissions": "755"},
+            "src": {"path": "missing", "files": []},
         }
         config = {"LOCAL_BUCKET": str(tmp_path)}
 
@@ -327,7 +329,7 @@ class TestApplyInboundDeleteKeepsTheBytes:
         (bucket / "album").mkdir()
         (bucket / "album" / "one.jpg").write_bytes(b"1")
         (bucket / "album" / "two.jpg").write_bytes(b"22")
-        event = {"name": "deleted", "src": {"path": "album", "permissions": "755"}}
+        event = {"name": "deleted", "src": {"path": "album", "files": listed(bucket, "album")}}
 
         with patch_sync("CONFIG", {"LOCAL_BUCKET": str(bucket)}):
             await apply_inbound_event(event, REMOTE_DISPATCH_CTX)

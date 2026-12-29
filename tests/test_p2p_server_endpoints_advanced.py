@@ -14,7 +14,7 @@ from hsync_common.models.tombstone import tombstone_key
 from hsync_client.p2p.peers import get_free_port
 from hsync_client.p2p.server import P2PServer
 from hsync_client.state import tombstones as ts_mod
-from tests.peer_token import device_peer_auth
+from tests.peer_session import session_headers
 
 from .p2p_helpers import unauth_write_config
 
@@ -61,7 +61,7 @@ class TestLANRequestHandlerInboundOriginMarking:
                 "sha256sum": _sha256(b"hello").hexdigest(),
             }
             files = {"file": ("inbound.txt", b"hello")}
-            headers = device_peer_auth(self._KEY)
+            headers = session_headers("PeerCID0123456789abcd")
             response = requests.post(url, data=data, files=files, headers=headers, timeout=5)
             assert response.status_code == 201
             assert consume_inbound_origin(str(tmp_path / "inbound.txt")) == "PeerCID0123456789abcd"
@@ -80,7 +80,7 @@ class TestLANRequestHandlerInboundOriginMarking:
             {"LOCAL_BUCKET": str(tmp_path), "P2P_KEY": self._KEY},
         ):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
-            headers = device_peer_auth(self._KEY)
+            headers = session_headers("PeerCID1123456789abcd")
             response = requests.delete(
                 url,
                 params={"path": "gone.txt", "cid": "PeerCID1123456789abcd"},
@@ -106,7 +106,7 @@ class TestLANRequestHandlerInboundOriginMarking:
             {"LOCAL_BUCKET": str(tmp_path), "P2P_KEY": self._KEY},
         ):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
-            headers = device_peer_auth(self._KEY)
+            headers = session_headers("PeerCID2123456789abcd")
             response = requests.patch(
                 url,
                 params={"src": "src.txt", "dst": "dst.txt", "cid": "PeerCID2123456789abcd"},

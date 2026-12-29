@@ -265,7 +265,9 @@ class TestInboundEventPathValidation:
                 event = {"name": "added", "src": {"path": "d", "permissions": "755"}}
                 await apply_inbound_event(event, ctx)  # create + log
                 # delete the directory (forgets the dedup entry)
-                await apply_inbound_event({"name": "deleted", "src": {"path": "d"}}, ctx)
+                await apply_inbound_event(
+                    {"name": "deleted", "src": {"path": "d", "files": []}}, ctx
+                )
                 # re-create with identical permissions → must log again
                 await apply_inbound_event(event, ctx)
         finally:
@@ -418,7 +420,7 @@ class TestDownloadDecompressionBomb:
 
         # Neither the final file nor the partial artifact may survive.
         assert not (tmp_path / "bomb.txt").exists()
-        assert not (tmp_path / "bomb.txt.part").exists()
+        assert not (tmp_path / "bomb.txt.hsync-part").exists()
 
 
 class TestListingValidation:
@@ -690,7 +692,7 @@ class TestLANServerHardening:
             response = requests.post(url, data=data, files=files, timeout=5)
             assert response.status_code == 400
             assert not (tmp_path / "bomb.txt").exists()
-            assert not (tmp_path / "bomb.txt.part").exists()
+            assert not (tmp_path / "bomb.txt.hsync-part").exists()
 
     def test_tombstone_payload_size_capped(self, server, tmp_path):
         import requests

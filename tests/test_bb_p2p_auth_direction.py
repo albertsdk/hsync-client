@@ -62,10 +62,10 @@ class TestP2PKeyAuth:
                 },
             )
             try:
-                # Then the connection is refused (the master answers 401; the
-                # observable rejection is the slave's "Invalid API key" abort).
-                auth_failed = _wait_for_text_in_stderr(slave, "Invalid API key", timeout=20)
-                assert auth_failed, "Slave should have been rejected with wrong P2P key"
+                # Then the slave refuses the master, which cannot prove that key,
+                # and tells the user why
+                refused = _wait_for_text_in_stderr(slave, "failed authentication", timeout=30)
+                assert refused, "the slave never reported the key mismatch"
             finally:
                 _terminate(slave)
         finally:

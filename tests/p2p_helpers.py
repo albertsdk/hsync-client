@@ -140,6 +140,8 @@ def _p2p_env(local_path: str, extra: dict[str, str | None] | None = None) -> dic
             "HSYNC_READY_FILE": _p2p_ready_path(local_path),
             "HSYNC_DEVICE_DIR": _p2p_device_dir(local_path),
             "HSYNC_P2P_PIN_FILE": _p2p_pin_file(local_path),
+            # Unattended peers: no terminal can confirm a first-seen device.
+            "HSYNC_P2P_TRUST": "accept-new",
             "HSYNC_LOCKS_DIR": str(path.parent / "locks"),
             "HSYNC_STATE_DIR": str(path.parent / f"{path.name}_state"),
             # Deterministic offline clock probing for tests (ADR-0023): a dead
@@ -653,15 +655,33 @@ def p2p_bucket():
 # =============================================================================
 
 
-def _p2p_peer_token(base_url: str) -> str:
-    """The peer token a real peer presents to the master serving *base_url*.
+_P2P_HELPER_CID = "bbhelper0000000000000"
+# The bucket of the master started by ``_p2p_serving_master``.
+_p2p_served_bucket = [""]
 
-    Like a peer's TOFU pin, the master's certificate is read from the TLS
-    handshake and the token is bound to its fingerprint; the key never travels.
+
+def _p2p_auth_headers(
+    base_url: str, cid: str = _P2P_HELPER_CID, bucket: str | None = None
+) -> dict[str, str]:
+    """Headers of an authenticated peer *cid* on the master serving *base_url*.
+
+    Runs the real handshake, as a peer does: the master's certificate is read
+    from the TLS handshake and both proofs are bound to its fingerprint.
     """
     from urllib.parse import urlsplit
 
-    from hsync_common.protocol.peer_auth import derive_peer_token
+    import requests
+    from hsync_common.protocol.peer_auth import (
+        P2P_AUTH_CHALLENGE_PATH,
+        P2P_AUTH_SESSION_PATH,
+        PeerAuthTranscript,
+        build_challenge_request,
+        build_session_request,
+        client_proof,
+        new_nonce,
+        parse_challenge_response,
+        parse_session_response,
+    )
     from hsync_common.ssl_utils import fingerprint_from_der
     from hsync_common.tls_context import fetch_peer_certificate, unverified_ssl_context
 
@@ -669,12 +689,40 @@ def _p2p_peer_token(base_url: str) -> str:
     assert parts.hostname is not None and parts.port is not None, base_url
     der = fetch_peer_certificate(parts.hostname, parts.port, unverified_ssl_context(), 10.0)
     assert der is not None, f"no certificate presented by {base_url}"
-    return derive_peer_token(_P2P_KEY, fingerprint_from_der(der))
-
-
-def _p2p_auth_headers(base_url: str) -> dict[str, str]:
-    """Authorization headers for the P2P master serving *base_url* (Bearer peer token)."""
-    return {"Authorization": f"Bearer {_p2p_peer_token(base_url)}"}
+    nonce = new_nonce()
+    challenge = requests.post(
+        f"{base_url}{P2P_AUTH_CHALLENGE_PATH}",
+        json=build_challenge_request(cid=cid, client_nonce=nonce),
+        verify=False,
+        timeout=10,
+    )
+    parsed = parse_challenge_response(challenge.json())
+    assert parsed is not None, challenge.text
+    server_cid, server_nonce, _state, _proof = parsed
+    bucket = bucket or _p2p_served_bucket[0]
+    transcript = PeerAuthTranscript(
+        client_nonce=nonce,
+        server_nonce=server_nonce,
+        bucket=bucket,
+        group=None,
+        server_cid=server_cid,
+        client_cid=cid,
+        server_fp=fingerprint_from_der(der),
+    )
+    session = requests.post(
+        f"{base_url}{P2P_AUTH_SESSION_PATH}",
+        json=build_session_request(
+            cid=cid,
+            client_nonce=nonce,
+            server_nonce=server_nonce,
+            proof=client_proof(_P2P_KEY, transcript),
+        ),
+        verify=False,
+        timeout=10,
+    )
+    token = parse_session_response(session.json())
+    assert token is not None, session.text
+    return {"Authorization": f"Bearer {token}", "X-Client-Id": cid}
 
 
 def _p2p_cid(tag: str) -> str:
@@ -725,6 +773,7 @@ def _p2p_serving_master(
     the unified P2P port (HTTPS REST and WSS share it); a verified-free port is
     allocated internally. Both processes are terminated on exit.
     """
+    _p2p_served_bucket[0] = bucket
     p2p_listen_port = _reserve_port()
     master = _p2p_start(
         master_dir,
@@ -964,13 +1013,16 @@ def _rendezvous_start(
     ready_file: Path,
     *,
     relay: bool = False,
+    relay_open_buckets: bool = False,
     extra_args: tuple[str, ...] = (),
 ) -> subprocess.Popen:
     """Spawn the sibling rendezvous on loopback (scrubbed env + ready file).
 
     ``relay=True`` passes ``--relay``; ``relay=False`` passes ``--no-relay`` so
     the daemon's default (relay on) never leaks into a test that intends a
-    direct-only node. ``extra_args`` appends daemon flags (e.g.
+    direct-only node. The node relays only token-gated buckets unless
+    ``relay_open_buckets=True`` passes ``--relay-open-buckets``.
+    ``extra_args`` appends daemon flags (e.g.
     ``("--no-rate-limit", "--ephemeral")`` for the transport stress, where
     admission policy must not mask transport cost). Raises
     ``FileNotFoundError`` when the sibling repo is not built; callers translate
@@ -990,6 +1042,8 @@ def _rendezvous_start(
         str(ready_file),
     ]
     args.append("--relay" if relay else "--no-relay")
+    if relay_open_buckets:
+        args.append("--relay-open-buckets")
     args.extend(extra_args)
     # Daemon output goes to a sibling log FILE, never to an undrained PIPE: a
     # verbose rendezvous under stress would fill the 64 KiB buffer and block in

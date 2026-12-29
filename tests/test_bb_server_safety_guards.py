@@ -49,42 +49,20 @@ class TestDiskSpaceGuard:
 
 
 class TestMassDeleteGuard:
-    """Server-mode behaviour for the --mass-delete-threshold safety guard.
+    """The mass-deletion guard on deletions received from the server."""
 
-    In server mode the mass-deletion guard CANNOT trip because local-only
-    files produce ``upload`` actions (not ``delete``) and tombstone-confirmed
-    deletes bypass the guard by design. The guard only produces unconfirmed
-    ``delete`` actions in P2P ``download-only`` mode (slave mirrors master).
-
-    The guard *logic* is unit-tested in ``test_sync_local.py::
-    TestMassDeletionGuard``.  These BB tests verify the observable
-    server-mode contract: the CLI flag is accepted, tombstone-confirmed
-    deletes proceed unconditionally, and no spurious ``GUARD`` warning
-    appears in the output.
-    """
-
-    def test_tombstone_confirmed_deletes_proceed_with_low_threshold(
-        self, live_server, bb_bucket, local_dir, run_cli, bb_server_upload, bb_server_files
+    def test_received_deletions_are_held_until_confirmed(
+        self, live_server, bb_bucket, local_dir, run_cli, bb_server_upload
     ):
-        """Tombstone-confirmed deletes bypass the guard even with threshold=1.
-
-        When a file is deleted on the server (recording a tombstone), the
-        client's next sync must remove the local copy unconditionally:
-        the tombstone is positive proof the deletion is intentional, so
-        the mass-deletion guard must never block it.
-        """
+        """A batch at the threshold is held (exit 3), and an explicit run applies it."""
         import requests
 
-        # Upload a file to the server via API
-        content = b"to be deleted\n"
-        bb_server_upload(bb_bucket, "todel.txt", content)
-
-        # Sync so the file reaches the local dir
-        result = run_cli(bb_bucket, local_dir, "--allow-deletions", "--min-free-disk-space", "0")
-        assert result.exit_code == 0
-        assert (Path(local_dir) / "todel.txt").exists()
-
-        # Delete the file on the server via API (records a tombstone)
+        # Given a synced file that is then deleted on the server
+        bb_server_upload(bb_bucket, "todel.txt", b"to be deleted\n")
+        options = ("--allow-deletions", "--min-free-disk-space", "0")
+        assert run_cli(bb_bucket, local_dir, *options).exit_code == 0
+        copy = Path(local_dir) / "todel.txt"
+        assert copy.exists()
         base_url, api_key = live_server
         r = requests.delete(
             f"{base_url}/api/v1/buckets/{bb_bucket}/files",
@@ -95,25 +73,20 @@ class TestMassDeleteGuard:
         )
         assert r.status_code == 200
 
-        # Sync again with --mass-delete-threshold 1
-        # The tombstone-confirmed delete must proceed despite the low threshold
-        result = run_cli(
-            bb_bucket,
-            local_dir,
-            "--allow-deletions",
-            "--min-free-disk-space",
-            "0",
-            "--mass-delete-threshold",
-            "1",
-        )
-        assert result.exit_code == 0
-        assert not (Path(local_dir) / "todel.txt").exists(), (
-            "Tombstone-confirmed delete was blocked by the guard"
-        )
-        # No GUARD warning should appear (guard did not trip)
-        assert "GUARD" not in result.output.upper(), (
-            f"Guard tripped on tombstone-confirmed delete: {result.output}"
-        )
+        # When a sync receives a batch that reaches the threshold
+        held = run_cli(bb_bucket, local_dir, *options, "--mass-delete-threshold", "1")
+
+        # Then the deletion is held and reported
+        assert held.exit_code == 3, held.output
+        assert "Mass-deletion guard tripped" in held.output
+        assert copy.exists()
+
+        # When the user confirms it
+        confirmed = run_cli(bb_bucket, local_dir, *options, "--no-mass-delete-guard")
+
+        # Then it is applied
+        assert confirmed.exit_code == 0, confirmed.output
+        assert not copy.exists()
 
     def test_threshold_flag_accepted_and_sync_completes(
         self, live_server, bb_bucket, local_dir, run_cli

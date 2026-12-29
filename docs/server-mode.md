@@ -112,7 +112,8 @@ hsync server --server-url server.example.com -b mybucket --limit-upload 1MB --li
 ## File Filtering & Ignore Rules
 
 A **built-in ignore list** of OS cache and editor temporary files is always
-active (`.DS_Store`, `Thumbs.db`, `*.swp`, `*.tmp`, `*.bak` …). Dotfiles
+active (`.DS_Store`, `Thumbs.db`, editor swap files, `*.tmp` …; the full list is in
+the `hsync-common` ignore-file page). Dotfiles
 (`.env`, `.git/`, `.config/`) **are synchronised**: add them to `.hsyncignore`
 to exclude them.
 
@@ -159,13 +160,13 @@ Reverse proxies that terminate TLS work as usual. All connection options:
 ## Mass-Deletion Guard
 
 If the server briefly exposes an empty bucket (outage, misconfiguration), a sync
-cycle could delete every local file. The **mass-deletion guard** pauses
-deletions above a threshold, and always blocks an empty remote bucket.
-Deletions confirmed by a deletion marker (file deleted elsewhere while this
-device was offline) are never blocked.
+cycle could delete every local file; a wiped or unmounted folder could do the
+same to the server. The **mass-deletion guard** holds large batches of
+deletions in both directions, never deletes unmarked files because of an empty
+remote bucket, and stops the cycle when the folder lost every file.
 
 ```bash
-# Tighter guard: pause deletions at 10 files or 10% of the tree
+# Tighter guard: hold batches of 10 deletions
 hsync server --server-url server.example.com -b mybucket \
   --mass-delete-threshold 10 --mass-delete-percent 10
 

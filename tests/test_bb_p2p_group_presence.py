@@ -256,22 +256,24 @@ class TestPresenceBootstrap:
             assert _wait_for_client_ready(master, _p2p_ready_path(str(master_dir)), timeout=60)
 
             requester = _p2p_cid("presence")
-            base = f"https://127.0.0.1:{port}/api/v1/presence"
+            origin = f"https://127.0.0.1:{port}"
+            base = f"{origin}/api/v1/presence"
+            requester_auth = _p2p_auth_headers(origin, requester, bucket)
             first = requests.get(
                 base,
                 params={
                     "cid": requester,
                     "label": "Office NAS",
-                    "protocol_version": "p2p/2",
+                    "protocol_version": "p2p/3",
                     "publishes_index": "1",
                 },
-                headers=_p2p_auth_headers(base),
+                headers=requester_auth,
                 timeout=30,
                 verify=False,
             )
             assert first.status_code == 200, first.text
             body = first.json()
-            assert body["protocol_version"] == "p2p/2"
+            assert body["protocol_version"] == "p2p/3"
             token = body["session_token"]
             assert isinstance(token, str) and token
             devices = body["presence"]["devices"]
@@ -285,8 +287,8 @@ class TestPresenceBootstrap:
 
             unnamed = requests.get(
                 base,
-                params={"cid": requester, "protocol_version": "p2p/2", "token": token},
-                headers=_p2p_auth_headers(base),
+                params={"cid": requester, "protocol_version": "p2p/3", "token": token},
+                headers=requester_auth,
                 timeout=30,
                 verify=False,
             )
@@ -297,27 +299,28 @@ class TestPresenceBootstrap:
                 params={
                     "cid": requester,
                     "label": "Office NAS",
-                    "protocol_version": "p2p/2",
+                    "protocol_version": "p2p/3",
                     "publishes_index": "1",
                     "token": token,
                 },
-                headers=_p2p_auth_headers(base),
+                headers=requester_auth,
                 timeout=30,
                 verify=False,
             )
             assert resumed.status_code == 200, resumed.text
 
             intruder = _p2p_cid("intruder")
+            intruder_auth = _p2p_auth_headers(origin, intruder, bucket)
             rejected = requests.get(
                 base,
                 params={
                     "cid": intruder,
                     "label": "Office NAS",
-                    "protocol_version": "p2p/2",
+                    "protocol_version": "p2p/3",
                     "publishes_index": "1",
                     "token": "not-a-token",
                 },
-                headers=_p2p_auth_headers(base),
+                headers=intruder_auth,
                 timeout=30,
                 verify=False,
             )
@@ -328,11 +331,11 @@ class TestPresenceBootstrap:
                 params={
                     "cid": requester,
                     "label": "Office NAS",
-                    "protocol_version": "p2p/2",
+                    "protocol_version": "p2p/3",
                     "publishes_index": "1",
                     "token": token,
                 },
-                headers=_p2p_auth_headers(base),
+                headers=requester_auth,
                 timeout=30,
                 verify=False,
             )

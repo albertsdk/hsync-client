@@ -23,7 +23,6 @@ from hsync_common.protocol.handshake import (
     decode_capabilities,
 )
 from hsync_common.protocol.p2p import P2P_WS_CLOSE_GOING_AWAY, p2p_ws_events_path
-from hsync_common.protocol.peer_auth import derive_peer_token
 from hsync_common.text import compact_json_str
 from loguru import logger as log
 
@@ -52,6 +51,7 @@ from hsync_client.sync.inbound_queue import InboundEventQueue
 from hsync_client.sync.watcher import WatcherManager
 from hsync_client.telemetry.events import UiEventName, emit_event, set_link_status
 from hsync_client.transfer.early_download import early_downloads
+from hsync_client.utils.http import request_headers
 
 # One-shot guard for the slave-side ``cid_conflict`` UI event: the slave keeps
 # retrying the rejected connection, but the operator must see a single
@@ -79,9 +79,10 @@ def _ws_ssl_context(use_https: bool, expected_fingerprint) -> Any:
     """Build the WSS SSL context (chain validation off; trust by pin, TOFU)."""
     if not use_https:
         return None
-    from hsync_client.net.tls import create_fingerprint_ssl_context
+    from hsync_client.net.tls import create_fingerprint_ssl_context, pin_handshake
 
-    return create_fingerprint_ssl_context(str(expected_fingerprint or ""))
+    fingerprint = str(expected_fingerprint or "")
+    return pin_handshake(create_fingerprint_ssl_context(fingerprint), fingerprint)
 
 
 def _pin_peer_certificate(websocket, expected_fingerprint) -> bool:
@@ -140,18 +141,19 @@ async def _ws_greeting_handshake(
             f"{PROTOCOL_VERSION_P2P}); refusing connection"
         )
         return False, master_caps
+    p2p_key = runtime.CONFIG.get("P2P_KEY")
+    if p2p_key and greeting_type != "auth_required":
+        log.error(
+            f"{ActionLabel.SECURITY} The master does not ask for authentication although "
+            "a group key is configured; refusing connection"
+        )
+        return False, master_caps
     if greeting_type == "auth_required":
-        p2p_key = runtime.CONFIG.get("P2P_KEY")
         if not p2p_key:
             log.error("WebSocket authentication failed – server requires P2P key")
             return False, master_caps
-        master_fingerprint = runtime.CONFIG.get("MASTER_CERT_FINGERPRINT")
-        if not master_fingerprint:
-            log.error("WebSocket authentication refused – the master certificate is not pinned")
-            return False, master_caps
         auth_msg = compact_json_str(
             build_p2p_auth(
-                token=derive_peer_token(p2p_key, master_fingerprint),
                 cid=runtime.CONFIG["CID"],
                 label=runtime.CONFIG["DEVICE_NAME"],
                 capabilities=local_capabilities(),
@@ -443,6 +445,8 @@ async def p2p_websocket_client(
         async with websockets.connect(
             uri,
             ssl=ssl_context,
+            # The session credential and the device id of the upgrade.
+            additional_headers=request_headers(),
             open_timeout=ws_open_timeout,
             ping_interval=ws_ping_interval,
             ping_timeout=ws_ping_timeout,

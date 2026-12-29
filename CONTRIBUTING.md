@@ -6,15 +6,20 @@ workflow for the HSYNC command-line client.
 ## Prerequisites
 
 - Python `>=3.12,<3.15` (lint/CI target: **3.13**)
-- A committed virtualenv at `.venv/` (no Poetry required)
+- [Poetry](https://python-poetry.org/docs/#installation) 2.4.1 (the version CI uses)
 - A checkout of [`hsync-common`](../hsync-common) as a **sibling directory**
   (declared as a Poetry path dependency)
 
 ## Setup
 
-The project ships a committed virtualenv at `.venv/`. All tooling is invoked
-through it as `.venv/bin/python -m <tool>` — exactly as the root `Makefile`
-does. No Poetry installation is required.
+Create the project's virtualenv at `.venv/`:
+
+```bash
+poetry config virtualenvs.in-project true
+poetry install
+```
+
+All tooling is then invoked through it as `.venv/bin/python -m <tool>`.
 
 ## Building the Binary
 

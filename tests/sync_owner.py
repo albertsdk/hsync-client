@@ -1,8 +1,8 @@
 """Resolve and patch symbols across the ``hsync_client.sync`` submodules.
 
-The sync engine was split into cohesive modules; a test that used to patch the
-single flat module patches the name on **every** sync module that has it, which
-preserves the old single-namespace behaviour for by-value imports.
+The sync engine is split into cohesive modules, and a test may not know which one
+holds a name: it is patched on **every** sync module that has it, which
+covers by-value imports.
 """
 
 from __future__ import annotations
@@ -24,6 +24,8 @@ _SUBMODULES = [
     "folder_size",
     "failures",
     "deletions",
+    "deletion_guard",
+    "deletion_live",
     "directories",
     "reconcile",
     "update",
@@ -38,6 +40,7 @@ _SUBMODULES = [
     "preview",
     "temporary",
     "trash",
+    "tree_delete",
     "watcher",
 ]
 
@@ -63,6 +66,7 @@ def patch_sync(name: str, new: object = _UNSET, **kwargs: object):
         if "side_effect" in kwargs:
             target.side_effect = kwargs["side_effect"]
     modules = [module for module in _sync_modules() if hasattr(module, name)]
+    assert modules, f"no sync module has {name!r}: the patch would do nothing"
     with ExitStack() as stack:
         for module in modules:
             stack.enter_context(patch.object(module, name, target))

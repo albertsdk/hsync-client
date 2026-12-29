@@ -122,8 +122,8 @@ class TestLocalReconcileRepairsTheShare:
         assert not (filled / HSYNCKEEP_FILENAME).exists()
 
     def test_a_leftover_transfer_artifact_is_removed(self, tmp_path):
-        """An abandoned inbound ``.part`` is dropped instead of lingering."""
-        stale = tmp_path / "movie.mkv.part"
+        """An abandoned inbound ``.hsync-part`` is dropped instead of lingering."""
+        stale = tmp_path / "movie.mkv.hsync-part"
         stale.write_bytes(b"half")
         cfg = _config(tmp_path, _cid("L"))
 
@@ -136,13 +136,13 @@ class TestLocalReconcileRepairsTheShare:
         assert not stale.exists()
 
     def test_the_sweep_spares_an_artifact_a_writer_still_owns(self, tmp_path):
-        """A live transfer's ``.part`` survives the pass until it is released."""
+        """A live transfer's ``.hsync-part`` survives the pass until it is released."""
         from hsync_client.utils.paths import (
             register_inflight_partial,
             unregister_inflight_partial,
         )
 
-        live = tmp_path / "live.mkv.part"
+        live = tmp_path / "live.mkv.hsync-part"
         live.write_bytes(b"half")
         cfg = _config(tmp_path, _cid("L"))
 

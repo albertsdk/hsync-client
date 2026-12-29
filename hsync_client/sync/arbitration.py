@@ -24,7 +24,7 @@ from hsync_common.models.arbitration import (
     ArbitrationOutcome,
     ArbitrationResult,
     arbitrate_upload_for_store,
-    conflicted_copy_name,
+    unused_conflicted_copy_name,
 )
 from loguru import logger as log
 
@@ -57,7 +57,7 @@ def preserve_conflict_copy(
     move is logged and returns ``None`` (the caller keeps its own
     response/cleanup handling).
     """
-    conflict_path = conflicted_copy_name(dest_path, loser_cid)
+    conflict_path = unused_conflicted_copy_name(dest_path, loser_cid)
     try:
         if ensure_parent:
             Path(conflict_path).parent.mkdir(parents=True, exist_ok=True)

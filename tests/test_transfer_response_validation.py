@@ -42,7 +42,7 @@ def _accept(response, *, resume: int = 0, discard: bool = True):
         patch("hsync_client.transfer.download._peer_only_failure") as peer_failure,
         patch("hsync_client.transfer.download._emit_auth_error"),
     ):
-        result = _accept_download_response(response, _file(), None, resume, "file.bin.part")
+        result = _accept_download_response(response, _file(), None, resume, "file.bin.hsync-part")
     return result, discard_mock, peer_failure
 
 
@@ -64,7 +64,7 @@ def test_416_with_a_resume_skips_when_the_partial_cannot_be_discarded():
     result, discard, _peer = _accept(_Response(416), resume=10, discard=False)
 
     assert result is None
-    discard.assert_called_once_with("file.bin.part")
+    discard.assert_called_once_with("file.bin.hsync-part")
 
 
 def test_an_unexpected_status_is_skipped():
@@ -82,7 +82,7 @@ def test_invalid_content_range_on_206_is_malformed():
     result, discard, peer = _accept(response, resume=5)
 
     assert result is None
-    discard.assert_called_once_with("file.bin.part")
+    discard.assert_called_once_with("file.bin.hsync-part")
     peer.assert_called_once()
     assert peer.call_args.kwargs["discard_partial"] is True
 
@@ -91,14 +91,14 @@ def test_a_200_for_a_ranged_request_restarts_from_zero():
     result, discard, _peer = _accept(_Response(200), resume=5)
 
     assert result == 0
-    discard.assert_called_once_with("file.bin.part")
+    discard.assert_called_once_with("file.bin.hsync-part")
 
 
 def test_a_200_for_a_ranged_request_skips_when_the_partial_cannot_be_removed():
     result, discard, _peer = _accept(_Response(200), resume=5, discard=False)
 
     assert result is None
-    discard.assert_called_once_with("file.bin.part")
+    discard.assert_called_once_with("file.bin.hsync-part")
 
 
 def _validate(response, *, source=None, accept_encoding="identity", file=None):
@@ -197,7 +197,7 @@ def test_a_master_body_that_changed_since_the_listing_is_deferred():
 
 def test_an_undeletable_partial_is_reported_not_raised(tmp_path):
     """Regression: a partial that cannot be removed returns False, never raises."""
-    partial = tmp_path / "file.bin.part"
+    partial = tmp_path / "file.bin.hsync-part"
     partial.write_bytes(b"x")
     with patch("hsync_client.transfer.download.remove", side_effect=PermissionError("denied")):
         assert _discard_partial(str(partial)) is False

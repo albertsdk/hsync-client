@@ -3,9 +3,9 @@
 """File and directory update application."""
 
 from pathlib import Path
-from shutil import copy2
 
-from hsync_common.models.arbitration import conflicted_copy_name
+from hsync_common.fs import atomic_copy
+from hsync_common.models.arbitration import unused_conflicted_copy_name
 from hsync_common.models.dir import Dir
 from hsync_common.models.file import (
     File,
@@ -107,9 +107,9 @@ def _save_conflict_copy(file: File) -> str | None:
 
     if not src_path.exists():
         return None
-    conflict_path = conflicted_copy_name(str(src_path), paths.CONFIG.get("CID", ""))
+    conflict_path = unused_conflicted_copy_name(str(src_path), paths.CONFIG.get("CID", ""))
     try:
-        copy2(str(src_path), conflict_path)
+        atomic_copy(src_path, conflict_path)
         log.warning(
             f'{ActionLabel.CONFLICT} "{src_path}" lost the causal tie-break; '
             f'local copy saved as "{conflict_path}"'

@@ -23,8 +23,8 @@ from hsync_common.protocol.handshake import PROTOCOL_VERSION_P2P, build_p2p_auth
 from websockets.exceptions import ConnectionClosed
 
 from .p2p_helpers import (
+    _p2p_auth_headers,
     _p2p_cid,
-    _p2p_peer_token,
     _p2p_serving_master,
     _p2p_start,
     _p2p_ws_url,
@@ -50,9 +50,9 @@ def _p2p_ws_ssl_ctx() -> ssl.SSLContext:
     return ctx
 
 
-def _p2p_token(port: int) -> str:
-    """The peer token a real peer sends to the master on *port*."""
-    return _p2p_peer_token(f"https://127.0.0.1:{port}")
+def _p2p_ws_session(port: int, cid: str) -> dict[str, str]:
+    """Headers of the authenticated upgrade a real peer sends to the master on *port*."""
+    return _p2p_auth_headers(f"https://127.0.0.1:{port}", cid)
 
 
 async def _recv_auth_reply(ws, timeout: float = 10.0) -> dict:
@@ -69,6 +69,7 @@ class TestP2PWsHandshakeNegative:
             # When authenticating with an incompatible protocol version
             ws = await websockets.connect(
                 _p2p_ws_url(p2p_listen_port, p2p_bucket, _p2p_cid("proto")),
+                additional_headers=_p2p_ws_session(p2p_listen_port, _p2p_cid("proto")),
                 ssl=_p2p_ws_ssl_ctx(),
                 max_size=None,
             )
@@ -78,7 +79,6 @@ class TestP2PWsHandshakeNegative:
                 assert greeting["type"] == "auth_required"
                 assert greeting["protocol_version"] == PROTOCOL_VERSION_P2P
                 frame = build_p2p_auth(
-                    token=_p2p_token(p2p_listen_port),
                     cid=_p2p_cid("proto"),
                     label="slave-device",
                     capabilities=[],
@@ -97,39 +97,24 @@ class TestP2PWsHandshakeNegative:
             finally:
                 await ws.close()
 
-    async def test_bad_token_rejected(self, p2p_master_dir, p2p_slave_dir, p2p_bucket):
+    async def test_upgrade_without_session_is_refused(
+        self, p2p_master_dir, p2p_slave_dir, p2p_bucket
+    ):
         # Given a serving P2P master protected by a P2P key
         import websockets
 
         with _p2p_serving_master(p2p_master_dir, p2p_slave_dir, p2p_bucket) as p2p_listen_port:
-            # When authenticating with a wrong token (valid protocol version)
-            ws = await websockets.connect(
-                _p2p_ws_url(p2p_listen_port, p2p_bucket, _p2p_cid("badtok")),
-                ssl=_p2p_ws_ssl_ctx(),
-                max_size=None,
-            )
-            try:
-                # Consume the greeting, then send an auth frame with a wrong token
-                greeting = json.loads(await asyncio.wait_for(ws.recv(), timeout=10))
-                assert greeting["type"] == "auth_required"
-                frame = build_p2p_auth(
-                    token="wrong-lan-key",
-                    cid=_p2p_cid("badtok"),
-                    label="slave-device",
-                    capabilities=[],
+            # When upgrading with a credential it never issued, then it is refused
+            with pytest.raises(websockets.InvalidStatus) as refusal:
+                await websockets.connect(
+                    _p2p_ws_url(p2p_listen_port, p2p_bucket, _p2p_cid("badtok")),
+                    ssl=_p2p_ws_ssl_ctx(),
+                    additional_headers={
+                        "Authorization": f"Bearer {'0' * 64}",
+                        "X-Client-Id": _p2p_cid("badtok"),
+                    },
                 )
-                try:
-                    await ws.send(json.dumps(frame))
-                except ConnectionClosed:
-                    pass
-
-                # Then the master rejects the token
-                reply = await _recv_auth_reply(ws)
-                assert reply["type"] == "auth"
-                assert reply["status"] == "failed"
-                assert reply["reason"] == "invalid_token"
-            finally:
-                await ws.close()
+            assert refusal.value.response.status_code == 401
 
 
 class TestP2PWsRelay:

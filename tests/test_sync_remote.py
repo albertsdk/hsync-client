@@ -27,6 +27,7 @@ class TestGetFilesRemote:
             "REMOTE_BUCKET": "testbucket",
             "REQUEST_HEADERS": {"X-API-Key": "test"},
             "NO_VERIFY_SSL": True,
+            "LOCAL_BUCKET": "/nonexistent-bucket",
         }
 
         with (
@@ -544,6 +545,7 @@ class TestSyncActionsWithRealisticServerData:
             "REMOTE_BUCKET": "test",
             "REQUEST_HEADERS": {},
             "NO_VERIFY_SSL": True,
+            "LOCAL_BUCKET": "/nonexistent-bucket",
         }
 
         with (

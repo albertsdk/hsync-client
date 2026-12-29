@@ -56,6 +56,7 @@ __all__ = [
     "create_fingerprint_ssl_context",
     "default_master_cert_dir",
     "load_or_create_master_cert",
+    "pin_handshake",
     "verify_cert_fingerprint",
     "verify_peer_cert_fingerprint",
     "websocket_ssl_object",
@@ -177,6 +178,26 @@ def create_fingerprint_ssl_context(expected_fingerprint: str) -> ssl.SSLContext:
     # the urllib3 PoolManager / FingerprintHTTPAdapter; the context itself
     # only disables chain validation (trust is established by the pin).
     return disable_certificate_verification(create_urllib3_context())
+
+
+def pin_handshake(context: ssl.SSLContext, expected_fingerprint: str) -> ssl.SSLContext:
+    """Make *context* fail the TLS handshake itself on any other certificate.
+
+    For asyncio clients, which write their first request as soon as the
+    handshake completes: a credential in that request must never reach a peer
+    whose certificate is not the pinned one.
+    """
+
+    class _PinnedSSLObject(ssl.SSLObject):
+        def do_handshake(self) -> None:
+            super().do_handshake()
+            if not verify_cert_fingerprint(
+                self.getpeercert(binary_form=True) or b"", expected_fingerprint
+            ):
+                raise ssl.SSLCertVerificationError("certificate fingerprint mismatch")
+
+    context.sslobject_class = _PinnedSSLObject
+    return context
 
 
 class FingerprintHTTPAdapter(HTTPAdapter):

@@ -39,6 +39,7 @@ from hsync_common.transfer_paths import transfer_sidecar
 from loguru import logger as log
 from requests import RequestException
 from requests.exceptions import SSLError
+from urllib3.exceptions import HTTPError as StreamError
 
 from hsync_client.config.constants import (
     HTTP_TIMEOUT_DEFAULT,
@@ -277,8 +278,8 @@ def download_file(
         log.error("Invalid file metadata: missing filepath or name")
         return True
 
-    # Check the names actually written: the final path and the .part /
-    # .delta.part / .delta.part.lit temporaries the transfer opens (and parks)
+    # Check the names actually written: the final path and the .hsync-part /
+    # .delta.hsync-part / .delta.lit.hsync-part temporaries the transfer opens (and parks)
     # before the atomic commit. ``transfer_sidecar`` bounds each artifact, so a
     # filename at the component limit is never skipped for a suffix it no longer
     # carries.
@@ -442,8 +443,7 @@ def _already_up_to_date(
     preserved the local copy, and skipping here would prevent the master's
     version from ever arriving. Skip only when the content is genuinely
     identical, or when no well-formed hash is available to disprove the mtime
-    shortcut (legacy behaviour preserved for metadata without a valid expected
-    digest).
+    shortcut.
     """
     if not Path(full_save_path).exists():
         return False
@@ -567,7 +567,7 @@ def _has_download_space(file: File, full_save_path: str, resume_offset: int) -> 
     """Size-aware disk-space guard: False when the file must be skipped.
 
     Skipping avoids a mid-transfer ENOSPC that would waste bandwidth and leave a
-    ``.part`` behind. The rule itself lives in ``hsync-common``
+    ``.hsync-part`` behind. The rule itself lives in ``hsync-common``
     (``check_free_space``), shared with the server and the master upload guard.
     """
     space = check_free_space(
@@ -718,7 +718,7 @@ def _validate_download_headers(
     """Extract and validate Content-Length, checksums and Content-Encoding.
 
     ``None`` means the caller must skip the file; the caller's ``finally`` owns
-    the response close and the ``.part`` cleanup for those paths.
+    the response close and the ``.hsync-part`` cleanup for those paths.
     """
     raw_content_length = response.headers.get("Content-Length")
     content_length: int | None = None
@@ -978,7 +978,7 @@ def _write_download_body(
     reporter: ProgressReporter,
     is_compressed: bool,
 ) -> bool:
-    """Write the (optionally decoded) body to the ``.part``.
+    """Write the (optionally decoded) body to the ``.hsync-part``.
 
     ``written``/``wire_bytes``/``counter`` are reported through ``*_holder`` so the
     caller can read them even when a decode error unwinds this function. Returns
@@ -1159,7 +1159,7 @@ def _wire_bytes(counter: _CountingReader | None, fallback: int) -> int:
 
 
 def _discard_partial_if(cleanup: bool, partial_file_path: str | None) -> None:
-    """Discard the ``.part`` when the attempt asked for cleanup and it exists."""
+    """Discard the ``.hsync-part`` when the attempt asked for cleanup and it exists."""
     if cleanup and partial_file_path and Path(partial_file_path).exists():
         _discard_partial(partial_file_path)
         log.debug(f"Cleaned up partial file: {partial_file_path}")
@@ -1240,7 +1240,7 @@ def _validate_and_commit_download(
 ) -> bool:
     """Validate the received body then commit it.
 
-    Returns the caller's ``cleanup_partial``: ``True`` when the ``.part`` must be
+    Returns the caller's ``cleanup_partial``: ``True`` when the ``.hsync-part`` must be
     discarded, ``False`` once it was renamed onto the destination.
     """
     if not _verify_download_digests(
@@ -1286,7 +1286,7 @@ def _stream_download_body(
 ) -> None:
     """Stream the response body, verify digests and commit the destination.
 
-    Owns the in-flight ``.part`` registration, the write/decode loop, the
+    Owns the in-flight ``.hsync-part`` registration, the write/decode loop, the
     wire/size/checksum validation, the pre-commit destination re-check and
     the ``finally`` cleanup; the in-flight marker is released last.
     """
@@ -1301,7 +1301,7 @@ def _stream_download_body(
 
     cleanup_partial = True
     # Mark the artifact in flight for the whole body: the sync cycle's
-    # leftover sweep must never delete a ``.part`` a live transfer is still
+    # leftover sweep must never delete a ``.hsync-part`` a live transfer is still
     # writing (that sweep runs in the resync task, outside this transfer).
     register_inflight_partial(partial_file_path)
     sha256 = hashlib.sha256()
@@ -1393,11 +1393,14 @@ def _stream_download_body(
         raise
     except (PermanentDownloadError, RemoteVersionChangedError):
         raise
-    except RequestException as exc:
+    except (RequestException, StreamError) as exc:
+        # ``StreamError`` is what reading ``response.raw`` raises (compressed
+        # bodies): the same lost connection, so it keeps the partial and retries.
         cleanup_partial = False
+        error = exc if isinstance(exc, RequestException) else RequestException(str(exc))
         if source is not None:
-            raise _PeerSourceFailure(_peer_transport_failure_kind(exc), str(exc)) from exc
-        raise
+            raise _PeerSourceFailure(_peer_transport_failure_kind(error), str(exc)) from exc
+        raise error from exc
     except PermissionError as exc:
         log.error(f'Permission denied saving "{file.filepath}": {exc}')
         raise DownloadNotCommittedError(str(exc)) from exc
@@ -1443,7 +1446,7 @@ def _download_from_source_attempt(
     """
     Perform a single download attempt with resume support.
 
-    Streams the file to a partial file location (.part extension), verifies
+    Streams the file to a partial file location (.hsync-part extension), verifies
     SHA-256 checksum, then moves it to the final destination. Preserves timestamps
     and permissions from the remote file.
 

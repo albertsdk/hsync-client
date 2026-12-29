@@ -53,8 +53,8 @@ code in `hsync_client/trust/pinning.py` and `hsync_client/net/ssl_utils.py`.
   pinned cert.
 - **Write-policy gate**: non-interactive write-capable p2p sync requires a p2p key
   (`hsync_client/cli/startup_checks.py::_check_p2p_write_policy`).
-- **Mass-deletion guard (§12)**: bulk deletes pause the cycle unless explicitly allowed
-  (`hsync_client/sync/deletions.py::_mass_deletion_blocked`).
+- **Mass-deletion guard (§12)**: large batches of deletions, incoming and
+  outgoing, are held until confirmed (`hsync_client/sync/deletion_guard.py::limit_reason`).
 - **Guard abort diagnostics are synchronous**: sinks are `enqueue=True`, so a message logged right before
   `raise SystemExit` can be lost. The deletion-risk guard drains the queue and also echoes through stderr.
   Proof: `tests/test_main_logic_deletion_risk.py::TestCheckDeletionRisk`.

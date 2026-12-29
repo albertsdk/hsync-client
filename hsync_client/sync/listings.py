@@ -13,12 +13,14 @@ from pathlib import Path
 from typing import NamedTuple, cast
 from unicodedata import normalize
 
+from hsync_common.ignore import should_skip
 from hsync_common.listing import iter_bucket_entries
-from hsync_common.models.file import File
+from hsync_common.models.file import File, is_hidden_file
 from hsync_common.models.symlink import Symlink
 from hsync_common.models.tombstone import TombstoneEntry, relpath_in_bucket
 from hsync_common.path_validation import (
     is_internal_name,
+    resolve_within,
     validate_remote_relpath,
 )
 from loguru import logger as log
@@ -26,6 +28,7 @@ from requests import RequestException
 
 from hsync_client.config.constants import (
     WORKER_MEMORY_BUDGET_BYTES,
+    ActionLabel,
 )
 from hsync_client.p2p.inventory import InventoryObserver
 from hsync_client.runtime.errors import (
@@ -105,6 +108,8 @@ def _retain_merge_bases(local_files: list[dict], disk: DiskSnapshot) -> None:
     An incomplete snapshot drops nothing: the store is keyed by hash, so the
     entries of an unreadable directory cannot be told from the vanished ones.
     Neither can those outside ``--subdir``, whose deletions wait for a full run.
+    An ignored path keeps no merge base: it is outside the sync scope, so
+    deleting it later never propagates.
     """
     if disk.unreadable or paths.CONFIG.get("FILTER_PATH"):
         return
@@ -113,10 +118,8 @@ def _retain_merge_bases(local_files: list[dict], disk: DiskSnapshot) -> None:
     # ``local_files`` entries carry bucket-relative paths, so resolve them
     # against LOCAL_BUCKET: ``retain`` expects absolute paths and a bare
     # relative path would never match a recorded entry, silently dropping
-    # every merge base at the end of each cycle. Files hidden by
-    # .hsyncignore are added back via the ignore-agnostic existence
-    # snapshot: "exclude protects" means their merge base also survives, so
-    # re-including them later does not degrade to a false conflict.
+    # every merge base at the end of each cycle. The existence snapshot adds
+    # what is on disk but could not be listed; ignored paths stay out of it.
     listed_abs = []
     for file_info in local_files:
         fp = str(file_info.get("filepath", ""))
@@ -126,7 +129,7 @@ def _retain_merge_bases(local_files: list[dict], disk: DiskSnapshot) -> None:
         listed_abs.append(
             str(p) if p.is_absolute() else str(Path(paths.CONFIG["LOCAL_BUCKET"]) / fp)
         )
-    sync_state.retain(listed_abs + disk.paths)
+    sync_state.retain(listed_abs + [p for p in disk.paths if not is_hidden_file(p)])
 
 
 # =============================================================================
@@ -372,6 +375,31 @@ def get_files_local() -> list[dict]:
     return file_list
 
 
+def _admissible_entries(entries: list[dict]) -> list[dict]:
+    """Drop the remote entries this device must not touch.
+
+    An ignored path is outside the sync scope, and a path that reaches outside
+    the bucket through a symlink must not be read, hashed, chmodded or uploaded.
+    A name that fails lexical validation is left to the planner, which reports it.
+    """
+    bucket = paths.CONFIG["LOCAL_BUCKET"]
+    admissible = []
+    for entry in entries:
+        rel = _raw_entry_relpath(entry, bucket)
+        if rel and validate_remote_relpath(rel) is not None:
+            if should_skip(rel):
+                continue
+            link = entry.get("type") == "symlink"
+            if resolve_within(bucket, rel, resolve_final=not link) is None:
+                log.warning(
+                    f"{ActionLabel.SECURITY} Remote path leaves the bucket through a "
+                    f"symlink, ignoring: {rel!r}"
+                )
+                continue
+        admissible.append(entry)
+    return admissible
+
+
 def get_files_remote() -> list[dict]:
     """
     Get list of all remote files from the server.
@@ -431,7 +459,7 @@ def get_files_remote() -> list[dict]:
                     details={"status_code": response.status_code, "response": response.text},
                 )
 
-            files: list[dict] = response.json()
+            files: list[dict] = _admissible_entries(response.json())
             # The listing is streamed in path order (server) / walk order (P2P
             # master); restore the oldest-first priority the sync scheduler was
             # written against, and surface a truncated body (invalid JSON) as the
@@ -563,7 +591,7 @@ def _existing_file_paths(bucket_dir: str) -> DiskSnapshot:
             unreadable.append(relpath_in_bucket(str(error.filename), bucket_dir) or "")
 
     for root, dirs, files in walk(bucket_dir, onerror=_unlisted):
-        # is_internal_name() covers engine side-cars AND the .part suffix.
+        # is_internal_name() covers engine side-cars AND the .hsync-part suffix.
         dirs[:] = [d for d in dirs if not is_internal_name(d)]
         found.extend(os.path.join(root, name) for name in files if not is_internal_name(name))
     if unreadable:

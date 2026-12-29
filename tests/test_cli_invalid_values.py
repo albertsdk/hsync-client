@@ -110,7 +110,7 @@ def test_derive_group_key_reports_an_unreadable_descriptor():
     os.close(read_end)
     os.close(write_end)
 
-    result = _invoke("derive-group-key", "--passphrase-fd", str(read_end))
+    result = _invoke("derive-group-key", "--bucket", "demo", "--passphrase-fd", str(read_end))
 
     assert result.exit_code == 1
     assert isinstance(result.exception, SystemExit)

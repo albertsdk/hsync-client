@@ -17,14 +17,11 @@ from hsync_common.models.version import VClockOrder, compare_vclocks, merge_vclo
 
 from hsync_client.state import sync_state as ss_mod
 from hsync_client.state import tombstones as ts_mod
+from hsync_client.sync.deletion_guard import allow_deletion_once
 from hsync_client.sync.deletions import (
     OfflineDeletionPlan,
     _mass_deletion_blocked,
-    allow_empty_folder_deletion_once,
     mint_missing_base_deletions,
-)
-from hsync_client.sync.deletions import (
-    _consume_emptied_deletion_override as sync_module__consume_emptied_deletion_override,
 )
 from hsync_client.sync.listings import DiskSnapshot, get_files_local, push_tombstones_remote
 from hsync_client.sync.paths import _tombstone_clock_dominates
@@ -121,7 +118,7 @@ class TestEnsureSentinel:
 
         (tmp_path / "hidden_only").mkdir()
         (tmp_path / "hidden_only" / ".hsynckeep").touch()
-        (tmp_path / "hidden_only" / "f.part").write_text("x")
+        (tmp_path / "hidden_only" / "f.hsync-part").write_text("x")
         with patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             ensure_hsynckeep_files()
         assert (tmp_path / "hidden_only" / ".hsynckeep").exists()
@@ -1176,13 +1173,6 @@ class TestEmptiedFolderDeletionOverride:
         "CID": "self-cid",
     }
 
-    @pytest.fixture(autouse=True)
-    def _clean_override(self):
-        """Never inherit a confirmation armed by another test."""
-        sync_module__consume_emptied_deletion_override()
-        yield
-        sync_module__consume_emptied_deletion_override()
-
     @staticmethod
     def _plan(entries: int = 1) -> OfflineDeletionPlan:
         """An offline-deletion plan for a folder that still tracks *entries* files."""
@@ -1206,26 +1196,26 @@ class TestEmptiedFolderDeletionOverride:
     def test_the_emptied_folder_is_refused_without_a_confirmation(self):
         """Nothing is minted: the drive may be gone, not the files."""
         recorder = MagicMock()
-        assert self._mint(self._plan(), recorder) == (([], []), False, True)
+        assert self._mint(self._plan(), recorder) == (([], []), False, "emptied")
         recorder.assert_not_called()
 
     def test_the_confirmation_applies_the_deletion_once(self):
         """The armed override mints the markers, then a second pass is refused."""
         recorder = MagicMock()
-        allow_empty_folder_deletion_once()
+        allow_deletion_once()
 
-        assert self._mint(self._plan(), recorder) == (([], []), True, False)
+        assert self._mint(self._plan(), recorder) == (([], []), True, None)
         # Consumed: the next incident must be confirmed again.
-        assert self._mint(self._plan(), recorder) == (([], []), False, True)
+        assert self._mint(self._plan(), recorder) == (([], []), False, "emptied")
         assert recorder.call_count == 1
 
     def test_a_quiet_pass_keeps_the_confirmation_armed(self):
         """A pass with nothing to mint does not spend the operator's answer."""
         recorder = MagicMock()
-        allow_empty_folder_deletion_once()
+        allow_deletion_once()
 
-        assert self._mint(self._plan(entries=0), recorder) == (([], []), False, False)
-        assert self._mint(self._plan(), recorder) == (([], []), True, False)
+        assert self._mint(self._plan(entries=0), recorder) == (([], []), False, None)
+        assert self._mint(self._plan(), recorder) == (([], []), True, None)
         assert recorder.call_count == 1
 
 
@@ -1239,8 +1229,8 @@ class TestHsyncignoreDoesNotDelete:
     """
 
     def test_ignored_file_does_not_mint_tombstone(self, tmp_path):
-        """A merge-base-tracked file hidden by .hsyncignore neither mints a
-        tombstone nor loses its merge base through retain."""
+        """A tracked file hidden by .hsyncignore mints no tombstone and leaves
+        the sync scope, so deleting it later never propagates."""
         import asyncio
         from unittest.mock import patch
 
@@ -1298,13 +1288,9 @@ class TestHsyncignoreDoesNotDelete:
                 ts_mod._registry.clear()
                 assert tombstone_key("keep.txt") not in ts_mod.get_payload()
 
-            # The merge base survives retain: re-including the file later
-            # reconciles with full causal history instead of a false conflict.
             with patch("hsync_client.state.backend.CONFIG", cfg):
-                from hsync_client.state.sync_state import get_sync_state_store
-
                 ss_mod._registry.clear()
-                assert get_sync_state_store().base_hash("keep.txt") is not None
+                assert ss_mod.get_sync_state_store().base_hash("keep.txt") is None
         finally:
             set_active_matcher(None)
 

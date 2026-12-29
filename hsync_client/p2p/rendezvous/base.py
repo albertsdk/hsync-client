@@ -40,6 +40,7 @@ from hsync_client.config.constants import (
     RENDEZVOUS_DEFAULT_PORT,
     RENDEZVOUS_REFRESH_INTERVAL,
 )
+from hsync_client.config.model import CONFIG
 from hsync_client.net.utils import address_family, get_local_addresses
 from hsync_client.net.watch import NetworkChangeMonitor, NetworkSignature, get_network_monitor
 from hsync_client.p2p.peer_roles import serve_blocks
@@ -413,6 +414,7 @@ class RendezvousPlanState:
         election are shared rather than duplicated.
         """
         return PeerManager(
+            require_proof=bool(CONFIG.get("P2P_KEY")),
             local_cid=self._cid,
             bucket=self._bucket,
             group=self._group,

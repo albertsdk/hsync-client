@@ -38,12 +38,14 @@ from pathlib import Path
 from typing import Any
 
 from hsync_common.constants import (
+    PARTIAL_DOWNLOAD_SUFFIX,
     TRASH_ENTRY_FILENAME,
     TRASH_RESTORING_SUFFIX,
 )
 from hsync_common.defaults import TRASH_RETENTION_DAYS_DEFAULT
 from hsync_common.fs import (
     apply_recorded_metadata,
+    make_private_dirs,
     move_with_cross_device_fallback,
     read_json_record,
     write_json_record,
@@ -99,7 +101,7 @@ __all__ = [
     "trash_settings",
 ]
 
-_RESTORE_PARTIAL_SUFFIX = ".hsync-restore.tmp"
+_RESTORE_PARTIAL_SUFFIX = f".hsync-restore{PARTIAL_DOWNLOAD_SUFFIX}"
 # When the last retention sweep ran (process-wide; only the sync loop sweeps).
 _last_prune_at = 0.0
 
@@ -433,7 +435,7 @@ class TrashStore:
                 cid=self.cid or None,
                 bucket=self.bucket,
             )
-            directory.mkdir(parents=True, exist_ok=True)
+            make_private_dirs(directory)
             # Record first: a crash leaves an entry without a payload (swept),
             # never a moved payload without a record.
             _write_entry(directory, record)

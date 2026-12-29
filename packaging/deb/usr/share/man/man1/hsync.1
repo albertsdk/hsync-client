@@ -52,6 +52,7 @@ hsync \- file synchronization client (Server and P2P modes)
 .
 .SY hsync
 .B derive\-group\-key
+.BI \-\-bucket " " NAME
 .RI [ \-\-passphrase\-fd " " FD ]
 .YS
 .
@@ -338,17 +339,21 @@ Layered on
 .BR \-\-mass\-delete\-guard " / " \-\-no\-mass\-delete\-guard
 Enable or disable the mass-deletion safety guard. When enabled (default:
 .BR on ),
-a cycle that would delete more files than the configured thresholds is paused
-instead.
+a batch of deletions over the thresholds, whether this device would apply it or
+send it to the others, is held until it is confirmed or the files are restored,
+while uploads and downloads go on. A folder that lost every file stops the whole
+cycle. A run without a command channel confirms with
+.BR \-\-no\-mass\-delete\-guard .
 .TP
 .BR \-\-mass\-delete\-threshold =\fIN\fP
-Absolute number of deletions per synchronisation cycle that trips the
+Absolute number of deletions in one batch that trips the
 mass-deletion guard (default:
 .BR 50 ;
 set to 0 to disable the absolute threshold).
 .TP
 .BR \-\-mass\-delete\-percent =\fIPCT\fP
-Percentage of local files whose deletion trips the mass-deletion guard
+Percentage of the folder's files whose deletion trips the mass-deletion guard,
+counted from 10 deletions up
 (default:
 .BR 50 ;
 set to 0 to disable the percentage threshold).
@@ -601,6 +606,10 @@ configured. Without this option, no-key p2p groups are read-only.
 Explicitly acknowledge a keyless p2p run: peers are not authenticated and reads
 are open to anyone who can reach the node. Without it (or the writes opt-in) the
 client asks for confirmation on a terminal and fails closed otherwise.
+With a discovery server
+.RB ( \-\-rendezvous\-server )
+the opt-in is mandatory and no prompt is offered: anyone who knows the bucket
+name can read it.
 .TP
 .BR \-\-p2p\-key\-fd =\fIFD\fP
 Read the p2p shared secret from the given file descriptor. Hidden option.
@@ -894,7 +903,7 @@ per device).
 The shared secret that authenticates peers is supplied in one of two forms.
 .B HSYNC_P2P_PASSPHRASE
 is a user-typed password of at least 12 characters; the client expands it to
-the 64-hex group key with scrypt (fixed, versioned salt).
+the 64-hex group key with scrypt (the salt names the bucket).
 .B HSYNC_P2P_KEY
 is that full group key itself (at least 32 characters) and is used as-is.
 Set exactly one of the two. The secret authorizes writes: a keyless p2p group
@@ -1268,12 +1277,13 @@ Enable/disable the mass-deletion safety guard (default:
 .BR true ).
 .TP
 .B HSYNC_MASS_DELETE_THRESHOLD
-Absolute number of deletions per cycle that trips the guard (default:
+Absolute number of deletions in one batch that trips the guard (default:
 .BR 50 ;
 0 = disabled).
 .TP
 .B HSYNC_MASS_DELETE_PERCENT
-Percentage of local files whose deletion trips the guard (default:
+Percentage of the folder's files whose deletion trips the guard, from 10
+deletions up (default:
 .BR 50 ;
 0 = disabled).
 .TP
@@ -1654,7 +1664,7 @@ failure, directory lock held, or an unexpected exception.
 The cycle completed but some transfers failed. Re-runnable.
 .TP
 .B 3
-The mass-deletion guard skipped unconfirmed deletions this cycle.
+The mass-deletion guard held deletions, or stopped the cycle for an emptied folder.
 .TP
 .B 4
 Causal conflicts were resolved by preserving

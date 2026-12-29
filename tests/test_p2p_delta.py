@@ -431,7 +431,7 @@ class TestApplyValidation:
         assert not Path(f"{target}{PARTIAL_DELTA_SUFFIX}").exists()
 
     def test_leftover_cleanup_failure_is_tolerated(self, p2p_config, apply_handler, monkeypatch):
-        """An OSError while removing the .part leftover must not propagate."""
+        """An OSError while removing the .hsync-part leftover must not propagate."""
         base = _base_bytes()
         target = _master_file(p2p_config, data=base)
         part_path = f"{target}{PARTIAL_DELTA_SUFFIX}"

@@ -1507,6 +1507,7 @@ def test_build_run_options_maps_and_normalizes_shared_options():
         "ca_cert": None,
         "http_timeout": 30,
         "events_json_fd": None,
+        "exit_on_stdin_eof": False,
         "local_path": "/tmp/local",
         "once": False,
         "resync": 0,

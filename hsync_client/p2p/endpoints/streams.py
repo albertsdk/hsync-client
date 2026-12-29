@@ -21,6 +21,7 @@ from typing import Any
 from hsync_common.constants import CONTENT_TYPE_OCTET_STREAM
 from hsync_common.deletions import covered_by_tree_delete
 from hsync_common.hashing import compute_block_digests
+from hsync_common.ignore import should_skip
 from hsync_common.models.sentinel import nearest_existing_dir, prune_empty_ancestors
 from hsync_common.path_validation import resolve_within
 from hsync_common.protocol.stream_sessions import (
@@ -107,7 +108,7 @@ class _StreamContext:
 
 
 def _on_open(session: StreamSession) -> None:
-    # The local pass sweeps abandoned ``.part`` files: a live session is not one.
+    # The local pass sweeps abandoned ``.hsync-part`` files: a live session is not one.
     register_inflight_partial(session.staging)
 
 
@@ -292,6 +293,9 @@ class _StreamEndpointsMixin(_UploadEndpointsMixin):
 
         request = self._read_stream_json(StreamOpenRequest)
         dest_path = resolve_within(local_bucket, request.path)
+        if should_skip(request.path):
+            self._refuse_stream(core.HTTP_FORBIDDEN, "Excluded by the ignore rules")
+            return
         refusal = self._destination_refusal(dest_path)
         if refusal is not None:
             self._refuse_stream(*refusal)
@@ -415,7 +419,7 @@ class _StreamEndpointsMixin(_UploadEndpointsMixin):
             return
         # The snapshot describes the path the session was opened for.
         dest_path = resolve_within(local_bucket, request.path)
-        if dest_path is None:
+        if dest_path is None or should_skip(request.path):
             self._refuse_upload(ctx, core.HTTP_FORBIDDEN, "Access denied", "access denied")
             return
         marker = (

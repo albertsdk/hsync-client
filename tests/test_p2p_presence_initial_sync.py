@@ -9,6 +9,8 @@ live link from the start, otherwise the UI sits on ``1/N`` for the entire
 initial sync (minutes for a large share).
 """
 
+from unittest.mock import MagicMock
+
 import hsync_client.p2p.handler as handler
 from hsync_client.p2p.handler import _run_as_slave
 from hsync_client.p2p.peers import Peer, PeerManager
@@ -25,6 +27,7 @@ class _Log:
 def _config() -> dict:
     return {
         "CID": LOCAL,
+        "P2P_GROUP": None,
         "REMOTE_BUCKET": "shared",
         "LOCAL_BUCKET": "/tmp",
         "P2P_SERVE_BLOCKS": True,
@@ -59,6 +62,8 @@ def _manager() -> PeerManager:
 
 def _patch_plumbing(monkeypatch, sync_impl, records) -> None:
     monkeypatch.setattr(handler, "_evaluate_master_pin", lambda *a, **k: True)
+    monkeypatch.setattr(handler, "challenge_peer", lambda *a, **k: MagicMock())
+    monkeypatch.setattr(handler, "open_session", lambda *a, **k: "t" * 64)
     monkeypatch.setattr(handler, "_select_master_endpoint", lambda *a, **k: ("10.0.0.2", 8443))
     monkeypatch.setattr(handler, "_refresh_p2p_network_tuning", lambda *a, **k: None)
     monkeypatch.setattr(handler, "set_config", lambda *a, **k: None)

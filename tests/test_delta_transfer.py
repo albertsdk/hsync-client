@@ -575,14 +575,14 @@ class TestDownloadDelta:
             with pytest.raises(DownloadNotCommittedError):
                 download_file_delta(f, ctx)
             assert Path(abs_path).read_bytes() == b"LOCAL EDIT"
-            assert not Path(f"{abs_path}.delta.part").exists()
+            assert not Path(f"{abs_path}.delta.hsync-part").exists()
             return
         download_file_delta(f, ctx)
 
         assert Path(abs_path).read_bytes() == bytes(new)
         # No leftovers
-        assert not Path(f"{abs_path}.delta.part").exists()
-        assert not Path(f"{abs_path}.delta.part.lit").exists()
+        assert not Path(f"{abs_path}.delta.hsync-part").exists()
+        assert not Path(f"{abs_path}.delta.lit.hsync-part").exists()
 
         from hsync_client.telemetry.events import UiEventName
 

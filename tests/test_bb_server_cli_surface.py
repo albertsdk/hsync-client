@@ -123,8 +123,12 @@ class TestDeriveGroupKey:
     def test_prints_a_deterministic_64_hex_key(self):
         # Given a strong shared password typed at the hidden prompt
         # When the group key is derived twice
-        first = runner.invoke(app, ["derive-group-key"], input=self._STRONG + "\n")
-        second = runner.invoke(app, ["derive-group-key"], input=self._STRONG + "\n")
+        first = runner.invoke(
+            app, ["derive-group-key", "--bucket", "photos"], input=self._STRONG + "\n"
+        )
+        second = runner.invoke(
+            app, ["derive-group-key", "--bucket", "photos"], input=self._STRONG + "\n"
+        )
 
         # Then both runs succeed and print the same 64-hex key
         assert first.exit_code == 0, _combined(first)
@@ -133,10 +137,16 @@ class TestDeriveGroupKey:
         assert key is not None, _combined(first)
         assert key == _first_group_key(second.output)
 
+        # And the key is specific to the bucket
+        other = runner.invoke(
+            app, ["derive-group-key", "--bucket", "music"], input=self._STRONG + "\n"
+        )
+        assert _first_group_key(other.output) not in (None, key)
+
     def test_a_weak_password_is_refused(self):
         # Given a weak shared password
         # When deriving the group key
-        result = runner.invoke(app, ["derive-group-key"], input="short\n")
+        result = runner.invoke(app, ["derive-group-key", "--bucket", "photos"], input="short\n")
 
         # Then the command fails citing the minimum-length rule
         assert result.exit_code == 1

@@ -32,10 +32,13 @@ all connected slaves.
 
 ```text
 Slave                              Master
-  │── WSS connect ───────────────────▶│
+  │── POST /api/v1/auth/challenge ───▶│
+  │◀── master's proof of the key ─────│  verified before pinning
+  │── POST /api/v1/auth/session ─────▶│  slave's proof
+  │◀── session token ─────────────────│
+  │── WSS connect (Bearer session) ──▶│
   │◀── {"type": "auth_required"} ─────│
   │── {"type": "auth",                │
-  │    "token": "<peer token>",       │
   │    "cid": "<CID>",                │
   │    "label": "<device name>"} ────▶│
   │◀── {"type": "auth", "ok"} ────────│

@@ -119,7 +119,7 @@ class TestP2PDownloadRange:
     """The master's HTTP Range contract — the wire half of download resume.
 
     ``transfer._download_from_source`` resumes an interrupted download by
-    sending ``Range: bytes=<offset>-`` when a ``.part`` prefix exists. The master
+    sending ``Range: bytes=<offset>-`` when a ``.hsync-part`` prefix exists. The master
     must answer 206 with the tail and a ``Content-Range`` header, and 416 for an
     unsatisfiable range. This drives that public surface directly; the client's
     own ``[RESUME]`` decision is covered by the unit suite.

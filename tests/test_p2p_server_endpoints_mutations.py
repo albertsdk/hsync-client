@@ -12,6 +12,7 @@ from hsync_client.p2p.peers import get_free_port
 from hsync_client.p2p.server import P2PServer
 
 from .p2p_helpers import unauth_write_config
+from .tree_files import listed
 
 # A well-formed CID per hsync_common.models.event.CID_PATTERN (21 alphanumeric).
 VALID_CID = "a" * 21
@@ -210,7 +211,10 @@ class TestLANRequestHandlerDELETE:
         with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
             response = requests.delete(
-                url, params={"path": "to_delete_dir", "is_dir": "true"}, timeout=5
+                url,
+                params={"path": "to_delete_dir", "is_dir": "true"},
+                json={"files": listed(tmp_path, "to_delete_dir")},
+                timeout=5,
             )
 
             assert response.status_code == 200
@@ -405,7 +409,7 @@ class TestLANRequestHandlerSymlink:
         with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
             response = requests.delete(
-                url, params={"path": "dir-link", "is_dir": "true"}, timeout=5
+                url, params={"path": "dir-link", "is_dir": "true"}, json={"files": []}, timeout=5
             )
 
             assert response.status_code == 200

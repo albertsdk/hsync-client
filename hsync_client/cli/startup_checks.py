@@ -184,6 +184,8 @@ def _check_p2p_keyless_policy(
     allow_unauthenticated_p2p: bool,
     allow_unauthenticated_writes: bool,
     logger: Any,
+    *,
+    discovery_server: bool,
 ) -> None:
     """Confirm keyless P2P operation before any connection is made.
 
@@ -191,7 +193,8 @@ def _check_p2p_keyless_policy(
     reads are open and a peer's identity cannot be verified. This gate prompts
     (or fails closed) unless the operator explicitly acknowledged the posture
     with ``--allow-unauthenticated-p2p``; the writes opt-in implies the same
-    acknowledgement.
+    acknowledgement. With a discovery server the node is reachable beyond the
+    LAN, so only that explicit opt-in is accepted: there is no prompt.
     """
     if not p2p_mode:
         return
@@ -199,6 +202,18 @@ def _check_p2p_keyless_policy(
         return
     if allow_unauthenticated_p2p or allow_unauthenticated_writes:
         return
+
+    if discovery_server:
+        error = (
+            "P2P through a discovery server without a shared secret is refused: anyone "
+            "who knows the bucket name can read it. Set a shared password "
+            "(HSYNC_P2P_PASSPHRASE) or raw key (HSYNC_P2P_KEY), or re-run with "
+            "--allow-unauthenticated-p2p (env HSYNC_P2P_ALLOW_UNAUTHENTICATED) to "
+            "accept that."
+        )
+        logger.error(error)
+        print(f"Error: {error}", file=sys.stderr)
+        raise SystemExit(1)
 
     warnings = [
         "P2P mode is running without a shared secret (HSYNC_P2P_PASSPHRASE/HSYNC_P2P_KEY).",

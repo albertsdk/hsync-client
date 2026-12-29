@@ -50,6 +50,16 @@ def _restore_config_after_test() -> Generator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _reset_deletion_guard():
+    """Give every test a guard holding nothing: its state is process-wide."""
+    from hsync_client.sync import deletion_guard
+
+    deletion_guard.reset()
+    yield
+    deletion_guard.reset()
+
+
+@pytest.fixture(autouse=True)
 def _reset_p2p_link_activity():
     """Give every test a fresh serving-master link stamp (test isolation).
 
@@ -1361,3 +1371,16 @@ def run_cli(live_server):
     ``--min-free-disk-space`` / ``--sync-direction`` precisely.
     """
     return _make_once_runner(live_server, safety_flags=("--insecure",))
+
+
+@pytest.fixture(autouse=True)
+def _reset_p2p_sessions():
+    """Sessions, cached credentials and authentication back-off are per test."""
+    from hsync_client.p2p import peer_session
+    from hsync_client.p2p.admission import auth_backoff
+
+    yield
+    peer_session.authority.clear()
+    peer_session.authority.set_state_provider(None)
+    peer_session._cache.clear()
+    auth_backoff.clear()

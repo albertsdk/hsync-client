@@ -55,20 +55,24 @@ ENGINE_FILENAMES: Final[frozenset[str]] = frozenset(
     {".hsyncfolder", ".hsyncignore", ".hsyncstate", ".hsynctombstones", ".hsynckeep"}
 )
 # Plan §6.2: partial-transfer leftovers. The server's overwrite snapshot,
-# `<file>.backup.part.part`, ends in `.part` and is covered by it; a plain
+# `<file>.backup.hsync-part`, ends in `.hsync-part` and is covered by it; a plain
 # `.backup` name is ordinary user content.
 WHITELIST_SUFFIXES: Final[tuple[str, ...]] = (
-    ".part",
-    ".delta.part",
-    ".delta.part.lit",
+    ".hsync-part",
+    ".delta.hsync-part",
+    ".delta.lit.hsync-part",
 )
 # Subset of ``WHITELIST_SUFFIXES`` that marks a transfer **in flight**: the
-# engine streams to ``<name>.part`` and renames on success, so the bytes of a
+# engine streams to ``<name>.hsync-part`` and renames on success, so the bytes of a
 # multi-megabyte file are invisible to the replica signal (count and size) until
 # the rename. A quiet poll that ignores them would declare convergence while a
 # large file is still arriving (plan §13.10). The overwrite snapshot is terminal state, not
 # activity, so it is deliberately not part of this set.
-INFLIGHT_SUFFIXES: Final[tuple[str, ...]] = (".part", ".delta.part", ".delta.part.lit")
+INFLIGHT_SUFFIXES: Final[tuple[str, ...]] = (
+    ".hsync-part",
+    ".delta.hsync-part",
+    ".delta.lit.hsync-part",
+)
 
 Manifest = dict[str, dict[str, object]]
 
@@ -86,7 +90,6 @@ _FORBIDDEN_EXACT: Final[frozenset[str]] = frozenset(
         "ehthumbs.db",
         "ehthumbs_vista.db",
         "desktop.ini",
-        "4913",
         *ENGINE_FILENAMES,
     }
 )
@@ -98,12 +101,9 @@ def _is_forbidden_name(name: str) -> bool:
         return True
     if name.startswith(("._", "~$", ".~lock", ".goutputstream-")):
         return True
-    if name.endswith(("~", ".tmp", ".temp", ".bak", ".crdownload", *WHITELIST_SUFFIXES)):
+    if name.endswith(("~", ".tmp", ".crdownload", *WHITELIST_SUFFIXES)):
         return True
-    if re.search(r"\.sw[a-z]?$", name):
-        return True
-    # hsync partial-rename pattern `*-????-??-??-??????` (date-time suffix).
-    return re.search(r"-\d{4}-\d{2}-\d{2}-\d{6}$", name) is not None
+    return re.search(r"\.sw[a-z]?$", name) is not None
 
 
 def _check_safe_name(name: str) -> None:
@@ -307,7 +307,7 @@ def _replica_state(root: Path) -> tuple[int, int, int]:
     are excluded from the signal: in P2P mode they live *inside* the synced tree
     and would otherwise make the replica signal permanently overshoot the
     manifest totals, so convergence could never be detected. In-flight
-    ``*.part*`` artifacts are counted separately instead of being dropped: they
+    ``*.hsync-part`` artifacts are counted separately instead of being dropped: they
     are the only on-disk evidence that a transfer is still running.
     """
     count = 0
@@ -767,7 +767,7 @@ def converge_quiet_poll(
     in ``t_verify``.
 
     Requiring ``inflight == 0`` matters for correctness of the *measurement*: a
-    multi-megabyte outlier streams into ``<name>.part``, whose bytes are
+    multi-megabyte outlier streams into ``<name>.hsync-part``, whose bytes are
     whitelisted out of the count/size signal, so a signal-only quiet test would
     fire mid-transfer and the full verify would see the file as missing — the
     timeout then reports a false divergence (plan §13.10).

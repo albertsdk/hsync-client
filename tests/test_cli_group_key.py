@@ -16,14 +16,16 @@ def _combined(result) -> str:
 
 
 def test_prints_the_derived_key():
-    result = runner.invoke(app, ["derive-group-key"], input="correct horse battery\n")
+    result = runner.invoke(
+        app, ["derive-group-key", "--bucket", "demo"], input="correct horse battery\n"
+    )
 
     assert result.exit_code == 0
-    assert derive_group_key("correct horse battery") in result.output
+    assert derive_group_key("correct horse battery", "demo") in result.output
 
 
 def test_rejects_a_short_password():
-    result = runner.invoke(app, ["derive-group-key"], input="short\n")
+    result = runner.invoke(app, ["derive-group-key", "--bucket", "demo"], input="short\n")
 
     assert result.exit_code == 1
     assert "at least 12" in _combined(result)

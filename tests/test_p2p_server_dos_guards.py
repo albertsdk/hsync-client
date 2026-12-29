@@ -9,11 +9,15 @@ network.
 from __future__ import annotations
 
 import time
+from unittest.mock import MagicMock
 
 import pytest
 
+from hsync_client.p2p import admission
+from hsync_client.p2p.admission import admission_key
 from hsync_client.p2p.endpoints.core import P2P_REQUEST_GRACE_S, P2P_REQUEST_MIN_RATE_BPS
 from hsync_client.p2p.endpoints.transport import _AiohttpTransport
+from tests.peer_session import session_headers
 
 
 class _FakeUrl:
@@ -102,55 +106,42 @@ def test_tls_handshake_timeout_is_bounded() -> None:
 
 
 class _AdmissionRequest:
-    """Just the ``query``/``headers`` mappings ``_admission_key`` reads."""
+    """Just what ``admission_key`` reads of a request."""
 
-    def __init__(self, query: dict[str, str], headers: dict[str, str] | None = None) -> None:
-        self.query = query
+    def __init__(self, headers: dict[str, str] | None = None, source_port: int = 50000) -> None:
         self.headers = headers or {}
+        self.transport = MagicMock()
+        self.transport.get_extra_info.return_value = ("127.0.0.1", source_port)
 
 
 _CID = "Afgx6i95EChYuFuUMe4ay"
 
 
-def test_a_relayed_peer_is_bucketed_by_its_cid() -> None:
-    """Relayed peers share the loopback address: key them by identity.
+def test_an_authenticated_relayed_peer_is_bucketed_by_its_cid() -> None:
+    """Relayed peers share the loopback address: a busy one must not starve the others."""
+    request = _AdmissionRequest(session_headers(_CID))
 
-    Otherwise every relayed slave lands in one rate/in-flight bucket and a busy
-    one starves the others.
-    """
-    from hsync_client.p2p.endpoints.transport import _admission_key
-
-    assert _admission_key("127.0.0.1", _AdmissionRequest({"cid": _CID})) == f"relay:{_CID}"
-    assert _admission_key("::1", _AdmissionRequest({"cid": _CID})) == f"relay:{_CID}"
+    assert admission_key("127.0.0.1", request) == f"peer:{_CID}"
+    assert admission_key("::1", request) == f"peer:{_CID}"
 
 
-def test_the_client_id_header_keys_a_loopback_request_without_a_cid_param() -> None:
-    """Requests whose URL carries no ``cid`` still separate by the header."""
-    from hsync_client.p2p.endpoints.transport import _admission_key
+def test_an_unauthenticated_tunnelled_caller_is_bucketed_by_its_tunnel(monkeypatch) -> None:
+    """A claimed CID selects nothing: rotating it stays in the same bucket."""
+    monkeypatch.setattr(admission, "tunnel_origin", lambda port: {50000: 7}.get(port))
 
-    request = _AdmissionRequest({}, {"X-Client-Id": _CID})
-    assert _admission_key("127.0.0.1", request) == f"relay:{_CID}"
-
-
-def test_the_query_cid_wins_over_the_header() -> None:
-    from hsync_client.p2p.endpoints.transport import _admission_key
-
-    other = "Bfgx6i95EChYuFuUMe4ay"
-    request = _AdmissionRequest({"cid": _CID}, {"X-Client-Id": other})
-    assert _admission_key("127.0.0.1", request) == f"relay:{_CID}"
+    for claimed in (_CID, "Bfgx6i95EChYuFuUMe4ay"):
+        request = _AdmissionRequest({"X-Client-Id": claimed})
+        assert admission_key("127.0.0.1", request) == "tunnel:7"
 
 
 def test_a_direct_peer_keeps_its_address_as_the_bucket() -> None:
-    from hsync_client.p2p.endpoints.transport import _admission_key
+    assert admission_key("192.168.1.50", _AdmissionRequest(session_headers(_CID))) == (
+        "192.168.1.50"
+    )
 
-    assert _admission_key("192.168.1.50", _AdmissionRequest({"cid": _CID})) == "192.168.1.50"
 
-
-def test_a_loopback_request_without_a_valid_cid_falls_back_to_the_address() -> None:
-    from hsync_client.p2p.endpoints.transport import _admission_key
-
-    assert _admission_key("127.0.0.1", _AdmissionRequest({})) == "127.0.0.1"
-    assert _admission_key("127.0.0.1", _AdmissionRequest({"cid": "not-a-cid"})) == "127.0.0.1"
+def test_a_loopback_caller_outside_a_tunnel_falls_back_to_the_address() -> None:
+    assert admission_key("127.0.0.1", _AdmissionRequest({"X-Client-Id": _CID})) == "127.0.0.1"
 
 
 def test_our_own_download_limit_is_not_peer_slowness(monkeypatch) -> None:

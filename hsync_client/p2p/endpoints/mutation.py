@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -18,7 +19,9 @@ from hsync_common.constants import (
 from hsync_common.deletions import begin_tree_delete, covered_by_tree_delete, end_tree_delete
 from hsync_common.fs import rmtree_converging
 from hsync_common.hashing import content_digest_matches, is_sha256_hex
+from hsync_common.ignore import should_skip
 from hsync_common.listing import file_entry
+from hsync_common.models.dir import Dir
 from hsync_common.models.file import File
 from hsync_common.models.sentinel import prune_empty_ancestors
 from hsync_common.path_validation import links_stay_confined, resolve_within
@@ -33,6 +36,10 @@ from hsync_client.p2p.endpoints.core import (
     _first,
 )
 from hsync_client.telemetry.events import UiEventName, emit_event
+
+# Bounds of the list a directory DELETE carries. A sender splits a larger tree.
+DELETE_LIST_MAX_BYTES = 4 * 1024 * 1024
+DELETE_LIST_MAX_FILES = 50_000
 
 
 class _MutationEndpointsMixin(_EndpointHost):
@@ -203,6 +210,10 @@ class _MutationEndpointsMixin(_EndpointHost):
         if not src_path or not dst_path:
             self._send_error_response(core.HTTP_BAD_REQUEST, "Invalid path")
             return None
+        is_dir = Path(src_path).is_dir()
+        if should_skip(src_rel, is_dir=is_dir) or should_skip(dst_rel, is_dir=is_dir):
+            self._send_error_response(core.HTTP_FORBIDDEN, "Excluded by the ignore rules")
+            return None
         if self._reject_inside_tree_delete(dst_path):
             return None
         # Dangling links are real entries: Path.exists() follows the link and would
@@ -366,15 +377,48 @@ class _MutationEndpointsMixin(_EndpointHost):
             log.error(f"Error renaming {src_path} -> {dst_path}: {e}")
             self._send_error_response(core.HTTP_INTERNAL_ERROR, f"Rename error: {e}")
 
+    def _read_deleted_files(self, rel_path: str) -> list[File] | None:
+        """Read the descendant list a directory DELETE carries; None once refused."""
+        raw = self.headers.get("Content-Length") or ""
+        length = int(raw) if raw.isascii() and raw.isdigit() else -1
+        if length > DELETE_LIST_MAX_BYTES:
+            self._reject_unread_body(core.HTTP_CONTENT_TOO_LARGE, "Request body too large")
+            return None
+        if length <= 0:
+            self._reject_unread_body(core.HTTP_BAD_REQUEST, "Missing list of deleted files")
+            return None
+        body = self.rfile.read(length)
+        try:
+            payload = json.loads(body.decode("utf-8"))
+            if not isinstance(payload, dict) or set(payload) != {"files"}:
+                raise ValueError("expected exactly 'files'")
+            if isinstance(payload["files"], list) and len(payload["files"]) > DELETE_LIST_MAX_FILES:
+                raise ValueError("too many entries")
+            data = {"path": rel_path.strip("/"), "files": payload["files"]}
+            return Dir.from_dict(data, str(core.CONFIG.get("LOCAL_BUCKET", ""))).files
+        except ValueError:
+            # Malformed JSON and undecodable bytes are ValueErrors too.
+            self._send_error_response(core.HTTP_BAD_REQUEST, "Invalid list of deleted files")
+            return None
+
     def _handle_delete(self, query: dict) -> None:
         """Handle file/directory deletion from client."""
         from hsync_client.p2p.ws.events import deletion_mark
 
-        if self._reject_duplicate_cid(_first(query, "cid")):
-            return
-
         rel_path = _first(query, "path")
         is_dir = _first(query, "is_dir", "false").lower() == "true"
+
+        # A directory DELETE carries a body: it is read before any other answer,
+        # so the connection stays usable.
+        listed: list[File] = []
+        if is_dir:
+            entries = self._read_deleted_files(rel_path or "")
+            if entries is None:
+                return
+            listed = entries
+
+        if self._reject_duplicate_cid(_first(query, "cid")):
+            return
 
         if not rel_path:
             self._send_error_response(core.HTTP_BAD_REQUEST, "Missing 'path' parameter")
@@ -426,13 +470,7 @@ class _MutationEndpointsMixin(_EndpointHost):
                 # half present.
                 begin_tree_delete(full_path)
                 try:
-                    # Park what the tree holds first, so a folder a peer removed
-                    # stays recoverable here (ADR-0056). Imported here because the
-                    # sync engine is a lazy dependency of this module.
-                    from hsync_client.sync.trash import delete_local_tree, store_for_local_bucket
-
-                    delete_local_tree(store_for_local_bucket(core.CONFIG), full_path)
-                    rmtree_converging(full_path)
+                    self._remove_deleted_tree(full_path, listed)
                 finally:
                     end_tree_delete(full_path)
             else:
@@ -468,6 +506,35 @@ class _MutationEndpointsMixin(_EndpointHost):
         except Exception as e:
             log.error(f"Error deleting {full_path}: {e}")
             self._send_error_response(core.HTTP_INTERNAL_ERROR, f"Delete error: {e}")
+
+    @staticmethod
+    def _remove_deleted_tree(root: str, listed: list[File]) -> None:
+        """Apply a directory DELETE: only what the sender listed is removed.
+
+        The files are parked in this device's trash first (ADR-0056). Imported
+        here because the sync engine is a lazy dependency of this module.
+        """
+        from hsync_client.sync.trash import (
+            delete_local_file,
+            delete_local_tree,
+            store_for_local_bucket,
+        )
+        from hsync_client.sync.tree_delete import holds_unsent_edit, remove_listed_tree
+
+        store = store_for_local_bucket(core.CONFIG)
+
+        def remove_file(path: str, deleted_hash: str | None) -> bool:
+            if holds_unsent_edit(path, deleted_hash):
+                return False
+            delete_local_file(store, path)
+            return True
+
+        def remove_whole(_covered: list[str]) -> None:
+            delete_local_tree(store, root)
+            rmtree_converging(root)
+
+        bucket = str(core.CONFIG.get("LOCAL_BUCKET", ""))
+        remove_listed_tree(root, listed, bucket, remove_file=remove_file, remove_whole=remove_whole)
 
     @staticmethod
     def _ensure_sentinel_in_parent(path: str) -> None:
@@ -527,6 +594,9 @@ class _MutationEndpointsMixin(_EndpointHost):
         if resolved is None:
             return
         full_path, local_bucket = resolved
+        if should_skip(rel_path, is_dir=True):
+            self._send_error_response(core.HTTP_FORBIDDEN, "Excluded by the ignore rules")
+            return
 
         if self._reject_inside_tree_delete(full_path):
             return

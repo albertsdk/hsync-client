@@ -38,9 +38,10 @@ _ACTIVE_PREVIEW_COMPARISON_ID: str | None = None
 from hsync_client.cli.stdin import StdinCommandHandler
 from hsync_client.sync.cycle import sync
 from hsync_client.sync.cycle_state import log_initial_sync_start
+from hsync_client.sync.deletion_guard import allow_deletion_once, limit_reason
 from hsync_client.sync.deletions import (
     _mass_deletion_blocked,
-    allow_empty_folder_deletion_once,
+    offline_guard_verdict,
     plan_offline_deletions,
     simulate_cycle_tombstones,
 )
@@ -223,13 +224,7 @@ def _plan_preview_tombstones(
     Consumer: ``hsync_client.sync.preview._run_preview``.
     """
     offline_plan = plan_offline_deletions(remote_files)
-    outgoing_blocked, _outgoing_reason = _mass_deletion_blocked(
-        len(offline_plan.entries),
-        offline_plan.tracked,
-        offline_plan.present,
-        side="remote",
-        emptied_only=True,
-    )
+    outgoing_blocked = offline_guard_verdict(offline_plan)[0] is not None
     if outgoing_blocked:
         emit_event(
             UiEventName.preview_warning,
@@ -273,20 +268,20 @@ def _report_preview_deletions(
             size=sum(transfer_size(action.file) for action in deletes),
         )
         return []
-    # The guard pauses only *unconfirmed* deletions (a tombstone proves the
-    # removal is intentional), exactly like sync(): the preview reports the
-    # pause the run would apply instead of letting the confirmation promise a
-    # wipe that will be blocked.
+    # The preview reports the pause the run would apply instead of letting the
+    # confirmation promise a wipe that will be held: the empty-master rule on
+    # unconfirmed deletions, the limits on every deletion.
     unconfirmed = [action for action in deletes if not action.tombstone_confirmed]
-    blocked, _reason = _mass_deletion_blocked(
+    emptied, _reason = _mass_deletion_blocked(
         len(unconfirmed), len(local_files), len(remote_files), side="local"
     )
-    if blocked:
+    over = limit_reason(CONFIG, len(deletes), len(local_files))
+    if (emptied and not remote_files) or over:
         emit_event(
             UiEventName.preview_warning,
             comparison_id=_ACTIVE_PREVIEW_COMPARISON_ID,
             reason="mass_delete_guard",
-            deletes=len(unconfirmed),
+            deletes=len(deletes) if over else len(unconfirmed),
             local=len(local_files),
             side="local",
         )
@@ -545,8 +540,8 @@ async def _with_stdin_commands[T](
     The reader listens for JSON commands on stdin (one per line) and
     dispatches them to the appropriate handler.  ``PREVIEW`` triggers
     a dry-run preview, ``SYNC`` runs a full synchronisation and
-    ``ALLOW_EMPTY_FOLDER_DELETION`` lifts the emptied-folder guard for the
-    cycle it then runs (ADR-0015).
+    ``ALLOW_EMPTY_FOLDER_DELETION`` confirms the deletions the guard holds,
+    for the cycle it then runs (ADR-0015).
 
     When *coro* finishes (or raises), the reader is cancelled.
     """
@@ -591,18 +586,16 @@ async def _with_stdin_commands[T](
     handler.register("SET_SYNC_DIRECTION", _handle_set_sync_direction)
 
     async def _handle_allow_empty_folder_deletion(**_kw: object) -> None:
-        """``ALLOW_EMPTY_FOLDER_DELETION``: the operator confirmed the wipe.
+        """``ALLOW_EMPTY_FOLDER_DELETION``: the operator confirmed the deletions.
 
         The confirmation is the one fact the guard cannot derive from the disk —
         an unmounted drive and an intentional wipe look identical (ADR-0015) — so
-        it lifts that rule for one pass. The pass runs immediately: the user just
+        it lets one held batch through. The pass runs immediately: the user just
         answered a question about the folder in front of them, and waiting for the
         next resync interval would leave the confirmation looking ignored.
         """
-        allow_empty_folder_deletion_once()
-        log.info(
-            "Empty-folder deletion confirmed by the operator: applying the offline deletion(s) now"
-        )
+        allow_deletion_once()
+        log.info("Deletion confirmed by the operator: applying the held deletion(s) now")
         await _handle_sync()
 
     handler.register("ALLOW_EMPTY_FOLDER_DELETION", _handle_allow_empty_folder_deletion)

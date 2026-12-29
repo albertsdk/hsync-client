@@ -219,7 +219,7 @@ def _resolve_secrets(options: RunOptions, log, effective_server_url: str) -> _Re
             validate_group_passphrase(resolved_p2p_passphrase)
         except WeakGroupPassphrase as exc:
             _fatal_startup(f"HSYNC_P2P_PASSPHRASE is not acceptable: {exc}", log=log)
-        resolved_p2p_key = derive_group_key(resolved_p2p_passphrase)
+        resolved_p2p_key = derive_group_key(resolved_p2p_passphrase, options.endpoints.bucket)
         # The shared password, not the derived key, is what a group shares: a
         # group whose devices mix the two input forms ends up with different
         # keys and only fails later with an authentication error.

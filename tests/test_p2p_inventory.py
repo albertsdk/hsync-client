@@ -27,11 +27,16 @@ from hsync_client.p2p.inventory import P2PInventoryStore
 from hsync_client.p2p.inventory_publisher import P2PInventoryPublisher
 from hsync_client.p2p.server import P2PServer
 from hsync_client.p2p.ws.server import P2PWebSocketServer
-from tests.peer_token import device_peer_token
+from tests.peer_session import session_headers
 
 CID_A = "A" * 21
 DIGEST_A = "a" * 64
 DIGEST_B = "b" * 64
+
+
+def _session(url: str) -> dict[str, str]:
+    """The session of the device the realtime URL *url* names."""
+    return session_headers(url.rsplit("/", 1)[1])
 
 
 def _query(path: str, digest: str) -> list[dict[str, str]]:
@@ -448,7 +453,7 @@ async def test_master_wss_routes_inventory_to_store_and_returns_ack(tmp_path: Pa
         with patch("hsync_client.p2p.ws.runtime.CONFIG", {"P2P_KEY": None}):
             async with aiohttp.ClientSession() as session:
                 url = f"http://127.0.0.1:{server.port}/api/v1/buckets/bucket/events/{CID_A}"
-                async with session.ws_connect(url) as ws:
+                async with session.ws_connect(url, headers=_session(url)) as ws:
                     greeting = json.loads((await ws.receive()).data)
                     assert greeting["type"] == "hello"
                     await ws.send_str(
@@ -499,7 +504,7 @@ async def test_master_wss_rejects_inventory_when_slave_does_not_publish(tmp_path
         with patch("hsync_client.p2p.ws.runtime.CONFIG", {"P2P_KEY": None}):
             async with aiohttp.ClientSession() as session:
                 url = f"http://127.0.0.1:{server.port}/api/v1/buckets/bucket/events/{CID_A}"
-                async with session.ws_connect(url) as ws:
+                async with session.ws_connect(url, headers=_session(url)) as ws:
                     greeting = json.loads((await ws.receive()).data)
                     assert greeting["type"] == "hello"
                     await ws.send_str(
@@ -553,13 +558,12 @@ async def test_master_wss_auth_path_rejects_inventory_when_slave_does_not_publis
         with patch("hsync_client.p2p.ws.runtime.CONFIG", {"P2P_KEY": "secret"}):
             async with aiohttp.ClientSession() as session:
                 url = f"http://127.0.0.1:{server.port}/api/v1/buckets/bucket/events/{CID_A}"
-                async with session.ws_connect(url) as ws:
+                async with session.ws_connect(url, headers=_session(url)) as ws:
                     greeting = json.loads((await ws.receive()).data)
                     assert greeting["type"] == "auth_required"
                     await ws.send_str(
                         json.dumps(
                             build_p2p_auth(
-                                token=device_peer_token("secret"),
                                 cid=CID_A,
                                 label="slave-device",
                                 capabilities=["index", "peer_download"],

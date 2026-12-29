@@ -271,6 +271,7 @@ class _EndpointHost(_HTTPTransportBase):
         def _claims_duplicate_cid(self, origin_cid: str | None) -> bool: ...
         def _reject_duplicate_cid(self, origin_cid: str | None) -> bool: ...
         def _require_bucket(self) -> str | None: ...
+        def _reject_unread_body(self, status: int, message: str) -> None: ...
         def _send_json_response(
             self,
             status: int,
@@ -398,6 +399,3 @@ _upload_path_locks: dict[str, threading.Lock] = {}
 # =============================================================================
 # P2P Server
 # =============================================================================
-
-
-_LOOPBACK_ADMISSION_HOSTS = frozenset({"127.0.0.1", "::1"})

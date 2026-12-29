@@ -776,7 +776,7 @@ is why it does not scale with bytes.
   `...::test_cycle_bookkeeping_tracks_a_real_cycle` (pins that `sync()` really
   rebinds the module state — without the `global` declaration Python binds
   locals and the watchdog would always read "idle"), `...::test_cycle_age_is_none_when_idle`.
-- *The per-cycle leftover sweep deleted `.part` files of live transfers.*
+- *The per-cycle leftover sweep deleted `.hsync-part` files of live transfers.*
   `sync._cleanup_partial_files` walks the whole bucket at the start of every
   cycle to clear what a *previous* process left behind, but inbound downloads
   run **outside** the cycle that owns the sweep (the remote and p2p-slave

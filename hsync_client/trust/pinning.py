@@ -32,6 +32,7 @@ __all__ = [
     "PinStoreError",
     "default_pin_store",
     "default_pin_store_path",
+    "default_source_pin_store",
 ]
 
 # Environment override for the pin store location (used by tests and operators
@@ -156,6 +157,16 @@ class PinStore(JsonStore):
                 if self._load_unlocked()[key]["fingerprint"] != normalized:
                     raise PinStoreError("P2P pin store verification failed")
             return decision
+
+
+def default_source_pin_store() -> PinStore:
+    """Pins of peers met only as download sources.
+
+    A separate file beside the trusted-master store: seeding blocks to this
+    device never makes a peer a trusted master.
+    """
+    path = default_pin_store_path()
+    return PinStore(path.with_name(f"{path.stem}_sources{path.suffix}"))
 
 
 def default_pin_store() -> PinStore:

@@ -887,7 +887,7 @@ class TestFileEventHandler:
             mock_path_cls.return_value.stat.return_value = mock_stat
 
             # Pre-set: last broadcast had different mtime but same hash
-            self.handler._last_broadcast_stat["/bucket/hello.txt"] = (100, 42)
+            self.handler._last_broadcast_stat["/bucket/hello.txt"] = (100, 42, 0o644)
             self.handler._last_broadcast_hash["/bucket/hello.txt"] = "abc123"
 
             self.handler.on_closed(event)
@@ -936,7 +936,7 @@ class TestFileEventHandler:
             # Pre-set: last broadcast at 10:00:00.500 (same second, same size,
             # different ns). With int(st_mtime) both would be 1000000000 and
             # stage-1 would wrongly skip. With st_mtime_ns they differ.
-            self.handler._last_broadcast_stat["/bucket/hello.txt"] = (1000000500000, 42)
+            self.handler._last_broadcast_stat["/bucket/hello.txt"] = (1000000500000, 42, 0o644)
             self.handler._last_broadcast_hash["/bucket/hello.txt"] = "abc123"
 
             self.handler.on_closed(event)
@@ -996,7 +996,7 @@ class TestFileEventHandler:
             mock_path_cls.return_value.stat.return_value = mock_stat
 
             # Simulate the first broadcast having recorded this stat+hash.
-            self.handler._last_broadcast_stat[path] = (100, 42)
+            self.handler._last_broadcast_stat[path] = (100, 42, 0o644)
             self.handler._last_broadcast_hash[path] = "abc123"
 
             # 1) Delete the path → flush → cache must be invalidated.
@@ -1056,7 +1056,7 @@ class TestFileEventHandler:
             mock_path_cls.return_value.stat.return_value = mock_stat
 
             # Simulate a prior broadcast at the source path.
-            self.handler._last_broadcast_stat[src] = (100, 42)
+            self.handler._last_broadcast_stat[src] = (100, 42, 0o644)
             self.handler._last_broadcast_hash[src] = "abc123"
 
             # Rename src -> dst must invalidate the source dedup cache.
@@ -1075,11 +1075,11 @@ class TestFileEventHandler:
         # Fill to capacity
         for i in range(DEDUP_MAX_ENTRIES):
             path = f"/bucket/file_{i}.txt"
-            self.handler._last_broadcast_stat[path] = (i, 100)
+            self.handler._last_broadcast_stat[path] = (i, 100, 0o644)
             self.handler._last_broadcast_hash[path] = f"hash_{i}"
 
         # Add one more → oldest (file_0) should be evicted
-        self.handler._record_broadcast("/bucket/new.txt", (999, 100), "new_hash")
+        self.handler._record_broadcast("/bucket/new.txt", (999, 100, 0o644), "new_hash")
 
         assert "/bucket/file_0.txt" not in self.handler._last_broadcast_stat
         assert "/bucket/file_0.txt" not in self.handler._last_broadcast_hash
@@ -1931,7 +1931,7 @@ class TestFileEventHandler:
             mock_path_cls.return_value.exists.return_value = True
             mock_path_cls.return_value.is_symlink.return_value = False
             mock_path_cls.return_value.stat.return_value = mock_stat
-            self.handler._last_broadcast_stat["/bucket/file.txt"] = (100, 42)
+            self.handler._last_broadcast_stat["/bucket/file.txt"] = (100, 42, 0o644)
 
             self.handler.on_modified(event)
             mock_upload.assert_not_called()

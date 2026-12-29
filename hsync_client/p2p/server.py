@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import ssl
 import threading
 from collections.abc import Callable
@@ -15,9 +16,19 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import WSCloseCode, web
 from hsync_common.net import normalize_peer_ip
 from hsync_common.protocol.p2p import P2P_ADMISSION_RETRY_AFTER_S
+from hsync_common.protocol.peer_auth import (
+    P2P_AUTH_CHALLENGE_PATH,
+    P2P_AUTH_MAX_BODY_BYTES,
+    P2P_AUTH_SESSION_PATH,
+    build_session_response,
+    parse_challenge_request,
+    parse_session_request,
+)
 from hsync_common.ratelimit import TokenBucketLimiter
 from loguru import logger as log
 
+from hsync_client.config.constants import ActionLabel
+from hsync_client.p2p.admission import admission_key, auth_backoff
 from hsync_client.p2p.endpoints import core
 
 if TYPE_CHECKING:
@@ -31,14 +42,17 @@ from hsync_client.p2p.endpoints.core import (
     _ServingContext,
 )
 from hsync_client.p2p.endpoints.transport import (
-    _admission_key,
     _AiohttpTransport,
     _create_listener_socket,
     _P2PSite,
     _per_ip_inflight_cap,
 )
+from hsync_client.p2p.peer_session import authority
+from hsync_client.runtime.identity import device_fingerprint
 
 _ADMISSION_RETRY_HEADERS = {"Retry-After": str(P2P_ADMISSION_RETRY_AFTER_S)}
+# How long an authentication body may take to arrive.
+AUTH_BODY_TIMEOUT_S = 10.0
 
 
 def p2p_server_ssl_context() -> ssl.SSLContext:
@@ -280,6 +294,7 @@ class P2PServer:
         the consumers to be gone before releasing shared state. ``close_code`` is
         the WebSocket close the clients receive.
         """
+        authority.clear()
         close_future: Future[None] | None = None
         if self._websocket_server is not None:
             # Close the push gate before retiring the role: a broadcast already
@@ -375,6 +390,10 @@ class P2PServer:
         # attached (a read-only seeder) or the node is not serving, it answers
         # 503 rather than falling through to the REST router as a 404.
         app.router.add_get(core.WS_EVENTS_PATH, self._handle_websocket)
+        # Authentication answers in every serving state: the election needs the
+        # proof of a node that serves nothing yet.
+        app.router.add_post(P2P_AUTH_CHALLENGE_PATH, self._handle_auth_challenge)
+        app.router.add_post(P2P_AUTH_SESSION_PATH, self._handle_auth_session)
         app.router.add_route("*", "/{tail:.*}", self._handle_http)
         executor = ThreadPoolExecutor(
             max_workers=core.P2P_SERVER_MAX_THREADS, thread_name_prefix="p2p-http"
@@ -484,6 +503,82 @@ class P2PServer:
 
     # -- Request handling ---------------------------------------------------
 
+    def _admit_auth_request(self, request: web.Request) -> tuple[str, str]:
+        """``(group key, caller)`` of an authentication request, or refuse it."""
+        key = core.CONFIG.get("P2P_KEY")
+        if not key:
+            raise web.HTTPNotFound(text="This node has no group key")
+        caller = admission_key(normalize_peer_ip(request.remote or ""), request)
+        wait = auth_backoff.retry_after(caller)
+        if wait > 0 or not self._request_limiter.allow(caller):
+            raise web.HTTPTooManyRequests(
+                text="Too many authentication attempts",
+                headers={"Retry-After": str(max(1, int(wait)))},
+            )
+        return str(key), caller
+
+    @staticmethod
+    async def _auth_body(request: web.Request) -> object:
+        """The request body, bounded before it is parsed."""
+        length = request.content_length
+        if length is None or length > P2P_AUTH_MAX_BODY_BYTES:
+            raise web.HTTPRequestEntityTooLarge(
+                max_size=P2P_AUTH_MAX_BODY_BYTES, actual_size=length or 0
+            )
+        try:
+            return json.loads(await asyncio.wait_for(request.read(), AUTH_BODY_TIMEOUT_S))
+        except (TimeoutError, ValueError, RecursionError) as exc:
+            raise web.HTTPBadRequest(text="Malformed authentication request") from exc
+
+    async def _handle_auth_challenge(self, request: web.Request) -> web.Response:
+        """Prove to the caller that this node holds the group key."""
+        key, caller = self._admit_auth_request(request)
+        parsed = parse_challenge_request(await self._auth_body(request))
+        if parsed is None:
+            auth_backoff.fail(caller)
+            raise web.HTTPBadRequest(text="Malformed or incompatible authentication request")
+        client_cid, client_nonce = parsed
+        context = self._serving_context
+        response = authority.challenge(
+            key=key,
+            client_cid=client_cid,
+            client_nonce=client_nonce,
+            server_cid=str(core.CONFIG.get("CID") or ""),
+            bucket=str(
+                core.CONFIG.get("REMOTE_BUCKET") or (context.bucket if context else "") or ""
+            ),
+            group=core.CONFIG.get("P2P_GROUP"),
+            server_fp=device_fingerprint(),
+        )
+        if response is None:
+            raise web.HTTPServiceUnavailable(text="P2P node is starting")
+        return web.json_response(response)
+
+    async def _handle_auth_session(self, request: web.Request) -> web.Response:
+        """Issue a session credential to a caller that proves the group key."""
+        key, caller = self._admit_auth_request(request)
+        parsed = parse_session_request(await self._auth_body(request))
+        if parsed is None:
+            auth_backoff.fail(caller)
+            raise web.HTTPBadRequest(text="Malformed or incompatible authentication request")
+        client_cid, client_nonce, server_nonce, proof = parsed
+        token = authority.redeem(
+            key=key,
+            client_cid=client_cid,
+            client_nonce=client_nonce,
+            server_nonce=server_nonce,
+            proof=proof,
+        )
+        if token is None:
+            auth_backoff.fail(caller)
+            log.warning(
+                f"{ActionLabel.SECURITY} Refused a P2P authentication from {caller} "
+                f"(CID: {client_cid})"
+            )
+            raise web.HTTPUnauthorized(text="Authentication failed")
+        auth_backoff.succeed(caller)
+        return web.json_response(build_session_response(session_token=token))
+
     async def _handle_http(self, request: web.Request) -> web.StreamResponse:
         """Bridge one aiohttp request onto the endpoint mixin (worker thread)."""
         context = self._serving_context
@@ -494,7 +589,7 @@ class P2PServer:
         remote = normalize_peer_ip(request.remote or "")
         # Relayed peers share the loopback address; separate their buckets by CID
         # so one busy relayed peer cannot starve the others.
-        bucket = _admission_key(remote, request)
+        bucket = admission_key(remote, request)
         # Admission control before a slot is even considered: a request flood
         # from one host is refused cheaply, and one host can hold at most
         # P2P_MAX_INFLIGHT_PER_IP of the dispatch slots (fairness).

@@ -41,7 +41,7 @@ Schedulers should rely on the exit code, not on log output.
 | `0` | Sync completed; no anomalies (also a successful dry-run). | None. |
 | `1` | Fatal error: invalid configuration, unreachable server, authentication failure, directory lock held by another process, or an unexpected exception. | Inspect the log; fix configuration. |
 | `2` | The cycle completed but **some transfers failed**. Those files are retried on the next run. | Re-run; alert if it persists. |
-| `3` | The **mass-deletion guard** tripped: some incoming deletions were skipped, or the cycle was stopped because too many local files had vanished (for example an emptied folder). | Review before they can proceed. |
+| `3` | The **mass-deletion guard** tripped: incoming or offline deletions are held, or the cycle was stopped because the folder lost every file. | Review them, then run once with `--no-mass-delete-guard` or restore the files. |
 | `4` | **Causal conflicts** were resolved by preserving `*_conflicted_copy_*` files. | Review the preserved copies. |
 | `5` | **p2p one-shot only**: no peer/master was found within the rendezvous timeout (a lone client exits instead of serving as master), or the master found did not become ready in time; nothing was synchronized. | Verify the master is reachable. |
 | `6` | The sync folder is unavailable: its root is missing, or a folder that still tracks files lost its `.hsyncfolder` marker (an unmounted drive). Nothing was synchronized. | Reconnect the drive or share; if the folder was replaced on purpose, reset the sync state. |

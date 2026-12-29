@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Backward-compatible wrapper for the centralized Python version bump.
+# Wrapper for the centralized Python version bump.
 
 set -euo pipefail
 

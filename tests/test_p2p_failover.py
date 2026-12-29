@@ -18,6 +18,7 @@ from __future__ import annotations
 import os
 import time
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 from hsync_common.protocol.events import parse_event_line
 
@@ -46,6 +47,7 @@ class _Log:
 def _config() -> dict:
     return {
         "CID": LOCAL,
+        "P2P_GROUP": None,
         "REMOTE_BUCKET": "shared",
         "LOCAL_BUCKET": "/tmp",
         "P2P_SERVE_BLOCKS": True,
@@ -108,6 +110,8 @@ def test_an_alternative_path_retracts_the_relay_notice(monkeypatch):
     _isolate(monkeypatch)
     monkeypatch.setattr(handler, "_evaluate_master_pin", lambda *a, **k: True)
     monkeypatch.setattr(handler, "_select_master_endpoint", lambda *a, **k: ("10.0.0.2", 8443))
+    monkeypatch.setattr(handler, "challenge_peer", lambda *a, **k: MagicMock())
+    monkeypatch.setattr(handler, "open_session", lambda *a, **k: "t" * 64)
     monkeypatch.setattr(handler, "set_config", lambda *a, **k: None)
     monkeypatch.setattr(handler, "emit_event", lambda *a, **k: None)
     monkeypatch.setattr(handler, "P2PSourceResolver", lambda *a, **k: object())

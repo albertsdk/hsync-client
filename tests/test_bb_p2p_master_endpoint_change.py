@@ -54,7 +54,9 @@ class TestMasterEndpointChange:
         rendezvous_port = _reserve_udp_port()
         ready_file = tmp_path / "rendezvous.ready"
         try:
-            rendezvous = _rendezvous_start(rendezvous_port, ready_file, relay=True)
+            rendezvous = _rendezvous_start(
+                rendezvous_port, ready_file, relay=True, relay_open_buckets=True
+            )
         except FileNotFoundError:
             pytest.skip("hsync-rendezvous is not built (sibling repo venv missing)")
         seam = tmp_path / "advertised-endpoints"

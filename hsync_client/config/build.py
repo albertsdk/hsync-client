@@ -238,10 +238,8 @@ def _build_config(
         else get_rendezvous_server_pins()
     )
 
-    # The P2P master keys its per-peer admission buckets on the requester CID:
-    # relayed peers all reach it from the loopback address, so a request without
-    # the CID would share one bucket with every other relayed peer. Central mode
-    # sends nothing extra (the server does not key on it).
+    # A P2P session credential is bound to the requester CID, so every request
+    # names it. Central mode sends nothing extra (the server does not key on it).
     request_headers: RequestHeaders = {
         "accept": "application/json",
         HEADER_CLIENT_NAME: CLIENT_NAME,

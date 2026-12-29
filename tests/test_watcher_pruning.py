@@ -42,10 +42,8 @@ def test_scope_allows_everything_without_a_matcher(tmp_path):
     assert _watch_scope_allows(str(tmp_path / "any"))
 
 
-def test_slash_qualified_pattern_is_not_pruned(tmp_path):
-    """A slash-qualified directory pattern is not applied to a directory by the
-    sync scan (`iter_bucket_entries` prunes by basename), so the watcher must not
-    drop that directory's watch either — the watched set tracks the synced set."""
+def test_slash_qualified_pattern_is_pruned(tmp_path):
+    """The watcher applies path patterns like the sync scan does."""
     from hsync_common.ignore import IgnoreMatcher, get_active_matcher, set_active_matcher
 
     (tmp_path / ".hsyncignore").write_text("sub/bin/\n")
@@ -53,7 +51,7 @@ def test_slash_qualified_pattern_is_not_pruned(tmp_path):
     previous = get_active_matcher()
     set_active_matcher(IgnoreMatcher(str(tmp_path)))
     try:
-        assert _watch_scope_allows(str(tmp_path / "sub" / "bin"))
+        assert not _watch_scope_allows(str(tmp_path / "sub" / "bin"))
     finally:
         set_active_matcher(previous)
 

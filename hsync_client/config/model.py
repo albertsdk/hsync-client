@@ -510,18 +510,18 @@ class EnvSettings(BaseSettings):
     # Mass-Deletion Guard
     mass_delete_guard: bool = Field(
         default=MASS_DELETE_GUARD_DEFAULT,
-        description="Pause deletions when a cycle would remove too many local files",
+        description="Hold batches of deletions, incoming or outgoing, that exceed the limits",
     )
     mass_delete_threshold: int = Field(
         default=MASS_DELETE_THRESHOLD_DEFAULT,
         ge=0,
-        description="Absolute number of deletions per cycle that trips the guard (0 = disabled)",
+        description="Absolute number of deletions in one batch that trips the guard (0 = disabled)",
     )
     mass_delete_percent: int = Field(
         default=MASS_DELETE_PERCENT_DEFAULT,
         ge=0,
         le=100,
-        description="Percentage of local files whose deletion trips the guard (0 = disabled)",
+        description="Percentage of the files deleted that trips the guard (0 = disabled)",
     )
 
     # Auto-Tuning

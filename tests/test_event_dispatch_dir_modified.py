@@ -161,7 +161,7 @@ class TestMaterialisationInsideAnInFlightDelete:
         target = tmp_path / "Music" / "Crono"
         target.mkdir(parents=True)
         deletions.begin_tree_delete(str(tmp_path / "Music"))
-        event = {"name": "deleted", "src": {"path": "Music/Crono"}}
+        event = {"name": "deleted", "src": {"path": "Music/Crono", "files": []}}
         config = _config(tmp_path)
 
         with (

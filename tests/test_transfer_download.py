@@ -182,13 +182,13 @@ class TestDownloadFile:
             order.attach_mock(mock_replace, "replace")
             download_file(file)
             mock_replace.assert_called_once()
-            # Regression: the metadata lands on the .part BEFORE the rename, so the
+            # Regression: the metadata lands on the .hsync-part BEFORE the rename, so the
             # file enters the watched tree complete (a chmod after the rename is a
             # separate IN_ATTRIB that a slave re-uploads as a local edit).
             assert [c[0] for c in order.mock_calls] == ["meta", "replace"]
             part_path = mock_replace.call_args.args[0]
             assert mock_meta.call_args.args == (file, part_path)
-            assert part_path.endswith(".part")
+            assert part_path.endswith(".hsync-part")
 
     def test_download_skipped_when_insufficient_disk_space(self, tmp_path):
         """Size-aware guard skips the download when free space is too low."""
@@ -409,7 +409,7 @@ class TestDownloadFileResume:
         )
 
         # Create partial file
-        partial_file = tmp_path / "file.txt.part"
+        partial_file = tmp_path / "file.txt.hsync-part"
         partial_file.write_bytes(partial_prefix)
 
         mock_response = MagicMock()
@@ -446,13 +446,13 @@ class TestDownloadFileResume:
             assert partial_file.read_bytes() == partial_prefix + new_chunk
 
     def test_inflight_partial_survives_cycle_cleanup(self, tmp_path):
-        """A ``.part`` being streamed is not deleted by the cycle's sweep.
+        """A ``.hsync-part`` being streamed is not deleted by the cycle's sweep.
 
         Regression: ``sync._cleanup_partial_files`` runs at the start of every
         sync cycle (the periodic RESYNC / a reconnect) and sweeps the bucket
         for leftover artifacts. Inbound downloads run *outside* that cycle
         (P2P fan-out, remote event loop), so the sweep used to delete the
-        ``.part`` of a stream in flight: the transfer then failed at its final
+        ``.hsync-part`` of a stream in flight: the transfer then failed at its final
         atomic rename, logged as "Error saving file" with no retry, and the
         path stayed unsynced until the next cycle. The sweep must skip
         artifacts a live transfer owns.
@@ -517,7 +517,7 @@ class TestDownloadFileResume:
         )
 
         # Create partial file larger than expected
-        partial_file = tmp_path / "file.txt.part"
+        partial_file = tmp_path / "file.txt.hsync-part"
         partial_file.write_text("x" * 200)
 
         mock_response = MagicMock()
@@ -594,7 +594,7 @@ class TestDownloadFileResume:
         )
 
         # Create partial file
-        partial_file = tmp_path / "file.txt.part"
+        partial_file = tmp_path / "file.txt.hsync-part"
         partial_file.write_text("partial")
 
         mock_response_416 = MagicMock()
@@ -640,7 +640,7 @@ class TestDownloadCompressed:
 
         The decompression body was once nested under the resume-offset branch,
         so a first-attempt compressed download wrote nothing and the checksum
-        read then failed with ENOENT on the ``.part`` file (surfaced by the
+        read then failed with ENOENT on the ``.hsync-part`` file (surfaced by the
         P2P black-box large-file test). Unlike ``test_download_compressed_response``
         this keeps the real filesystem — no ``compute_sha256``/``replace``
         mocks — so the write path is exercised end to end.
@@ -843,7 +843,7 @@ class TestDownloadSizeCap:
                 download_file(file)
 
         assert not (tmp_path / "bomb.txt").exists()
-        assert not (tmp_path / "bomb.txt.part").exists()
+        assert not (tmp_path / "bomb.txt.hsync-part").exists()
 
     def test_uncompressed_beyond_absolute_cap_aborted(self, tmp_path):
         """An uncompressed body larger than the cap is aborted and dropped."""
@@ -867,7 +867,7 @@ class TestDownloadSizeCap:
                 download_file(file)
 
         assert not (tmp_path / "big.txt").exists()
-        assert not (tmp_path / "big.txt.part").exists()
+        assert not (tmp_path / "big.txt.hsync-part").exists()
 
     def test_body_beyond_declared_size_has_a_distinct_message(self, tmp_path):
         """A body that outgrows the declared size is not reported as the cap."""
@@ -899,7 +899,7 @@ class TestDownloadSizeCap:
                 download_file(file)
 
         assert not (tmp_path / "grew.bin").exists()
-        assert not (tmp_path / "grew.bin.part").exists()
+        assert not (tmp_path / "grew.bin.hsync-part").exists()
 
     def test_download_within_cap_succeeds(self, tmp_path):
         """A download under the absolute cap is unaffected."""
@@ -1272,7 +1272,7 @@ class TestPeerDownloadFallback:
         content = b"good"
         digest = hashlib.sha256(content).hexdigest()
         file = File(filepath="master.txt", sha256sum=digest, size=len(content))
-        (tmp_path / "master.txt.part").write_bytes(b"x")
+        (tmp_path / "master.txt.hsync-part").write_bytes(b"x")
         resumed = self._response(b"ood", digest, status=206)
         resumed.headers["Content-Range"] = "bytes 1-3/4"
         fresh = self._response(content, digest)
@@ -1482,7 +1482,7 @@ class TestFullLengthNames:
         """A legal name is never skipped for a suffix ``transfer_sidecar`` removes.
 
         The gate models a platform enforcing the 255-byte component limit: with
-        the legacy ``<name>.part`` the file would be skipped outright.
+        a plain ``<name>.hsync-part`` sidecar the file would be skipped outright.
         """
         file = File(filepath=self.NAME, sha256sum="a" * 64, size=10)
 
@@ -1579,7 +1579,7 @@ class TestFramedDownloadBounds:
 
         response.iter_content.assert_not_called()
         assert not (tmp_path / "moved.txt").exists()
-        assert not (tmp_path / "moved.txt.part").exists()
+        assert not (tmp_path / "moved.txt.hsync-part").exists()
 
     def test_a_framed_length_beyond_the_ceiling_is_permanent(self, tmp_path):
         """A framing header is remote input: it can never raise the write bound."""
@@ -1632,7 +1632,7 @@ class TestFramedDownloadBounds:
             assert download_file(file) is False
 
         assert not (tmp_path / "small.txt").exists()
-        partial = tmp_path / "small.txt.part"
+        partial = tmp_path / "small.txt.hsync-part"
         if partial.exists():
             # A retryable attempt keeps the decoded prefix so the next attempt can
             # resume; the framing bound held either way.
@@ -1640,10 +1640,10 @@ class TestFramedDownloadBounds:
 
 
 def test_apply_remote_metadata_sets_mtime_and_sanitized_mode(tmp_path):
-    """The pre-commit helper stamps the listing's mtime and mode on the .part."""
+    """The pre-commit helper stamps the listing's mtime and mode on the .hsync-part."""
     from hsync_client.transfer.common import apply_remote_metadata
 
-    part = tmp_path / "f.bin.part"
+    part = tmp_path / "f.bin.hsync-part"
     part.write_bytes(b"x")
     file = File(filepath="f.bin", sha256sum="0" * 64, size=1, mtime=1_000_000, permissions="4751")
     apply_remote_metadata(file, str(part))

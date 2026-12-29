@@ -104,8 +104,9 @@ nc -vz YOUR_PUBLIC_IP PORT    # → succeeded!
 **Behind another NAT (CGNAT).** A private WAN address on the router (`10.…`,
 `172.16.…`–`172.31.…`, `192.168.…`, `100.64.…`–`100.127.…`) means the carrier owns
 the public address and forwards nothing: neither a mapping nor a forward helps.
-The sync still works through the rendezvous data relay, which the node must keep
-enabled (the default; `--no-relay` turns it off).
+The sync still works through the rendezvous data relay, which the node offers
+for buckets protected with group keys (or for any bucket with
+`--relay-open-buckets`), unless it runs with `--no-relay`.
 
 ## A file or folder deleted while the link was down came back
 
@@ -117,9 +118,9 @@ empty folder came back.
 **Cause.** A deletion only wins over the other device's copy if that copy is
 unchanged since the last sync. A remote copy that changed in the meantime is
 kept (the newer content wins). Folders follow their content: when the last file
-in one is deleted on a peer, the folder is removed there too. A deletion covering
-a large share of the folder (for example every file) is stopped by the
-mass-deletion guard until you confirm it.
+in one is deleted on a peer, the folder is removed there too. A large batch of
+deletions is held by the
+[mass-deletion guard](configuration.md#mass-deletion-guard) until you confirm it.
 
 **Remedy.** Nothing to do: a pending deletion is applied as soon as the peer is
 reachable again and survives a restart of either device. An empty folder you
@@ -127,6 +128,10 @@ reachable again and survives a restart of either device. An empty folder you
 only folders emptied by a deletion disappear. The exception is a p2p device that
 only receives (`--sync-direction download-only`): it mirrors the primary device,
 so an empty folder the primary does not have is removed.
+
+If the log says **`Mass-deletion guard tripped`**, the batch is waiting for
+you. Confirm it from the ⚠ problems badge in hsync-desktop (on the CLI, rerun
+once with `--no-mass-delete-guard`), or restore the files.
 
 If the log says **`Sync stopped: the outgoing deletion guard tripped`** and
 nothing changes, the folder lost *every* file it tracks: either a drive is

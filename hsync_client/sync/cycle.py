@@ -48,6 +48,7 @@ from hsync_client.sync.deletions import (
     _partition_sync_actions,
     _preserve_conflicts,
     _reconcile_tombstones,
+    without_held_copies,
 )
 from hsync_client.sync.directories import (
     _dir_converge_enabled,
@@ -514,10 +515,10 @@ async def sync(
         local_files, remote_files = _collect_listings(inventory_observer)
         local_files, remote_files = _drop_case_collisions(local_files, remote_files)
 
-        disk, tombstones, outgoing_guard_tripped = _reconcile_tombstones(remote_files)
-        remote_files = _outside_unreadable(remote_files, disk)
+        disk, tombstones, outgoing_verdict = _reconcile_tombstones(remote_files)
+        remote_files = without_held_copies(_outside_unreadable(remote_files, disk))
 
-        if outgoing_guard_tripped:
+        if outgoing_verdict == "emptied":
             # The offline-detected deletions on this folder tripped the guard: the
             # content vanished for a reason that is not a user intent, so nothing
             # is planned, transferred or retained. Keeping the merge bases is what
@@ -553,7 +554,9 @@ async def sync(
 
         log.info(f"Sync actions: {len(sync_actions)} files to process")
 
-        _retain_merge_bases(local_files, disk)
+        # A held deletion is only known through its merge base.
+        if not outgoing_verdict:
+            _retain_merge_bases(local_files, disk)
 
         partition = _partition_sync_actions(sync_actions)
 
@@ -592,6 +595,7 @@ async def sync(
             remote_files,
             inventory_observer,
         )
+        guard_tripped = guard_tripped or bool(outgoing_verdict)
 
         _replicate_symlinks(
             partition.symlink_uploads,

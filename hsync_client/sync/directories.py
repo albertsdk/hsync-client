@@ -12,6 +12,7 @@ from typing import Any
 from hsync_common.models.dir import Dir, is_hidden_dir
 from hsync_common.models.sentinel import is_sentinel_file
 from hsync_common.path_validation import (
+    resolve_within,
     validate_remote_relpath,
 )
 from hsync_common.permissions import (
@@ -137,6 +138,14 @@ def _safe_remote_dir_rel(info: object, *, log_unsafe: bool) -> str | None:
     if validate_remote_relpath(rel) is None:
         if log_unsafe:
             log.warning(f"{ActionLabel.SECURITY} Ignoring unsafe remote directory entry: {rel!r}")
+        return None
+    bucket = paths.CONFIG.get("LOCAL_BUCKET")
+    if bucket and resolve_within(bucket, rel) is None:
+        if log_unsafe:
+            log.warning(
+                f"{ActionLabel.SECURITY} Remote directory leaves the bucket through a "
+                f"symlink, ignoring: {rel!r}"
+            )
         return None
     return rel
 

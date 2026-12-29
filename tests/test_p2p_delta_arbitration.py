@@ -68,9 +68,9 @@ def _upload(url: str, new: bytes, vclock: dict) -> requests.Response:
 
 
 def _names(folder) -> list[str]:
-    """User-visible files (the ``.part`` goes away just after the response)."""
+    """User-visible files (the ``.hsync-part`` goes away just after the response)."""
     names = (p.name for p in folder.iterdir())
-    return sorted(n for n in names if n != ".hsyncfolder" and not n.endswith(".part"))
+    return sorted(n for n in names if n != ".hsyncfolder" and not n.endswith(".hsync-part"))
 
 
 def _content_against_base(*, incoming_wins: bool) -> bytes:
@@ -218,7 +218,7 @@ def test_a_refused_delta_leaves_nothing_before_the_answer(master, monkeypatch, r
     send = P2PEndpointMixin._send_json_response
 
     def record_then_send(handler, *args, **kwargs):
-        leftovers.append([p.name for p in folder.glob("*.part")])
+        leftovers.append([p.name for p in folder.glob("*.hsync-part")])
         send(handler, *args, **kwargs)
 
     monkeypatch.setattr(P2PEndpointMixin, "_send_json_response", record_then_send)

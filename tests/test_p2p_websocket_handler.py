@@ -877,7 +877,7 @@ class TestLANFileEventHandler:
         # Pre-set the stat to the current file's (mtime, size) so stage-1
         # catches it as unchanged.
         st = f.stat()
-        handler._last_broadcast_stat[str(f)] = (st.st_mtime_ns, st.st_size)
+        handler._last_broadcast_stat[str(f)] = handler._stat_key(st)
 
         config = {"CID": "c", "LOCAL_BUCKET": str(tmp_path), "REMOTE_BUCKET": "r"}
         with (

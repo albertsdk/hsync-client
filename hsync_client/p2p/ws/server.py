@@ -8,7 +8,7 @@ import asyncio
 import contextlib
 import json
 import threading
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Callable, Mapping
 from concurrent.futures import Future
 from pathlib import Path
@@ -16,6 +16,7 @@ from time import monotonic
 from typing import Any, cast
 
 from aiohttp import WSCloseCode, web
+from hsync_common.constants import HEADER_CLIENT_ID
 from hsync_common.device_name import is_valid_device_name
 from hsync_common.ids import is_valid_cid
 from hsync_common.net import normalize_peer_ip
@@ -28,6 +29,7 @@ from hsync_common.protocol.handshake import (
     build_p2p_hello,
     decode_capabilities,
 )
+from hsync_common.protocol.p2p import P2P_ADMISSION_RETRY_AFTER_S
 from hsync_common.protocol.peer_download import (
     P2P_WIRE_INT_MAX,
     P2PInventoryAckFrame,
@@ -41,19 +43,27 @@ from hsync_client.config.constants import (
     WS_MAX_MESSAGE_BYTES,
     ActionLabel,
 )
+from hsync_client.p2p.admission import admission_key, auth_backoff
 from hsync_client.p2p.inventory import (
     InventorySessionLimitError,
     P2PInventoryStore,
 )
+from hsync_client.p2p.peer_session import authority
 from hsync_client.p2p.ws import runtime
 from hsync_client.p2p.ws.events import _apply_slave_progress
 from hsync_client.p2p.ws.handlers import P2PMasterFileEventHandler
 from hsync_client.runtime.capabilities import local_capabilities
-from hsync_client.runtime.identity import verify_presented_peer_token
 from hsync_client.runtime.known_devices import remember_device
 from hsync_client.sync.watcher import WatcherManager
 from hsync_client.telemetry.events import UiEventName, emit_event
 from hsync_client.utils.cid import cid_suffix, describe_cid
+
+# Realtime sessions open at once: in total, per caller, and without a group key.
+WS_MAX_SESSIONS = 128
+WS_MAX_SESSIONS_PER_CALLER = 8
+WS_MAX_KEYLESS_SESSIONS = 32
+# The one frame read from a caller nothing authenticates.
+WS_HELLO_MAX_CHARS = 4096
 
 
 def _inventory_rejection(payload: Mapping[str, object], reason: str) -> P2PInventoryAckFrame:
@@ -273,6 +283,7 @@ class P2PWebSocketServer:
         )
         self._inventory_store = inventory_store
         self._clients: set[Any] = set()  # WebSocket connections
+        self._open_sockets: Counter[str] = Counter()  # caller -> open sockets
         self._loop: asyncio.AbstractEventLoop | None = None
         self._running = False
         # Role gate for event pushes: a yielded master stops publishing the
@@ -572,9 +583,12 @@ class P2PWebSocketServer:
         await websocket.close()
 
     async def _authenticate_websocket(
-        self, websocket, client_addr: str, master_caps, p2p_key
+        self, websocket, client_addr: str, master_caps, session_cid: str | None
     ) -> tuple[bool, str, str | None, str | None]:
-        """Run the authenticated greeting handshake (shared secret configured).
+        """Run the greeting handshake of an authenticated socket (shared secret).
+
+        The session credential of the upgrade was issued to *session_cid*, the
+        only identity the frame may declare.
 
         Returns ``(admitted, client_cid, inventory_token, inventory_rejection)``.
         """
@@ -588,7 +602,6 @@ class P2PWebSocketServer:
             # Wait for auth message
             auth_msg = await self._recv_text(websocket, 10.0)
             auth_data = json.loads(auth_msg)
-            token = auth_data.get("token")
             declared_cid = auth_data.get("cid")
             if not isinstance(declared_cid, str) or not is_valid_cid(declared_cid):
                 await self._reject_auth(
@@ -609,15 +622,13 @@ class P2PWebSocketServer:
                     f"{auth_data.get('protocol_version')!r}",
                 )
                 return False, client_cid, None, None
-            if auth_data.get("type") != "auth" or not verify_presented_peer_token(
-                str(p2p_key), token
-            ):
+            if auth_data.get("type") != "auth" or client_cid != session_cid:
                 await self._reject_auth(
                     websocket,
-                    "invalid_token",
+                    "invalid_frame",
                     f"WebSocket auth failed from {client_addr} (CID: {client_cid})",
                 )
-                return False, client_cid, None, None
+                return False, "unknown", None, None
             label = auth_data.get("label")
             if not is_valid_device_name(label):
                 await self._reject_auth(
@@ -693,6 +704,8 @@ class P2PWebSocketServer:
         inventory_token: str | None = None
         try:
             hello_msg = await self._recv_text(websocket, 5.0)
+            if len(hello_msg) > WS_HELLO_MAX_CHARS:
+                raise ValueError("oversized hello frame")
             hello_data = json.loads(hello_msg)
             declared_cid = hello_data.get("cid")
             if not (
@@ -824,9 +837,50 @@ class P2PWebSocketServer:
     async def handle(self, request: web.Request) -> web.WebSocketResponse:
         """aiohttp route handler for one master WebSocket connection.
 
-        Greeting/auth/hello handshake and the inventory loop, served on the
-        single HTTPS/WSS listener alongside the REST data plane.
+        With a group key the upgrade itself needs a session credential, so an
+        unauthenticated caller never holds a socket. Sessions are bounded in
+        total and per caller, and more tightly when there is no key.
         """
+        caller = admission_key(normalize_peer_ip(request.remote or ""), request)
+        keyed = bool(runtime.CONFIG.get("P2P_KEY"))
+        wait = auth_backoff.retry_after(caller)
+        token: str | None = None
+        if keyed:
+            cid = request.headers.get(HEADER_CLIENT_ID)
+            if request.match_info.get("cid", cid) == cid:
+                token = authority.authorize(request.headers.get("Authorization", ""), cid)
+            if token is None:
+                auth_backoff.fail(caller)
+                log.warning(f"WebSocket upgrade refused without a session from {request.remote}")
+                raise web.HTTPUnauthorized(text="Authentication required")
+        elif wait > 0:
+            raise web.HTTPTooManyRequests(
+                text="Too many failed handshakes",
+                headers={"Retry-After": str(max(1, int(wait)))},
+            )
+        limit = WS_MAX_SESSIONS if keyed else WS_MAX_KEYLESS_SESSIONS
+        open_now = self._open_sockets
+        if open_now.total() >= limit or open_now[caller] >= WS_MAX_SESSIONS_PER_CALLER:
+            raise web.HTTPServiceUnavailable(
+                text="Too many realtime sessions",
+                headers={"Retry-After": str(P2P_ADMISSION_RETRY_AFTER_S)},
+            )
+        open_now[caller] += 1
+        if token is not None:
+            authority.hold(token)
+        try:
+            return await self._serve_socket(request, caller, token)
+        finally:
+            if token is not None:
+                authority.release(token)
+            open_now[caller] -= 1
+            if not open_now[caller]:
+                del open_now[caller]
+
+    async def _serve_socket(
+        self, request: web.Request, caller: str, token: str | None
+    ) -> web.WebSocketResponse:
+        """Greeting/auth/hello handshake and the inventory loop of one socket."""
         websocket = web.WebSocketResponse(heartbeat=30.0, max_msg_size=WS_MAX_MESSAGE_BYTES)
         await websocket.prepare(request)
         # Capture the publish epoch: a yield landing during the (awaited)
@@ -843,14 +897,15 @@ class P2PWebSocketServer:
         # capabilities (ADR-0024): the authenticated path's reply is the
         # capability source of truth; the hello path is at least consistent.
         master_caps = local_capabilities()
-        p2p_key = runtime.CONFIG.get("P2P_KEY")
-        if p2p_key:
+        if token is not None:
             (
                 admitted,
                 client_cid,
                 inventory_token,
                 inventory_rejection,
-            ) = await self._authenticate_websocket(websocket, client_addr, master_caps, p2p_key)
+            ) = await self._authenticate_websocket(
+                websocket, client_addr, master_caps, authority.session_cid(token)
+            )
             if not admitted:
                 return websocket
         else:
@@ -864,7 +919,9 @@ class P2PWebSocketServer:
                 inventory_rejection,
             ) = await self._hello_websocket(websocket, client_addr, master_caps)
             if not admitted:
+                auth_backoff.fail(caller)
                 return websocket
+            auth_backoff.succeed(caller)
 
         # A yield that raced this handshake must not admit the client: the epoch
         # moves on every role retirement (the gate close), and the socket is only

@@ -30,7 +30,9 @@ import contextlib
 import inspect
 import json
 import os
+import queue
 import select
+import signal
 import stat
 import sys
 import threading
@@ -54,16 +56,72 @@ def _is_command_pipe(fd: int) -> bool:
     return stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or (stat.S_ISCHR(mode) and os.isatty(fd))
 
 
+# How long a run orphaned by its parent has to stop gracefully.
+_PARENT_LOSS_GRACE_SECONDS = 10.0
+
+
+def exit_when_parent_is_gone() -> bool:
+    """Stop this process when the parent closes the standard-input pipe.
+
+    Enabled by ``--exit-on-stdin-eof``, which a parent that owns the run (the
+    desktop app) passes: a run whose parent disappeared has nobody left to
+    control it. Without the option, end of input only ends the command channel.
+
+    Standard input becomes a relay of the parent's pipe, so the command readers
+    are unaffected and the end of the pipe is seen even while none of them runs.
+    Call before any reader duplicates fd 0. Returns False, watching nothing,
+    when standard input is not a pipe or socket (``/dev/null``, a file, a
+    terminal).
+    """
+    source = os.dup(0)
+    mode = os.fstat(source).st_mode
+    if not (stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode)):
+        os.close(source)
+        return False
+    read_end, write_end = os.pipe()
+    os.dup2(read_end, 0)
+    os.close(read_end)
+    chunks: queue.Queue[bytes | None] = queue.Queue()
+
+    def _watch() -> None:
+        with contextlib.suppress(OSError):
+            while chunk := os.read(source, _BoundedLineReader._READ_CHUNK):
+                chunks.put(chunk)
+        chunks.put(None)
+        _stop_orphaned_run()
+
+    def _relay() -> None:
+        with contextlib.suppress(OSError):
+            while (chunk := chunks.get()) is not None:
+                view = memoryview(chunk)
+                while view:
+                    view = view[os.write(write_end, view) :]
+        os.close(write_end)
+
+    threading.Thread(target=_watch, name="hsync-parent-watch", daemon=True).start()
+    threading.Thread(target=_relay, name="hsync-stdin-relay", daemon=True).start()
+    return True
+
+
+def _stop_orphaned_run() -> None:
+    """Shut down as for ``SIGTERM``, and force the exit if that stalls."""
+    deadline = threading.Timer(_PARENT_LOSS_GRACE_SECONDS, os._exit, args=(1,))
+    deadline.daemon = True
+    deadline.start()
+    main = threading.main_thread().ident
+    if _IS_WINDOWS or main is None:
+        _thread.interrupt_main()
+    else:
+        signal.pthread_kill(main, signal.SIGTERM)
+
+
 # Built-in command, registered on every reader: graceful process shutdown.
 # Consumer: hsync-desktop (engine/process.py, Windows stop).
 STOP_COMMAND = "STOP"
 
 
 class _BoundedLineReader:
-    """Chunked, capped stdin line reader (same wire contract as the legacy
-    byte-at-a-time loop, without one await per byte).
-
-    Semantics preserved exactly:
+    """Chunked, capped stdin line reader.
 
     - returns the line **including** the trailing newline;
     - a line whose total length (newline included) is exactly *max_bytes*

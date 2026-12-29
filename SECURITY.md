@@ -4,10 +4,10 @@
 
 Security fixes are applied to the latest released version on the `main` branch.
 
-| Version | Supported |
-|---------|-----------|
-| 1.0.x   | ✅        |
-| < 1.0   | ❌        |
+| Version        | Supported |
+|----------------|-----------|
+| Latest release | ✅        |
+| Older releases | ❌        |
 
 ## Reporting a Vulnerability
 
@@ -31,9 +31,12 @@ informed of remediation progress.
   self-signed server certificate. `--insecure` disables verification and should
   be used only for testing.
 - **p2p mode (P2P)** — HTTPS/WSS only, with a persistent self-signed identity and
-  connection-level fingerprint pinning (TOFU); optional shared-secret
-  authentication (`HSYNC_P2P_PASSPHRASE`, or the raw `HSYNC_P2P_KEY`) and
-  group isolation (`--group`).
+  connection-level fingerprint pinning (TOFU); optional shared-secret mutual
+  authentication (`HSYNC_P2P_PASSPHRASE`, or the raw `HSYNC_P2P_KEY`: both ends
+  prove the key before either is trusted) and group isolation (`--group`).
+  Whoever can connect to a device can test passphrase guesses offline, so use a
+  random key or a long passphrase. Without a secret, anyone who reaches a device
+  can read the bucket.
 - **Rendezvous channel** — the `rdv/1` QUIC/TLS channel authenticates the
   rendezvous node by certificate fingerprint: on a terminal the first contact is
   SSH-like (the client shows the fingerprint and asks to confirm it once, then

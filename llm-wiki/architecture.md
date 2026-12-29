@@ -18,7 +18,7 @@ asyncio loop + watchdog observer + thread pool for transfers. Human diagrams:
 | Upload | `hsync_client/transfer/upload.py::upload_file`, `hsync_client/transfer/upload_scheduler.py::PerPathUploadScheduler` | stability check, then one in-flight upload per path |
 | Inbound events | `hsync_client/sync/inbound_queue.py::InboundEventQueue`, `hsync_client/sync/event_dispatch.py::apply_inbound_event` | remote frames applied locally |
 | Reconcile | `hsync_client/sync/cycle.py::sync`, `hsync_client/sync/reconcile.py::get_sync_actions`, `hsync_client/sync/transfers.py::_execute_parallel_transfers` | list, diff, execute |
-| Guards | `hsync_client/cli/startup_checks.py::_check_deletion_risk`, `hsync_client/cli/startup_checks.py::_check_p2p_write_policy`, `hsync_client/sync/deletions.py::_mass_deletion_blocked` | startup and runtime deletion safety |
+| Guards | `hsync_client/cli/startup_checks.py::_check_deletion_risk`, `hsync_client/cli/startup_checks.py::_check_p2p_write_policy`, `hsync_client/sync/deletion_guard.py::limit_reason` | startup and runtime deletion safety |
 | State | `hsync_client/state/backend.py::resolve_bucket_folder`, `hsync_client/state/sync_state.py`, `hsync_client/state/tombstones.py` | external SQLite per folder (ADR-0025); see [data-models.md](data-models.md) |
 | Trust | `hsync_client/trust/pinning.py::PinStore`, `hsync_client/trust/rendezvous.py::RendezvousTrustStore`, `hsync_client/net/tls.py::load_or_create_master_cert` | TOFU pins (0o600) and a persistent master cert, so the fingerprint survives restarts |
 | Logging | `hsync_client/telemetry/logger.py::setup_logging` / `flush_logs` / `shutdown_logging` | see gotchas below |

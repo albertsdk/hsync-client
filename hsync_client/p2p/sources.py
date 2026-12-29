@@ -18,13 +18,13 @@ from typing import Protocol
 from urllib.parse import urlsplit
 
 from hsync_common.coercion import is_strict_int
-from hsync_common.constants import CONTENT_TYPE_JSON
+from hsync_common.constants import CONTENT_TYPE_JSON, HEADER_CLIENT_ID
 from hsync_common.endpoint import build_url
 from hsync_common.hashing import is_lower_sha256_hex
 from hsync_common.ids import is_valid_cid
 from hsync_common.models.file import File
 from hsync_common.protocol.p2p import P2P_FILES_SOURCES_SUFFIX
-from hsync_common.protocol.peer_auth import peer_bearer
+from hsync_common.protocol.pairing import PinDecision, normalize_fingerprint
 from hsync_common.protocol.peer_download import (
     P2P_SOURCES_MAX_BODY_BYTES,
     P2P_SOURCES_MAX_CANDIDATES,
@@ -42,6 +42,10 @@ from hsync_common.protocol.rest import (
     rest_bucket_path,
     rest_bucket_template,
 )
+from hsync_common.protocol.tls_trust import (
+    DEFAULT_SELF_SIGNED_POLICY,
+    TrustPolicy,
+)
 from hsync_common.text import compact_json_bytes
 from loguru import logger as log
 from requests import RequestException, Response
@@ -49,8 +53,21 @@ from requests import RequestException, Response
 from hsync_client.net.nat import CandidateEndpoint
 from hsync_client.net.utils import same_subnet
 from hsync_client.p2p.inventory import P2PInventoryStore
+from hsync_client.p2p.peer_session import (
+    PeerAuthError,
+    bearer,
+    cached_session,
+    challenge_peer,
+    forget_session,
+    open_session,
+)
 from hsync_client.trust.messages import peer_source_changed_line
-from hsync_client.trust.pinning import PinStore, PinStoreError, default_pin_store
+from hsync_client.trust.pinning import (
+    PinStore,
+    PinStoreError,
+    default_pin_store,
+    default_source_pin_store,
+)
 from hsync_client.utils.http import http_post
 from hsync_client.utils.paths import normalize_bucket_relpath
 
@@ -519,6 +536,12 @@ class P2PSourceTelemetry:
 _PROCESS_TELEMETRY = P2PSourceTelemetry()
 
 
+def _origin(url: str) -> str:
+    """``scheme://authority`` of *url*."""
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}"
+
+
 class P2PSourceResolver:
     """Requester-side bounded source lookup, pinning, and telemetry owner."""
 
@@ -534,7 +557,10 @@ class P2PSourceResolver:
         enabled: bool,
         master_capable: bool = True,
         timeout: float = 30.0,
+        group: str | None = None,
+        trust_policy: TrustPolicy = DEFAULT_SELF_SIGNED_POLICY,
         pin_store: PinStore | None = None,
+        source_pin_store: PinStore | None = None,
         telemetry: P2PSourceTelemetry | None = None,
         clock: Callable[[], float] = monotonic,
     ) -> None:
@@ -549,7 +575,13 @@ class P2PSourceResolver:
         # later override it in either direction without overriding local opt-out.
         self._master_capable = master_capable
         self._timeout = timeout
+        self._group = group
+        self._trust_policy = trust_policy
         self._pin_store = pin_store or default_pin_store()
+        self._source_pin_store = source_pin_store or default_source_pin_store()
+        self._master_url = master_url
+        # Seeders whose refused credential was already renewed once.
+        self._reauthenticated: set[str] = set()
         self._telemetry = telemetry or _PROCESS_TELEMETRY
         self._clock = clock
         self._candidates: dict[P2PSourceKey, tuple[P2PPeerSource, ...]] = {}
@@ -636,10 +668,15 @@ class P2PSourceResolver:
         return path, digest
 
     def _headers(self) -> dict[str, str]:
-        """Headers of a source lookup on the master (peer token bound to its certificate)."""
-        headers: dict[str, str] = {"Accept": CONTENT_TYPE_JSON, "Content-Type": CONTENT_TYPE_JSON}
-        if self._p2p_key:
-            headers["Authorization"] = peer_bearer(self._p2p_key, self._master_cert_fingerprint)
+        """Headers of a source lookup on the master, under its session."""
+        headers: dict[str, str] = {
+            "Accept": CONTENT_TYPE_JSON,
+            "Content-Type": CONTENT_TYPE_JSON,
+            HEADER_CLIENT_ID: self._requester_cid,
+        }
+        token = cached_session(self._master_url, self._master_cert_fingerprint)
+        if token is not None:
+            headers["Authorization"] = bearer(token)
         return headers
 
     def _expire_candidate_cache_locked(self, now: float) -> None:
@@ -833,35 +870,85 @@ class P2PSourceResolver:
         compression_enabled: bool,
     ) -> dict[str, str]:
         """Build source-specific auth and identity/zstd negotiation headers."""
-        headers: dict[str, str] = {}
-        if self._p2p_key:
-            headers["Authorization"] = peer_bearer(self._p2p_key, source.cert_fingerprint)
+        headers: dict[str, str] = {HEADER_CLIENT_ID: self._requester_cid}
+        token = cached_session(_origin(source.download_url), source.cert_fingerprint)
+        if token is not None:
+            headers["Authorization"] = bearer(token)
         headers["Accept-Encoding"] = (
             "zstd" if compression_enabled and source.compression and not resumed else "identity"
         )
         return headers
 
     def authorize(self, source: P2PPeerSource) -> bool:
-        """TOFU-pin a source before any connection; fail closed on state faults."""
+        """Authenticate and trust a source before any download; fail closed.
+
+        A certificate that differs from a trusted-master pin of the same device
+        is refused. With a group key the source proves it first; it is then
+        admitted by :meth:`_admit_pin` and only then receives this device's
+        proof.
+        """
         if not _download_url_matches_bucket(source.download_url, self._bucket):
             log.warning(f"Peer source {source.cid} advertised a URL for another bucket")
             self.invalidate(source.cid)
             return False
+        origin = _origin(source.download_url)
         try:
-            decision = self._pin_store.check_and_record(
-                source.cid,
-                self._bucket,
-                source.cert_fingerprint,
-            )
+            confirmed = self._pin_store.get(source.cid, self._bucket)
+            if confirmed is not None and normalize_fingerprint(confirmed) != normalize_fingerprint(
+                source.cert_fingerprint
+            ):
+                return self._refuse_changed_source(source)
+            verified = None
+            if self._p2p_key and cached_session(origin, source.cert_fingerprint) is None:
+                verified = challenge_peer(
+                    origin,
+                    source.cert_fingerprint,
+                    expected_cid=source.cid,
+                    key=self._p2p_key,
+                    cid=self._requester_cid,
+                    bucket=self._bucket,
+                    group=self._group,
+                    timeout=self._timeout,
+                )
+            if confirmed is None and not self._admit_pin(source):
+                return False
+            if verified is not None and self._p2p_key:
+                open_session(verified, key=self._p2p_key, timeout=self._timeout)
+        except PeerAuthError as exc:
+            if exc.unreachable:
+                self._telemetry.record_failure(source.cid, PeerFailureKind.transport)
+            else:
+                log.warning(f"Peer source {source.cid} failed authentication: {exc}")
+                self.invalidate(source.cid)
+            return False
         except (PinStoreError, ValueError) as exc:
             log.warning(f"Cannot establish durable trust for peer source {source.cid}: {exc}")
             self.invalidate(source.cid)
             return False
-        if decision.value == "changed":
-            log.warning(peer_source_changed_line(source.cid, self._bucket))
-            self.record_failure(source, PeerFailureKind.pin_changed)
-            return False
         return True
+
+    def _admit_pin(self, source: P2PPeerSource) -> bool:
+        """Apply the trust policy to a source that has no trusted-master pin.
+
+        The master the operator trusts names the source, which proved the group
+        key when there is one, and the content is checked against the master's
+        hash: it is pinned on first sight in the source namespace. ``strict``
+        uses only devices the operator pinned out of band.
+        """
+        if self._trust_policy is TrustPolicy.strict:
+            log.debug(f"Peer source {source.cid} is not a trusted device; not using it")
+            return False
+        decision = self._source_pin_store.check_and_record(
+            source.cid, self._bucket, source.cert_fingerprint
+        )
+        if decision is PinDecision.changed:
+            return self._refuse_changed_source(source)
+        return True
+
+    def _refuse_changed_source(self, source: P2PPeerSource) -> bool:
+        log.warning(peer_source_changed_line(source.cid, self._bucket))
+        self.record_failure(source, PeerFailureKind.pin_changed)
+        return False
 
     def invalidate(self, cid: str) -> None:
         """Invalidate one source permanently for this P2P role session."""
@@ -890,6 +977,11 @@ class P2PSourceResolver:
         *,
         retry_after_s: float | None = None,
     ) -> None:
+        if kind is PeerFailureKind.unauthorized and source.cid not in self._reauthenticated:
+            # The session may have lapsed: authenticate again, once.
+            self._reauthenticated.add(source.cid)
+            forget_session(_origin(source.download_url), source.cert_fingerprint)
+            return
         if kind in (
             PeerFailureKind.unauthorized,
             PeerFailureKind.pin_changed,

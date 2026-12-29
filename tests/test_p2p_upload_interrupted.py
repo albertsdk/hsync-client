@@ -45,7 +45,7 @@ class _Master:
     def __init__(self, port: int, root) -> None:
         self.port = port
         self.root = root
-        self.part = root / f"{NAME}.part"
+        self.part = root / f"{NAME}.hsync-part"
         self.url = f"http://localhost:{port}/api/v1/buckets/test/files"
 
     def status(self, content: bytes) -> tuple[str, int]:
@@ -182,7 +182,7 @@ def test_a_dropped_compressed_upload_leaves_nothing(master):
     frame = zstd.ZstdCompressor().compress(CONTENT)
     master.interrupted_upload(frame, 0, 600_000, compressed="true", size=str(len(CONTENT)))
 
-    assert list(master.root.glob("*.part")) == []
+    assert list(master.root.glob("*.hsync-part")) == []
 
 
 def test_a_dropped_receive_only_submission_leaves_nothing(master):
@@ -193,4 +193,4 @@ def test_a_dropped_receive_only_submission_leaves_nothing(master):
     ):
         master.interrupted_upload(CONTENT, 0, 300_000)
 
-    assert list(master.root.glob("*.part")) == []
+    assert list(master.root.glob("*.hsync-part")) == []

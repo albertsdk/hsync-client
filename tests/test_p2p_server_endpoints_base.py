@@ -10,12 +10,11 @@ from http.client import HTTPConnection
 from unittest.mock import patch
 
 import pytest
-from hsync_common.protocol.peer_auth import peer_bearer
 
 from hsync_client.p2p.peers import get_free_port
 from hsync_client.p2p.server import P2PServer
 from hsync_client.p2p.ws.server import SlaveCidRegistry
-from tests.peer_token import device_peer_auth
+from tests.peer_session import SESSION_CID, session_headers
 
 from .p2p_helpers import unauth_write_config
 
@@ -68,20 +67,24 @@ class TestLANRequestHandler:
 
             # With correct auth - should succeed
             conn = HTTPConnection("localhost", port, timeout=5)
-            conn.request("GET", "/api/v1/health", headers=device_peer_auth("secret123"))
+            conn.request("GET", "/api/v1/health", headers=session_headers())
             response = conn.getresponse()
             assert response.status == 200
             conn.close()
 
-            # Wrong key, the raw group key, or the token minted for another
-            # certificate (what an impostor master collects) - all refused.
-            for header in (
-                "Bearer wrongkey",
-                "Bearer secret123",
-                peer_bearer("secret123", "cd" * 32),
+            # A made-up credential, the raw group key, or a live session used
+            # by another device - all refused.
+            for header, device in (
+                ("Bearer wrongkey", SESSION_CID),
+                ("Bearer secret123", SESSION_CID),
+                (session_headers()["Authorization"], "TestOtherX12345678901"),
             ):
                 conn = HTTPConnection("localhost", port, timeout=5)
-                conn.request("GET", "/api/v1/health", headers={"Authorization": header})
+                conn.request(
+                    "GET",
+                    "/api/v1/health",
+                    headers={"Authorization": header, "X-Client-Id": device},
+                )
                 response = conn.getresponse()
                 assert response.status == 401, header
                 conn.close()
@@ -261,7 +264,7 @@ class TestLANRequestHandler:
             assert response.status_code == 401
 
             # With auth - should succeed
-            headers = device_peer_auth("secret123")
+            headers = session_headers()
             response = requests.post(url, data=data, files=files, headers=headers, timeout=5)
             assert response.status_code == 201
 
@@ -544,7 +547,7 @@ class TestLANSyncIntegration:
             download_file(file, source_resolver=_Resolver())
 
         assert (client_bucket / "grew.bin").read_bytes() == content
-        assert not (client_bucket / "grew.bin.part").exists()
+        assert not (client_bucket / "grew.bin.hsync-part").exists()
         # The verified body wins over the stale listing size.
         assert file.size == len(content)
 

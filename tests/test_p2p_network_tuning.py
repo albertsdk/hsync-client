@@ -250,6 +250,8 @@ class TestSlaveTuningRefreshOrdering:
                 side_effect=lambda *_a, **_k: calls.append("refresh"),
             ),
             patch("hsync_client.p2p.handler._master_endpoint_reachable", return_value=True),
+            patch("hsync_client.p2p.handler.challenge_peer"),
+            patch("hsync_client.p2p.handler.open_session", return_value="t" * 64),
             patch("hsync_client.p2p.handler.sync", new=MagicMock()),
             patch("asyncio.run"),
         ):

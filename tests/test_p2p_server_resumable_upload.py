@@ -3,13 +3,13 @@ Regression tests for resumable upload support in P2P master mode.
 
 Verifies that the P2P master's _handle_upload supports offset-based resume,
 mirroring the central hsync-server's behavior:
-- GET /files/upload-status reports .part size for resume
-- POST /files with offset > 0 appends to .part (not truncate)
+- GET /files/upload-status reports .hsync-part size for resume
+- POST /files with offset > 0 appends to .hsync-part (not truncate)
 - Incomplete uploads return 202 with the new offset
 - Complete resumed uploads return 201 with correct SHA-256
 - Compressed + offset > 0 is rejected
-- Offset mismatch (the .part grew past the probed offset, or it is gone)
-  returns 202 with the true offset and keeps the .part, so the peer resumes
+- Offset mismatch (the .hsync-part grew past the probed offset, or it is gone)
+  returns 202 with the true offset and keeps the .hsync-part, so the peer resumes
 - Concurrent uploads of the same path are serialized per destination
 """
 
@@ -66,7 +66,7 @@ class TestLANResumableUpload:
         return f"http://localhost:{port}/api/v1/buckets/test/files/upload-status"
 
     def test_upload_status_new_file(self, server, tmp_path, config):
-        """upload-status returns 'new' when no file or .part exists."""
+        """upload-status returns 'new' when no file or .hsync-part exists."""
         import requests
 
         _, port = server
@@ -143,8 +143,8 @@ class TestLANResumableUpload:
             assert result["offset"] == len(content)
             assert "remaining" in result
 
-            # .part file should exist
-            part_file = tmp_path / "bigfile.txt.part"
+            # .hsync-part file should exist
+            part_file = tmp_path / "bigfile.txt.hsync-part"
             assert part_file.exists()
             assert part_file.stat().st_size == len(content)
 
@@ -204,8 +204,8 @@ class TestLANResumableUpload:
             assert final_file.exists()
             assert final_file.read_bytes() == full_content
 
-            # .part file should be gone
-            part_file = tmp_path / "resume.txt.part"
+            # .hsync-part file should be gone
+            part_file = tmp_path / "resume.txt.hsync-part"
             assert not part_file.exists()
 
     def test_a_full_length_name_resumes_through_a_compact_part(self, server, tmp_path, config):
@@ -281,7 +281,7 @@ class TestLANResumableUpload:
         """The serving role's sweep must never delete a live upload.
 
         The local pass runs ``_cleanup_partial_files`` on the resync interval: an
-        inbound upload announces its ``.part`` for the whole request, so the sweep
+        inbound upload announces its ``.hsync-part`` for the whole request, so the sweep
         skips it, and the registration does not outlive the writer.
         """
         import hashlib
@@ -294,7 +294,7 @@ class TestLANResumableUpload:
         _, port = server
         content = b"payload"
         sha = hashlib.sha256(content).hexdigest()
-        part_file = tmp_path / "inflight.txt.part"
+        part_file = tmp_path / "inflight.txt.hsync-part"
         registered: list[bool] = []
         original = P2PEndpointMixin._finalize_upload
 
@@ -330,7 +330,7 @@ class TestLANResumableUpload:
         assert _wait_for_release(part_file)
 
     def test_a_kept_part_is_released_for_a_later_sweep(self, server, tmp_path, config):
-        """A 202 answer keeps the ``.part`` but no writer owns it any more."""
+        """A 202 answer keeps the ``.hsync-part`` but no writer owns it any more."""
         import hashlib
 
         import requests
@@ -339,7 +339,7 @@ class TestLANResumableUpload:
         chunk = b"first chunk"
         declared = 1000
         sha = hashlib.sha256(chunk + b"\x00" * (declared - len(chunk))).hexdigest()
-        part_file = tmp_path / "kept.txt.part"
+        part_file = tmp_path / "kept.txt.hsync-part"
 
         with patch("hsync_client.p2p.endpoints.core.CONFIG", config):
             resp = requests.post(
@@ -422,17 +422,17 @@ class TestLANResumableUpload:
         assert not list(tmp_path.glob("bad.bin*"))
 
     def test_offset_mismatch_returns_202_with_the_true_offset(self, server, tmp_path, config):
-        """A diverged .part is answered with its true offset (resync).
+        """A diverged .hsync-part is answered with its true offset (resync).
 
-        When the .part grew past the offset the peer probed (a duplicate
+        When the .hsync-part grew past the offset the peer probed (a duplicate
         uploader appended bytes), the master consumes and discards the body
-        and answers 202 with the .part's true offset so the peer re-probes
+        and answers 202 with the .hsync-part's true offset so the peer re-probes
         and resumes; the partial file is never deleted.
         """
         import requests
 
         _, port = server
-        part_file = tmp_path / "mismatch.txt.part"
+        part_file = tmp_path / "mismatch.txt.hsync-part"
         part_file.write_bytes(b"x" * 100)
 
         with patch("hsync_client.p2p.endpoints.core.CONFIG", config):
@@ -443,7 +443,7 @@ class TestLANResumableUpload:
                 "size": "200",
                 "sha256sum": "a" * 64,
                 "permissions": "644",
-                "offset": "50",  # stale — .part holds 100 bytes
+                "offset": "50",  # stale — .hsync-part holds 100 bytes
                 "mtime": str(int(time.time())),
                 "ctime": str(int(time.time())),
                 "vclock": "",
@@ -455,12 +455,12 @@ class TestLANResumableUpload:
             body = resp.json()
             assert body["offset"] == 100
             assert body["remaining"] == 100
-            # The .part survives for the follow-up resume attempt.
+            # The .hsync-part survives for the follow-up resume attempt.
             assert part_file.exists()
             assert part_file.stat().st_size == 100
 
     def test_resume_without_part_resyncs_to_zero(self, server, tmp_path, config):
-        """offset>0 with no .part is a stale probe too: 202 offset 0, not a
+        """offset>0 with no .hsync-part is a stale probe too: 202 offset 0, not a
         permanent 400 (the peer re-probes and starts fresh or finds the file
         already complete)."""
         import requests
@@ -488,7 +488,7 @@ class TestLANResumableUpload:
             assert body["remaining"] == 200
 
     def test_concurrent_uploads_of_the_same_path_are_serialized(self, server, tmp_path, config):
-        """Two uploads of one path cannot append to the same .part at once.
+        """Two uploads of one path cannot append to the same .hsync-part at once.
 
         A duplicate trigger (watcher + full sync racing the master) would give
         the second writer a stale offset; the per-path lock serializes them so
@@ -568,7 +568,7 @@ class TestUploadStatusEdgeCases:
         import requests
 
         _, port = server
-        (tmp_path / "resume.bin.part").write_bytes(b"0123456789")
+        (tmp_path / "resume.bin.hsync-part").write_bytes(b"0123456789")
 
         with patch("hsync_client.p2p.endpoints.core.CONFIG", config):
             response = requests.get(
@@ -588,7 +588,7 @@ class TestUploadStatusEdgeCases:
         import requests
 
         _, port = server
-        part = tmp_path / "too-big.bin.part"
+        part = tmp_path / "too-big.bin.hsync-part"
         part.write_bytes(b"x" * 200)
 
         with patch("hsync_client.p2p.endpoints.core.CONFIG", config):
@@ -618,7 +618,7 @@ class TestUploadStatusEdgeCases:
         import requests
 
         _, port = server
-        (tmp_path / "resume.bin.part").write_bytes(b"0123456789")
+        (tmp_path / "resume.bin.hsync-part").write_bytes(b"0123456789")
 
         with patch("hsync_client.p2p.endpoints.core.CONFIG", config):
             response = requests.get(

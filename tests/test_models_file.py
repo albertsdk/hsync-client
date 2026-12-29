@@ -44,10 +44,9 @@ class TestIsHiddenFile:
         assert is_hidden_file("file.txt~") is True
         assert is_hidden_file("/path/file~") is True
 
-    def test_vim_temp(self):
-        """Vim temporary file 4913 is hidden."""
-        assert is_hidden_file("4913") is True
-        assert is_hidden_file("/path/4913") is True
+    def test_a_numeric_name_is_an_ordinary_file(self):
+        assert is_hidden_file("4913") is False
+        assert is_hidden_file("/path/4913") is False
 
     def test_vim_swap(self):
         """Vim swap files are hidden, but only as dotfiles (`.file.swp`).
@@ -64,15 +63,12 @@ class TestIsHiddenFile:
         """LibreOffice lock files are hidden."""
         assert is_hidden_file(".~lock.document.odt#") is True
 
-    def test_backup_extensions(self):
-        """Common backup extensions are hidden."""
-        assert is_hidden_file("file.bak") is True
+    def test_tmp_is_hidden(self):
         assert is_hidden_file("file.tmp") is True
-        assert is_hidden_file("file.temp") is True
 
-    def test_timestamped_backup(self):
-        """Timestamped backup files are hidden."""
-        assert is_hidden_file("file-2024-01-15-143022") is True
+    def test_backup_copies_are_synced(self):
+        for name in ("file.bak", "file.temp", "file-2024-01-15-143022"):
+            assert is_hidden_file(name) is False
 
     def test_regular_files(self):
         """Regular files are not hidden."""
@@ -89,8 +85,8 @@ class TestIsHiddenFile:
 
     def test_partial_files_are_hidden(self):
         """In-progress transfer artifacts are always hidden."""
-        assert is_hidden_file("document.txt.part") is True
-        assert is_hidden_file("document.txt.delta.part") is True
+        assert is_hidden_file("document.txt.hsync-part") is True
+        assert is_hidden_file("document.txt.delta.hsync-part") is True
 
 
 class TestFileParseTime:

@@ -2,7 +2,7 @@
 # Copyright (c) 2025 Alberto Basso
 """Offline deletion planning and application."""
 
-import threading
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -10,6 +10,7 @@ from typing import cast
 
 from hsync_common.models.file import (
     File,
+    is_hidden_file,
 )
 from hsync_common.models.symlink import Symlink
 from hsync_common.models.sync_action import SyncAction, SyncActionName
@@ -28,6 +29,13 @@ from hsync_client.runtime.errors import ConflictCopyError
 from hsync_client.state import sync_state
 from hsync_client.sync import paths
 from hsync_client.sync.collisions import _raw_entry_relpath
+from hsync_client.sync.deletion_guard import (
+    consume_override,
+    held,
+    hold,
+    limit_reason,
+    report_held,
+)
 from hsync_client.sync.failures import should_skip_download
 from hsync_client.sync.listings import (
     DiskSnapshot,
@@ -48,95 +56,79 @@ from hsync_client.telemetry.events import (
     emit_event,
 )
 
-# One-shot lift of the outgoing emptied-folder rule (ADR-0015). The guard cannot
-# derive the one fact it needs — an unmounted drive and an intentional wipe look
-# identical on disk — so the operator supplies it: `--no-mass-delete-guard`
-# disables the whole guard for the run, this lifts the always-suspect rule once.
-# Armed by the desktop confirmation (stdin ``ALLOW_EMPTY_FOLDER_DELETION``) and
-# consumed by the pass that would otherwise be blocked, so a second incident asks
-# again instead of inheriting the first answer.
-_emptied_deletion_override_lock = threading.Lock()
-_emptied_deletion_override_armed = False
-
-
-def allow_empty_folder_deletion_once() -> None:
-    """Lift the outgoing emptied-folder guard for the next pass that trips it.
-
-    Consumers: the stdin command handler in
-    ``hsync_client.sync.preview._with_stdin_commands`` (the desktop's explicit
-    confirmation) and the tests of :func:`mint_missing_base_deletions`. A CLI
-    run without a command channel uses ``--no-mass-delete-guard`` instead.
-    """
-    global _emptied_deletion_override_armed
-    with _emptied_deletion_override_lock:
-        _emptied_deletion_override_armed = True
-
-
-def _consume_emptied_deletion_override() -> bool:
-    """Take the armed override: True exactly once per confirmation."""
-    global _emptied_deletion_override_armed
-    with _emptied_deletion_override_lock:
-        armed = _emptied_deletion_override_armed
-        _emptied_deletion_override_armed = False
-    return armed
-
 
 def _mass_deletion_blocked(
-    delete_count: int,
-    population: int,
-    observed: int,
-    *,
-    side: str,
-    emptied_only: bool = False,
+    delete_count: int, population: int, observed: int, *, side: str
 ) -> tuple[bool, str]:
-    """
-    Decide whether a batch of deletions looks like an accidental mass wipe.
-
-    A master that transiently exposes an empty or wrong bucket must not be able
-    to delete valid local data in a single reconciliation cycle; symmetrically, a
-    folder whose own content vanished (an unmounted drive, a revoked permission)
-    must not push that loss to the other devices. The guard trips when the side
-    driving the deletions exposes 0 files while the population still has some
-    (always suspect), or when the deletions exceed the configured absolute count
-    or percentage. When disabled via config the guard never trips.
+    """Judge one batch of deletions against the guard (ADR-0015).
 
     Args:
-        delete_count: Number of deletions this batch would apply.
+        delete_count: Number of deletions this batch would apply or send.
         population: The files being reconciled (local files before deletion, or
             the files the folder tracks for the outgoing side).
         observed: The files the deleting side exposes (the master's listing, or
-            the folder's on-disk snapshot).
+            the tracked files still on disk).
         side: ``"local"`` (deletions on this device) or ``"remote"`` (deletions
-            this device sends to the others); changes the empty-side reason only.
-        emptied_only: Judge only the always-suspect emptied side, ignoring the
-            count and percentage limits. The outgoing side uses it because an
-            offline removal cannot be told from an offline edit (see
-            :func:`mint_missing_base_deletions`).
+            this device sends to the others).
 
     Returns:
         A ``(blocked, reason)`` tuple; ``reason`` is empty when not blocked.
     """
     if not paths.CONFIG.get("MASS_DELETE_GUARD", True) or delete_count == 0:
         return False, ""
-
     if observed == 0 and population > 0:
         if side == "remote":
             return True, "the local folder is empty while it still tracks files"
         return True, "master exposes an empty bucket"
+    reason = limit_reason(paths.CONFIG, delete_count, population)
+    return bool(reason), reason
 
-    if emptied_only:
-        return False, ""
 
-    threshold = paths.CONFIG.get("MASS_DELETE_THRESHOLD", 0)
-    if threshold and delete_count >= threshold:
-        return True, f"{delete_count} deletions reach the absolute threshold ({threshold})"
+def _deleted_count(plan: "OfflineDeletionPlan") -> int:
+    """How many of the planned markers are deletions rather than moves.
 
-    percent = paths.CONFIG.get("MASS_DELETE_PERCENT", 0)
-    if percent and population > 0 and (delete_count / population) * 100 >= percent:
-        where = "tracked files" if side == "remote" else "local files"
-        return True, f"{delete_count}/{population} deletions reach {percent}% of {where}"
+    A tracked path that is gone while a new file holds the same bytes was
+    renamed. The new files are hashed only when the batch would otherwise be over
+    the limits.
+    """
+    if not limit_reason(paths.CONFIG, len(plan.entries), plan.tracked):
+        return len(plan.entries)
+    bucket = paths.CONFIG["LOCAL_BUCKET"]
+    tracked = {key for key, _hash, _clock in sync_state.iter_merge_bases()}
+    wanted = Counter(base_hash for _key, base_hash, _clock in plan.entries if base_hash)
+    moved = 0
+    for path in plan.disk.paths:
+        rel = relpath_in_bucket(path, bucket)
+        if not wanted or not rel or tombstone_key(rel) in tracked or is_hidden_file(path):
+            continue
+        file = File.get(path)
+        if file is not None and wanted[file.sha256sum or ""] > 0:
+            wanted[file.sha256sum or ""] -= 1
+            moved += 1
+    return len(plan.entries) - moved
 
-    return False, ""
+
+def offline_guard_verdict(plan: "OfflineDeletionPlan") -> tuple[str | None, str]:
+    """Judge the offline deletions: ``(None | "emptied" | "held", reason)``.
+
+    ``"emptied"`` (no tracked file is left: an unmounted drive looks like this)
+    stops the whole cycle. ``"held"`` pauses only the deletions. Read-only, so
+    the preview reports exactly what the run would do.
+    """
+    if not paths.CONFIG.get("MASS_DELETE_GUARD", True) or not plan.entries:
+        return None, ""
+    blocked, reason = _mass_deletion_blocked(
+        len(plan.entries), plan.tracked, plan.present, side="remote"
+    )
+    if plan.present == 0 and plan.tracked > 0:
+        return "emptied", reason
+    waiting = held("remote")
+    if any(key in waiting for key, _hash, _clock in plan.entries):
+        return "held", "a deletion batch is waiting for confirmation"
+    if not blocked:
+        return None, ""
+    reason = limit_reason(paths.CONFIG, _deleted_count(plan), plan.tracked)
+    return ("held", reason) if reason else (None, "")
 
 
 @dataclass(frozen=True)
@@ -260,71 +252,43 @@ def plan_offline_deletions(remote_files: list[dict] | None = None) -> OfflineDel
 
 def mint_missing_base_deletions(
     remote_files: list[dict] | None = None,
-) -> tuple[DiskSnapshot, bool, bool]:
-    """Record the plan's markers, unless the deletion policy or a guard forbids it.
+) -> tuple[DiskSnapshot, bool, str | None]:
+    """Record the plan's markers, unless the deletion policy or the guard forbids it.
 
     ``keep`` never records a deletion: a file the user removed on this device
     must not become a marker that makes the peers delete their copy (the live
     watcher already returns before recording one).
 
-    The outgoing side of the mass-deletion guard (ADR-0015) stops a folder that
-    emptied itself. A trip aborts the caller's cycle and keeps the merge bases, so
-    the next one re-evaluates instead of downloading the copies back. The one
-    signal the disk cannot provide — "I removed this content on purpose" — arrives
-    as the one-shot override armed by :func:`allow_empty_folder_deletion_once`.
+    A batch the guard rejects records nothing and is held
+    (``hsync_client.sync.deletion_guard``): the caller keeps the merge bases, so
+    the deletions are still known, and must not fetch the held files back. The
+    operator's one-shot confirmation lets the next pass through.
 
     Returns:
-        ``(disk, minted, guard_tripped)``: the ignore-agnostic on-disk
-        snapshot (the caller's merge-base retention input), whether anything was
-        recorded, and whether the outgoing guard stopped the recording.
+        ``(disk, minted, verdict)``: the ignore-agnostic on-disk snapshot (the
+        caller's merge-base retention input), whether anything was recorded, and
+        the :func:`offline_guard_verdict` that kept the batch from being recorded.
 
     Consumers: ``hsync_client.sync.deletions._reconcile_tombstones`` (sync cycle) and
     ``hsync_client.p2p.master_maintenance.local_reconcile`` (serving-role pass).
     """
     plan = plan_offline_deletions(remote_files)
     if not plan.has_deletions or deletions_are_kept(paths.CONFIG):
-        return plan.disk, False, False
+        hold("remote", {})
+        return plan.disk, False, None
 
-    # The offline-detected removals pass only the guard's always-suspect rule
-    # (ADR-0015): a folder that still tracks files while its disk holds none is an
-    # unmounted drive, never a user intent. The count and percentage limits are
-    # left to the incoming side, where a deletion cannot be told from a
-    # modification: offline, an edited file looks exactly like a removed one, and
-    # in a small folder one edit would otherwise read as "50% deleted" and stall
-    # every cycle.
-    # Population and observed are both about *tracked* files (merge bases): they
-    # exist even when an unmounted drive's mount point also holds something else
-    # (a lost+found, a marker), so "this folder's tracked files are all gone" is
-    # judged against what the folder knows, not against whatever the mount point
-    # happens to contain.
-    blocked, reason = _mass_deletion_blocked(
-        len(plan.entries), plan.tracked, plan.present, side="remote", emptied_only=True
-    )
-    if blocked and _consume_emptied_deletion_override():
-        # The operator confirmed the wipe. The rule exists to catch a folder that
-        # emptied itself, and this is exactly that case — the markers now travel
-        # as the deletion that was asked for, once.
+    verdict, reason = offline_guard_verdict(plan)
+    if verdict and consume_override():
         log.warning(
-            f"{ActionLabel.GUARD} Applying {len(plan.entries)} offline deletion(s) "
-            f"despite the emptied-folder guard ({reason}): confirmed by the operator"
+            f"{ActionLabel.GUARD} Sending {len(plan.entries)} offline deletion(s) "
+            f"despite the guard ({reason}): confirmed by the operator"
         )
-        blocked = False
-    if blocked:
-        log.warning(
-            f"{ActionLabel.GUARD} Mass-deletion guard tripped ({reason}); "
-            f"not sending {len(plan.entries)} offline deletion(s) to the other devices. "
-            "Nothing was changed: restore the folder (remount the drive) or, if the "
-            "removal was intentional, confirm it in the hsync-desktop window (problems "
-            "badge) or rerun with --no-mass-delete-guard"
-        )
-        emit_event(
-            UiEventName.sync_paused,
-            reason=reason,
-            deletes=len(plan.entries),
-            local=plan.tracked,
-            side="remote",
-        )
-        return plan.disk, False, True
+        verdict = None
+    if verdict:
+        hold("remote", {key: base_hash for key, base_hash, _clock in plan.entries})
+        report_held("remote", reason, len(plan.entries), plan.tracked)
+        return plan.disk, False, verdict
+    hold("remote", {})
 
     from hsync_client.state.tombstones import flush as flush_tombstones
     from hsync_client.state.tombstones import record_deletions_by_key
@@ -340,7 +304,7 @@ def mint_missing_base_deletions(
     # One store resolution, one counter write and one SQLite transaction for the
     # whole bulk mint instead of one per marker.
     flush_tombstones()
-    return plan.disk, True, False
+    return plan.disk, True, None
 
 
 def simulate_cycle_tombstones(
@@ -379,12 +343,12 @@ def simulate_cycle_tombstones(
 
 def _reconcile_tombstones(
     remote_files: list[dict] | None = None,
-) -> tuple[DiskSnapshot, dict[str, dict], bool]:
+) -> tuple[DiskSnapshot, dict[str, dict], str | None]:
     """Merge remote deletion markers, mint offline-deletion markers, push the union.
 
     Returns the ignore-agnostic on-disk snapshot (used by merge-base
-    retention), the merged marker payload the reconciliation consumes, and
-    whether the outgoing mass-deletion guard stopped the mint.
+    retention), the merged marker payload the reconciliation consumes, and the
+    guard's verdict when the offline deletions were not recorded.
 
     The mint itself lives in :func:`mint_missing_base_deletions`, which the
     serving role's local pass calls without a remote listing. ``remote_files``
@@ -407,14 +371,75 @@ def _reconcile_tombstones(
     push_tombstones_remote(union)
     tombstones = cast("dict[str, dict]", union)
 
-    disk, minted, guard_tripped = mint_missing_base_deletions(remote_files)
+    disk, minted, verdict = mint_missing_base_deletions(remote_files)
     if minted:
         # Push the union once after the bulk mint: the master only ever consumes
         # the final union, and each push is a full HTTP round-trip.
         union = get_payload()
         push_tombstones_remote(union)
         tombstones = cast("dict[str, dict]", union)
-    return disk, tombstones, guard_tripped
+    return disk, tombstones, verdict
+
+
+def without_held_copies(remote_files: list[dict]) -> list[dict]:
+    """Drop the remote copies of files whose deletion is held here.
+
+    Planning them would download the files back. A copy whose content changed is
+    a newer version and is planned as usual.
+    """
+    waiting = held("remote")
+    if not waiting:
+        return remote_files
+    bucket = paths.CONFIG["LOCAL_BUCKET"]
+    kept = []
+    for entry in remote_files:
+        rel = _raw_entry_relpath(entry, bucket)
+        expected = waiting.get(tombstone_key(rel)) if rel else None
+        if expected is None or expected != str(entry.get("sha256sum") or ""):
+            kept.append(entry)
+    return kept
+
+
+def _held_incoming(deletes: list[File]) -> dict[str, str]:
+    """``{key: hash}`` of the local deletions in *deletes*."""
+    bucket = paths.CONFIG["LOCAL_BUCKET"]
+    return {
+        tombstone_key(rel): file.sha256sum or ""
+        for file in deletes
+        if file.filepath and (rel := relpath_in_bucket(file.filepath, bucket))
+    }
+
+
+def _guard_incoming(
+    tombstone_deletes: list[File],
+    guarded_deletes: list[File],
+    local_count: int,
+    remote_count: int,
+) -> tuple[list[File], list[File], bool]:
+    """Apply the guard to the deletions a cycle would apply to this device.
+
+    Returns the tombstone-confirmed and unconfirmed deletions that may run, and
+    whether any were held. The empty-master rule concerns only unconfirmed
+    deletions (a marker proves the removal was intentional); the limits concern
+    every deletion.
+    """
+    incoming = _held_incoming(tombstone_deletes + guarded_deletes)
+    total = len(tombstone_deletes) + len(guarded_deletes)
+    emptied, reason = _mass_deletion_blocked(
+        len(guarded_deletes), local_count, remote_count, side="local"
+    )
+    emptied = emptied and remote_count == 0
+    over = limit_reason(paths.CONFIG, total, local_count)
+    waiting = paths.CONFIG.get("MASS_DELETE_GUARD", True) and incoming.keys() & held("local").keys()
+    if not over and waiting:
+        over = "a deletion batch is waiting for confirmation"
+    if not (emptied or over) or consume_override():
+        hold("local", {})
+        return tombstone_deletes, guarded_deletes, False
+    applied = [] if over else tombstone_deletes
+    hold("local", incoming if over else _held_incoming(guarded_deletes))
+    report_held("local", over or reason, total - len(applied), local_count)
+    return applied, [], True
 
 
 @dataclass(slots=True)
@@ -543,31 +568,9 @@ def _apply_deletions(
         tombstone_deletes = []
         guarded_deletes = []
 
-    # Deletions were already split into tombstone-confirmed (backed by a
-    # deletion marker proving the file was removed elsewhere) and
-    # unconfirmed in the single partition pass above. The mass-deletion
-    # guard must never block a tombstone-confirmed deletion: a tombstone
-    # is positive proof the removal is intentional, so an empty master
-    # bucket is the expected outcome, not a suspect transient state.
-    # Only unconfirmed deletions are subject to the guard.
-    blocked, reason = _mass_deletion_blocked(
-        len(guarded_deletes), len(local_files), len(remote_files), side="local"
+    tombstone_deletes, guarded_deletes, guard_tripped = _guard_incoming(
+        tombstone_deletes, guarded_deletes, len(local_files), len(remote_files)
     )
-    guard_tripped = blocked
-    if blocked:
-        log.warning(
-            f"{ActionLabel.GUARD} Mass-deletion guard tripped ({reason}); "
-            f"skipping {len(guarded_deletes)} unconfirmed deletion(s) this cycle "
-            f"({len(tombstone_deletes)} tombstone-confirmed deletion(s) still applied)"
-        )
-        emit_event(
-            UiEventName.sync_paused,
-            reason=reason,
-            deletes=len(guarded_deletes),
-            local=len(local_files),
-            side="local",
-        )
-        guarded_deletes = []
 
     # Merge the surviving deletions back for execution
     deletes = tombstone_deletes + guarded_deletes

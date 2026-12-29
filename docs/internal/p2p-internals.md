@@ -192,7 +192,7 @@ compression flag and the seeder's advertised capacity. The requester TOFU-pins
 It ranks candidates by predicted transfer cost (`setup + size/bandwidth`) from
 process telemetry, keeps its concurrent reads within each candidate's announced
 capacity, and falls back to the canonical master. Interrupted exact bodies
-retain a `.part` prefix across sources; malformed ranges/totals/source hashes
+retain a `.hsync-part` prefix across sources; malformed ranges/totals/source hashes
 and completed hash failures discard it. Only final master transient failures
 enter the existing retry policy. A peer-originated successful transfer event
 adds `source_cid`; master and delta successes omit it.
@@ -304,8 +304,9 @@ user-facing summary is in [p2p Mode → Security & Pairing](../p2p-mode.md#secur
 The pin store serializes the complete read-modify-write transaction with a
 sibling lock file, reloads while locked, writes a unique same-directory temp,
 fsyncs the file and parent directory, then atomically replaces the JSON store.
-`--p2p-trust` applies to a new master only; source seeders use persistent
-TOFU after source selection.
+`--p2p-trust` decides on a new master; source seeders use persistent TOFU in a
+store of their own after source selection, except under `strict`, which uses only
+devices pinned in the master store.
 
 ```
 ┌──────────────────────────────────────────────────────────────────┐
@@ -353,13 +354,14 @@ TOFU after source selection.
 
 ## API Endpoints
 
-The master exposes HTTP and WebSocket endpoints. All requests carry the shared
-secret (when configured) as a peer token: `Authorization: Bearer <peer token>`,
-derived from the key and the master's certificate (the key itself is never
-sent). The listener accepts TLS 1.3 only. With
-no key, read endpoints remain available but filesystem mutations return `403`
-unless `HSYNC_P2P_ALLOW_UNAUTHENTICATED_WRITES=true` or the equivalent CLI
-opt-in was used. TTY state does not authorize writes.
+The master exposes HTTP and WebSocket endpoints. With a shared secret, both ends
+first prove it (`POST /api/v1/auth/challenge`, then `/api/v1/auth/session`, see
+[Peer authentication](https://github.com/albertsdk/hsync-common/blob/main/docs/p2p-protocol.md#peer-authentication));
+every other request carries `Authorization: Bearer <session token>` and
+`X-Client-Id`. The listener accepts TLS 1.3 only. With no key, read endpoints
+remain available but filesystem mutations return `403` unless
+`HSYNC_P2P_ALLOW_UNAUTHENTICATED_WRITES=true` or the equivalent CLI opt-in was
+used. TTY state does not authorize writes.
 
 ### HTTP API
 
@@ -394,7 +396,7 @@ REST data plane (single HTTPS/WSS listener):
 
 ```http
 GET /api/v1/buckets/photos/files HTTP/1.1
-Authorization: Bearer <peer token>
+Authorization: Bearer <session token>
 ```
 
 **Response:**
@@ -416,7 +418,7 @@ Authorization: Bearer <peer token>
 
 ```http
 GET /api/v1/buckets/photos/files/download?filename=vacation/photo1.jpg HTTP/1.1
-Authorization: Bearer <peer token>
+Authorization: Bearer <session token>
 ```
 
 > **Compression**: when compression is enabled, eligible files are served with
@@ -437,7 +439,7 @@ return `405`.
 > `src`/`dst`, upload `path` + filename) are validated and confined to the
 > bucket root; traversal (`..`), absolute paths, backslashes and internal
 > engine files (`.hsyncignore`, `.hsyncfolder`, leftover `.hsyncstate` /
-> `.hsynctombstones`, `*.part`)
+> `.hsynctombstones`, `*.hsync-part`)
 > are rejected.
 
 ### Upload File
@@ -446,7 +448,7 @@ The `cid` form field identifies the originating peer. The master uses it to tag
 the resulting filesystem event so that the sender can discard the echo.
 
 The `sha256sum` form field is **mandatory**: the master verifies the received
-bytes against it before atomically renaming the `.part` file over the
+bytes against it before atomically renaming the `.hsync-part` file over the
 destination, and rejects the upload (400) on mismatch. For compressed uploads
 (`compressed=true`) the `size` field is also mandatory and the decompressed
 bytes are capped at it (anti decompression-bomb). Peer-supplied paths are
@@ -454,7 +456,7 @@ validated and confined to the bucket, and far-future mtimes are clamped.
 
 ```http
 POST /api/v1/buckets/photos/files HTTP/1.1
-Authorization: Bearer <peer token>
+Authorization: Bearer <session token>
 Content-Type: multipart/form-data; boundary=...
 
 --boundary
@@ -487,14 +489,14 @@ The `cid` query parameter identifies the originating peer.
 
 ```http
 DELETE /api/v1/buckets/photos/files?path=vacation/photo2.jpg&cid=client123 HTTP/1.1
-Authorization: Bearer <peer token>
+Authorization: Bearer <session token>
 ```
 
 To delete a directory, add `is_dir=true`:
 
 ```http
 DELETE /api/v1/buckets/photos/files?path=vacation&is_dir=true&cid=client123 HTTP/1.1
-Authorization: Bearer <peer token>
+Authorization: Bearer <session token>
 ```
 
 ### Rename File or Directory
@@ -503,7 +505,7 @@ The `cid` query parameter identifies the originating peer.
 
 ```http
 PATCH /api/v1/buckets/photos/files?src=vacation/old.jpg&dst=vacation/new.jpg&cid=client123 HTTP/1.1
-Authorization: Bearer <peer token>
+Authorization: Bearer <session token>
 ```
 
 ### WebSocket Event Payload

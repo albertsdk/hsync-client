@@ -7,7 +7,7 @@ from unittest.mock import patch
 import pytest
 
 from hsync_client.p2p.server import P2PServer
-from tests.peer_token import device_peer_auth
+from tests.peer_session import session_headers
 
 from .p2p_helpers import unauth_write_config
 
@@ -208,7 +208,7 @@ class TestLANUploadAbsoluteCap:
             assert response.status_code == 400
             assert "maximum allowed size" in response.text
             assert not (tmp_path / "big.bin").exists()
-            assert not (tmp_path / "big.bin.part").exists()
+            assert not (tmp_path / "big.bin.hsync-part").exists()
 
     def test_upload_without_declared_size_capped(self, server, tmp_path):
         """An uncompressed upload with no declared size is capped too."""
@@ -230,7 +230,7 @@ class TestLANUploadAbsoluteCap:
             assert response.status_code == 400
             assert "maximum allowed size" in response.text
             assert not (tmp_path / "big.bin").exists()
-            assert not (tmp_path / "big.bin.part").exists()
+            assert not (tmp_path / "big.bin.hsync-part").exists()
 
     def test_upload_within_cap_accepted(self, server, tmp_path):
         """An upload under the absolute cap round-trips (cap is not over-eager)."""
@@ -290,7 +290,7 @@ class TestLANUploadCidValidation:
                 "sha256sum": hashlib.sha256(content).hexdigest(),
             },
             files={"file": ("cid.bin", content)},
-            headers=device_peer_auth("secret"),
+            headers=session_headers(),
             timeout=5,
         )
 

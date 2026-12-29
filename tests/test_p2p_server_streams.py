@@ -20,7 +20,6 @@ import requests
 import zstandard as zstd
 from hsync_common.deletions import begin_tree_delete, end_tree_delete
 from hsync_common.protocol.handshake import Capability
-from hsync_common.protocol.peer_auth import peer_bearer
 from hsync_common.protocol.stream_sessions import STREAM_BLOCK_SIZE
 from hsync_common.stream_store import is_stream_staging
 
@@ -34,12 +33,12 @@ from hsync_client.p2p.endpoints.streams import (
 from hsync_client.p2p.peers import get_free_port
 from hsync_client.p2p.server import P2PServer
 from hsync_client.runtime import capabilities
-from hsync_client.runtime.identity import load_or_create_device_identity
 from hsync_client.sync import paths as sync_paths
 from hsync_client.sync.maintenance import _cleanup_partial_files
 
 from .early_transfer_helpers import wait_until
 from .p2p_helpers import _P2P_KEY
+from .peer_session import session_headers
 
 CID = "TestClientX1234567890"
 BLOCK = STREAM_BLOCK_SIZE
@@ -50,9 +49,8 @@ class Peer:
 
     def __init__(self, port: int) -> None:
         self.base = f"http://localhost:{port}/api/v1/buckets/test/files/streams"
-        fingerprint = load_or_create_device_identity().cert_info.fingerprint
-        self.headers = {"Authorization": peer_bearer(_P2P_KEY, fingerprint)}
         self.cid = CID
+        self.headers = session_headers(CID)
 
     def call(self, method: str, suffix: str = "", **kw: Any) -> requests.Response:
         params = {"cid": self.cid} | kw.pop("params", {})
@@ -174,7 +172,7 @@ def test_a_tree_being_deleted_is_closed(peer: Peer, root: Path):
     assert list(root.iterdir()) == []
 
 
-@pytest.mark.parametrize("path", ["../evil", "/etc/evil", "x.part"])
+@pytest.mark.parametrize("path", ["../evil", "/etc/evil", "x.hsync-part"])
 def test_unsafe_paths_are_refused(peer: Peer, root: Path, path: str):
     assert peer.call("POST", json={"path": path}).status_code in {400, 403}
     assert list(root.iterdir()) == []
@@ -197,6 +195,7 @@ def test_limits(peer: Peer, root: Path, config: dict[str, Any]):
 def test_a_session_is_bound_to_its_device(peer: Peer, root: Path):
     stream = peer.open()
     peer.cid = "TestClientY1234567890"
+    peer.headers = session_headers(peer.cid)
     assert peer.write(stream, 0, b"data").status_code == 404
     assert peer.call("DELETE", f"/{stream}").status_code == 404
     peer.headers = {}
@@ -293,7 +292,7 @@ class TestSharedUploads:
     def _read(peer: Peer, read_id: str, what: str, **params: Any) -> requests.Response:
         url = f"{peer.base.removesuffix('/streams')}/stream-reads/{read_id}/{what}"
         params = {"cid": READER} | params
-        return requests.get(url, params=params, headers=peer.headers, timeout=10)
+        return requests.get(url, params=params, headers=session_headers(READER), timeout=10)
 
     def _blocks(self, peer: Peer, read_id: str, offset: int) -> bytes:
         """The blocks at *offset*, once the master has them."""
@@ -330,7 +329,7 @@ class TestSharedUploads:
         assert wait_until(lambda: frames)
         self._blocks(peer, frames[0]["read_id"], 0)
         connection.close()
-        part = root / "clips/film.mkv.part"
+        part = root / "clips/film.mkv.hsync-part"
         assert wait_until(lambda: stream_reads().open_frames(str(root), READER) == [])
         offset = part.stat().st_size
 

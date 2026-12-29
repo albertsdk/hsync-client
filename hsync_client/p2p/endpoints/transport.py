@@ -13,9 +13,7 @@ from concurrent.futures import TimeoutError as FutureTimeoutError
 from aiohttp import web
 from hsync_common.constants import (
     CONTENT_TYPE_JSON,
-    HEADER_CLIENT_ID,
 )
-from hsync_common.ids import is_valid_cid
 from hsync_common.net import normalize_peer_ip
 from loguru import logger as log
 
@@ -234,26 +232,6 @@ class _AiohttpTransport(P2PEndpointMixin):
         except (ConnectionResetError, RuntimeError, TimeoutError):
             response.force_close()
         return response
-
-
-def _admission_key(remote: str, request: web.Request) -> str:
-    """Key the rate/in-flight bucket by peer, not by the relay's loopback address.
-
-    A relayed peer reaches the master through its acceptor's loopback bridge, so
-    every relayed slave shows up as ``127.0.0.1`` and would otherwise share one
-    rate and in-flight bucket — one busy relayed peer could starve the others.
-    Loopback requests are therefore keyed by the peer's claimed CID, taken from
-    the ``cid`` query parameter or the ``X-Client-Id`` header (every P2P request
-    carries the latter, so requests whose URL has no ``cid`` are covered too).
-    Only the local relay acceptor can open a loopback connection, so this does
-    not widen the flood guard beyond a legitimate relayed peer's own claims; a
-    request without a valid CID falls back to the loopback address.
-    """
-    if remote in core._LOOPBACK_ADMISSION_HOSTS:
-        cid = request.query.get("cid") or request.headers.get(HEADER_CLIENT_ID)
-        if isinstance(cid, str) and is_valid_cid(cid):
-            return f"relay:{cid}"
-    return remote
 
 
 def _per_ip_inflight_cap(active_ips: int) -> int:

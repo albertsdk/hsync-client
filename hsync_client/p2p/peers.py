@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2025 Alberto Basso
 
-"""P2P peer registry, staleness and master-election glue (SSOT ``p2p/1``).
+"""P2P peer registry, staleness and master-election glue (SSOT ``p2p/3``).
 
 This module holds the rendezvous-agnostic half of the peer mode: the
 ``PeerManager`` that tracks liveness/staleness and runs the election (ordering
@@ -22,6 +22,7 @@ import socket
 import threading
 import time
 from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from hsync_common.protocol.p2p import (
@@ -31,6 +32,7 @@ from hsync_common.protocol.p2p import (
     election_sort_key,
     rank_election_candidates,
 )
+from hsync_common.protocol.peer_auth import ElectionState
 from loguru import logger as log
 
 from hsync_client.config.constants import (
@@ -112,6 +114,21 @@ def dial_candidates(
     return tuple(local) + tuple(remote)
 
 
+# How long this node holds back its own claim for peers not yet verified.
+FIRST_PROOF_GRACE_S = 10.0
+# How long a proof outlives a peer that stops answering re-verification.
+PROOF_MAX_AGE_S = 90.0
+
+
+@dataclass(frozen=True, slots=True)
+class _Proof:
+    """A peer proved the group key for *fingerprint* and stated *state*."""
+
+    fingerprint: str
+    state: ElectionState
+    proven_at: float
+
+
 class PeerManager:
     """
     Manages discovered peers and master election.
@@ -137,6 +154,7 @@ class PeerManager:
         local_address: str | None = None,
         local_addresses: Iterable[str] | None = None,
         peer_timeout: float = PEER_TIMEOUT,
+        require_proof: bool = False,
     ) -> None:
         """
         Initialize the peer manager.
@@ -163,6 +181,10 @@ class PeerManager:
                 A peer whose heartbeat has not been seen within this window
                 is considered dead and excluded from election. Defaults to
                 ``PEER_TIMEOUT`` (honours ``HSYNC_PEER_TIMEOUT``).
+            require_proof: A group key is configured: a remote peer counts in
+                the election only once it proved the key
+                (:meth:`record_proof`), and with the election inputs of that
+                proof rather than the advertised ones.
         """
         self._local_cid = local_cid
         self._bucket = bucket
@@ -180,6 +202,14 @@ class PeerManager:
         if local_address:
             self._local_addresses.add(local_address)
         self._peer_timeout = peer_timeout
+        self._require_proof = require_proof
+        # CID -> the latest proof of the group key, for one certificate.
+        self._proofs: dict[str, _Proof] = {}
+        # CIDs whose first proof is being sought, and until when this node
+        # holds back its own claim for them.
+        self._first_probes: set[str] = set()
+        self._probe_grace_until = 0.0
+        self._request_proof: Callable[[Peer], None] | None = None
         self._peers: dict[str, Peer] = {}
         # CID -> monotonic deadline of a peer that announced its departure
         # (``depart_peer``); add_peer ignores it until the deadline.
@@ -367,7 +397,106 @@ class PeerManager:
         """
         return self._group == peer_group
 
+    # -- Proof of the group key ----------------------------------------------
+
+    def set_proof_requester(self, requester: Callable[[Peer], None] | None) -> None:
+        """Install who seeks proofs, and ask for every peer already known."""
+        self._request_proof = requester
+        self._request_proofs()
+
+    def _request_proofs(self) -> None:
+        requester = self._request_proof
+        if requester is None:
+            return
+        with self._lock:
+            peers = [replace(peer) for peer in self._peers.values()]
+        for peer in peers:
+            requester(peer)
+
+    def local_election_state(self) -> ElectionState:
+        """This node's election inputs, as it states them to an authenticating peer."""
+        with self._lock:
+            return ElectionState(
+                server_ready=self._local_server_ready,
+                epoch=self._epoch,
+                prefer_master=self._prefer_master,
+                never_master=self._never_master or not self._master_candidacy,
+                inbound=self._local_inbound,
+                sync_direction=self._sync_direction,
+            )
+
+    def probe_started(self, cid: str) -> None:
+        """A proof of *cid* is being sought."""
+        with self._lock:
+            if cid in self._proofs:
+                return
+            if not self._first_probes:
+                self._probe_grace_until = time.monotonic() + FIRST_PROOF_GRACE_S
+            self._first_probes.add(cid)
+
+    def record_proof(self, peer: Peer, state: ElectionState) -> None:
+        """*peer* proved the group key for its certificate and stated *state*."""
+        fingerprint = peer.cert_fingerprint
+        if fingerprint is None:
+            return
+        with self._lock:
+            self._first_probes.discard(peer.cid)
+            self._proofs[peer.cid] = _Proof(fingerprint, state, time.monotonic())
+            self._highest_term = max(self._highest_term, state.epoch)
+            existing = self._peers.get(peer.cid)
+            if existing is not None and existing.cert_fingerprint != fingerprint:
+                # The record followed an unproven certificate: the proven wins.
+                peer.evidence = existing.evidence
+                self._peers[peer.cid] = peer
+            self._elect_master()
+            self._signal_change()
+
+    def probe_failed(self, cid: str, fingerprint: str, *, rejected: bool) -> None:
+        """No proof from *cid* on *fingerprint*.
+
+        A peer that answered without proving the key loses its standing at once;
+        one that did not answer keeps it for :data:`PROOF_MAX_AGE_S`.
+        """
+        with self._lock:
+            self._first_probes.discard(cid)
+            proof = self._proofs.get(cid)
+            if (
+                proof is not None
+                and proof.fingerprint == fingerprint
+                and (rejected or time.monotonic() - proof.proven_at > PROOF_MAX_AGE_S)
+            ):
+                del self._proofs[cid]
+            self._elect_master()
+            self._signal_change()
+
     def add_peer(self, peer: Peer, source: str = HEARTBEAT_SOURCE) -> bool:
+        """Record an advertisement of *peer* and seek its proof when one is due.
+
+        Returns what :meth:`_record_peer` returns.
+        """
+        with self._lock:
+            proof = self._proofs.get(peer.cid)
+        if (
+            proof is not None
+            and peer.cert_fingerprint != proof.fingerprint
+            and self._is_group_compatible(peer.group)
+            and peer.bucket == self._bucket
+        ):
+            # Another certificate claims a proven CID: it must prove itself
+            # before it replaces the record.
+            if self._request_proof is not None:
+                self._request_proof(replace(peer))
+            return False
+        changed = self._record_peer(peer, source)
+        if self._request_proof is not None:
+            with self._lock:
+                known = self._peers.get(peer.cid)
+                snapshot = replace(known) if known is not None else None
+            if snapshot is not None:
+                self._request_proof(snapshot)
+        return changed
+
+    def _record_peer(self, peer: Peer, source: str) -> bool:
         """Add or update a peer *source* has just observed.
 
         Returns whether *peer* is a member of this share (same bucket and group,
@@ -406,7 +535,9 @@ class PeerManager:
                 return False
             # The mDNS TXT value is free text: keep it inside the wire domain.
             peer.epoch = min(max(peer.epoch, 0), EPOCH_MAX)
-            self._highest_term = max(self._highest_term, peer.epoch)
+            # An advertised term counts only when no proof is required.
+            advertised = 0 if self._require_proof else peer.epoch
+            self._highest_term = max(self._highest_term, advertised)
             existing = self._peers.get(peer.cid)
             if existing is not None:
                 # Only an election-relevant change can alter the master choice;
@@ -595,6 +726,8 @@ class PeerManager:
     def remove_peer(self, cid: str) -> None:
         """Remove a peer by CID."""
         with self._lock:
+            self._proofs.pop(cid, None)
+            self._first_probes.discard(cid)
             if cid in self._peers:
                 del self._peers[cid]
                 log.info(f"Peer disconnected: {cid}")
@@ -618,10 +751,15 @@ class PeerManager:
             ``True`` when at least one peer was expired (and the election was
             re-run), ``False`` otherwise.
         """
+        self._request_proofs()
         with self._lock:
             now = time.monotonic()
             sources = tuple(self._sources.values())
             live_cids = self._live_cids_snapshot()
+            if self._first_probes and now >= self._probe_grace_until:
+                # Stop holding the claim for peers that never answered.
+                self._elect_master()
+                self._signal_change()
             stale = [
                 cid
                 for cid, p in self._peers.items()
@@ -632,6 +770,8 @@ class PeerManager:
             for cid in stale:
                 peer = self._peers[cid]
                 del self._peers[cid]
+                self._proofs.pop(cid, None)
+                self._first_probes.discard(cid)
                 log.info(f"Peer timed out: {cid}")
                 # Liveness forensics: an expiry means every source that had seen
                 # the peer stopped holding it — never that a source merely had no
@@ -1041,25 +1181,40 @@ class PeerManager:
                 inbound=self._local_inbound,
             )
         ]
-        candidates.extend(
-            ElectionCandidate(
-                cid=peer.cid,
-                prefer_master=peer.prefer_master,
-                sync_direction=peer.sync_direction,
-                server_ready=peer.server_ready,
-                epoch=peer.epoch,
-                never_master=peer.never_master,
-                inbound=peer.inbound,
+        for peer in self._peers.values():
+            if not self._is_peer_alive_at(peer, now, sources, live_cids):
+                continue
+            stated: Peer | ElectionState = peer
+            if self._require_proof:
+                proof = self._proofs.get(peer.cid)
+                if proof is None or proof.fingerprint != peer.cert_fingerprint:
+                    continue
+                stated = proof.state
+            candidates.append(
+                ElectionCandidate(
+                    cid=peer.cid,
+                    prefer_master=stated.prefer_master,
+                    sync_direction=stated.sync_direction,
+                    server_ready=stated.server_ready,
+                    epoch=stated.epoch,
+                    never_master=stated.never_master,
+                    inbound=stated.inbound,
+                )
             )
-            for peer in self._peers.values()
-            if self._is_peer_alive_at(peer, now, sources, live_cids)
-        )
 
         eligible = self._eligible_master_cid
         if eligible is not None:
             candidates = [candidate for candidate in candidates if candidate.cid == eligible]
         ranked = rank_election_candidates(candidates)
         new_master_cid = ranked[0].cid if ranked else None
+        if (
+            new_master_cid == self._local_cid
+            and not self._local_server_ready
+            and self._first_probes
+            and now < self._probe_grace_until
+        ):
+            # A peer that may already be serving has not been verified yet.
+            new_master_cid = None
 
         self._report_prefer_master_conflicts(ranked)
         self._report_master_takeover(new_master_cid)

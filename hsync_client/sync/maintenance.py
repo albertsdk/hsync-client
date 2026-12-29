@@ -11,6 +11,7 @@ from hsync_common.constants import (
 )
 from hsync_common.disk import check_free_space
 from hsync_common.format import format_bytes
+from hsync_common.models.dir import is_hidden_dir
 from hsync_common.models.file import (
     is_partial_file,
 )
@@ -157,14 +158,15 @@ def _warn_disk_reserve(local_bucket: str) -> None:
 
 def _cleanup_partial_files() -> int:
     """
-    Clean up incomplete .part files from previous interrupted downloads.
+    Remove the leftovers of interrupted transfers.
 
-    This is called at the start of each sync to remove any leftover
-    partial files that may have been left behind by interrupted downloads.
+    This is called at the start of each sync. Only names in the HSYNC artifact
+    namespace (``PARTIAL_DOWNLOAD_SUFFIX``) are removed, and ignored directories
+    are never entered.
 
     Artifacts currently being written by a live transfer are skipped: inbound
     downloads (P2P fan-out, remote event loop) run outside the sync cycle that
-    owns this sweep, so without the check the sweep would delete the ``.part``
+    owns this sweep, so without the check the sweep would delete the artifact
     of a stream in flight — the transfer then fails at its final atomic rename
     (logged as "Error saving file", no retry) and the path stays unsynced until
     the next cycle.
@@ -175,7 +177,8 @@ def _cleanup_partial_files() -> int:
     removed_count = 0
     local_bucket = paths.CONFIG["LOCAL_BUCKET"]
 
-    for root, _dirs, files in walk(local_bucket):
+    for root, dirs, files in walk(local_bucket):
+        dirs[:] = [d for d in dirs if not is_hidden_dir(os.path.join(root, d))]
         for file in files:
             if is_partial_file(file):
                 partial_path = os.path.join(root, file)

@@ -87,7 +87,7 @@ automation is covered in [Scheduling & Automation](docs/scheduling.md).
 | --- | --- | --- |
 | ⚡ | **Real-time, or once** | A filesystem watcher starts a transfer when a file is saved; `--once` runs a single cycle with a documented exit code for cron, systemd timers, and CI. |
 | 🔍 | **Dry run and ignore rules** | `-n` prints the plan, one line per pending action, and writes nothing; `.hsyncignore` rules keep files out of the sync. |
-| 🛡️ | **Mass-deletion guard** | A cycle that would delete too many files pauses those deletions. A folder that lost every file, such as an unmounted drive, stops the sync until you confirm. |
+| 🛡️ | **Mass-deletion guard** | A large batch of deletions, incoming or outgoing, waits for your confirmation. A folder that lost every file, such as an unmounted drive, stops the sync until you confirm. |
 | ♻️ | **Local trash** | Files a sync deletes are kept on the device and can be restored with `hsync trash`. |
 | ⚖️ | **Causal conflict handling** | Vector clocks decide what changed where. When two devices edit the same file, the losing version is kept as a conflict copy. |
 | 🎬 | **Early transfer** | With `--early-transfer`, large new files such as recordings and exports are copied while they are still being written, and appear on other devices only when complete. Off by default; enable it on every device that should send or receive early. See [Early transfer](docs/configuration.md#early-transfer-of-large-files). |

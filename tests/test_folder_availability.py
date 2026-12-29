@@ -155,10 +155,10 @@ class TestOutgoingDeletionGuard:
         _cleanup()
 
     def test_a_partial_offline_removal_still_converges(self, tmp_path):
-        """Only an emptied folder is judged: a partial removal is the user's own."""
+        """A partial removal under the limits is the user's own."""
         bucket = tmp_path / "drive"
         bucket.mkdir()
-        cfg = _cfg(bucket, MASS_DELETE_THRESHOLD=1)
+        cfg = _cfg(bucket, MASS_DELETE_THRESHOLD=2)
         _track(bucket, "a.txt", cfg)
         (bucket / "keep.txt").write_bytes(b"keep")
         info = File.get(str(bucket / "keep.txt"))
@@ -172,6 +172,28 @@ class TestOutgoingDeletionGuard:
         assert result.guard_tripped is False
         record.assert_called_once()
         assert [name for name, _ in events if name == UiEventName.sync_paused] == []
+        _cleanup()
+
+    def test_a_partial_offline_removal_at_the_limit_is_held(self, tmp_path):
+        """The limits judge the removals this device would send."""
+        bucket = tmp_path / "drive"
+        bucket.mkdir()
+        cfg = _cfg(bucket, MASS_DELETE_THRESHOLD=1)
+        _track(bucket, "a.txt", cfg)
+        (bucket / "keep.txt").write_bytes(b"keep")
+        info = File.get(str(bucket / "keep.txt"))
+        assert info is not None
+        with patch("hsync_client.state.backend.CONFIG", cfg):
+            sync_state.record_base(str(bucket / "keep.txt"), info.sha256sum or "ab" * 32)
+
+        events: list[tuple[str, dict]] = []
+        result, record = _run_sync(cfg, events=events)
+
+        assert result.guard_tripped is True
+        record.assert_not_called()
+        assert [data["side"] for name, data in events if name == UiEventName.sync_paused] == [
+            "remote"
+        ]
         _cleanup()
 
     def test_a_disabled_guard_mints_the_markers(self, tmp_path):

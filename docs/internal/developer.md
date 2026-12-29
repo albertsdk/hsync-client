@@ -155,7 +155,7 @@ seeder read cap) with `bench/bench_p2p_peer_transfer.py` /
   a regular file part — neither the source nor the compressed payload is
   ever fully resident in RAM.
 - **Fused/incremental SHA-256**: the client hashes downloads while
-  streaming (resumed downloads ingest the `.part` prefix into the hasher
+  streaming (resumed downloads ingest the `.hsync-part` prefix into the hasher
   first) and the server hashes uploads during the copy loop — no second
   full read of the file after the write in either direction.
 - **256 KiB I/O chunks** on the upload/download streaming loops (matching

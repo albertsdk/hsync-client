@@ -434,6 +434,11 @@ effective local clock is positive proof that the local copy is a stale
 ancestor, so the file is deleted instead of being resurrected. The deletion
 **timestamp is never consulted** for the decision.
 
+A folder deletion received live carries the list of files the sender knew under
+it (`src.files`, see the protocol document). Only a file the list covers, same
+content or an older version, is removed; unlisted files, newer ones and files
+your ignore rules protect stay, together with their folders.
+
 | Case | Causal verdict | Action |
 |------|----------------|--------|
 | Tombstone clock **dominates** local clock | Local copy is a stale ancestor | Delete locally (even with an older timestamp) |

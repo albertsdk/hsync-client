@@ -14,7 +14,7 @@ from time import time
 from typing import TYPE_CHECKING
 
 from hsync_common.endpoint import build_url
-from hsync_common.models.dir import is_hidden_dir
+from hsync_common.models.dir import Dir, is_hidden_dir
 from hsync_common.models.event import Event, EventName
 from hsync_common.models.file import (
     File,
@@ -77,6 +77,7 @@ from hsync_client.sync.delete_coalescer import (
     covered_by_deleted_ancestor_fn,
     split_stale_deletes,
 )
+from hsync_client.sync.deletion_live import live_batch_held_for
 from hsync_client.sync.file_event_handler import (
     MODIFIED_DEBOUNCE_INTERVAL,
     SUPPORTS_ON_CLOSED,
@@ -90,6 +91,7 @@ from hsync_client.sync.file_event_handler import (
 )
 from hsync_client.sync.inbound_echo import InboundEchoes, TtlMap, rename_descendant_match
 from hsync_client.sync.paths import _parse_advertised_version
+from hsync_client.sync.tree_delete import deleted_entries, split_oversize
 from hsync_client.telemetry.events import UiEventName, emit_event
 from hsync_client.transfer.early_transfer import early_transfers
 from hsync_client.transfer.upload_scheduler import PerPathUploadScheduler
@@ -624,13 +626,13 @@ class P2PSlaveFileEventHandler(SubdirScopedEventHandler):
 
     def _is_temp_file(self, filepath: str) -> bool:
         """Check if a file is a temporary file that should be ignored."""
-        # .part files are used during downloads
+        # .hsync-part files are used during downloads
         return is_partial_file(filepath)
 
     def _ignore_watcher_paths(self, *paths: str) -> bool:
         """Whether an event on any of *paths* must not be broadcast back.
 
-        A path we own (an in-flight ``.part`` artifact) or are receiving from
+        A path we own (an in-flight ``.hsync-part`` artifact) or are receiving from
         the master must not echo back as a local change. One predicate so the
         five watcher handlers cannot drift on the suppression policy.
         """
@@ -688,18 +690,21 @@ class P2PSlaveFileEventHandler(SubdirScopedEventHandler):
             params["cid"] = str(own_cid)
         return params
 
-    def _call_master(self, http_fn, suffix: str, params: dict[str, str]):
+    def _call_master(self, http_fn, suffix: str, params: dict[str, str], body: dict | None = None):
         from hsync_client.utils.http import get_ssl_verify
 
         return http_fn(
             self._master_url(suffix),
             params=params,
+            **({} if body is None else {"json": body}),
             headers=request_headers(),
             verify=get_ssl_verify(),
             timeout=30,
         )
 
-    def _call_master_retrying(self, http_fn, suffix: str, params: dict[str, str]):
+    def _call_master_retrying(
+        self, http_fn, suffix: str, params: dict[str, str], body: dict | None = None
+    ):
         """Call the master, re-sending a transiently refused request.
 
         A 5xx/429 is the master shedding load or failing transiently, so the
@@ -716,15 +721,17 @@ class P2PSlaveFileEventHandler(SubdirScopedEventHandler):
             MASTER_MUTATION_RETRY_MAX_WAIT_S,
         )(self._call_master_once)
         try:
-            return retrying(http_fn, suffix, params)
+            return retrying(http_fn, suffix, params, body)
         except _MasterRefusal as refusal:
             return refusal.response
 
-    def _call_master_once(self, http_fn, suffix: str, params: dict[str, str]):
+    def _call_master_once(
+        self, http_fn, suffix: str, params: dict[str, str], body: dict | None = None
+    ):
         """One master call; a transient refusal is raised for the retry policy."""
         from hsync_client.utils.http import parse_retry_after
 
-        response = self._call_master(http_fn, suffix, params)
+        response = self._call_master(http_fn, suffix, params, body)
         code = response.status_code
         if code >= 500 or code == 429:
             raise _MasterRefusal(response, parse_retry_after(response.headers.get("Retry-After")))
@@ -783,7 +790,7 @@ class P2PSlaveFileEventHandler(SubdirScopedEventHandler):
         event itself, so a removed tree produces one ``deleted`` per entry.
         Any path covered by a deleted ancestor directory is folded into that
         ancestor's single ``DELETE`` request (``is_dir=true`` → the master
-        applies ``rmtree``), so a whole tree removal costs ONE message.
+        removes the listed files), so a whole tree removal costs ONE message.
 
         A path re-created inside the window is dropped instead of being sent:
         the DELETE would make the master remove the fresh file — the source
@@ -799,23 +806,44 @@ class P2PSlaveFileEventHandler(SubdirScopedEventHandler):
             return
 
         pending, _stale = split_stale_deletes(pending)
-        if not pending:
+        pending = self.known.expand(pending)
+        # Held (ADR-0015): nothing is recorded or sent, and the next cycle judges
+        # the deletions again from the merge bases.
+        if not pending or live_batch_held_for(pending, runtime.CONFIG):
             return
+        self.known.discard([path for path, _is_directory in pending])
+        covered_by_deleted_ancestor = covered_by_deleted_ancestor_fn(pending)
+        # Read before anything is recorded: see ``deleted_entries``.
+        trees = {
+            path: deleted_entries(path, pending, str(runtime.CONFIG.get("LOCAL_BUCKET", "")))
+            for path, is_directory in pending
+            if is_directory and not covered_by_deleted_ancestor(path)
+        }
         # Directories never carry a marker of their own.
         record_deletions([path for path, is_directory in pending if not is_directory])
-
-        covered_by_deleted_ancestor = covered_by_deleted_ancestor_fn(pending)
 
         for src_path, is_directory in pending:
             if covered_by_deleted_ancestor(src_path):
                 log.debug(f'Folded into ancestor delete (slave): "{src_path}"')
                 continue
             self._start_operation(
-                target=self._delete_on_master,
-                args=(src_path, is_directory),
+                target=self._delete_tree_on_master if is_directory else self._delete_on_master,
+                args=(src_path, trees[src_path]) if is_directory else (src_path, False),
             )
 
-    def _delete_on_master(self, filepath: str, is_dir: bool = False) -> None:
+    def _delete_tree_on_master(self, directory: str, entries: list[File]) -> None:
+        """Ask the master to remove the listed descendants of a removed directory."""
+        sent_first, listed = split_oversize(entries)
+        bucket = str(runtime.CONFIG.get("LOCAL_BUCKET", ""))
+        for entry in sent_first:
+            self._delete_on_master(str(Path(bucket) / str(entry.filepath)))
+        tree = Dir(self._rel_in_bucket(directory))
+        tree.files = listed
+        self._delete_on_master(directory, is_dir=True, body={"files": tree.to_dict()["files"]})
+
+    def _delete_on_master(
+        self, filepath: str, is_dir: bool = False, body: dict | None = None
+    ) -> None:
         """Notify master about a file/directory deletion.
 
         A 5xx is transient by contract (the master could not complete the
@@ -831,7 +859,7 @@ class P2PSlaveFileEventHandler(SubdirScopedEventHandler):
                 path=self._rel_in_bucket(filepath), is_dir=str(is_dir).lower()
             )
             log.info(f'{ActionLabel.LOCAL_DELETE} "{filepath}"')
-            response = self._call_master_retrying(http_delete, REST_FILES_SUFFIX, params)
+            response = self._call_master_retrying(http_delete, REST_FILES_SUFFIX, params, body)
             code = response.status_code
             if code in (200, 204, 404):
                 return
@@ -880,7 +908,7 @@ class P2PSlaveFileEventHandler(SubdirScopedEventHandler):
         """Handle file/directory creation events."""
         src_path = ensure_str_path(event.src_path)
 
-        # Skip temp files (.part files used during downloads) and files we are
+        # Skip temp files (.hsync-part files used during downloads) and files we are
         # receiving from the master (no echo back).
         if self._ignore_watcher_paths(src_path):
             return
@@ -995,7 +1023,7 @@ class P2PSlaveFileEventHandler(SubdirScopedEventHandler):
         """Handle file/directory modification events."""
         src_path = ensure_str_path(event.src_path)
 
-        # Skip temp files (.part files used during downloads) and files we are
+        # Skip temp files (.hsync-part files used during downloads) and files we are
         # receiving from the master (no echo back).
         if self._ignore_watcher_paths(src_path):
             return
@@ -1268,7 +1296,7 @@ class P2PSlaveFileEventHandler(SubdirScopedEventHandler):
 
         src_path = ensure_str_path(event.src_path)
 
-        # Skip temp files (.part files used during downloads) and files we are
+        # Skip temp files (.hsync-part files used during downloads) and files we are
         # receiving from the master (no echo back).
         if self._ignore_watcher_paths(src_path):
             return

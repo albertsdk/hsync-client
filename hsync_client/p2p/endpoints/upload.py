@@ -32,6 +32,7 @@ from hsync_common.hashing import (
     verify_sha256_digest,
 )
 from hsync_common.ids import is_valid_cid
+from hsync_common.ignore import should_skip
 from hsync_common.models.version import decode_wire_vclock
 from hsync_common.path_validation import resolve_within
 from hsync_common.protocol.stream_sessions import STREAM_BLOCK_SIZE
@@ -54,6 +55,7 @@ from hsync_client.p2p.endpoints.core import (
     _first,
 )
 from hsync_client.sync.arbitration import preserve_conflict_copy, record_accepted_version
+from hsync_client.sync.deletion_guard import upload_is_held
 from hsync_client.sync.temporary import (
     temporary_host_direction,
 )
@@ -92,8 +94,30 @@ def _extract_multipart_boundary(content_type: str) -> bytes | None:
     return boundary
 
 
+def _refuse_excluded_or_held(relpath: str, sha256sum: str | None) -> None:
+    """Refuse an upload this device does not accept (answered as 403)."""
+    if should_skip(relpath):
+        raise PermissionError("Excluded by the ignore rules")
+    if upload_is_held(relpath, sha256sum):
+        # The peer still holds a file whose deletion awaits confirmation here.
+        raise PermissionError("Deletion awaiting confirmation")
+
+
 class _PathDeletingError(Exception):
     """An upload targeted a subtree an in-flight recursive delete owns (409)."""
+
+
+class _InsufficientSpaceError(Exception):
+    """The declared file does not fit above the free-space reserve."""
+
+
+def _destination_refusal(error: Exception) -> tuple[int, str, str]:
+    """``(status, message, failure reason)`` of a refused upload destination."""
+    if isinstance(error, _InsufficientSpaceError):
+        log.error(f"Insufficient disk space for upload: {error} MB required")
+        return core.HTTP_INSUFFICIENT_STORAGE, "Insufficient disk space", "insufficient disk space"
+    log.debug(f'[TREE-DELETE] Refused an upload inside an in-flight delete: "{error}"')
+    return core.HTTP_CONFLICT, "Path is being deleted", "path is being deleted"
 
 
 @dataclass
@@ -110,7 +134,7 @@ class _UploadContext:
     # Per-path serialization lock, held for the whole request (see
     # ``_path_lock_for``); released by ``_handle_upload``'s finally block.
     lock: threading.Lock | None = None
-    # When the .part no longer matches the offset the peer probed, the body is
+    # When the .hsync-part no longer matches the offset the peer probed, the body is
     # consumed and discarded and the peer is answered 202 with this true
     # offset so it re-probes and resumes (``None`` = no divergence).
     resync: int | None = None
@@ -123,7 +147,7 @@ class _UploadContext:
     # answer or a committed transfer). The handler's ``finally`` publishes the
     # matching ``transfer_failed`` exactly once.
     fail_reason: str | None = None
-    # The ``.part`` announced to the in-flight registry (``None`` = none open).
+    # The ``.hsync-part`` announced to the in-flight registry (``None`` = none open).
     # Kept apart from ``tmp_path``, which the resume answers clear to keep the
     # artifact: the registration must not outlive the writer either way.
     registered_partial: str | None = None
@@ -134,11 +158,11 @@ class _UploadContext:
     # The bucket-relative path the sender named.
     wire_path: str = ""
     # The body can be continued by a later request (not compressed, not a
-    # receive-only submission), so an interrupted one keeps its ``.part``.
+    # receive-only submission), so an interrupted one keeps its ``.hsync-part``.
     resumable: bool = False
 
 
-# ``.part`` path -> declared SHA-256 of the file its bytes belong to. A sender
+# ``.hsync-part`` path -> declared SHA-256 of the file its bytes belong to. A sender
 # whose file changed since the interruption must start over: appended to the
 # bytes of another version it could only fail the final checksum. In memory
 # only: the leftover sweep removes the parts of a previous process.
@@ -163,7 +187,7 @@ def _path_lock_for(dest_path: str) -> threading.Lock:
     """Return the per-destination lock for *dest_path* (created on demand).
 
     Two uploads of the same path (a duplicate watcher + full-sync trigger, or a
-    retry racing the initial sync) must never append to the same ``.part`` at
+    retry racing the initial sync) must never append to the same ``.hsync-part`` at
     once: the second writer's preflight offset would go stale mid-request and
     the file would be corrupted or rejected. Entries are kept for the process
     lifetime — a bucket is bounded and eviction has a release race — so a
@@ -184,7 +208,7 @@ class _UploadEndpointsMixin(_EndpointHost):
         """Handle GET /api/v1/buckets/{bucket}/files/upload-status.
 
         Reports whether an interrupted upload can be resumed from a partial
-        ``.part`` file, mirroring the central server's endpoint so the same
+        ``.hsync-part`` file, mirroring the central server's endpoint so the same
         client resume logic works in P2P mode.
 
         Query params:
@@ -208,7 +232,7 @@ class _UploadEndpointsMixin(_EndpointHost):
             return
 
         file_path = resolve_within(local_bucket, filename)
-        if file_path is None:
+        if file_path is None or should_skip(filename):
             self._send_error_response(core.HTTP_FORBIDDEN, "Access denied")
             return
 
@@ -254,7 +278,7 @@ class _UploadEndpointsMixin(_EndpointHost):
         """Reject (413) uploads the target filesystem cannot hold."""
         # Size-aware disk space guard: reject before writing if the target
         # filesystem cannot hold the incoming bytes plus the configured reserve,
-        # avoiding a mid-transfer ENOSPC that leaves a .part behind. The rule is
+        # avoiding a mid-transfer ENOSPC that leaves a .hsync-part behind. The rule is
         # shared with the client download path and the server (`check_free_space`).
         space = check_free_space(
             local_bucket or ".",
@@ -314,7 +338,7 @@ class _UploadEndpointsMixin(_EndpointHost):
     ) -> Callable[[bytes], Any]:
         """Let the other devices read a new file while it arrives (ADR-0071).
 
-        Returns the writer of the ``.part``: its bytes land in order, so whatever
+        Returns the writer of the ``.hsync-part``: its bytes land in order, so whatever
         it holds can be read. Without readers it is the file's own ``write``.
         """
         from hsync_client.p2p.endpoints.streams import stream_reads
@@ -389,6 +413,7 @@ class _UploadEndpointsMixin(_EndpointHost):
         dest_path_local = resolve_within(local_bucket, rel_dest)
         if dest_path_local is None:
             raise PermissionError("Access denied")
+        _refuse_excluded_or_held(rel_dest, form_fields.get("sha256sum"))
         if covered_by_tree_delete(dest_path_local):
             # The destination's tree is being removed right now: writing the
             # file would resurrect it inside the remove (see _handle_delete).
@@ -397,23 +422,33 @@ class _UploadEndpointsMixin(_EndpointHost):
 
         ctx.dest_path = dest_path_local
         ctx.wire_path = rel_dest
+        # The request size bounds only the bytes on the wire: a compressed body
+        # lands larger, so the declared file size must fit too.
+        landing = max(0, ctx.declared_size - offset_val)
+        space = check_free_space(
+            local_bucket or ".",
+            reserve_bytes=core.CONFIG.get("MIN_FREE_DISK_SPACE", 0),
+            incoming_bytes=landing,
+        )
+        if space.error is None and not space.ok:
+            raise _InsufficientSpaceError(space.required_mb)
         temporary_receive_only = temporary_host_direction() == "download-only"
         if temporary_receive_only:
-            # Each submission gets its own staging file (never a shared .part),
+            # Each submission gets its own staging file (never a shared .hsync-part),
             # and resume is disabled: a receive-only share publishes a whole new
             # entry or nothing, so a second writer cannot append to the first.
             ctx.tmp_path = f"{dest_path_local}.{uuid.uuid4().hex}{PARTIAL_DOWNLOAD_SUFFIX}"
         else:
             ctx.tmp_path = transfer_sidecar(dest_path_local, PARTIAL_DOWNLOAD_SUFFIX)
         # Announced as in flight: the serving role's local pass sweeps abandoned
-        # ``.part`` artifacts on the resync interval, and this stream's bytes must
+        # ``.hsync-part`` artifacts on the resync interval, and this stream's bytes must
         # survive until it finalizes (a resume keeps them for the peer's next
         # attempt, so the release is the request's ``finally``, not the rename).
         register_inflight_partial(ctx.tmp_path)
         ctx.registered_partial = ctx.tmp_path
         # Serialize per destination path: two concurrent uploads of the same
         # path (a duplicate watcher + full-sync trigger) must not append to the
-        # same .part at once — the second writer's preflight offset would go
+        # same .hsync-part at once — the second writer's preflight offset would go
         # stale mid-request and the file would be corrupted or rejected. Held
         # until the whole request (write + finalize + response) finishes.
         ctx.lock = _path_lock_for(dest_path_local)
@@ -427,7 +462,7 @@ class _UploadEndpointsMixin(_EndpointHost):
         ctx.dest_marker_snapshot = deletion_marker_snapshot(dest_path_local)
 
         # Resumable upload: if offset > 0, append to an existing
-        # .part file whose size must match the declared offset.
+        # .hsync-part file whose size must match the declared offset.
         # Compressed uploads are not resumable (the resumable path
         # never decompresses, mirroring the central server).
         if temporary_receive_only:
@@ -444,18 +479,18 @@ class _UploadEndpointsMixin(_EndpointHost):
                 # Bytes of another version: the peer must restart from zero.
                 current_size = 0
             if current_size != offset_val:
-                # The .part holds a different size than the offset the peer
-                # probed: a duplicate writer appended bytes, or the .part is
+                # The .hsync-part holds a different size than the offset the peer
+                # probed: a duplicate writer appended bytes, or the .hsync-part is
                 # gone (the peer that completed the upload already renamed
                 # it). The master consumes and discards the body, keeps the
-                # .part, and answers 202 with the true offset so the peer
+                # .hsync-part, and answers 202 with the true offset so the peer
                 # re-probes and resumes (or restarts).
                 ctx.resync = current_size
                 raw: IO[bytes] = open(os.devnull, "wb")
             else:
                 raw = open_partial_no_follow(ctx.tmp_path, "ab")
         else:
-            # O_NOFOLLOW where supported: a pre-existing/raced .part symlink
+            # O_NOFOLLOW where supported: a pre-existing/raced .hsync-part symlink
             # must not redirect the streamed write outside the bucket.
             raw = open_partial_no_follow(ctx.tmp_path, "wb")
         if ctx.resync is None and ctx.resumable:
@@ -476,7 +511,7 @@ class _UploadEndpointsMixin(_EndpointHost):
         # Report the bytes landing on disk (decompressed when the peer sent
         # zstd, which is what the file ends up with). A resumed upload starts
         # from the offset already on disk, so the percentage covers the whole
-        # file; an undeclared size throttles by time only. A diverged .part is
+        # file; an undeclared size throttles by time only. A diverged .hsync-part is
         # being discarded, so it reports nothing (the 202 resync answer tells
         # the peer where the file stands).
         resync = ctx.resync is not None
@@ -544,7 +579,7 @@ class _UploadEndpointsMixin(_EndpointHost):
         ctx.raw_file = None
 
     def _keep_interrupted_partial(self, ctx: _UploadContext) -> None:
-        """Keep the ``.part`` of a body whose connection dropped or stalled.
+        """Keep the ``.hsync-part`` of a body whose connection dropped or stalled.
 
         What was received is a clean prefix of the file, so the peer's next
         attempt resumes from it. Clearing ``ctx.tmp_path`` is what keeps the
@@ -574,7 +609,7 @@ class _UploadEndpointsMixin(_EndpointHost):
         tmp_path = ctx.tmp_path
         assert tmp_path is not None
         # Resumable upload: check if the file is complete. If the
-        # declared size has not been reached, keep the .part file and
+        # declared size has not been reached, keep the .hsync-part file and
         # return 202 so the client can resume from the new offset.
         declared_size = ctx.declared_size
         if declared_size > 0:
@@ -593,17 +628,17 @@ class _UploadEndpointsMixin(_EndpointHost):
                     core.HTTP_ACCEPTED, partial_upload_body(written_bytes, declared_size)
                 )
                 ctx.response_sent = True
-                # Prevent the finally block from deleting the .part
+                # Prevent the finally block from deleting the .hsync-part
                 # file (it is needed for the next resume attempt).
                 ctx.tmp_path = None
                 return True
         return False
 
     def _send_resync_response(self, ctx: _UploadContext) -> None:
-        """Answer 202 with the .part's true offset after a preflight divergence.
+        """Answer 202 with the .hsync-part's true offset after a preflight divergence.
 
-        The .part this master holds has a different size than the offset the
-        peer probed (a duplicate writer appended bytes, or the .part is gone).
+        The .hsync-part this master holds has a different size than the offset the
+        peer probed (a duplicate writer appended bytes, or the .hsync-part is gone).
         The body was consumed and discarded; the peer re-probes
         ``upload-status`` and resumes from (or restarts at) the reported
         offset.
@@ -611,7 +646,7 @@ class _UploadEndpointsMixin(_EndpointHost):
         offset = max(0, ctx.resync or 0)
         self._send_json_response(core.HTTP_ACCEPTED, resync_upload_body(offset, ctx.declared_size))
         ctx.response_sent = True
-        # Keep the .part (or the absence of one) for the peer's next attempt.
+        # Keep the .hsync-part (or the absence of one) for the peer's next attempt.
         ctx.tmp_path = None
 
     def _refuse_upload(
@@ -1066,11 +1101,11 @@ class _UploadEndpointsMixin(_EndpointHost):
 
         The request body is parsed incrementally so files of arbitrary size
         can be received without buffering them entirely in RAM. The file part
-        is written directly to a temporary ``.part`` file and atomically
+        is written directly to a temporary ``.hsync-part`` file and atomically
         renamed on success.
 
         Supports resumable uploads: if the ``offset`` form field is > 0, the
-        incoming data is appended to an existing ``.part`` file whose size
+        incoming data is appended to an existing ``.hsync-part`` file whose size
         must match the declared offset. Compressed uploads are not resumable.
         """
 
@@ -1126,12 +1161,12 @@ class _UploadEndpointsMixin(_EndpointHost):
             self._send_error_response_safe(core.HTTP_FORBIDDEN, "Access denied")
             ctx.response_sent = True
             ctx.fail_reason = "access denied"
-        except _PathDeletingError as e:
+        except (_PathDeletingError, _InsufficientSpaceError) as e:
             self._discard_temp_artifact(ctx.tmp_path, ctx.out_file, ctx.raw_file)
-            log.debug(f'[TREE-DELETE] Refused an upload inside an in-flight delete: "{e}"')
-            self._send_error_response_safe(core.HTTP_CONFLICT, "Path is being deleted")
+            status, message, reason = _destination_refusal(e)
+            self._send_error_response_safe(status, message)
             ctx.response_sent = True
-            ctx.fail_reason = "path is being deleted"
+            ctx.fail_reason = reason
         except ValueError as e:
             # Malformed upload metadata (e.g. missing size on a compressed
             # upload) or decompressed bytes beyond the declared size.
@@ -1169,7 +1204,7 @@ class _UploadEndpointsMixin(_EndpointHost):
 
     @staticmethod
     def _release_inflight_partial(ctx: _UploadContext) -> None:
-        """Stop protecting this request's ``.part`` from the leftover sweep.
+        """Stop protecting this request's ``.hsync-part`` from the leftover sweep.
 
         Once, in the request's ``finally``: every path that ends the artifact's
         life (the rename, a discard, a resume answer that keeps it) returns

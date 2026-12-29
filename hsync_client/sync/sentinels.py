@@ -88,6 +88,6 @@ def ensure_hsynckeep_files() -> None:
     local_bucket = paths.CONFIG["LOCAL_BUCKET"]
     for root, dirs, _files in walk(local_bucket):
         # Skip hidden directories (same filter as get_files_local)
-        dirs[:] = [d for d in dirs if not is_hidden_dir(d)]
+        dirs[:] = [d for d in dirs if not is_hidden_dir(os.path.join(root, d))]
         prune_sentinel(root)
         ensure_sentinel(root)

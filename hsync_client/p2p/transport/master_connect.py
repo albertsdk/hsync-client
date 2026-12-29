@@ -12,6 +12,7 @@ import asyncio
 import socket
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -22,6 +23,7 @@ from hsync_common.protocol.pairing import (
     evaluate_pin,
     normalize_fingerprint,
 )
+from hsync_common.protocol.peer_auth import ElectionState
 from hsync_common.protocol.tls_trust import (
     DEFAULT_SELF_SIGNED_POLICY,
     TrustAction,
@@ -29,6 +31,7 @@ from hsync_common.protocol.tls_trust import (
     evaluate_tls_trust,
     resolve_auto_policy,
 )
+from loguru import logger
 
 from hsync_client.config.constants import (
     MASTER_PROBE_FAST_TIMEOUT_S,
@@ -43,6 +46,8 @@ from hsync_client.config.model import HsyncConfig
 from hsync_client.net.nat import TCP_PROTO, UDP_PROTO, CandidateEndpoint
 from hsync_client.net.tls import create_fingerprint_ssl_context, verify_peer_cert_fingerprint
 from hsync_client.net.utils import get_local_addresses
+from hsync_client.p2p.peer_models import server_url
+from hsync_client.p2p.peer_session import PeerAuthError, challenge_peer
 from hsync_client.p2p.peers import dial_candidates
 from hsync_client.p2p.rendezvous.base import (
     RendezvousPlan,
@@ -70,6 +75,8 @@ from hsync_client.trust.prompt import build_peer_trust_prompt
 # connection for the full request timeout before the next one is tried; a
 # same-subnet candidate that fails fast falls back to the public endpoint.
 MASTER_CANDIDATE_PROBE_TIMEOUT_S = 3.0
+# Budget of one authentication request while verifying an election candidate.
+PEER_PROBE_TIMEOUT_S = 5.0
 
 # Relay tunnel state for the slave flow: at most one dialer/acceptor pair is live.
 _active_relay_acceptor: RelayAcceptor | None = None
@@ -135,6 +142,7 @@ def _clear_trust_notice(
         return
     notified.pop(("pairing_needed", cid), None)
     notified.pop(("fingerprint_changed", cid), None)
+    notified.pop(("auth", cid), None)
 
 
 def _refuse_pairing_needed(
@@ -240,8 +248,8 @@ def _evaluate_master_pin(
         action = evaluate_tls_trust(policy, stored, fingerprint)
         if action is TrustAction.prompt:
             prompt = build_peer_trust_prompt(config)
-            if prompt is not None and prompt(master.cid, master.address, fingerprint):
-                action = TrustAction.pin_and_proceed
+            accepted = prompt is not None and prompt(master.cid, master.address, fingerprint)
+            action = TrustAction.pin_and_proceed if accepted else TrustAction.refuse
         if action is TrustAction.refuse:
             if evaluate_pin(stored, fingerprint) is PinDecision.changed:
                 return _refuse_changed_fingerprint(
@@ -372,6 +380,61 @@ def _select_master_endpoint(master, log) -> tuple[str, int] | None:
                 )
             return authority
     return None
+
+
+def probe_peer(plan: Any, config: "HsyncConfig", peer: Any) -> ElectionState:
+    """The election state *peer* states once it proved the group key.
+
+    Tries the transports of a slave connection in the same order (TCP
+    candidates, punched path, data relay) on tunnels of its own, closed again
+    once the proof is in, so a live session is never disturbed.
+
+    Raises:
+        PeerAuthError: the peer did not answer, or did not prove the key.
+    """
+
+    def _challenge(endpoint: tuple[str, int]) -> ElectionState:
+        return challenge_peer(
+            server_url(endpoint[0], endpoint[1], use_https=True),
+            peer.cert_fingerprint,
+            expected_cid=peer.cid,
+            key=str(config["P2P_KEY"]),
+            cid=config["CID"],
+            bucket=config["REMOTE_BUCKET"],
+            group=config["P2P_GROUP"],
+            timeout=PEER_PROBE_TIMEOUT_S,
+        ).state
+
+    endpoint = _select_master_endpoint(peer, logger)
+    if endpoint is not None:
+        try:
+            return _challenge(endpoint)
+        except PeerAuthError as exc:
+            if not exc.unreachable:
+                raise
+    udp = tuple(candidate for candidate in peer.endpoints if candidate.proto == UDP_PROTO)
+    factories: list[tuple[Callable[[], Any], float]] = [
+        (lambda: plan.relay_dialer(peer.cid), RELAY_OPEN_TIMEOUT_S)
+    ]
+    if udp:
+        factories.insert(
+            0,
+            (
+                lambda: plan.direct_tunnel(peer.cid, udp, peer.cert_fingerprint),
+                P2P_QUIC_PUNCH_WINDOW_S + 1.0,
+            ),
+        )
+    for create, timeout in factories:
+        tunnel = create()
+        if tunnel is None:
+            continue
+        try:
+            endpoint = tunnel.open(timeout)
+            if endpoint is not None:
+                return _challenge(endpoint)
+        finally:
+            tunnel.close()
+    raise PeerAuthError("no transport reaches the peer", unreachable=True)
 
 
 def _reset_master_unreachable(cid: str) -> None:
@@ -528,9 +591,9 @@ def _warn_direct_unavailable(master: Any, log) -> None:
     _direct_warning_cid = master.cid
     message = (
         f"{_DIRECT_LABEL} master {master.cid} has no punched udp path, so this "
-        "session goes through the data relay. The discovery node's relay is on by "
-        "default; keep it enabled (do not pass '--no-relay') to keep that path "
-        "available, or pass '--no-p2p-quic' to stop trying the direct tier."
+        "session goes through the data relay. Keep the relay available on the "
+        "discovery node (no '--no-relay', and protect the bucket with group keys "
+        "there), or pass '--no-p2p-quic' to stop trying the direct tier."
     )
     log.info(message)
     emit_warning(
@@ -693,9 +756,9 @@ def _warn_relay_unavailable(master: Any, dialer: Any, log) -> None:
 
     Two peers behind carrier-grade NAT have no dialable address, so the relay
     through the rendezvous is their only path. When the node answers every relay
-    frame with ``relay_unavailable`` (the common case: it was started with
-    ``--no-relay``), the user only sees the generic "No reachable endpoint" warning
-    and cannot act on it. This logs and publishes — through the structured
+    frame with ``relay_unavailable`` (an open bucket on a node that relays only
+    token-gated ones, or a node started with ``--no-relay``), the user only sees
+    the generic "No reachable endpoint" warning and cannot act on it. This logs and publishes — through the structured
     warning channel the desktop surfaces as a banner — one actionable message per
     master, naming the node-side fix. Emitted at most once per master (the
     rendezvous loop retries underneath) and never for a peer that is expected to
@@ -710,8 +773,9 @@ def _warn_relay_unavailable(master: Any, dialer: Any, log) -> None:
     message = (
         f"{ActionLabel.RELAY} master {master.cid} is unreachable directly and the "
         "rendezvous node could not relay the data plane. If both devices are "
-        "behind carrier-grade NAT (mobile data, hotspot, CGNAT), enable the relay "
-        "on the node (it is on by default; remove '--no-relay')."
+        "behind carrier-grade NAT (mobile data, hotspot, CGNAT), protect the bucket "
+        "with group keys on the node, or open its relay with "
+        "'--relay-open-buckets' (and without '--no-relay')."
     )
     log.warning(message)
     emit_warning(

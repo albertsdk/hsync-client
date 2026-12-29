@@ -3,7 +3,7 @@
 
 """L2 — P2P peer-assisted download wire benchmark (loopback, real servers).
 
-Measures the two full-download paths of ``p2p/1`` end to end with real
+Measures the two full-download paths of ``p2p/3`` end to end with real
 ``P2PServer`` instances, real TLS (self-signed certificate + fingerprint
 pinning) and the real production entry point (``hsync_client.transfer.download.download_file``):
 
@@ -61,6 +61,7 @@ from common import (
     maybe_write_json,
     print_table,
 )
+from hsync_common.constants import PARTIAL_DOWNLOAD_SUFFIX
 from hsync_common.models.file import File
 from p2p_peer_common import (
     DownloadOutcomeRecorder,
@@ -152,7 +153,7 @@ def _assert_downloaded(requester: P2PRequesterEnv, file: File) -> None:
     target = requester.bucket_dir / str(file.filepath)
     assert target.is_file(), target
     assert target.stat().st_size == file.size, target
-    assert not Path(f"{target}.part").exists(), target
+    assert not Path(f"{target}{PARTIAL_DOWNLOAD_SUFFIX}").exists(), target
 
 
 def _verify_payload(requester: P2PRequesterEnv, file: File, digest: str) -> None:

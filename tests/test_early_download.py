@@ -15,7 +15,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from hsync_common.models.file import File
-from hsync_common.protocol.peer_auth import peer_bearer
 from hsync_common.protocol.stream_sessions import STREAM_BLOCK_SIZE as BLOCK
 from hsync_common.stream_store import is_stream_staging
 
@@ -32,7 +31,6 @@ from hsync_client.p2p.peers import get_free_port
 from hsync_client.p2p.server import P2PServer
 from hsync_client.runtime import capabilities
 from hsync_client.runtime.errors import DownloadPostponedError
-from hsync_client.runtime.identity import load_or_create_device_identity
 from hsync_client.sync import paths as sync_paths
 from hsync_client.sync.maintenance import _cleanup_partial_files
 from hsync_client.transfer import download, early_download
@@ -40,6 +38,7 @@ from hsync_client.transfer.download import download_file
 from hsync_client.transfer.early_download import EarlyDownloads, early_downloads
 
 from .p2p_helpers import _P2P_KEY
+from .peer_session import session_headers
 from .test_p2p_server_streams import Peer
 
 READER = "TestReaderX1234567890"
@@ -132,7 +131,6 @@ def setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Setup]:
     port = get_free_port()
     server = P2PServer(port=port)
     state = Setup(tmp_path, Peer(port))
-    fingerprint = load_or_create_device_identity().cert_info.fingerprint
     values = {
         "API": {"buckets": f"http://localhost:{port}/api/v1/buckets"},
         "REMOTE_BUCKET": "test",
@@ -140,7 +138,7 @@ def setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Setup]:
         "CID": READER,
         "P2P_MODE": True,
         "P2P_KEY": _P2P_KEY,
-        "REQUEST_HEADERS": {"Authorization": peer_bearer(_P2P_KEY, fingerprint)},
+        "REQUEST_HEADERS": session_headers(READER),
         "SYNC_DIRECTION": "bidirectional",
         "EARLY_TRANSFER_ENABLED": True,
         "TRANSFER_RETRY_ATTEMPTS": 1,

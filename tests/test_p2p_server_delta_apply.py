@@ -176,7 +176,7 @@ def test_a_boolean_size_is_400(server, field):
 
 
 def test_concurrent_applies_of_one_path_are_serialized(server):
-    """Regression: a second apply rebuilt into the first one's ``.delta.part``."""
+    """A second apply never rebuilds into the first one's ``.delta.hsync-part``."""
     from hsync_client.p2p import delta
 
     port, root = server

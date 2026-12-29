@@ -28,6 +28,8 @@ from hsync_client.sync.tombstones import _apply_local_rename
 from tests.p2p_helpers import unauth_write_config
 from tests.sync_owner import patch_sync
 
+from .tree_files import listed
+
 PEER = "o" * 21
 SELF = "m" * 21
 
@@ -182,7 +184,7 @@ async def test_an_edit_made_while_downloading_is_not_overwritten(bucket):
     result = await _cycle([_entry("a.txt", b"remote v2", 2)], download=response)
     assert path.read_bytes() == b"LOCAL EDIT"
     assert result.failed == 1
-    assert not list(bucket.glob("*.part"))
+    assert not list(bucket.glob("*.hsync-part"))
 
 
 async def test_a_file_created_while_downloading_is_not_overwritten(bucket):
@@ -196,7 +198,7 @@ async def test_a_failed_conflict_copy_blocks_the_download(bucket):
     path = bucket / "a.txt"
     _write(path, b"LOCAL")
     remote = _winning_remote(path)
-    with patch_sync("copy2", side_effect=OSError(28, "No space left on device")):
+    with patch_sync("atomic_copy", side_effect=OSError(28, "No space left on device")):
         result = await _cycle([_entry("a.txt", remote, 5)], download=_response(remote))
     assert path.read_bytes() == b"LOCAL"
     assert (result.failed, result.downloaded) == (1, 0)
@@ -258,7 +260,7 @@ async def test_a_symlink_does_not_replace_a_file_it_cannot_preserve(bucket):
     _write(bucket / "t.txt", b"target")
     _write(bucket / "doc.txt", b"MY DOC")
     link = {"type": "symlink", "filepath": "doc.txt", "target": "t.txt"}
-    with patch_sync("copy2", side_effect=OSError(28, "No space left on device")):
+    with patch_sync("atomic_copy", side_effect=OSError(28, "No space left on device")):
         await _cycle([_entry("t.txt", b"target", 1), link])
     assert (bucket / "doc.txt").read_bytes() == b"MY DOC"
     assert not (bucket / "doc.txt").is_symlink()
@@ -375,9 +377,10 @@ async def test_an_inbound_folder_deletion_keeps_only_the_unsent_edits(bucket):
     edited = _track(bucket / "d" / "sub" / "edited.txt", b"base")
     _track(bucket / "d" / "same.txt", b"same")
     _track(bucket / "d" / "other" / "same.txt", b"same")
+    files = listed(bucket, "d")
     edited.write_bytes(b"unsent edit")
 
-    await _inbound({"name": "deleted", "src": {"path": "d", "permissions": "755"}})
+    await _inbound({"name": "deleted", "src": {"path": "d", "files": files}})
 
     assert [p for p in (bucket / "d").rglob("*") if p.is_file()] == [edited]
     assert not (bucket / "d" / "other").exists()
@@ -390,6 +393,8 @@ async def test_a_file_recreated_after_an_inbound_deletion_is_a_new_version(bucke
 
     target = _track(bucket / "d" / "a.txt", b"v1")
 
+    if "path" in src:
+        src = {**src, "files": listed(bucket, "d")}
     await _inbound({"name": "deleted", "src": src})
     assert not target.exists()
     _write(bucket / "again.txt", b"v1")

@@ -14,7 +14,7 @@ shared core in ``hsync_common.delta``:
 - :func:`upload_file_delta` — GET signatures (early-out when the remote is no
   longer the recorded base) → rolling match → TOCTOU re-check → POST apply.
 - :func:`download_file_delta` — POST signatures → GET literal payload →
-  rebuild into ``.delta.part`` → SHA-256 verify → atomic rename.
+  rebuild into ``.delta.hsync-part`` → SHA-256 verify → atomic rename.
 
 Every operational failure raises :class:`DeltaTransferError` and the caller
 falls back to the full transfer within the same attempt; transient transport
@@ -480,7 +480,7 @@ def download_file_delta(file: File, ctx: DeltaDownloadContext) -> None:
     """Perform a download-delta, rebuilding the new file from the local base.
 
     The rebuilt file is verified against the peer-declared ``new_sha256``
-    before the atomic rename; on any mismatch the ``.delta.part`` is dropped
+    before the atomic rename; on any mismatch the ``.delta.hsync-part`` is dropped
     and the caller falls back to a full download.
 
     Raises:

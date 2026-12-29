@@ -272,11 +272,11 @@ class TestEdgeCasesFileOperations:
         assert is_hidden_file(".env") is False
         # Regular files are not hidden
         assert is_hidden_file("file.txt") is False
-        # OS cache / temp / backup files ARE hidden
+        # OS cache / temporary files are hidden
         assert is_hidden_file(".DS_Store") is True
         assert is_hidden_file("Thumbs.db") is True
         assert is_hidden_file("backup~") is True
-        assert is_hidden_file("file.txt.bak") is True
+        assert is_hidden_file("file.txt.bak") is False
         assert is_hidden_file("file.txt.tmp") is True
 
     def test_sentinel_not_hidden(self):

@@ -145,7 +145,9 @@ certificate and peers pin its SHA-256 fingerprint.
   download, but a write-capable run is refused with `[AUTH REQUIRED]` and
   mutating requests get `403`. Only `--sync-direction download-only` can run
   without a secret, and you must still confirm it (a terminal prompt, or
-  `--allow-unauthenticated-p2p` / `HSYNC_P2P_ALLOW_UNAUTHENTICATED=true`).
+  `--allow-unauthenticated-p2p` / `HSYNC_P2P_ALLOW_UNAUTHENTICATED=true`). With
+  a discovery server only the flag or variable counts, and anyone who knows the
+  bucket name can read it.
 - **Dangerous opt-in** — `--allow-unauthenticated-writes` or
   `HSYNC_P2P_ALLOW_UNAUTHENTICATED_WRITES=true` permits writes without a secret.
   Use it only on a fully trusted network. A terminal prompt or
@@ -158,8 +160,10 @@ certificate and peers pin its SHA-256 fingerprint.
   logged as `[PAIRING NEEDED]`: confirm its fingerprint through a channel you
   control, then pin it. The steps are in
   [FAQ — p2p Mode → Security & Safety](faq-p2p.md#security--safety).
-  `--p2p-trust` applies to the master only: peers that serve downloads are
-  pinned on first use, per device and bucket.
+  Peers that serve downloads follow the same policy and never become trusted
+  masters: under `ask` and `strict` only devices you already trust are used;
+  under `accept-new` and `auto` they are pinned on first use in a store of their
+  own (`<pin file>_sources.json`).
 - **Managing pins** — verify a fingerprint out of band before pinning it:
 
   ```bash

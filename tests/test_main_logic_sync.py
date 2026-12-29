@@ -477,6 +477,7 @@ def _default_run_sync_kwargs(tmp_path: object, **overrides: Any) -> RunOptions:
         "logfile": None,
         "color": ColorMode.NEVER,
         "events_json_fd": None,
+        "exit_on_stdin_eof": False,
     }
     defaults.update(**overrides)
     return RunOptions(
@@ -491,6 +492,7 @@ def _default_run_sync_kwargs(tmp_path: object, **overrides: Any) -> RunOptions:
             logfile=defaults["logfile"],
             color=defaults["color"],
             events_json_fd=defaults["events_json_fd"],
+            exit_on_stdin_eof=defaults["exit_on_stdin_eof"],
         ),
         endpoints=EndpointOptions(
             bucket=defaults["bucket"],
@@ -1019,7 +1021,9 @@ class TestRunSync:
                 run_sync(kwargs)
             assert exc_info.value.code == 0
             config_arg = mock_set_cfg.call_args[0][0]
-            assert config_arg["P2P_KEY"] == derive_group_key("abcdwxyz1234")
+            assert config_arg["P2P_KEY"] == derive_group_key(
+                "abcdwxyz1234", kwargs.endpoints.bucket
+            )
 
     def test_env_file_loading_failure(self, tmp_path):
         """run_sync exits when env file is not found."""

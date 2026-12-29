@@ -102,7 +102,7 @@ class TestP2PPassphraseAuth:
             )
             try:
                 # Then the handshake is refused and nothing replicates
-                assert _wait_for_text_in_stderr(slave, "Invalid API key", timeout=30), (
+                assert _wait_for_text_in_stderr(slave, "failed authentication", timeout=30), (
                     "the mismatched passphrase was not rejected at the handshake"
                 )
                 (Path(p2p_master_dir) / "mismatch.txt").write_bytes(b"must not arrive\n")

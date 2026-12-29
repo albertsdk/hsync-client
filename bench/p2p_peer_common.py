@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2025 Alberto Basso
 
-"""Shared loopback ``p2p/1`` fixtures for the L2 peer-download benchmarks.
+"""Shared loopback ``p2p/3`` fixtures for the L2 peer-download benchmarks.
 
 Bench-only harness, never imported by the shipped package. It stands up a real
 single-process P2P topology — a read-only seeder and a master on loopback, each
@@ -39,6 +39,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from common import BenchResult, scaled_warmup
+from hsync_common.constants import PARTIAL_DOWNLOAD_SUFFIX
 from hsync_common.models.file import File
 from requests import RequestException
 
@@ -268,7 +269,7 @@ def measure_with_setup(
 
 
 class P2PServerHarness:
-    """One loopback ``p2p/1`` node: bucket, device identity, certificate, role.
+    """One loopback ``p2p/3`` node: bucket, device identity, certificate, role.
 
     The node's role configuration lives in ``hsync_client.p2p.endpoints.core.CONFIG`` for
     the whole harness lifetime, so the seeder and the master can coexist in one
@@ -370,7 +371,7 @@ class P2PServerHarness:
         # the production per-IP admission bucket would answer 429 mid-measurement
         # and fail the run on an unrelated limit rather than a transport defect.
         self._rate_patcher = patch.multiple(
-            "hsync_client.p2p.server",
+            "hsync_client.p2p.endpoints.core",
             P2P_REQ_RATE_CAPACITY=10**9,
             P2P_REQ_RATE_REFILL=10**9,
         )
@@ -535,7 +536,7 @@ class P2PRequesterEnv:
         """
         for relpath in relpaths:
             target = self._bucket_dir / relpath
-            for path in (target, Path(f"{target}.part")):
+            for path in (target, Path(f"{target}{PARTIAL_DOWNLOAD_SUFFIX}")):
                 try:
                     path.unlink()
                 except FileNotFoundError:

@@ -50,8 +50,8 @@ from hsync_common.device_name import (
     normalize_device_name,
 )
 from hsync_common.filelock import lock_path_for, try_lock, unlock
+from hsync_common.fs import make_private_dirs
 from hsync_common.ids import is_valid_cid
-from hsync_common.protocol.peer_auth import verify_peer_token
 from hsync_common.state_paths import state_path
 from loguru import logger as log
 
@@ -77,12 +77,12 @@ __all__ = [
     "InstanceLockError",
     "default_device_dir",
     "default_locks_dir",
+    "device_fingerprint",
     "load_or_create_device_identity",
     "read_device_id",
     "reset_device_identity_cache",
     "resolve_device_name",
     "save_device_name",
-    "verify_presented_peer_token",
 ]
 
 
@@ -160,7 +160,7 @@ def load_or_create_device_identity() -> DeviceIdentity:
         return _cached_identity
 
     device_dir = default_device_dir()
-    device_dir.mkdir(parents=True, exist_ok=True)
+    make_private_dirs(device_dir)
     os.chmod(device_dir, 0o700)
 
     id_path = device_dir / _DEVICE_ID_FILENAME
@@ -224,7 +224,7 @@ def save_device_name(name: str) -> str:
 
     normalized = normalize_device_name(name)
     device_dir = default_device_dir()
-    device_dir.mkdir(parents=True, exist_ok=True)
+    make_private_dirs(device_dir)
     os.chmod(device_dir, 0o700)
     atomic_write_text(device_dir / _DEVICE_NAME_FILENAME, normalized + "\n")
     return normalized
@@ -254,17 +254,9 @@ def resolve_device_name(configured: str | None = None) -> str:
     return configured or _load_device_name() or default_device_name()
 
 
-def verify_presented_peer_token(group_key: str, token: object) -> bool:
-    """True iff *token* is the group's peer token for this device's certificate.
-
-    The serving side of ``hsync_common.protocol.peer_auth``: a REST request or a
-    WSS ``auth`` frame is admitted only with the token minted for the
-    certificate this device serves, so a token captured by an impostor for its
-    own certificate is refused here. Consumers: the p2p REST endpoints and the
-    master's WSS handshake.
-    """
-    fingerprint = load_or_create_device_identity().cert_info.fingerprint
-    return verify_peer_token(group_key, fingerprint, token)
+def device_fingerprint() -> str:
+    """The SHA-256 fingerprint of the certificate this device serves."""
+    return load_or_create_device_identity().cert_info.fingerprint
 
 
 class InstanceLockError(RuntimeError):
@@ -313,7 +305,7 @@ class InstanceLock:
             return existing
 
         lock = cls(path)
-        lock._lock_path.parent.mkdir(parents=True, exist_ok=True)
+        make_private_dirs(lock._lock_path.parent)
         fd = os.open(lock._lock_path, os.O_RDWR | os.O_CREAT, _LOCK_FILE_MODE)
         try:
             locked = try_lock(fd)

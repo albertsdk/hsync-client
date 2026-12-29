@@ -668,7 +668,7 @@ class TestStdinCommandHandlers:
                 "CONFIG",
                 {"P2P_MODE": False, "P2P_KEY": "shared-key", "SYNC_DIRECTION": "bidirectional"},
             ),
-            patch_sync("allow_empty_folder_deletion_once") as mock_arm,
+            patch_sync("allow_deletion_once") as mock_arm,
             patch_sync("sync", new=AsyncMock()) as mock_sync,
         ):
             await registered["ALLOW_EMPTY_FOLDER_DELETION"]()

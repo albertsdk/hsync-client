@@ -245,8 +245,8 @@ def local_path_length_ok(base: str, rel: str) -> bool:
 _path_locks: dict[str, list] = {}
 _path_locks_guard = threading.Lock()
 
-# In-flight transfer artifacts (``<final>.part``, ``<final>.delta.part`` and
-# the parked ``<final>.delta.part.lit`` payload), held only for the duration of
+# In-flight transfer artifacts (``<final>.hsync-part``, ``<final>.delta.hsync-part`` and
+# the parked ``<final>.delta.lit.hsync-part`` payload), held only for the duration of
 # the stream that writes them. ``sync._cleanup_partial_files`` sweeps the bucket
 # for leftover artifacts at the start of every cycle to clear what a *previous*
 # process left behind; without this registry that sweep also deletes artifacts
@@ -325,7 +325,7 @@ def consume_sync_made_dir(path: str) -> bool:
 
 
 def open_partial_no_follow(path: str, write_mode: str) -> IO[bytes]:
-    """Open a ``.part`` file without following planted symlinks.
+    """Open a ``.hsync-part`` file without following planted symlinks.
 
     Supports write modes (``wb``/``ab``) and read mode (``rb``) — the latter is
     used by download resume to ingest the already-downloaded prefix into the

@@ -28,13 +28,15 @@ Options for peer-to-peer synchronization without a central server.
 | `--no-fetch-from-peers` | Do not fetch file blocks from peers this run | `false` |
 | `--no-publish-inventory` | Do not publish this device's inventory to the master this run | `false` |
 | `--allow-unauthenticated-writes` | **Dangerous:** allow write-capable sync without a shared secret | `false` |
-| `--allow-unauthenticated-p2p` | Acknowledge a keyless run: peers are unauthenticated and reads are open | `false` |
+| `--allow-unauthenticated-p2p` | Acknowledge a keyless run: peers are unauthenticated and reads are open. Mandatory with `--rendezvous-server`, where anyone who knows the bucket name can read it | `false` |
 | `--peer-rendezvous-timeout` | Seconds to wait for peers (`0` = indefinitely) | `0` |
 | `--temporary-host` | Used by HSYNC Desktop for temporary shares: run as the creator of the share | `false` |
 | `--temporary-creator-cid` | Used by HSYNC Desktop for temporary shares: join a share as a participant | — |
 | `--temporary-rendezvous` | Used by HSYNC Desktop for temporary shares: discover across networks through `--rendezvous-server` instead of mDNS | `false` |
 
-`--p2p-trust` applies to the elected master only. `ask` confirms an unknown
+`--p2p-trust` decides how a device seen for the first time is trusted: the
+elected master, and peers that serve downloads (under `ask` and `strict` only
+devices you already trust are used). `ask` confirms an unknown
 master on a terminal and fails closed without one; `accept-new` pins the first
 sighting silently; `strict` requires an explicit pin; `auto` enforces a known pin
 and otherwise pins the first sighting. Out-of-band steps:

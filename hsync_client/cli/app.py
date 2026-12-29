@@ -52,6 +52,7 @@ from hsync_client.cli.options import (
     EarlyTransferOpt,
     EnvFileOpt,
     EventsJsonFdOpt,
+    ExitOnStdinEofOpt,
     GroupOpt,
     HostArg,
     HttpTimeoutOpt,
@@ -342,6 +343,7 @@ def p2p(
     rendezvous_server_trust: RendezvousTrustOpt = None,
     rendezvous_transport: RendezvousTransportOpt = None,
     events_json_fd: EventsJsonFdOpt = None,
+    exit_on_stdin_eof: ExitOnStdinEofOpt = False,
     local_path: PathOpt = _DEFAULT_LOCAL_PATH,
     once: OnceOpt = False,
     resync: IntervalOpt = None,
@@ -506,6 +508,7 @@ def p2p(
 
 @app.command("derive-group-key")
 def derive_group_key_command(
+    bucket: BucketOpt,
     passphrase_fd: Annotated[
         int | None,
         typer.Option(
@@ -516,7 +519,7 @@ def derive_group_key_command(
         ),
     ] = None,
 ) -> None:
-    """Print the P2P group key (64 hex) derived from a shared password.
+    """Print the P2P group key (64 hex) of a bucket, derived from a shared password.
 
     Use the output to populate a rendezvous-server key file. Treat it as a secret: it is
     the raw group key the discovery server derives bucket tokens from.
@@ -545,7 +548,7 @@ def derive_group_key_command(
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(1) from None
 
-    typer.echo(derive_group_key(passphrase))
+    typer.echo(derive_group_key(passphrase, bucket))
     typer.echo(
         "The value above is the group key secret: store it where only the service can read it.",
         err=True,
@@ -862,6 +865,7 @@ def server(
     http_timeout: HttpTimeoutOpt = None,
     api_key_fd: ApiKeyFdOpt = None,
     events_json_fd: EventsJsonFdOpt = None,
+    exit_on_stdin_eof: ExitOnStdinEofOpt = False,
     local_path: PathOpt = _DEFAULT_LOCAL_PATH,
     once: OnceOpt = False,
     resync: IntervalOpt = None,

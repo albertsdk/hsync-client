@@ -95,7 +95,8 @@ write-capable sync is refused with `[AUTH REQUIRED]`. The only exceptions are
 `--sync-direction download-only` and the deliberate, dangerous
 `--allow-unauthenticated-writes` opt-in. A keyless run also asks for confirmation
 at start-up (or requires `--allow-unauthenticated-p2p`) and fails closed when no
-terminal is available.
+terminal is available. With a discovery server the flag is mandatory: anyone who
+knows the bucket name can read it.
 
 See [Authentication — Client-Side](authentication.md) for diagrams of both flows.
 

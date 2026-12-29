@@ -424,6 +424,62 @@ def rename_file_remote(old_file: File, new_file: File) -> dict | None:
     )
 
 
+def _parent_leaves_bucket(filepath: str, bucket: str) -> bool:
+    """Whether a path under *bucket* reaches outside it through a symlinked parent."""
+    root = os.path.abspath(bucket)
+    parent = os.path.dirname(os.path.abspath(filepath))
+    if parent != root and not parent.startswith(root + os.sep):
+        return False
+    real_root = os.path.realpath(root)
+    real = os.path.realpath(parent)
+    return real != real_root and not real.startswith(real_root + os.sep)
+
+
+def _refused_outside_bucket(filepath: str) -> bool:
+    """Refuse (and report) a path that leaves the bucket through a symlink."""
+    if not _parent_leaves_bucket(filepath, CONFIG["LOCAL_BUCKET"]):
+        return False
+    log.warning(
+        f'{ActionLabel.SECURITY} Path leaves the bucket through a symlink, not uploading: "{filepath}"'
+    )
+    emit_event(
+        UiEventName.security_rejected,
+        op="upload",
+        path=filepath,
+        message="path leaves the bucket through a symlink",
+    )
+    return True
+
+
+def _refused_symlink(filepath: str) -> bool:
+    """Refuse (and report) a symlink that must not be dereferenced.
+
+    This covers the realtime (watch/P2P slave) upload path, which builds the
+    ``File`` directly from the watchdog event without the ``get_files_local``
+    scan guard. A symlink that stays inside the bucket is uploaded as the link
+    entry itself (its dereferenced metadata), not as a symlink object.
+    """
+    if not Path(filepath).is_symlink():
+        return False
+    try:
+        link = Symlink.get(filepath)
+        if link is None or is_safe_symlink_target(filepath, link.target, CONFIG["LOCAL_BUCKET"]):
+            return False
+        log.warning(
+            f"{ActionLabel.SECURITY} Symlink target escapes bucket, "
+            f'not uploading: "{filepath}" -> "{link.target}"'
+        )
+        emit_event(
+            UiEventName.security_rejected,
+            op="upload",
+            path=filepath,
+            message="symlink target escapes bucket",
+        )
+    except OSError:
+        log.warning(f'{ActionLabel.SECURITY} Cannot inspect symlink, not uploading: "{filepath}"')
+    return True
+
+
 def upload_file(
     file: File,
     check_size: bool = True,
@@ -478,33 +534,8 @@ def upload_file(
         log.error("Cannot upload file: missing filepath")
         return True
 
-    # Security: never dereference a symlink whose target escapes the bucket.
-    # This covers the realtime (watch/P2P slave) upload path, which builds the
-    # ``File`` directly from the watchdog event without the ``get_files_local``
-    # scan guard. A symlink that stays inside the bucket is uploaded as the
-    # link entry itself (its dereferenced metadata), not as a symlink object.
-    if Path(file.filepath).is_symlink():
-        try:
-            link = Symlink.get(file.filepath)
-            if link is not None and not is_safe_symlink_target(
-                file.filepath, link.target, CONFIG["LOCAL_BUCKET"]
-            ):
-                log.warning(
-                    f"{ActionLabel.SECURITY} Symlink target escapes bucket, "
-                    f'not uploading: "{file.filepath}" -> "{link.target}"'
-                )
-                emit_event(
-                    UiEventName.security_rejected,
-                    op="upload",
-                    path=file.filepath,
-                    message="symlink target escapes bucket",
-                )
-                return False
-        except OSError:
-            log.warning(
-                f'{ActionLabel.SECURITY} Cannot inspect symlink, not uploading: "{file.filepath}"'
-            )
-            return False
+    if _refused_outside_bucket(file.filepath) or _refused_symlink(file.filepath):
+        return False
 
     early = early_transfers()
     if permissions_only and early.owns(file.filepath):
@@ -741,8 +772,8 @@ def _patch_permissions_only(file: File, filename: str) -> bool:
     local touch first (so the advertised clock and corrected mtime are honest),
     sends them alongside the mode, and returns ``True`` when the upload is fully
     resolved (metadata applied remotely, merge base recorded, UI event
-    emitted). Returns ``False`` when the endpoint is unavailable (older server)
-    and the caller must fall back to the legacy full-upload same-SHA branch.
+    emitted). Returns ``False`` when the endpoint is unavailable and the caller
+    must fall back to the full-upload same-SHA branch.
     """
     abs_path = abs_in_bucket(file.filepath) if file.filepath else ""
     if abs_path and file.sha256sum:

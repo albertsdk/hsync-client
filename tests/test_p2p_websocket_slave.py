@@ -444,7 +444,7 @@ class TestSlaveFileEventHandler:
 
     def test_is_temp_file(self, handler):
         """Test detecting temporary files."""
-        assert handler._is_temp_file("/path/to/file.part")
+        assert handler._is_temp_file("/path/to/file.hsync-part")
         assert not handler._is_temp_file("/path/to/file.txt")
 
     def test_wait_pending_no_operations(self, handler):
@@ -490,7 +490,7 @@ class TestSlaveFileEventHandler:
 
     def test_on_created_temp_file_ignored(self, handler, tmp_path):
         """Test that temporary files are ignored."""
-        temp_file = tmp_path / "file.part"
+        temp_file = tmp_path / "file.hsync-part"
         temp_file.write_text("temp")
 
         event = FileCreatedEvent(str(temp_file))
@@ -1128,7 +1128,7 @@ class TestSlaveFileEventHandler:
 
     def test_on_modified_temp_file_ignored(self, handler, tmp_path):
         """Test on_modified ignores temp files."""
-        event = FileModifiedEvent(str(tmp_path / "file.part"))
+        event = FileModifiedEvent(str(tmp_path / "file.hsync-part"))
         handler.on_modified(event)
         assert len(handler._pending_ops) == 0
 
@@ -1380,7 +1380,7 @@ class TestSlaveFileEventHandler:
 
     def test_on_closed_temp_file_ignored(self, handler, tmp_path):
         """Test on_closed ignores temp files."""
-        event = FileModifiedEvent(str(tmp_path / "f.part"))
+        event = FileModifiedEvent(str(tmp_path / "f.hsync-part"))
         with patch("hsync_client.p2p.ws.handlers.SUPPORTS_ON_CLOSED", True):
             handler.on_closed(event)
         assert len(handler._pending_ops) == 0
@@ -1580,7 +1580,7 @@ class TestSlaveFileEventHandler:
 
     def test_on_deleted_temp_file_ignored(self, handler, tmp_path):
         """Test on_deleted ignores temp files."""
-        event = FileDeletedEvent(str(tmp_path / "file.part"))
+        event = FileDeletedEvent(str(tmp_path / "file.hsync-part"))
         config = {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "bidirectional"}
         with patch("hsync_client.p2p.ws.runtime.CONFIG", config):
             handler.on_deleted(event)
@@ -1652,7 +1652,7 @@ class TestSlaveFileEventHandler:
 
     def test_on_moved_temp_src_ignored(self, handler, tmp_path):
         """Test on_moved ignores temp source files."""
-        event = FileMovedEvent(str(tmp_path / "f.part"), str(tmp_path / "f.txt"))
+        event = FileMovedEvent(str(tmp_path / "f.hsync-part"), str(tmp_path / "f.txt"))
         config = {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "bidirectional"}
         with patch("hsync_client.p2p.ws.runtime.CONFIG", config):
             handler.on_moved(event)
@@ -1660,7 +1660,7 @@ class TestSlaveFileEventHandler:
 
     def test_on_moved_temp_dest_ignored(self, handler, tmp_path):
         """Test on_moved ignores temp destination files."""
-        event = FileMovedEvent(str(tmp_path / "f.txt"), str(tmp_path / "f.part"))
+        event = FileMovedEvent(str(tmp_path / "f.txt"), str(tmp_path / "f.hsync-part"))
         config = {"LOCAL_BUCKET": str(tmp_path), "SYNC_DIRECTION": "bidirectional"}
         with patch("hsync_client.p2p.ws.runtime.CONFIG", config):
             handler.on_moved(event)

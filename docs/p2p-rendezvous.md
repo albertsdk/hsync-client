@@ -26,7 +26,8 @@ you is still found directly.
   protected. Supply it as `HSYNC_P2P_PASSPHRASE` (at least 12 characters) or
   `HSYNC_P2P_KEY` (at least 32 characters). The node holds the **raw derived
   key** in its `bucket=<key>` line: for a passphrase group, get it once with
-  `hsync derive-group-key` and give the 64-hex output to the operator. An open
+  `hsync derive-group-key --bucket NAME` (the key is specific to the bucket)
+  and give the 64-hex output to the operator. An open
   node with no protected buckets needs no key.
   Node setup: [rendezvous usage → Group keys](https://github.com/albertsdk/hsync-rendezvous/blob/main/docs/usage.md#group-keys---keys-fd----keys-file).
   HSYNC Desktop does this for you: set the same shared password on every device
@@ -151,7 +152,10 @@ is repaired automatically. Persistent refusals:
 
 When no address is reachable at all (a phone hotspot, or a router with a data
 SIM, where the carrier owns the only public address), the node relays the data.
-Nothing to configure on the client: look for these lines:
+By default the node relays only buckets protected with group keys (every bucket
+of a private node), so give the node the bucket's group key and set the same
+`HSYNC_P2P_KEY` or `HSYNC_P2P_PASSPHRASE` on the devices. Then look for these
+lines:
 
 ```text
 [RELAY] listening on the rendezvous — peers without a reachable inbound port can sync through it
@@ -160,10 +164,10 @@ Nothing to configure on the client: look for these lines:
 
 The node forwards the encrypted traffic without decrypting it: it sees neither
 file names nor content, only which devices are paired and how much they
-exchange. The relay is **on by default** on the node; the operator can disable
-it with `--no-relay` (`HSYNC_RENDEZVOUS_RELAY=0`; `=1` forces it on). If it is
-disabled and no direct route exists, the client logs a warning telling you to
-enable it, and keeps retrying; HSYNC Desktop shows it as a notification.
+exchange. The operator can also relay open buckets with `--relay-open-buckets`,
+or disable relaying with `--no-relay` (`HSYNC_RENDEZVOUS_RELAY=0`). If the node
+does not relay the bucket and no direct route exists, the client logs a warning
+naming the fix, and keeps retrying; HSYNC Desktop shows it as a notification.
 
 - A relayed sync is slower: every byte takes two legs and shares the node's
   uplink.
@@ -171,6 +175,8 @@ enable it, and keeps retrying; HSYNC Desktop shows it as a notification.
   reached directly is skipped for peer-assisted downloads.
 - The master re-offers the relay whenever the node drops it, so the group
   recovers on its own.
+- The node ends each relay session at a volume or time limit (4 GiB and one hour
+  by default). The client pairs a new session and transfers resume.
 
 ## Confirm which plan is active
 
@@ -209,7 +215,7 @@ for the discovery banner, then a peer with `reachable=true`.
 | Peer listed but connection fails | The advertised TCP endpoint is not reachable (UPnP off or failed, no public port). The client retries the other addresses, then the node: see "Let the node be reachable". |
 | The master was restarted and the other device stays on "Waiting…" | A restarted master comes back on a new port. The client re-dials within a few seconds, logging `No reachable endpoint for master …; retrying rendezvous` per attempt. If it persists, check that the node answers (`hsync trust rendezvous-server fingerprint HOST:PORT`). |
 | Two peers behind the same NAT never connect | Some routers block NAT loopback, so the public address is unreachable from inside. The client prefers the LAN address and falls back to the public one. |
-| Two peers on different networks never connect, and no `[RELAY]` line appears | The node's relay is disabled (`--no-relay` or `HSYNC_RENDEZVOUS_RELAY=0`). The slave logs a `[RELAY] …` warning: enable the relay on the node, or give the elected master a routable public endpoint (UPnP/public port). |
+| Two peers on different networks never connect, and no `[RELAY]` line appears | The node does not relay the bucket: it is open (not protected with group keys) or the relay is disabled. The slave logs a `[RELAY] …` warning: protect the bucket on the node, or run it with `--relay-open-buckets` (and without `--no-relay`), or give the elected master a routable public endpoint (UPnP/public port). |
 | Cross-network sync not needed | Unset `HSYNC_RENDEZVOUS_SERVER_ENDPOINTS` to return to [mDNS only](p2p-lan.md). |
 
 More: [Troubleshooting](troubleshooting.md) and [FAQ — p2p Mode](faq-p2p.md).

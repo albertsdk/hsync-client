@@ -18,7 +18,7 @@ from unittest.mock import patch
 from aiohttp import HttpVersion
 
 from hsync_client.p2p.endpoints.transport import _AiohttpTransport
-from tests.peer_token import device_peer_auth
+from tests.peer_session import session_headers
 
 _PEER_IP = "192.168.1.102"
 _PEER_CID = "2Sj6kGCTEYxRKUjlX1opB"
@@ -44,7 +44,7 @@ def _transport(path: str) -> _AiohttpTransport:
         method="GET",
         version=HttpVersion(1, 1),
         rel_url=SimpleNamespace(raw_path_qs=path),
-        headers=device_peer_auth("shared-secret"),
+        headers=session_headers(_PEER_CID),
         remote=_PEER_IP,
     )
     return _AiohttpTransport(request, None, SimpleNamespace())

@@ -54,6 +54,7 @@ from watchdog.events import (
     FileMovedEvent,
 )
 
+from hsync_client.sync.known_files import TracksKnownFiles
 from hsync_client.telemetry.events import (
     WarningReason,
     WarningSource,
@@ -178,13 +179,10 @@ def watcher_oserror_class(exc: BaseException) -> WatcherLimit | None:
 def _watch_scope_allows(path: str) -> bool:
     """Return whether *path* should be watched/scanned (ignore rules decide).
 
-    The ignore decision uses the **basename**, matching the sync scan's own
-    directory pruning (`hsync_common/listing.py::iter_bucket_entries` filters
-    with ``is_hidden_dir(name)``), so the watched set tracks the synced set: a
-    slash-qualified pattern the scan does not apply to a directory must not drop
-    that directory's watch either.
+    The ignore decision is the sync scan's own (the matcher resolves *path*
+    against the bucket root), so the watched set tracks the synced set.
     """
-    return not should_skip(os.path.basename(path), is_dir=True)
+    return not should_skip(path, is_dir=True)
 
 
 def _filtered_scandir(directory: str | None = None) -> Iterator[os.DirEntry]:
@@ -292,6 +290,9 @@ class WatcherManager:
         """Register the root watch and start the best available backend."""
         with self._lock:
             self._registrations.append((handler, self._watch_path, self._recursive))
+        # Before the observer starts: later arrivals reach it as events.
+        if isinstance(handler, TracksKnownFiles):
+            handler.known.seed(self._watch_path)
 
         warn_if_open_fds_high()
         profile = self._log_event_source()

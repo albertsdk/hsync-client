@@ -20,11 +20,10 @@ from hsync_common.protocol.handshake import (
     build_p2p_auth,
     build_p2p_hello,
 )
-from hsync_common.protocol.peer_auth import derive_peer_token
 
 from hsync_client.p2p.server import P2PServer
 from hsync_client.p2p.ws.server import P2PWebSocketServer, SlaveCidRegistry
-from tests.peer_token import device_peer_token
+from tests.peer_session import session_headers
 
 MASTER_CID = "m" * 21
 SLAVE_CID = "s" * 21
@@ -49,6 +48,11 @@ def _config(key: str | None) -> dict:
 
 def _url(server: P2PServer, cid: str = SLAVE_CID) -> str:
     return f"http://127.0.0.1:{server.port}/api/v1/buckets/bucket/events/{cid}"
+
+
+def _session(url: str) -> dict[str, str]:
+    """The session of the device the realtime URL *url* names."""
+    return session_headers(url.rsplit("/", 1)[1])
 
 
 async def _recv_json(ws, timeout: float = 10.0) -> dict:
@@ -114,7 +118,9 @@ class TestHandshake:
                 import aiohttp
 
                 async with aiohttp.ClientSession() as session:
-                    async with session.ws_connect(_url(server)) as ws:
+                    async with session.ws_connect(
+                        _url(server), headers=_session(_url(server))
+                    ) as ws:
                         greeting = await _recv_json(ws)
                         assert greeting["type"] == "hello"
                         assert greeting["protocol_version"] == PROTOCOL_VERSION_P2P
@@ -144,13 +150,14 @@ class TestHandshake:
                 import aiohttp
 
                 async with aiohttp.ClientSession() as session:
-                    async with session.ws_connect(_url(server)) as ws:
+                    async with session.ws_connect(
+                        _url(server), headers=_session(_url(server))
+                    ) as ws:
                         greeting = await _recv_json(ws)
                         assert greeting["type"] == "auth_required"
                         await ws.send_str(
                             json.dumps(
                                 build_p2p_auth(
-                                    token=device_peer_token("secret"),
                                     cid=SLAVE_CID,
                                     label="slave-device",
                                     capabilities=[],
@@ -164,11 +171,11 @@ class TestHandshake:
             server.stop()
 
     @pytest.mark.parametrize(
-        "token",
-        ["wrong", "secret", derive_peer_token("secret", "cd" * 32)],
-        ids=["wrong", "raw-group-key", "token-for-another-certificate"],
+        "headers",
+        [{}, {"Authorization": "Bearer " + "0" * 64, "X-Client-Id": SLAVE_CID}],
+        ids=["no-credential", "unknown-credential"],
     )
-    async def test_auth_bad_token(self, token):
+    async def test_upgrade_without_a_session_is_refused(self, headers):
         server, _ws = _start(key="secret")
         try:
             with (
@@ -178,21 +185,25 @@ class TestHandshake:
                 import aiohttp
 
                 async with aiohttp.ClientSession() as session:
-                    async with session.ws_connect(_url(server)) as ws:
-                        assert (await _recv_json(ws))["type"] == "auth_required"
-                        await ws.send_str(
-                            json.dumps(
-                                build_p2p_auth(
-                                    token=token,
-                                    cid=SLAVE_CID,
-                                    label="slave-device",
-                                    capabilities=[],
-                                )
-                            )
-                        )
-                        reply = await _recv_json(ws)
-                        assert reply["status"] == "failed"
-                        assert reply["reason"] == "invalid_token"
+                    with pytest.raises(aiohttp.WSServerHandshakeError) as refusal:
+                        await session.ws_connect(_url(server), headers=headers)
+                    assert refusal.value.status == 401
+        finally:
+            server.stop()
+
+    async def test_a_session_admits_only_its_own_device(self):
+        server, _ws = _start(key="secret")
+        try:
+            with (
+                patch("hsync_client.p2p.ws.runtime.CONFIG", _config("secret")),
+                patch("hsync_client.p2p.endpoints.core.CONFIG", _config("secret")),
+            ):
+                import aiohttp
+
+                async with aiohttp.ClientSession() as session:
+                    with pytest.raises(aiohttp.WSServerHandshakeError) as refusal:
+                        await session.ws_connect(_url(server), headers=session_headers(MASTER_CID))
+                    assert refusal.value.status == 401
         finally:
             server.stop()
 
@@ -206,10 +217,11 @@ class TestHandshake:
                 import aiohttp
 
                 async with aiohttp.ClientSession() as session:
-                    async with session.ws_connect(_url(server)) as ws:
+                    async with session.ws_connect(
+                        _url(server), headers=_session(_url(server))
+                    ) as ws:
                         assert (await _recv_json(ws))["type"] == "auth_required"
                         frame = build_p2p_auth(
-                            token=device_peer_token("secret"),
                             cid=SLAVE_CID,
                             label="slave-device",
                             capabilities=[],
@@ -231,10 +243,11 @@ class TestHandshake:
                 import aiohttp
 
                 async with aiohttp.ClientSession() as session:
-                    async with session.ws_connect(_url(server)) as ws:
+                    async with session.ws_connect(
+                        _url(server), headers=_session(_url(server))
+                    ) as ws:
                         assert (await _recv_json(ws))["type"] == "auth_required"
                         frame = build_p2p_auth(
-                            token=device_peer_token("secret"),
                             cid=SLAVE_CID,
                             label="slave-device",
                             capabilities=[],
@@ -256,10 +269,11 @@ class TestHandshake:
                 import aiohttp
 
                 async with aiohttp.ClientSession() as session:
-                    async with session.ws_connect(_url(server, cid="nope")) as ws:
+                    async with session.ws_connect(
+                        _url(server, cid="nope"), headers=_session(_url(server, cid="nope"))
+                    ) as ws:
                         assert (await _recv_json(ws))["type"] == "auth_required"
                         frame = build_p2p_auth(
-                            token=device_peer_token("secret"),
                             cid="nope",
                             label="slave-device",
                             capabilities=[],
@@ -280,12 +294,13 @@ class TestHandshake:
                 import aiohttp
 
                 async with aiohttp.ClientSession() as session:
-                    async with session.ws_connect(_url(server, cid=MASTER_CID)) as ws:
+                    async with session.ws_connect(
+                        _url(server, cid=MASTER_CID), headers=_session(_url(server, cid=MASTER_CID))
+                    ) as ws:
                         assert (await _recv_json(ws))["type"] == "auth_required"
                         await ws.send_str(
                             json.dumps(
                                 build_p2p_auth(
-                                    token=device_peer_token("secret"),
                                     cid=MASTER_CID,
                                     label="slave-device",
                                     capabilities=[],
@@ -307,7 +322,9 @@ class TestHandshake:
                 import aiohttp
 
                 async with aiohttp.ClientSession() as session:
-                    async with session.ws_connect(_url(server)) as ws:
+                    async with session.ws_connect(
+                        _url(server), headers=_session(_url(server))
+                    ) as ws:
                         assert (await _recv_json(ws))["type"] == "hello"
                         await ws.send_str(
                             json.dumps(
@@ -340,12 +357,13 @@ class TestHandshake:
                 import aiohttp
 
                 async with aiohttp.ClientSession() as session:
-                    async with session.ws_connect(_url(server)) as ws:
+                    async with session.ws_connect(
+                        _url(server), headers=_session(_url(server))
+                    ) as ws:
                         assert (await _recv_json(ws))["type"] == "auth_required"
                         await ws.send_str(
                             json.dumps(
                                 build_p2p_auth(
-                                    token=device_peer_token("secret"),
                                     cid=SLAVE_CID,
                                     label="slave-device",
                                     capabilities=[],
@@ -368,7 +386,9 @@ class TestHandshake:
                 import aiohttp
 
                 async with aiohttp.ClientSession() as session:
-                    async with session.ws_connect(_url(server)) as ws:
+                    async with session.ws_connect(
+                        _url(server), headers=_session(_url(server))
+                    ) as ws:
                         assert (await _recv_json(ws))["type"] == "hello"
                         await ws.send_str(
                             json.dumps(
@@ -390,7 +410,9 @@ class TestHandshake:
                 import aiohttp
 
                 async with aiohttp.ClientSession() as session:
-                    async with session.ws_connect(_url(server)) as ws:
+                    async with session.ws_connect(
+                        _url(server), headers=_session(_url(server))
+                    ) as ws:
                         assert (await _recv_json(ws))["type"] == "hello"
                         frame = build_p2p_hello(
                             capabilities=[], cid=SLAVE_CID, label="slave-device"
@@ -412,7 +434,9 @@ class TestHandshake:
                 import aiohttp
 
                 async with aiohttp.ClientSession() as session:
-                    async with session.ws_connect(_url(server)) as ws:
+                    async with session.ws_connect(
+                        _url(server), headers=_session(_url(server))
+                    ) as ws:
                         assert (await _recv_json(ws))["type"] == "hello"
                         frame = build_p2p_hello(
                             capabilities=[], cid=SLAVE_CID, label="slave-device"
@@ -434,7 +458,9 @@ class TestHandshake:
                 import aiohttp
 
                 async with aiohttp.ClientSession() as session:
-                    async with session.ws_connect(_url(server)) as ws:
+                    async with session.ws_connect(
+                        _url(server), headers=_session(_url(server))
+                    ) as ws:
                         assert (await _recv_json(ws))["type"] == "hello"
                         await ws.send_str(
                             json.dumps(
@@ -648,11 +674,9 @@ class TestSessionFrames:
 
     @staticmethod
     async def _join(session, server, cid: str, capabilities: list[Capability]):
-        ws = await session.ws_connect(_url(server, cid))
+        ws = await session.ws_connect(_url(server, cid), headers=_session(_url(server, cid)))
         assert (await _recv_json(ws))["type"] == "auth_required"
-        auth = build_p2p_auth(
-            token=device_peer_token("secret"), cid=cid, label=cid[:3], capabilities=capabilities
-        )
+        auth = build_p2p_auth(cid=cid, label=cid[:3], capabilities=capabilities)
         await ws.send_str(json.dumps(auth))
         assert (await _recv_json(ws))["status"] == "ok"
         return ws

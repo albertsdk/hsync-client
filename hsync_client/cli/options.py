@@ -342,6 +342,7 @@ def _build_run_options(values: Mapping[str, Any], **overrides: Any) -> RunOption
             logfile=values["logfile"],
             color=values["color"],
             events_json_fd=values["events_json_fd"],
+            exit_on_stdin_eof=values["exit_on_stdin_eof"],
         ),
         endpoints=EndpointOptions(
             bucket=values["bucket"],
@@ -932,7 +933,7 @@ MassDeleteThresholdOpt = Annotated[
     int | None,
     typer.Option(
         "--mass-delete-threshold",
-        help="Absolute number of deletions per cycle that trips the guard (0 = disabled).",
+        help="Absolute number of deletions in one batch that trips the guard (0 = disabled).",
         metavar="N",
         rich_help_panel="Sync",
     ),
@@ -941,7 +942,7 @@ MassDeletePercentOpt = Annotated[
     int | None,
     typer.Option(
         "--mass-delete-percent",
-        help="Percentage of local files whose deletion trips the guard (0 = disabled).",
+        help="Percentage of the files deleted that trips the guard (0 = disabled).",
         metavar="PCT",
         rich_help_panel="Sync",
     ),
@@ -1080,6 +1081,16 @@ EventsJsonFdOpt = Annotated[
         help="Write structured JSON-Lines status events to the given file descriptor "
         "(for a parent GUI process).",
         metavar="FD",
+        hidden=True,
+        rich_help_panel="Connection",
+    ),
+]
+
+ExitOnStdinEofOpt = Annotated[
+    bool,
+    typer.Option(
+        "--exit-on-stdin-eof",
+        help="Stop when the standard-input pipe closes (for a parent GUI process).",
         hidden=True,
         rich_help_panel="Connection",
     ),
@@ -1419,7 +1430,8 @@ AllowUnauthenticatedP2POpt = Annotated[
         "--allow-unauthenticated-p2p",
         help=(
             "Run P2P without a shared key: peers are not authenticated and reads "
-            "are open to anyone who can reach this node."
+            "are open to anyone who can reach this node. Mandatory with "
+            "--rendezvous-server."
         ),
         rich_help_panel="P2P Mode",
     ),

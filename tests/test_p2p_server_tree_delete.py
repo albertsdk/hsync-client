@@ -25,6 +25,7 @@ from hsync_client.p2p.peers import get_free_port
 from hsync_client.p2p.server import P2PServer
 
 from .p2p_helpers import unauth_write_config
+from .tree_files import listed
 
 
 @pytest.fixture(autouse=True)
@@ -84,6 +85,47 @@ class TestConvergingRmtree:
             rmtree_converging(str(tree))
 
 
+class TestDirectoryDeleteList:
+    def test_only_the_listed_files_are_removed(self, server, tmp_path):
+        import requests
+
+        _srv, port = server
+        (tmp_path / "Music").mkdir()
+        (tmp_path / "Music" / "seen.mp3").write_text("seen")
+        files = listed(tmp_path, "Music")
+        (tmp_path / "Music" / "new.mp3").write_text("never seen by the sender")
+
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(tmp_path)):
+            response = requests.delete(
+                _files_url(port),
+                params={"path": "Music", "is_dir": "true"},
+                json={"files": files},
+                timeout=5,
+            )
+
+        assert response.status_code == 200
+        assert [p.name for p in (tmp_path / "Music").iterdir()] == ["new.mp3"]
+
+    @pytest.mark.parametrize("body", [None, {"files": "all"}, {}], ids=["none", "bad", "empty"])
+    def test_a_missing_or_malformed_list_is_refused(self, server, tmp_path, body):
+        import requests
+
+        _srv, port = server
+        (tmp_path / "Music").mkdir()
+        (tmp_path / "Music" / "a.mp3").write_text("x")
+
+        with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(tmp_path)):
+            response = requests.delete(
+                _files_url(port),
+                params={"path": "Music", "is_dir": "true"},
+                json=body,
+                timeout=5,
+            )
+
+        assert response.status_code == 400
+        assert (tmp_path / "Music" / "a.mp3").exists()
+
+
 class TestDeleteEndpointClosesItsTree:
     def test_a_failing_delete_reopens_the_tree(self, server, tmp_path):
         """The window is closed on failure too, or the path stays unwritable."""
@@ -102,7 +144,10 @@ class TestDeleteEndpointClosesItsTree:
             patch("shutil.rmtree", always_failing),
         ):
             response = requests.delete(
-                _files_url(port), params={"path": "Music", "is_dir": "true"}, timeout=5
+                _files_url(port),
+                params={"path": "Music", "is_dir": "true"},
+                json={"files": listed(tmp_path, "Music")},
+                timeout=5,
             )
 
         assert response.status_code == 500

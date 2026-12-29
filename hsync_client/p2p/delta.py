@@ -449,7 +449,7 @@ class _DeltaRefusedError(Exception):
 
     Raised instead of answered in place: the answer leaves once the apply has
     unwound and removed its artifacts, so a peer that reads it never finds the
-    ``.delta.part`` in the bucket.
+    ``.delta.hsync-part`` in the bucket.
     """
 
     def __init__(self, status: int, body: dict[str, Any]) -> None:
@@ -598,7 +598,7 @@ def handle_delta_apply(handler: _DeltaHandler, form_fields: dict, literal_path: 
     """Apply a peer delta as one reported transfer attempt.
 
     Holds the destination lock the full uploads use, from the base check to the
-    commit: every apply of one path rebuilds into the same ``.delta.part``.
+    commit: every apply of one path rebuilds into the same ``.delta.hsync-part``.
     """
     # Imported here: the endpoints package imports this module.
     from hsync_client.p2p.endpoints.upload import _path_lock_for
@@ -654,7 +654,7 @@ def _apply_delta(form_fields: dict, literal_path: str, filepath: str) -> dict[st
         # Validate ops against real bounds before touching anything.
         _validate_delta_ops(filepath, literal_file, instructions.ops, instructions.new_size)
         # Announced as in flight: the serving role's local pass sweeps abandoned
-        # ``.part`` artifacts on the resync interval, and the rebuild streams here.
+        # ``.hsync-part`` artifacts on the resync interval, and the rebuild streams here.
         register_inflight_partial(part_path)
         try:
             rebuilt = _rebuild_delta(

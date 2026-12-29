@@ -40,6 +40,7 @@ COMMON_OPTIONS = frozenset(
         "early_transfer_min_size",
         "env_file",
         "events_json_fd",
+        "exit_on_stdin_eof",
         "filter_path",
         "http_timeout",
         "deletion_policy",

@@ -28,6 +28,7 @@ from hsync_client.cli.startup_checks import (
     _fatal_startup,
     _warn_if_p2p_in_container,
 )
+from hsync_client.cli.stdin import exit_when_parent_is_gone
 from hsync_client.config.build import (
     _build_config,
     _ResolvedSecrets,
@@ -207,6 +208,10 @@ def _init_runtime(options: RunOptions) -> "Any":
         color=options.logging.color,
     )
 
+    # Before any command reader duplicates fd 0.
+    if options.logging.exit_on_stdin_eof:
+        exit_when_parent_is_gone()
+
     # ── PyInstaller workaround: prevent corrupt netrc module crash ──────
     # The ``requests`` library calls ``get_netrc_auth()`` on every HTTP
     # request, which does ``from netrc import ...``.  In some PyInstaller
@@ -331,6 +336,7 @@ def _finish_startup(
         allow_unauthenticated_p2p=config["P2P_ALLOW_UNAUTHENTICATED"],
         allow_unauthenticated_writes=config["P2P_ALLOW_UNAUTHENTICATED_WRITES"],
         logger=log,
+        discovery_server=bool(config["RENDEZVOUS_SERVER_ENDPOINTS"]),
     )
 
     if not dryrun:

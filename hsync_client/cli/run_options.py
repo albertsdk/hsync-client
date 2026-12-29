@@ -52,6 +52,7 @@ class LoggingOptions:
     logfile: str | None
     color: ColorMode
     events_json_fd: int | None = None
+    exit_on_stdin_eof: bool = False
 
 
 @dataclass(frozen=True, slots=True)

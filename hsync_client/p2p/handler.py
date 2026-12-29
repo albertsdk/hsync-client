@@ -13,16 +13,20 @@ import socket
 import threading
 import time
 from dataclasses import dataclass
+from functools import partial
+from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 from hsync_common.endpoint import format_authority
 from hsync_common.exit_codes import ExitCode, exit_code_for_result
 from hsync_common.protocol.p2p import P2P_WS_CLOSE_GOING_AWAY
-from hsync_common.protocol.peer_auth import peer_bearer
+from hsync_common.protocol.peer_auth import P2P_AUTH_NONCE_TTL_S
 from hsync_common.protocol.rest import http_to_ws, rest_buckets_url
+from hsync_common.protocol.tls_trust import DEFAULT_SELF_SIGNED_POLICY
 
 from hsync_client.config.constants import (
     HEARTBEAT_INTERVAL,
+    HTTP_TIMEOUT_DEFAULT,
     MASTER_CLAIM_SETTLE_S,
     MASTER_REFUSAL_PROBE_TIMEOUT_S,
     RENDEZVOUS_DEFAULT_PORT,
@@ -39,7 +43,16 @@ from hsync_client.p2p.master_channel import _MasterChannel, _p2p_status
 from hsync_client.p2p.master_maintenance import start_master_maintenance
 from hsync_client.p2p.master_status import NO_DEVICE_MESSAGE
 from hsync_client.p2p.peer_models import server_url
+from hsync_client.p2p.peer_probe import PeerProver
 from hsync_client.p2p.peer_roles import fetch_from_peers, serve_blocks
+from hsync_client.p2p.peer_session import (
+    UNPROVEN_DEVICE_MESSAGE,
+    PeerAuthError,
+    authority,
+    bearer,
+    challenge_peer,
+    open_session,
+)
 from hsync_client.p2p.rendezvous.base import (
     RendezvousPlan,
     build_rendezvous_plan,
@@ -70,6 +83,7 @@ from hsync_client.p2p.transport.master_connect import (
     _select_master_endpoint,
     _start_master_direct,
     _start_master_relay,
+    probe_peer,
 )
 from hsync_client.p2p.ws.client import p2p_websocket_client
 from hsync_client.p2p.ws.server import P2PWebSocketServer, SlaveCidRegistry
@@ -134,6 +148,25 @@ MASTER_NOT_READY_MESSAGE = "The primary device was found but did not become read
 # best-effort, so publication happens even when no mapping could be created;
 # the bound only guards a wedged lease loop.
 READINESS_ENDPOINT_TIMEOUT_S = 10.0
+
+
+def _start_peer_verification(
+    config: "HsyncConfig", p2p_sync: RendezvousPlan, peer_manager
+) -> PeerProver | None:
+    """Answer authenticating peers and, with a group key, verify candidates."""
+    authority.set_state_provider(peer_manager.local_election_state)
+    if not config["P2P_KEY"]:
+        return None
+    prover = PeerProver(peer_manager, partial(probe_peer, p2p_sync, config))
+    peer_manager.set_proof_requester(prover.request)
+    return prover
+
+
+def _stop_peer_verification(prover: PeerProver | None, peer_manager) -> None:
+    if prover is not None:
+        peer_manager.set_proof_requester(None)
+        prover.close()
+    authority.set_state_provider(None)
 
 
 def run_p2p_mode(config: "HsyncConfig", log: Any) -> int:
@@ -220,6 +253,7 @@ def run_p2p_mode(config: "HsyncConfig", log: Any) -> int:
     if config["P2P_NEVER_MASTER"]:
         log.info("Never-master mode enabled - this client will always remain a client/slave")
     peer_manager = p2p_sync.start(register_service=True)
+    prover = _start_peer_verification(config, p2p_sync, peer_manager)
 
     state = _P2PLoopState(p2p_server=p2p_server, p2p_ws_server=p2p_ws_server)
     rendezvous_deadline = (
@@ -288,6 +322,7 @@ def run_p2p_mode(config: "HsyncConfig", log: Any) -> int:
             raise
         log.info("Shutting down P2P mode...")
     finally:
+        _stop_peer_verification(prover, peer_manager)
         if state.master_channel is not None:
             state.master_channel.close()
         # The process is leaving: tell the slaves, so they elect the successor
@@ -1186,6 +1221,77 @@ class _SlaveMasterConn:
     source_resolver: P2PSourceResolver
 
 
+def _refuse_unauthenticated_master(
+    master, error: PeerAuthError, log, *, notified: dict[tuple[str, str], str] | None
+) -> None:
+    """Report a master that could not be authenticated, once per peer and reason."""
+    if error.unreachable:
+        log.info(f"Could not authenticate master {master.cid}: {error}; retrying")
+        return
+    key = ("auth", master.cid)
+    if notified is not None:
+        if notified.get(key) == str(error):
+            return
+        notified[key] = str(error)
+    log.error(
+        f"{ActionLabel.SECURITY} P2P master {master.cid} failed authentication: {error}. "
+        "Refusing to connect."
+    )
+    emit_event(
+        UiEventName.security_rejected,
+        op="connect",
+        path=master.cid,
+        message=UNPROVEN_DEVICE_MESSAGE,
+    )
+
+
+def _authenticate_master(
+    config: "HsyncConfig",
+    log,
+    master,
+    master_url: str,
+    *,
+    retry: bool,
+    notified: dict[tuple[str, str], str] | None,
+) -> str | tuple[bool, int]:
+    """Run the mutual authentication with the master, then the pin policy.
+
+    The master proves the group key first; only then is it trusted by the pin
+    policy and sent this device's proof. Returns the session credential, or the
+    ``(continue_loop, exit_code)`` outcome of a master that cannot be used.
+    """
+    key = str(config["P2P_KEY"])
+    timeout = float(config.get("HTTP_TIMEOUT") or HTTP_TIMEOUT_DEFAULT)
+    prove = partial(
+        challenge_peer,
+        master_url,
+        master.cert_fingerprint,
+        expected_cid=master.cid,
+        key=key,
+        cid=config["CID"],
+        bucket=config["REMOTE_BUCKET"],
+        group=config["P2P_GROUP"],
+        timeout=timeout,
+    )
+    try:
+        proven_at = monotonic()
+        verified = prove()
+        if not verified.state.server_ready:
+            log.info(f"Waiting for master {master.cid} to start server...")
+            time.sleep(_endpoint_retry_delay(config))
+            return True, int(ExitCode.OK)
+        if not _evaluate_master_pin(config, master, log, notified=notified):
+            return retry, int(ExitCode.OK)
+        if monotonic() - proven_at > P2P_AUTH_NONCE_TTL_S / 2:
+            # The user took their time to confirm: the challenge may have lapsed.
+            verified = prove()
+        return open_session(verified, key=key, timeout=timeout)
+    except PeerAuthError as exc:
+        _refuse_unauthenticated_master(master, exc, log, notified=notified)
+        time.sleep(_endpoint_retry_delay(config))
+        return retry, int(ExitCode.OK)
+
+
 def _connect_to_master(
     config: "HsyncConfig",
     log,
@@ -1230,13 +1336,15 @@ def _connect_to_master(
             ),
         )
         return (not one_shot) or wait_indefinitely_for_peer, int(ExitCode.OK)
-    if not _evaluate_master_pin(config, master, log, notified=notified):
+    retry = (not one_shot) or wait_indefinitely_for_peer
+    group_key = config["P2P_KEY"]
+    # With a group key the pin policy runs only after the master proved the key.
+    if not group_key and not _evaluate_master_pin(config, master, log, notified=notified):
         # Stay in the rendezvous loop (continuous) rather than connecting to a
         # master whose identity can no longer be verified or which has not yet
         # been paired out of band.
-        return (not one_shot) or wait_indefinitely_for_peer, int(ExitCode.OK)
+        return retry, int(ExitCode.OK)
     log.info(f"Master using HTTPS, fingerprint: {master.cert_fingerprint[:32]}...")
-    config["MASTER_CERT_FINGERPRINT"] = master.cert_fingerprint
 
     # Pick the reachable data-plane endpoint: a rendezvous peer advertises several
     # candidates, so the local one is preferred over the NATed public one. A
@@ -1286,6 +1394,16 @@ def _connect_to_master(
         if not tunneled
         else server_url(master.address, master.port, use_https=master.use_https)
     )
+    session_token: str | None = None
+    if group_key:
+        outcome = _authenticate_master(
+            config, log, master, master_url, retry=retry, notified=notified
+        )
+        if not isinstance(outcome, str):
+            return outcome
+        session_token = outcome
+    config["MASTER_CERT_FINGERPRINT"] = master.cert_fingerprint
+
     log.info(f"Connecting to master: {master.cid} at {display_url}")
     emit_event(UiEventName.server, url=display_url)
 
@@ -1293,10 +1411,8 @@ def _connect_to_master(
     ws_master_url = http_to_ws(master_url)
     config["API"]["events"] = rest_buckets_url(ws_master_url)
 
-    if config["P2P_KEY"]:
-        config["REQUEST_HEADERS"]["Authorization"] = peer_bearer(
-            config["P2P_KEY"], master.cert_fingerprint
-        )
+    if session_token is not None:
+        config["REQUEST_HEADERS"]["Authorization"] = bearer(session_token)
     else:
         config["REQUEST_HEADERS"].pop("Authorization", None)
 
@@ -1337,6 +1453,8 @@ def _connect_to_master(
         enabled=fetch_from_peers(config),
         master_capable=bool(master.serves_blocks),
         timeout=float(config.get("HTTP_TIMEOUT", 30)),
+        group=config["P2P_GROUP"],
+        trust_policy=config.get("P2P_TRUST", DEFAULT_SELF_SIGNED_POLICY),
     )
 
     # Re-derive autotune-managed tuning from the real master RTT. A tunneled master
