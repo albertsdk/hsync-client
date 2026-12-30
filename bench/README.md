@@ -37,7 +37,7 @@ standalone (see below) and compare with `--json-out` + `compare.py`.
 | `bench_event_queue.py` | `QueuedEvent.get_backoff_delay`, `EventQueue.enqueue`, `EventQueue._send_event(success/failure/unserializable)` (async, in-memory socket stub) |
 | `bench_pinning.py` | `PinStore.get(hit/miss)` / `check_and_record(match/changed/first-use)` / `set` (durable TOFU, temp pin file) |
 | `bench_sync_state.py` | `get_sync_state_store`, `get_base_hash`, `record_base`, `upload_version_fields` (same/ticked), `merge_and_record`, `flush` (temp bucket + state dir) |
-| `bench_tombstones.py` | `get_tombstone_store`, `get_payload`, `record_deletion` (persist), `merge_payload` (dominant), `mint_50(memory)` / `mint_50_then_flush` (batched offline mint) |
+| `bench_tombstones.py` | `get_tombstone_store`, `get_payload`, `record_deletion_by_key` (persist), `merge_payload` (dominant), `mint_50(memory)` / `mint_50_then_flush` (batched offline mint) |
 | `bench_arbitration.py` | `arbitrate_upload` on the first / dominant / superseded / conflict branches, `conflicted_copy_name` |
 | `bench_reconcile.py` | reconcile core: `_compare_files` (5 branches), `_tombstone_clock_dominates`/`_tombstone_deletes_local`, `_parse_advertised_version`, and the full `get_sync_actions` bulk diff over an in-sync listing |
 | `bench_p2p_peer_transfer.py` | **L2** — cold/warm peer download vs warm master download per size (4 KiB…8 MiB) through the production `download_file`, seeder read-cap saturation sweep, concurrent production fallback |
@@ -93,7 +93,7 @@ cd hsync-client
 
 `--count` is the number of timed samples for the cheap operations. Heavier
 operations are capped per scenario (the persist-per-op tombstone/record paths run
-`record_deletion`/`merge_payload` and `flush` at a lower sample count) so a
+`record_deletion_by_key`/`merge_payload` and `flush` at a lower sample count) so a
 default run stays short; the reported `n` column shows the effective sample
 count.
 

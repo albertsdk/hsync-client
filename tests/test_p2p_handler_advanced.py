@@ -752,7 +752,6 @@ def _make_master(**overrides: Any) -> MagicMock:
     master.compression_enabled = False
     master.delta_enabled = False
     master.serves_blocks = True
-    master.get_server_url.return_value = "https://192.168.1.1:9000"
     for key, value in overrides.items():
         setattr(master, key, value)
     return master
@@ -823,7 +822,6 @@ class TestRunAsSlave:
             use_https=True,
             cert_fingerprint="f" * 64,
             compression_enabled=True,
-            get_server_url=MagicMock(return_value="https://192.168.1.1:9000"),
         )
         peer_mgr = MagicMock()
         peer_mgr.get_master.return_value = master
@@ -855,7 +853,6 @@ class TestRunAsSlave:
         master = _make_master(
             use_https=True,
             cert_fingerprint="a" * 64,
-            get_server_url=MagicMock(return_value="https://192.168.1.1:9000"),
         )
         peer_mgr = MagicMock()
         peer_mgr.get_master.return_value = master
@@ -905,7 +902,6 @@ class TestRunAsSlave:
         master = _make_master(
             use_https=True,
             cert_fingerprint="b" * 64,
-            get_server_url=MagicMock(return_value="https://192.168.1.1:9000"),
         )
         peer_mgr = MagicMock()
         peer_mgr.get_master.return_value = master
@@ -938,7 +934,6 @@ class TestRunAsSlave:
         master = _make_master(
             use_https=True,
             cert_fingerprint="a" * 64,
-            get_server_url=MagicMock(return_value="https://192.168.1.1:9000"),
         )
         peer_mgr = MagicMock()
         peer_mgr.get_master.return_value = master

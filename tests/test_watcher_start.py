@@ -603,7 +603,6 @@ def _master_peer() -> MagicMock:
     master.connected = 0
     master.compression_enabled = False
     master.delta_enabled = False
-    master.get_server_url.return_value = "https://127.0.0.1:9000"
     return master
 
 

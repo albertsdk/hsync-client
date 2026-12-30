@@ -29,7 +29,6 @@ from hsync_common.models.tombstone import (
     clear_deletion_marker,
     destination_mutated,
     marker_snapshot,
-    record_deletion_marker,
     relpath_in_bucket,
 )
 
@@ -70,34 +69,6 @@ def get_tombstone_store() -> TombstoneStore:
     return _registry.get_or_create(folder_id, lambda: _build_store(folder_id, db_path))
 
 
-def record_deletion(
-    abs_path: str,
-    sha256sum: str | None = None,
-    origin_cid: str | None = None,
-    prev_vclock: dict[str, int] | None = None,
-    timestamp: int | float | None = None,
-) -> None:
-    """Record a causal deletion marker for an absolute path and persist it.
-
-    The marker inherits the stored version clock for the path (``prev_vclock``)
-    and is ticked by ``origin_cid``, so delete-vs-recreate and delete-vs-delete
-    resolve causally (ADR-0003) — the deletion timestamp is informational only.
-    """
-    local_bucket = bucket_dir()
-    relpath = relpath_in_bucket(abs_path, local_bucket)
-    if not relpath:
-        return
-    with _lock:
-        record_deletion_marker(
-            get_tombstone_store(),
-            relpath,
-            sha256sum=sha256sum,
-            origin_cid=origin_cid,
-            prev_vclock=prev_vclock,
-            timestamp=timestamp,
-        )
-
-
 def record_deletion_by_key(
     key: str,
     sha256sum: str | None = None,
@@ -111,9 +82,11 @@ def record_deletion_by_key(
 
     Used by the sync engine when the only available identity is the merge-base
     key (the store is keyed by ``tombstone_key`` and the raw path is not
-    recoverable from it). ``origin_cid``/``prev_vclock`` follow
-    :func:`record_deletion`; when only the key is known the clock is ticked by
-    the local cid so the marker still carries fresh causal provenance.
+    recoverable from it). The marker inherits the stored version clock for the
+    path (``prev_vclock``) and is ticked by ``origin_cid``, so delete-vs-recreate
+    and delete-vs-delete resolve causally (ADR-0003); the deletion timestamp is
+    informational only. When only the key is known the clock is ticked by the
+    local cid so the marker still carries fresh causal provenance.
 
     ``persist`` defaults to ``True`` (record and flush immediately). The
     offline-deletion mint loop sets ``persist=False`` and calls :func:`flush`
@@ -163,7 +136,7 @@ def record_deletions_by_key(
 def flush() -> None:
     """Persist the local bucket's tombstone store (one SQLite transaction).
 
-    Realtime deletions still persist immediately via :func:`record_deletion`;
+    Realtime deletions persist immediately via :func:`record_deletions_by_key`;
     this is the once-per-cycle flush used by the offline-deletion mint loop
     (each minted marker recorded with ``persist=False``), mirroring
     :func:`hsync_client.state.sync_state.flush`.

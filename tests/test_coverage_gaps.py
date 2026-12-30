@@ -18,11 +18,11 @@ from hsync_client.state.tombstones import (
     clear_deletion,
     get_payload,
     merge_payload,
-    record_deletion,
 )
 from hsync_client.telemetry.events import EventEmitter, emit_event, init_emitter
 from hsync_client.trust.pinning import PinStore, PinStoreError, default_pin_store_path
 from hsync_client.utils.paths import safe_rmdir_if_empty
+from tests.state_helpers import record_deletion
 
 # ---------------------------------------------------------------------------
 # pinning.py
@@ -169,15 +169,6 @@ class TestSyncStateCoverageGaps:
 
 class TestTombstonesCoverageGaps:
     """Cover tombstone empty-relpath, merge, and payload branches."""
-
-    def test_record_deletion_path_outside_bucket(self, tmp_path):
-        """record_deletion is a no-op (empty relpath) when the path is the bucket root."""
-        CONFIG["LOCAL_BUCKET"] = str(tmp_path)
-        # abs_path == bucket_dir → relpath_in_bucket() yields "" → no marker.
-        record_deletion(str(tmp_path))
-        assert len(get_payload()) == 0
-        assert not (tmp_path / ".hsynctombstones").exists()
-        assert not (tmp_path / ".hsyncstate").exists()
 
     def test_clear_deletion_path_outside_bucket(self, tmp_path):
         """clear_deletion is a no-op (empty relpath) when the path is the bucket root."""

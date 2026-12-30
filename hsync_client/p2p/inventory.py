@@ -451,17 +451,6 @@ class P2PInventoryStore:
         slots = int(row["serve_slots"])
         return slots if slots > 0 else None
 
-    def has_session(self, cid: str) -> bool:
-        """Return whether *cid* owns an admitted, non-rejected publisher session."""
-        with self._lock:
-            self._ensure_open()
-            return (
-                self._conn.execute(
-                    "SELECT 1 FROM inventory_sessions WHERE cid = ? AND disabled = 0", (cid,)
-                ).fetchone()
-                is not None
-            )
-
     def _cleanup_expired_staging_locked(self) -> int:
         cutoff = self._clock() - self._staging_ttl_s
         rows = self._conn.execute(
@@ -1051,16 +1040,3 @@ class P2PInventoryStore:
                         )
                     )
         return MappingProxyType({identity: tuple(holders) for identity, holders in grouped.items()})
-
-    def row_counts(self) -> tuple[int, int, int]:
-        """Return ``(sessions, staged, committed)`` for diagnostics/tests."""
-        with self._lock:
-            self._ensure_open()
-            return tuple(
-                int(self._conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
-                for table in (
-                    "inventory_sessions",
-                    "inventory_staging",
-                    "inventory_holders",
-                )
-            )  # type: ignore[return-value]

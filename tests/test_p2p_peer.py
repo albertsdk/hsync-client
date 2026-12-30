@@ -59,28 +59,6 @@ class TestPeer:
         assert peer.evidence["heartbeat"] == 456.0
         assert peer.evidence["rdv:rdv.example.net:443"] == 7.0
 
-    def test_peer_get_server_url(self):
-        """Test getting the server URL for a peer."""
-        peer = Peer(
-            cid="abc123",
-            bucket="photos",
-            address="192.168.1.100",
-            port=9753,
-        )
-        assert peer.get_server_url() == "http://192.168.1.100:9753"
-
-    def test_peer_get_server_url_https(self):
-        """Test getting the HTTPS server URL for a peer."""
-        peer = Peer(
-            cid="abc123",
-            bucket="photos",
-            address="192.168.1.100",
-            port=9753,
-            use_https=True,
-            cert_fingerprint="abc123def456",
-        )
-        assert peer.get_server_url() == "https://192.168.1.100:9753"
-
     def test_peer_https_fields(self):
         """Test HTTPS-related fields on Peer."""
         peer = Peer(

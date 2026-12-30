@@ -14,6 +14,7 @@ from hsync_client.p2p.endpoints.endpoints import P2PEndpointMixin
 from hsync_client.p2p.peers import get_free_port
 from hsync_client.p2p.server import P2PServer
 from hsync_client.state import sync_state
+from tests.state_helpers import stored_vclock
 
 from .p2p_helpers import unauth_write_config
 
@@ -107,7 +108,7 @@ def test_an_accepted_delta_records_its_version(master):
 
     assert _delta(url, first, {MASTER: 1, SLAVE: 1}).status_code == 200
     assert sync_state.get_base_hash(str(path)) == _sha(first)
-    assert sync_state.get_vclock(str(path)) == {MASTER: 1, SLAVE: 1}
+    assert stored_vclock(str(path)) == {MASTER: 1, SLAVE: 1}
 
     assert _upload(url, second, {MASTER: 1, SLAVE: 2}).status_code == 201
     assert path.read_bytes() == second

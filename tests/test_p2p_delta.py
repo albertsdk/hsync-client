@@ -996,7 +996,7 @@ class TestApplyDestinationMutation:
             result = real_reconstruct(*args, **kwargs)
             base_file.unlink()
             base_file.write_bytes(recreated)
-            from hsync_client.state.tombstones import record_deletion
+            from tests.state_helpers import record_deletion
 
             record_deletion(str(base_file), origin_cid="testcid")
             return result

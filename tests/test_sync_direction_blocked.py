@@ -159,9 +159,9 @@ class TestUploadOnlyPropagatesDeletions:
 
 class TestClassifyBlocked:
     def _classify(self, direction, held, local, bucket="/share"):
-        from hsync_client.p2p.master_status import classify
+        from hsync_client.p2p.master_status import classify, local_identities
 
-        states, _ = classify(held, local, bucket, None, direction)
+        states, _ = classify(held, local_identities(local, bucket), bucket, None, direction)
         return {path: state for state, path, _size, _c in states}
 
     def test_upload_only_peer_only_is_to_download_blocked(self):

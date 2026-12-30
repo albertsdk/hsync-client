@@ -15,6 +15,7 @@ from hsync_client.p2p.peers import get_free_port
 from hsync_client.p2p.server import P2PServer
 from hsync_client.state import tombstones as ts_mod
 from tests.peer_session import session_headers
+from tests.state_helpers import record_deletion
 
 from .p2p_helpers import unauth_write_config
 
@@ -463,7 +464,7 @@ class TestLANRequestHandlerTombstones:
             patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))),
             patch("hsync_client.state.backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
         ):
-            ts_mod.record_deletion(str(tmp_path / "gone.txt"), sha256sum="a" * 64, timestamp=ts)
+            record_deletion(str(tmp_path / "gone.txt"), sha256sum="a" * 64, timestamp=ts)
 
             conn = HTTPConnection("localhost", port, timeout=5)
             conn.request("GET", "/api/v1/buckets/test/tombstones")
@@ -490,7 +491,7 @@ class TestLANRequestHandlerTombstones:
 
         def flush() -> None:
             for path, _is_dir in coalescer.drain():
-                ts_mod.record_deletion(path, timestamp=int(time.time()))
+                record_deletion(path, timestamp=int(time.time()))
 
         coalescer = DeleteCoalescer(flush, window=60)
         with (

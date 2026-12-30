@@ -8,7 +8,7 @@ Measures the client-side binding around the shared ``TombstoneStore``
 
 * ``get_tombstone_store`` — the cached store resolution;
 * ``get_payload`` — the JSON-serializable copy served/gossiped to the master;
-* ``record_deletion`` — recording a deletion marker and **persisting** it (the
+* ``record_deletion_by_key`` — recording a deletion marker and **persisting** it (the
   realtime path flushes per deletion, since deletions are rare);
 * ``merge_payload`` — the causal merge of an untrusted master payload, also
   persisted when it changes;
@@ -45,6 +45,7 @@ from common import (
     measure,
     print_table,
 )
+from hsync_common.models.tombstone import tombstone_key
 
 from hsync_client.config.model import set_config
 from hsync_client.state import tombstones
@@ -70,14 +71,12 @@ def main() -> None:
         tombstones._registry.clear()
         reset_bucket_folder_cache()
 
-        abs_path = str(Path(bucket) / "dir" / "file.txt")
-        Path(abs_path).parent.mkdir(parents=True, exist_ok=True)
-        ghost_path = str(Path(bucket) / "dir" / "ghost.txt")
+        deletion_key = tombstone_key("dir/file.txt")
+        ghost_key = tombstone_key("dir/ghost.txt")
 
         # Seed the merge target once (separate path from the record op).
-        tombstones.record_deletion(ghost_path, origin_cid=cid_a)
+        tombstones.record_deletion_by_key(ghost_key, origin_cid=cid_a)
         store = tombstones.get_tombstone_store()
-        ghost_key = next(iter(store.to_payload()))
 
         merge_state = {"tick": 4}
 
@@ -88,7 +87,7 @@ def main() -> None:
             assert isinstance(tombstones.get_payload(), dict)
 
         def op_record_deletion() -> None:
-            tombstones.record_deletion(abs_path, sha256sum="a" * 64, origin_cid=cid_a)
+            tombstones.record_deletion_by_key(deletion_key, sha256sum="a" * 64, origin_cid=cid_a)
 
         def op_merge_payload() -> None:
             merge_state["tick"] += 1

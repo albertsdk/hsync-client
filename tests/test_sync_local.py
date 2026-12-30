@@ -27,6 +27,7 @@ from hsync_client.sync.listings import DiskSnapshot, get_files_local, push_tombs
 from hsync_client.sync.paths import _tombstone_clock_dominates
 from hsync_client.sync.reconcile import get_sync_actions
 from hsync_client.sync.update import _save_conflict_copy
+from tests.state_helpers import record_deletion, stored_vclock
 from tests.sync_owner import patch_sync, sync_module_for
 
 
@@ -2189,7 +2190,7 @@ class TestClientTombstonesModule:
             "hsync_client.state.backend.CONFIG",
             {"LOCAL_BUCKET": str(tmp_path), "CID": cid},
         ):
-            ts_mod.record_deletion(
+            record_deletion(
                 str(tmp_path / "gone.txt"),
                 sha256sum="a" * 64,
                 origin_cid=cid,
@@ -2210,7 +2211,7 @@ class TestClientTombstonesModule:
         """The marker survives a cache reset by being read back from the side-car."""
         ts = int(time.time())
         with patch("hsync_client.state.backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
-            ts_mod.record_deletion(str(tmp_path / "gone.txt"), sha256sum="a" * 64, timestamp=ts)
+            record_deletion(str(tmp_path / "gone.txt"), sha256sum="a" * 64, timestamp=ts)
             # Drop the in-memory cache so the next access loads from disk.
             ts_mod._registry.clear()
             assert tombstone_key("gone.txt") in ts_mod.get_payload()
@@ -2251,7 +2252,7 @@ class TestClientTombstonesModule:
     def test_clear_removes_marker(self, tmp_path):
         """clear_deletion drops a previously recorded marker."""
         with patch("hsync_client.state.backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
-            ts_mod.record_deletion(str(tmp_path / "gone.txt"), sha256sum="abc", timestamp=1000)
+            record_deletion(str(tmp_path / "gone.txt"), sha256sum="abc", timestamp=1000)
             ts_mod.clear_deletion(str(tmp_path / "gone.txt"))
 
             assert ts_mod.get_payload() == {}
@@ -2261,7 +2262,7 @@ class TestClientTombstonesModule:
         cid = _peer_cid("R")
         with patch("hsync_client.state.backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
             assert ts_mod.marker_vclock("gone.txt") is None
-            ts_mod.record_deletion(
+            record_deletion(
                 str(tmp_path / "gone.txt"),
                 sha256sum="abc",
                 origin_cid=cid,
@@ -2279,7 +2280,7 @@ class TestClientTombstonesModule:
             "hsync_client.state.backend.CONFIG",
             {"LOCAL_BUCKET": str(tmp_path), "CID": cid_a},
         ):
-            ts_mod.record_deletion(
+            record_deletion(
                 str(tmp_path / "a.txt"), sha256sum="a" * 64, origin_cid=cid_a, timestamp=now
             )
 
@@ -2321,14 +2322,6 @@ class TestClientTombstonesModule:
             }
             assert ts_mod.merge_payload(stale) == 0
             assert ts_mod.get_payload()[key_a]["sha256"] == "b" * 64
-
-    def test_record_outside_bucket_is_noop(self, tmp_path):
-        """A path that does not resolve inside the bucket records nothing."""
-        with patch("hsync_client.state.backend.CONFIG", {"LOCAL_BUCKET": str(tmp_path)}):
-            # The bucket root itself has an empty relative path.
-            ts_mod.record_deletion(str(tmp_path), sha256sum="abc", timestamp=1000)
-
-            assert ts_mod.get_payload() == {}
 
 
 class TestPushTombstonesRemote:
@@ -2670,7 +2663,7 @@ class TestClientSyncStateModule:
             "hsync_client.state.backend.CONFIG",
             {"LOCAL_BUCKET": str(tmp_path), "CID": cid},
         ):
-            ts_mod.record_deletion(
+            record_deletion(
                 str(target),
                 sha256sum="a" * 64,
                 origin_cid=_peer_cid("R"),
@@ -2681,7 +2674,7 @@ class TestClientSyncStateModule:
 
             ss_mod.note_local_edit(str(target), "b" * 64)
 
-            minted = ss_mod.get_vclock(str(target))
+            minted = stored_vclock(str(target))
             assert minted is not None
             assert compare_vclocks(minted, marker) is VClockOrder.dominates
 
@@ -2704,18 +2697,18 @@ class TestClientSyncStateModule:
         ):
             digest = hashlib.sha256(b"same").hexdigest()
             assert ss_mod.note_local_edit(str(target), digest) is True
-            before = ss_mod.get_vclock(str(target))
+            before = stored_vclock(str(target))
             assert before == {cid: 1}
 
             # Same content, moved mtime, no measured corrected clock: the mtime
             # comparison alone is blind, so the plain call must stay a no-op.
             assert ss_mod.note_local_edit(str(target), digest) is False
-            assert ss_mod.get_vclock(str(target)) == before
+            assert stored_vclock(str(target)) == before
 
             # The explicit touch signal proves the change and mints a new version
             # the previous one no longer dominates.
             assert ss_mod.note_local_edit(str(target), digest, touch=True) is True
-            after = ss_mod.get_vclock(str(target))
+            after = stored_vclock(str(target))
 
         assert after is not None
         assert after != before
@@ -2735,7 +2728,7 @@ class TestClientSyncStateModule:
             changed, version = ss_mod.note_local_edit_and_version(str(target), digest)
             assert changed is True
             assert version is not None
-            assert version["vclock"] == ss_mod.get_vclock(str(target))
+            assert version["vclock"] == stored_vclock(str(target))
 
             unchanged, again = ss_mod.note_local_edit_and_version(str(target), digest)
             assert unchanged is False
@@ -2758,18 +2751,18 @@ class TestClientSyncStateModule:
         ):
             target.write_text("v1")
             ss_mod.note_local_edit(str(target), "a" * 64)
-            published = ss_mod.get_vclock(str(target))
+            published = stored_vclock(str(target))
             assert published == {cid: 1}
 
             # The file vanished outside the watcher: the row is dropped and no
             # marker is recorded, so the path keeps no causal history at all.
             ss_mod.retain([])
-            assert ss_mod.get_vclock(str(target)) is None
+            assert stored_vclock(str(target)) is None
             assert ts_mod.marker_vclock("restored.txt") is None
 
             target.write_text("v2")
             ss_mod.note_local_edit(str(target), "b" * 64)
-            minted = ss_mod.get_vclock(str(target))
+            minted = stored_vclock(str(target))
 
         assert minted is not None
         assert minted != published
@@ -2816,7 +2809,7 @@ class TestClientSyncStateModule:
             "hsync_client.state.backend.CONFIG",
             {"LOCAL_BUCKET": str(tmp_path), "CID": cid},
         ):
-            ts_mod.record_deletion(
+            record_deletion(
                 str(target),
                 sha256sum="a" * 64,
                 origin_cid=_peer_cid("R"),
@@ -2858,7 +2851,7 @@ def _seed_present_bases(tmp_path, cfg, *, count: int) -> list[dict]:
         assert info is not None
         with patch("hsync_client.state.backend.CONFIG", cfg):
             ss_mod.record_base(str(path), info.sha256sum)
-            vclock = ss_mod.get_vclock(str(path)) or {}
+            vclock = stored_vclock(str(path)) or {}
         stat = path.stat()
         entries.append(
             {

@@ -10,7 +10,7 @@ The client owns **no wire models**: file/dir/action/tombstone/version/trash type
 | --- | --- | --- |
 | Folder identity | `hsync_client/state/backend.py::resolve_bucket_folder` | `.hsyncfolder` UUIDv4 at the bucket root re-anchors state across rename/move (ADR-0025); per-device `index.db` maps canonical path → UUID |
 | Merge base | `hsync_client/state/sync_state.py` (`get_sync_state_store`, `record_base`, `merge_and_record`, `local_version_for_compare`, `upload_version_fields`) | per-path version (`base_hash`, vector-clock lineage, unconfirmed `synced_hash`) over `hsync-common/hsync_common/models/version_store.py::SyncStateStore` (ADR-0022) |
-| Tombstones | `hsync_client/state/tombstones.py` (`record_deletion`, `merge_payload`, `destination_mutation_since`) | per-peer deletion markers over `hsync-common/hsync_common/models/tombstone_store.py`, gossiped across mastership changes (ADR-0003) |
+| Tombstones | `hsync_client/state/tombstones.py` (`record_deletions_by_key`, `merge_payload`, `destination_mutation_since`) | per-peer deletion markers over `hsync-common/hsync_common/models/tombstone_store.py`, gossiped across mastership changes (ADR-0003) |
 | State reset | `hsync_client/state/reset.py::reset_folder_state`, `hsync_client/state/reset.py::resolve_state_db`, `hsync_client/cli/app.py::state_reset` | `hsync state reset`: forget one folder's bases and markers |
 | Trash | `hsync_client/sync/trash.py::TrashStore`, `hsync_client/sync/trash.py::delete_local_file`, `hsync_client/sync/trash.py::prune_store` | device-local recoverable deletions (ADR-0056) |
 | Runtime config | `hsync_client/config/model.py::HsyncConfig`, `hsync_client/config/model.py::EnvSettings` | merged settings ([cli-config.md](modules/cli-config.md)) |

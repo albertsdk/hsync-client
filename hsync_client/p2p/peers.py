@@ -351,11 +351,6 @@ class PeerManager:
             self._signal_change()
 
     @property
-    def master_candidacy(self) -> bool:
-        """Whether the local node may be elected master."""
-        return self._master_candidacy
-
-    @property
     def local_cid(self) -> str:
         """Get this client's CID."""
         return self._local_cid
@@ -840,11 +835,6 @@ class PeerManager:
         """
         self._mark_tunnel(self._relay_cids, cid, up)
 
-    def is_relay_tunnel(self, cid: str) -> bool:
-        """Return whether *cid* is currently reachable through a relay tunnel."""
-        with self._connected_lock:
-            return cid in self._relay_cids
-
     def mark_direct_tunnel(self, cid: str, up: bool) -> None:
         """Mark *cid* as reachable through a direct tunnel, or clear the mark.
 
@@ -853,11 +843,6 @@ class PeerManager:
         so an open tunnel holds the peer exactly like the WebSocket does.
         """
         self._mark_tunnel(self._direct_cids, cid, up)
-
-    def is_direct_tunnel(self, cid: str) -> bool:
-        """Return whether *cid* is currently reachable through a direct tunnel."""
-        with self._connected_lock:
-            return cid in self._direct_cids
 
     def register_source(
         self,

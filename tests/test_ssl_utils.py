@@ -11,6 +11,7 @@ import ssl
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 
 from hsync_client.net.tls import (
     CertificateInfo,
@@ -115,12 +116,11 @@ class TestLoadOrCreateMasterCert:
         """A pre-existing non-ECDSA keypair is refused, not silently reused."""
         from hsync_common.ssl_utils import (
             build_self_signed_certificate,
-            generate_rsa_private_key,
             serialize_cert_pem,
             serialize_private_key_unencrypted,
         )
 
-        rsa_key = generate_rsa_private_key()
+        rsa_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         cert = build_self_signed_certificate(
             rsa_key,
             subject_attrs=[x509.NameAttribute(x509.oid.NameOID.COMMON_NAME, "hsync-lan")],

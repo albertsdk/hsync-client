@@ -15,8 +15,8 @@ from hsync_client.state.tombstones import (
     clear_deletion,
     deletion_marker_snapshot,
     destination_mutation_since,
-    record_deletion,
 )
+from tests.state_helpers import record_deletion
 
 
 def _use_bucket(tmp_path, monkeypatch) -> Path:

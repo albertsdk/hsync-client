@@ -16,7 +16,7 @@ from hsync_common.protocol.peer_download import build_p2p_inventory_frame
 
 from hsync_client.config.model import CONFIG
 from hsync_client.p2p.inventory import P2PInventoryStore
-from hsync_client.p2p.master_status import MasterSyncStatus, classify
+from hsync_client.p2p.master_status import MasterSyncStatus, classify, local_identities
 
 CID_A = "A" * 21
 CID_B = "B" * 21
@@ -76,7 +76,10 @@ class TestClassify:
 
         states, remote_like = classify(
             held,
-            [_local("/share/a.bin", DIGEST_A, 10), _local("/share/b.bin", DIGEST_A, 5)],
+            local_identities(
+                [_local("/share/a.bin", DIGEST_A, 10), _local("/share/b.bin", DIGEST_A, 5)],
+                "/share",
+            ),
             "/share",
         )
 
@@ -97,7 +100,7 @@ class TestClassify:
 
         states, _remote_like = classify(
             held,
-            [_local("/share/a.bin", DIGEST_A, 10)],
+            local_identities([_local("/share/a.bin", DIGEST_A, 10)], "/share"),
             "/share",
             holders,
         )
@@ -111,7 +114,9 @@ class TestClassify:
         """A device holding another version of a local file does not sync it."""
         held = {("a.bin", DIGEST_B): 10}
 
-        states, _remote_like = classify(held, [_local("/share/a.bin", DIGEST_A, 10)], "/share")
+        states, _remote_like = classify(
+            held, local_identities([_local("/share/a.bin", DIGEST_A, 10)], "/share"), "/share"
+        )
 
         assert states == [("to_upload", "/share/a.bin", 10, -1)]
 
@@ -120,11 +125,19 @@ class TestClassify:
 
         states, remote_like = classify(
             held,
-            [
-                {"filepath": "/share/link", "type": "symlink", "sha256sum": DIGEST_A, "size": 0},
-                _local("/share/sub/.hsynckeep", DIGEST_A, 0),
-                _local("/share/real.bin", DIGEST_A, 3),
-            ],
+            local_identities(
+                [
+                    {
+                        "filepath": "/share/link",
+                        "type": "symlink",
+                        "sha256sum": DIGEST_A,
+                        "size": 0,
+                    },
+                    _local("/share/sub/.hsynckeep", DIGEST_A, 0),
+                    _local("/share/real.bin", DIGEST_A, 3),
+                ],
+                "/share",
+            ),
             "/share",
         )
 

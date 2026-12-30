@@ -292,7 +292,7 @@ class TestDownloadFile:
         mock_response.headers = {"X-Checksum-SHA256": expected_sha}
 
         from hsync_client.config import model as client_config
-        from hsync_client.state.tombstones import record_deletion
+        from tests.state_helpers import record_deletion
 
         monkeypatch.setitem(client_config.CONFIG, "LOCAL_BUCKET", str(tmp_path))
 

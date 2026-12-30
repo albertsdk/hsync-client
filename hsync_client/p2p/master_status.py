@@ -103,7 +103,7 @@ def local_identities(local_files: Iterable[dict], bucket_dir: str) -> list[Local
 
 def classify(
     held: Mapping[tuple[str, str], int],
-    local_files: Iterable[dict],
+    local: Iterable[LocalIdentity],
     bucket_dir: str,
     holders: Mapping[tuple[str, str], int] | None = None,
     direction: str = "bidirectional",
@@ -111,10 +111,10 @@ def classify(
     """Classify the local share against the identities devices published.
 
     ``held`` maps ``(bucket-relative path, sha256)`` to the size, as returned by
-    ``P2PInventoryStore.compare_share``; ``holders`` counts the live devices
-    holding each identity, so every row carries its coverage. Returns the
-    per-file states plus a listing-shaped view of the held set (for
-    ``emit_folder_size``).
+    ``P2PInventoryStore.compare_share``; ``local`` comes from
+    :func:`local_identities`; ``holders`` counts the live devices holding each
+    identity, so every row carries its coverage. Returns the per-file states plus
+    a listing-shaped view of the held set (for ``emit_folder_size``).
 
     A local file a device already holds is ``synced``; one nobody holds is
     ``to_upload`` (the content still has to reach the devices). A path only the
@@ -127,19 +127,6 @@ def classify(
     ``to_upload_blocked`` — so a front-end never shows a direction the device will
     not apply as pending work.
     """
-    return _classify_entries(
-        held, local_identities(local_files, bucket_dir), bucket_dir, holders, direction
-    )
-
-
-def _classify_entries(
-    held: Mapping[tuple[str, str], int],
-    local: Iterable[LocalIdentity],
-    bucket_dir: str,
-    holders: Mapping[tuple[str, str], int] | None,
-    direction: str = "bidirectional",
-) -> tuple[list[FileState], list[dict]]:
-    """Classify pre-derived local entries (see :func:`local_identities`)."""
     states: list[FileState] = []
     local_paths: set[str] = set()
     for identity, path, size in local:
@@ -444,7 +431,7 @@ class MasterSyncStatus:
             (identity for identity, _path, _size in local), send_only=send_only
         )
         direction = str(CONFIG.get("SYNC_DIRECTION", "bidirectional"))
-        states, remote_like = _classify_entries(
+        states, remote_like = classify(
             comparison.held,
             local,
             bucket_dir,

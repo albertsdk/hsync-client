@@ -18,6 +18,7 @@ from hsync_client.p2p.ws import runtime
 from hsync_client.p2p.ws.handlers import P2PSlaveFileEventHandler
 from hsync_client.state import sync_state
 from hsync_client.sync.reconcile import _metadata_only_decision
+from tests.state_helpers import stored_vclock
 
 SYNCED, EARLIER = 1_700_000_000, 1_500_000_000
 
@@ -90,7 +91,7 @@ def _reconcile_adopts_remote(path: str) -> bool | None:
     return _metadata_only_decision(
         direction="bidirectional",
         adopt_on_tie=False,
-        local_vclock=sync_state.get_vclock(path),
+        local_vclock=stored_vclock(path),
         remote_vclock={"M" * 21: 1},
         local_corrected=int(sync_state._corrected_mtime_of(path)),
         remote_corrected=SYNCED if offset_store.is_trusted() else 0,

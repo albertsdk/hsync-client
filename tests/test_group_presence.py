@@ -31,7 +31,7 @@ def test_master_roster_attributes_data_plane_and_inventory_states():
     assert c.inventory is InventoryState.PUBLISHED
 
     coordinator.begin_transfer("C")
-    assert coordinator.snapshot().syncing_count == 1
+    assert _device(coordinator, "C").activity is ActivityState.TRANSFERRING
 
     coordinator.note_session("C", False, publishes_index=True)
     c = next(device for device in coordinator.snapshot().devices if device.cid == "C")
@@ -62,6 +62,18 @@ def _device(coordinator: GroupPresenceCoordinator, cid: str):
     return next(device for device in coordinator.snapshot().devices if device.cid == cid)
 
 
+def _up_to_date_count(coordinator: GroupPresenceCoordinator) -> int:
+    """Connected devices whose published inventory leaves nothing pending."""
+    return sum(
+        device.connection is ConnectionState.CONNECTED
+        and device.inventory is InventoryState.PUBLISHED
+        and device.backlog is not None
+        and device.backlog.pending_here == 0
+        and device.backlog.pending_there == 0
+        for device in coordinator.snapshot().devices
+    )
+
+
 def test_concurrent_serves_keep_a_peer_transferring_until_the_last_ends():
     coordinator = GroupPresenceCoordinator(self_cid="A", role="master")
     coordinator.note_session("C", True, publishes_index=True)
@@ -86,10 +98,10 @@ def test_zero_backlog_makes_a_published_device_up_to_date():
     coordinator.note_inventory_batch(["C"], ["C"])
     coordinator.note_backlog("C", Backlog(pending_here=0, pending_there=0, held=7))
 
-    assert coordinator.snapshot().up_to_date_count == 1
+    assert _up_to_date_count(coordinator) == 1
 
     coordinator.note_backlog("C", Backlog(pending_here=2, pending_there=0, held=7))
-    assert coordinator.snapshot().up_to_date_count == 0
+    assert _up_to_date_count(coordinator) == 0
 
 
 def test_clear_backlog_drops_a_stale_up_to_date_verdict():
@@ -97,12 +109,12 @@ def test_clear_backlog_drops_a_stale_up_to_date_verdict():
     coordinator.note_session("C", True, publishes_index=True)
     coordinator.note_inventory_batch(["C"], ["C"])
     coordinator.note_backlog("C", Backlog(pending_here=0, pending_there=0, held=4))
-    assert coordinator.snapshot().up_to_date_count == 1
+    assert _up_to_date_count(coordinator) == 1
 
     coordinator.clear_backlog()
 
     assert _device(coordinator, "C").backlog is None
-    assert coordinator.snapshot().up_to_date_count == 0
+    assert _up_to_date_count(coordinator) == 0
 
 
 def test_bootstrap_admission_marks_a_publisher_pending_and_expected():

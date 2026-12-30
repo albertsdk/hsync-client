@@ -13,13 +13,14 @@ from hsync_common.constants import (
 from hsync_common.models.folder import read_folder_marker, write_folder_marker
 from hsync_common.path_validation import is_internal_name
 
-from hsync_client.state import sync_state, tombstones
+from hsync_client.state import sync_state
 from hsync_client.state.backend import (
     FolderAvailability,
     folder_availability,
     reset_bucket_folder_cache,
     resolve_bucket_folder,
 )
+from tests.state_helpers import record_deletion
 
 
 def _cfg(bucket: Path) -> dict[str, str]:
@@ -35,7 +36,7 @@ class TestBucketContainsOnlyMarker:
             sync_state.record_base(str(bucket / "note.txt"), "ab" * 32)
             sync_state.flush()
         with patch("hsync_client.state.backend.CONFIG", _cfg(bucket)):
-            tombstones.record_deletion(str(bucket / "gone.txt"), sha256sum="cd" * 32)
+            record_deletion(str(bucket / "gone.txt"), sha256sum="cd" * 32)
         names = {p.name for p in bucket.iterdir()}
         assert HSYNCFOLDER_FILENAME in names
         assert HSYNCSTATE_FILENAME not in names

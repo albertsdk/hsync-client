@@ -195,7 +195,6 @@ class TestRunLanMode:
         master_peer.compression_enabled = True
         master_peer.server_ready = True
         master_peer.connected = 0  # presence arithmetic reads an int
-        master_peer.get_server_url.return_value = "https://192.168.1.1:9000"
 
         mock_peer_mgr = MagicMock()
         mock_peer_mgr.get_alive_peers.return_value = [master_peer]
@@ -264,7 +263,6 @@ class TestRunLanMode:
         master_peer.use_https = True
         master_peer.cert_fingerprint = "abcdef1234567890" * 4
         master_peer.compression_enabled = False
-        master_peer.get_server_url.return_value = "https://192.168.1.1:9000"
 
         mock_peer_mgr = MagicMock()
         mock_peer_mgr.get_alive_peers.return_value = [master_peer]
@@ -297,7 +295,6 @@ class TestRunLanMode:
         master_peer.use_https = True
         master_peer.cert_fingerprint = "abcdef1234567890" * 4
         master_peer.compression_enabled = False
-        master_peer.get_server_url.return_value = "https://192.168.1.1:9000"
 
         mock_peer_mgr = MagicMock()
         mock_peer_mgr.get_alive_peers.return_value = [master_peer]
@@ -396,7 +393,6 @@ class TestRunLanMode:
         master_ready.cert_fingerprint = "abcdef1234567890" * 4
         master_ready.compression_enabled = False
         master_ready.connected = 0  # presence arithmetic reads an int
-        master_ready.get_server_url.return_value = "https://192.168.1.1:9000"
 
         mock_peer_mgr = MagicMock()
         mock_peer_mgr.get_alive_peers.return_value = [MagicMock()]

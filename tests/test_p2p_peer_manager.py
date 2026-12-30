@@ -174,13 +174,11 @@ class TestPeerManager:
 
         pm.set_master_candidacy(False)
 
-        assert pm.master_candidacy is False
         assert pm.is_master() is False
         assert pm.get_master_cid() == "aaa111"
 
         pm.set_master_candidacy(True)
 
-        assert pm.master_candidacy is True
         assert pm.is_master() is True
 
     def test_wait_for_change_returns_immediately_when_signalled(self):
@@ -1677,7 +1675,6 @@ class TestLivenessSources:
         _age_heartbeat(pm._peers["aaa111"], PEER_TIMEOUT + 1)
 
         pm.mark_relay_tunnel("aaa111", True)
-        assert pm.is_relay_tunnel("aaa111") is True
         assert pm.reconcile_stale_peers() is False
         assert pm.get_master_cid() == "aaa111"
 
@@ -1692,12 +1689,10 @@ class TestLivenessSources:
         _age_heartbeat(pm._peers["aaa111"], PEER_TIMEOUT + 1)
 
         pm.mark_direct_tunnel("aaa111", True)
-        assert pm.is_direct_tunnel("aaa111") is True
         assert pm.reconcile_stale_peers() is False
         assert pm.get_master_cid() == "aaa111"
 
         pm.mark_direct_tunnel("aaa111", False)
-        assert pm.is_direct_tunnel("aaa111") is False
         assert pm.reconcile_stale_peers() is True
         assert pm.get_master_cid() == "zzz999"
 

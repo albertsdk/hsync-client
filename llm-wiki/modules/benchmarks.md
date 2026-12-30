@@ -85,7 +85,7 @@ requester (`download_file`, `P2PSourceResolver`, telemetry) and the peer seeder.
 | `merge_and_record` | `sync_state.merge_and_record` (`hsync_client/state/sync_state.py::merge_and_record`) — convergence merge (ADR-0022 §5) |
 | `flush` | `sync_state.flush` (`hsync_client/state/sync_state.py::flush`) — once-per-cycle SQLite save |
 | `get_tombstone_store(cached)` / `get_payload` | `tombstones.get_tombstone_store` (`hsync_client/state/tombstones.py::get_tombstone_store`), `get_payload` (`hsync_client/state/tombstones.py::get_payload`) |
-| `record_deletion(persist)` | `tombstones.record_deletion` (`hsync_client/state/tombstones.py::record_deletion`) — realtime, flushes per deletion |
+| `record_deletion(persist)` | `tombstones.record_deletion_by_key` (`hsync_client/state/tombstones.py::record_deletion_by_key`) — flushes per deletion |
 | `record_deletion_by_key(persist=False)` / `flush` | `tombstones.record_deletion_by_key` (`hsync_client/state/tombstones.py::record_deletion_by_key`), `flush` (`hsync_client/state/tombstones.py::flush`) — deferred mint + batched persist |
 | `mint_50(memory)` / `mint_50_then_flush` | offline-deletion mint loop end-to-end (`record_deletion_by_key(persist=False)` × 50 + one `flush`) |
 | `merge_payload(dominant)` | `tombstones.merge_payload` (`hsync_client/state/tombstones.py::merge_payload`) — causal merge + persist |
@@ -177,7 +177,7 @@ producing false positives. A scenario present in `before` but missing from
   `mint_50(memory)` ~0.078 ms, `mint_50_then_flush` ~0.425 ms vs the old
   50 × `record_deletion(persist)` ≈ 50 × 0.108 ms = ~5.4 ms (**~12.7x**; the
   A-followup also removed the 50 per-marker store resolves from the inner loop).
-  Realtime deletions still persist immediately (`record_deletion`, ~0.108 ms), so
+  Realtime deletions still persist immediately (`record_deletions_by_key`, ~0.108 ms), so
   a crash cannot lose a live watcher marker; the batched path is re-derivable on
   the next cycle from the persisted sync-state. Pinned by
   `test_record_by_key_batched_flush_persists`.
@@ -217,7 +217,7 @@ producing false positives. A scenario present in `before` but missing from
   produces the same string), covered by the sync suite.
 * **Scan and prefix-strip syscalls (2026-12-23, 5000 warm files on `tmpfs`)** —
   `hsync_client/sync/listings.py::_cached_file_metadata` took an `lstat`
-  (`islink`) and then a `stat` (`File.get_cached`) of the same path; one
+  (`islink`) and then a `stat` of the same path; one
   `lstat` now serves both (for a non-link it is the `stat`), pinned by
   `tests/test_sync_scan_cache.py`. `hsync-common/hsync_common/models/_util.py::_strip_prefix_components`
   returns the tail of a path under an already-canonical root without splitting

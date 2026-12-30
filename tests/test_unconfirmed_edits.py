@@ -13,6 +13,7 @@ from hsync_client.config.model import CONFIG
 from hsync_client.state import sync_state
 from hsync_client.sync.reconcile import get_sync_actions
 from hsync_client.transfer import upload as upload_mod
+from tests.state_helpers import stored_vclock
 
 LOCAL = "L" * 21
 OTHER = "O" * 21
@@ -79,7 +80,7 @@ def test_a_second_edit_keeps_the_confirmed_ancestor(edited):
 
 def test_a_peer_version_that_descends_from_the_edit_is_downloaded(edited):
     """The upload arrived but its answer was lost, then the peer moved on."""
-    clock = {**sync_state.get_vclock(str(edited)), OTHER: 2}
+    clock = {**stored_vclock(str(edited)), OTHER: 2}
 
     assert _next_actions(edited, b"later", clock) == ["download"]
 

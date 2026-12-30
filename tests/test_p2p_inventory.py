@@ -43,6 +43,24 @@ def _query(path: str, digest: str) -> list[dict[str, str]]:
     return [{"path": path, "sha256": digest}]
 
 
+def _has_session(store: P2PInventoryStore, cid: str) -> bool:
+    """Whether *cid* owns an admitted, non-rejected publisher session."""
+    with store._lock:
+        row = store._conn.execute(
+            "SELECT 1 FROM inventory_sessions WHERE cid = ? AND disabled = 0", (cid,)
+        ).fetchone()
+    return row is not None
+
+
+def _row_counts(store: P2PInventoryStore) -> tuple[int, ...]:
+    """The ``(sessions, staged, committed)`` row counts."""
+    with store._lock:
+        return tuple(
+            store._conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            for table in ("inventory_sessions", "inventory_staging", "inventory_holders")
+        )
+
+
 async def _wait_for_frames(websocket: AckingWebSocket, count: int) -> None:
     async with asyncio.timeout(2):
         while len(websocket.frames) < count:
@@ -316,8 +334,8 @@ def test_store_quota_counts_only_net_delta_rows_and_rejection_preserves_commit(
     assert rejected["status"] == "rejected"
     assert rejected["reason"] == "quota"
     assert store.holders_for(_query("one.txt", DIGEST_B))[("one.txt", DIGEST_B)] == ()
-    assert store.has_session(CID_A) is False
-    assert store.row_counts() == (1, 0, 1)
+    assert _has_session(store, CID_A) is False
+    assert _row_counts(store) == (1, 0, 1)
     assert store.apply_frame(CID_A, token, replacement)["reason"] == "session_disabled"
     store.close()
 
@@ -337,7 +355,7 @@ def test_old_owner_disconnect_cannot_purge_reconnected_session(tmp_path: Path) -
 
     new_token = store.begin_session(CID_A, serve_slots=2, token="new-owner")
     assert store.end_session(CID_A, old_token) is False
-    assert store.has_session(CID_A)
+    assert _has_session(store, CID_A)
     assert store.holders_for(_query("one.txt", DIGEST_A))[("one.txt", DIGEST_A)]
     assert store.apply_frame(CID_A, old_token, snapshot)["reason"] == "old_owner"
     assert store.end_session(CID_A, new_token) is True
@@ -469,12 +487,12 @@ async def test_master_wss_routes_inventory_to_store_and_returns_ack(tmp_path: Pa
                     await ws.send_str(json.dumps(frame))
                     ack = json.loads((await asyncio.wait_for(ws.receive(), timeout=10)).data)
                     assert ack == {"type": "inventory_ack", "gen": 1, "seq": 0, "status": "ok"}
-                    assert store.has_session(CID_A)
+                    assert _has_session(store, CID_A)
             for _ in range(60):
-                if not store.has_session(CID_A):
+                if not _has_session(store, CID_A):
                     break
                 await asyncio.sleep(0.05)
-            assert not store.has_session(CID_A)
+            assert not _has_session(store, CID_A)
     finally:
         server.stop()
         store.close()
@@ -522,7 +540,7 @@ async def test_master_wss_rejects_inventory_when_slave_does_not_publish(tmp_path
                     assert ack["type"] == "inventory_ack"
                     assert ack["status"] == "rejected"
                     assert ack["reason"] == "unsupported"
-                    assert not store.has_session(CID_A)
+                    assert not _has_session(store, CID_A)
     finally:
         server.stop()
         store.close()
@@ -578,7 +596,7 @@ async def test_master_wss_auth_path_rejects_inventory_when_slave_does_not_publis
                     assert ack["type"] == "inventory_ack"
                     assert ack["status"] == "rejected"
                     assert ack["reason"] == "unsupported"
-                    assert not store.has_session(CID_A)
+                    assert not _has_session(store, CID_A)
     finally:
         server.stop()
         store.close()

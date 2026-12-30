@@ -13,7 +13,6 @@ from collections.abc import Iterable, Mapping
 from typing import Annotated, Any, TypedDict, cast
 
 import typer
-import typer.main
 from hsync_common.defaults import TRASH_RETENTION_DAYS_MAX
 from hsync_common.device_name import normalize_device_name
 from hsync_common.endpoint import (

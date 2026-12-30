@@ -84,7 +84,6 @@ def _make_master(**overrides: Any) -> MagicMock:
     master.port = 9000
     master.address = "192.168.1.1"
     master.compression_enabled = False
-    master.get_server_url.return_value = "https://192.168.1.1:9000"
     for key, value in overrides.items():
         setattr(master, key, value)
     return master

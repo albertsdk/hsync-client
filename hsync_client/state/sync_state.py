@@ -408,16 +408,6 @@ def note_local_edit(abs_path: str, current_hash: str, *, touch: bool = False) ->
     return note_local_edit_and_version(abs_path, current_hash, touch=touch)[0]
 
 
-def get_vclock(abs_path: str) -> dict[str, int] | None:
-    """Return the stored vclock for a path, or None if unrecorded."""
-    relpath = relpath_in_bucket(abs_path, bucket_dir())
-    if not relpath:
-        return None
-    with _lock:
-        entry = get_sync_state_store().get(relpath)
-        return entry["vclock"] if entry else None
-
-
 def abs_in_bucket(filepath: str) -> str:
     """Resolve *filepath* against ``LOCAL_BUCKET`` when it is relative."""
     if Path(filepath).is_absolute():

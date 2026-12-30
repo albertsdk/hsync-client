@@ -132,10 +132,6 @@ class Peer:
         """Record that *source* has just observed this peer, at its own stamp."""
         self.evidence[source] = stamp
 
-    def get_server_url(self) -> str:
-        """Get the HTTP/HTTPS server URL for this peer's primary endpoint."""
-        return server_url(self.address, self.port, use_https=self.use_https)
-
 
 @dataclass(frozen=True, slots=True)
 class PeerSnapshot:
