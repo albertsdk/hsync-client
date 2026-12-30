@@ -24,7 +24,7 @@ from hsync_common.protocol.peer_auth import (
     parse_challenge_request,
     parse_session_request,
 )
-from hsync_common.ratelimit import TokenBucketLimiter
+from hsync_common.ratelimit import KeyedCounter, TokenBucketLimiter
 from loguru import logger as log
 
 from hsync_client.config.constants import ActionLabel
@@ -141,7 +141,7 @@ class P2PServer:
         self._dispatch_slots: asyncio.Semaphore | None = None
         # Per-IP fairness/flood guards. Both are touched only from the listener
         # event loop (_handle_http), so no lock is needed.
-        self._ip_inflight: dict[str, int] = {}
+        self._ip_inflight = KeyedCounter()
         self._request_limiter = TokenBucketLimiter(
             capacity=max(
                 1, int(_env_number("HSYNC_P2P_REQUEST_RATE_CAPACITY", core.P2P_REQ_RATE_CAPACITY))
@@ -600,16 +600,13 @@ class P2PServer:
             raise web.HTTPTooManyRequests(
                 text="P2P request rate exceeded", headers=_ADMISSION_RETRY_HEADERS
             )
-        inflight = self._ip_inflight.get(bucket, 0)
         # Fair-share the dispatch pool across active peers: as more distinct IPs
         # are active the per-peer cap shrinks toward an equal split, never below
         # the floor. A lone peer may still take P2P_MAX_INFLIGHT_PER_IP.
-        per_ip_cap = _per_ip_inflight_cap(len(self._ip_inflight))
-        if inflight >= per_ip_cap:
+        if not self._ip_inflight.acquire(bucket, _per_ip_inflight_cap(len(self._ip_inflight))):
             raise web.HTTPServiceUnavailable(
                 text="P2P peer request limit reached", headers=_ADMISSION_RETRY_HEADERS
             )
-        self._ip_inflight[bucket] = inflight + 1
         try:
             loop = asyncio.get_running_loop()
             transport = _AiohttpTransport(request, loop, context)
@@ -629,11 +626,7 @@ class P2PServer:
                 log.exception(f"P2P request handler crashed: {exc}")
             return await transport.finalize()
         finally:
-            remaining = self._ip_inflight.get(bucket, 0) - 1
-            if remaining > 0:
-                self._ip_inflight[bucket] = remaining
-            else:
-                self._ip_inflight.pop(bucket, None)
+            self._ip_inflight.release(bucket)
 
     async def _handle_websocket(self, request: web.Request) -> web.WebSocketResponse:
         """Serve the canonical realtime-events channel on the unified listener.

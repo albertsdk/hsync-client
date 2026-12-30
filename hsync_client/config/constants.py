@@ -348,10 +348,6 @@ P2P_QUIC_HANDSHAKE_TIMEOUT_S = 3.0
 # so a peer that is gone (or NAT that refuses) is not hammered.
 P2P_QUIC_RETRY_BACKOFF_S = 5.0
 
-# Bound applied to a STUN binding request the *client* answers on its own data
-# socket (the master role): same wire rule as the node's, same reason.
-STUN_MAX_REQUEST_BYTES = 64
-
 # Reply budget for one rendezvous exchange (the ack/response answering a
 # register/refresh/query). It must cover the transport's own loss recovery: a
 # QUIC reply lost on a saturated uplink is retransmitted by its PTO ladder

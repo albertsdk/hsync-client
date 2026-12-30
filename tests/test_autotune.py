@@ -350,12 +350,10 @@ class TestDetectStorageType:
         """The probe answers for the nearest existing ancestor, never raising."""
         assert detect_storage_type("/nonexistent/path/that/does/not/exist") in StorageType
 
-    def test_returns_unknown_when_no_ancestor_resolves(self, monkeypatch, tmp_path):
+    def test_returns_unknown_when_no_ancestor_resolves(self, monkeypatch):
         """A path with no block-backed ancestor (tmpfs/container overlay) is UNKNOWN."""
-        mountinfo = tmp_path / "mountinfo"
-        mountinfo.write_text("")
         monkeypatch.setattr("hsync_client.net.autotune._sysfs_block_device", lambda _st: None)
-        monkeypatch.setattr("hsync_client.net.autotune._MOUNTINFO", mountinfo)
+        monkeypatch.setattr("hsync_client.net.autotune.mount_source", lambda _p: None)
         assert detect_storage_type("/nonexistent/path/that/does/not/exist") == StorageType.UNKNOWN
 
     def test_unexpected_probe_error_returns_unknown(self, monkeypatch):
@@ -390,35 +388,6 @@ class TestDetectStorageType:
         from hsync_client.net.autotune import _strip_partition
 
         assert _strip_partition(name) == base
-
-    def test_mountinfo_source_uses_the_device_not_the_mount_point(self, monkeypatch):
-        """Regression: mountinfo field 4 is the mount point; reading it turned
-        ``/home/<user>`` into a device named after the user."""
-        from hsync_client.net.autotune import _mountinfo_source_from_text
-
-        # The parser is Linux-only (ioctl/mountinfo); macOS realpath follows the
-        # system firmlinks, so pin it for the synthetic lines.
-        monkeypatch.setattr("hsync_client.net.autotune.os.path.realpath", lambda p: p)
-        line = "486 42 0:63 / /home/alice rw,nosuid - ecryptfs /home/alice/.Private rw"
-        assert _mountinfo_source_from_text(line, "/home/alice/projects") == "/home/alice/.Private"
-
-    def test_mountinfo_source_prefers_the_longest_mount_point(self):
-        from hsync_client.net.autotune import _mountinfo_source_from_text
-
-        text = "\n".join(
-            [
-                "1 0 8:1 / / rw - ext4 /dev/sda1 rw",
-                "2 1 8:2 / /data rw - ext4 /dev/sdb1 rw",
-            ]
-        )
-        assert _mountinfo_source_from_text(text, "/data/bucket") == "/dev/sdb1"
-
-    def test_mountinfo_source_decodes_octal_escapes(self, monkeypatch):
-        from hsync_client.net.autotune import _mountinfo_source_from_text
-
-        monkeypatch.setattr("hsync_client.net.autotune.os.path.realpath", lambda p: p)
-        line = "1 0 8:1 / /home/alice/my\\040files rw - ext4 /dev/sdc1 rw"
-        assert _mountinfo_source_from_text(line, "/home/alice/my files/b") == "/dev/sdc1"
 
     def test_dm_resolves_to_its_first_slave(self, tmp_path, monkeypatch):
         from hsync_client.net.autotune import _dm_backing
@@ -472,16 +441,12 @@ class TestDetectStorageType:
 
     def test_linux_base_device_falls_back_to_the_mount_source(self, tmp_path, monkeypatch):
         """btrfs subvolumes have an anonymous st_dev; the mount source names the disk."""
-        import os as _os
-
         from hsync_client.net.autotune import _linux_base_device
 
         target = tmp_path / "data" / "bucket"
         target.mkdir(parents=True)
-        mountinfo = tmp_path / "mountinfo"
-        mountinfo.write_text(f"1 0 0:44 / {_os.path.realpath(target)} rw - btrfs /dev/sda2 rw\n")
         monkeypatch.setattr("hsync_client.net.autotune._sysfs_block_device", lambda _st: None)
-        monkeypatch.setattr("hsync_client.net.autotune._MOUNTINFO", mountinfo)
+        monkeypatch.setattr("hsync_client.net.autotune.mount_source", lambda _p: "/dev/sda2")
         assert _linux_base_device(str(target)) == "sda"
 
     def test_windows_class_mapping(self):

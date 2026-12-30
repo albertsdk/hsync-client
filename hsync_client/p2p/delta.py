@@ -43,7 +43,6 @@ from hsync_common.clock import clamp_incoming_raw_mtime
 from hsync_common.coercion import is_strict_int
 from hsync_common.compression import (
     CONTENT_ENCODING_ZSTD,
-    compress_to_temp_file,
     compression_level,
     decompress_file_to_file,
     should_compress,
@@ -59,6 +58,7 @@ from hsync_common.delta import (
     DeltaTokenStore,
     ReconstructionMismatch,
     TokenStoreFull,
+    compress_literal_payload,
     compute_signatures,
     optimal_block_size,
     plan_delta_download,
@@ -344,28 +344,16 @@ def _read_sig_body(handler) -> dict | None:
 def _compress_delta_payload(
     filepath: str, literal_path: str, literal_size: int
 ) -> tuple[str, bool]:
-    """Stream-compress the literal payload for transit; return ``(path, compressed)``.
-
-    A second pass is needed because the sink must hold raw literals (the data ops
-    reference its offsets), so compression streams the temp file into a new one.
-    """
+    """Compress the literal payload when worthwhile; return ``(path, compressed)``."""
     if not (
         literal_size
         and CONFIG.get("COMPRESSION_ENABLED", False)
         and should_compress(filepath, literal_size, is_p2p=True)
     ):
         return literal_path, False
-    try:
-        compressed_path = compress_to_temp_file(
-            literal_path,
-            level=compression_level(is_p2p=True),
-            prefix="delta_literals_",
-            directory=_get_payload_dir(),
-        )
-    finally:
-        with suppress(OSError):
-            os.remove(literal_path)
-    return compressed_path, True
+    return compress_literal_payload(
+        literal_path, level=compression_level(is_p2p=True), directory=_get_payload_dir()
+    ), True
 
 
 def handle_delta_signatures_post(handler: _DeltaHandler) -> None:

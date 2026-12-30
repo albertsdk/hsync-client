@@ -16,6 +16,7 @@ from unittest.mock import patch
 import pytest
 from hsync_common.protocol.p2p import P2P_ADMISSION_RETRY_AFTER_S
 
+from hsync_client.p2p.endpoints.core import P2P_MAX_INFLIGHT_PER_IP
 from hsync_client.p2p.peers import get_free_port
 from hsync_client.p2p.server import P2PServer
 
@@ -47,7 +48,8 @@ class _Deny:
 
 
 def test_inflight_cap_refusal_names_a_retry_after(server):
-    server._ip_inflight["127.0.0.1"] = 10**6
+    for _ in range(P2P_MAX_INFLIGHT_PER_IP):
+        server._ip_inflight.acquire("127.0.0.1")
     with patch("hsync_client.p2p.endpoints.core.CONFIG", _CONFIG):
         response = _health(server.port)
     assert response.status == 503

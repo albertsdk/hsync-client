@@ -46,7 +46,7 @@ from cryptography.hazmat.primitives import serialization
 from hsync_common.net import parse_ip_literal
 from hsync_common.protocol.pairing import normalize_fingerprint
 from hsync_common.ssl_utils import fingerprint_from_der
-from hsync_common.stun import binding_response
+from hsync_common.stun import STUN_MAX_REQUEST_BYTES, binding_response
 from loguru import logger as log
 
 from hsync_client.config.constants import (
@@ -54,7 +54,6 @@ from hsync_client.config.constants import (
     P2P_QUIC_HANDSHAKE_TIMEOUT_S,
     P2P_QUIC_PUNCH_WINDOW_S,
     P2P_QUIC_RETRY_BACKOFF_S,
-    STUN_MAX_REQUEST_BYTES,
     ActionLabel,
 )
 from hsync_client.net.nat import UDP_PROTO, CandidateEndpoint

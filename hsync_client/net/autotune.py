@@ -30,7 +30,7 @@ from statistics import median as _median
 from time import monotonic
 from typing import TYPE_CHECKING, Any
 
-from hsync_common.fs_profile import mountinfo_source_from_text as _mountinfo_source_from_text
+from hsync_common.fs_profile import mount_source
 from hsync_common.protocol.rest import rest_health_url
 from loguru import logger as log
 
@@ -288,11 +288,10 @@ def classify_bandwidth(
 # Probes — §3.3  Local storage type
 # =============================================================================
 
-# Sysfs/mountinfo test seams: module-level paths so the unit tests can point them
+# Sysfs test seams: module-level paths so the unit tests can point them
 # at a fixture tree instead of the host's real devices.
 _SYS_DEV_BLOCK = Path("/sys/dev/block")
 _SYS_CLASS_BLOCK = Path("/sys/class/block")
-_MOUNTINFO = Path("/proc/self/mountinfo")
 
 # Partition suffix: `sda1`→`sda`, `nvme0n1p1`→`nvme0n1`, `mmcblk0p1`→`mmcblk0`.
 # Device-mapper names (`dm-0`) are indices, not partitions, and are left as-is.
@@ -364,7 +363,7 @@ def _linux_base_device(path: str) -> str | None:
             continue
         if node:
             return node
-    source = _mountinfo_source(path)
+    source = mount_source(path)
     if source is None:
         return None
     if os.path.isabs(source):
@@ -414,15 +413,6 @@ def _dm_backing(name: str) -> str:
     except OSError:
         return name
     return _strip_partition(slaves[0].name) if slaves else name
-
-
-def _mountinfo_source(path: str) -> str | None:
-    """Return the mount *source* for *path* (longest matching mount point)."""
-    try:
-        text = _MOUNTINFO.read_text()
-    except OSError:
-        return None
-    return _mountinfo_source_from_text(text, path)
 
 
 # ── Windows: volume → physical disk → bus type + seek penalty ────────────

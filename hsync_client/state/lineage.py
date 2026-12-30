@@ -27,11 +27,9 @@ from hsync_common.models.tombstone import relpath_in_bucket, tombstone_key
 from hsync_common.models.version import (
     FileVersion,
     SyncStateStore,
-    VClockOrder,
     VersionInfo,
-    compare_vclocks,
     merge_vclocks,
-    tick_vclock,
+    superseding_vclock,
     version_info_from_mapping,
 )
 from loguru import logger as log
@@ -116,37 +114,19 @@ def _recreated(abs_src: str, abs_dst: str) -> bool:
         return True
 
 
-def _set_vclock(store: SyncStateStore, relpath: str, vclock: dict[str, int]) -> None:
-    """Replace the clock of a recorded version, which keeps its confirmed state."""
-    entry = store.get(relpath)
-    if entry is None or entry["vclock"] == vclock:
-        return
-    store.record_local_edit(
-        relpath,
-        entry["base_hash"],
-        vclock=vclock,
-        origin_cid=entry["origin_cid"],
-        corrected_mtime=entry["corrected_mtime"],
-    )
-
-
 def _adopt(store: SyncStateStore, relpath: str, advertised: Advertised | None) -> None:
     """Merge the clock the other side gave to the same content."""
     entry = store.get(relpath)
     if entry is not None and advertised is not None and entry["base_hash"] == advertised[0]:
-        _set_vclock(store, relpath, merge_vclocks(entry["vclock"], advertised[1]))
+        store.replace_vclock(relpath, merge_vclocks(entry["vclock"], advertised[1]))
 
 
 def _supersede_marker(store: SyncStateStore, relpath: str) -> None:
     """Make the version moved to *relpath* newer than the deletion it replaces."""
     entry = store.get(relpath)
     marker = tombstones.marker_vclock(relpath)
-    if entry is None or not marker:
-        return
-    vclock = merge_vclocks(entry["vclock"], marker)
-    if compare_vclocks(vclock, marker) is not VClockOrder.dominates and local_cid():
-        vclock = tick_vclock(vclock, local_cid())
-    _set_vclock(store, relpath, vclock)
+    if entry is not None and marker:
+        store.replace_vclock(relpath, superseding_vclock(entry["vclock"], marker, local_cid()))
 
 
 def _carry(

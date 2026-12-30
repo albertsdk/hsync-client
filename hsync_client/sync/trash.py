@@ -31,7 +31,6 @@ import os
 import shutil
 import stat
 import time
-import uuid
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -65,6 +64,7 @@ from hsync_common.models.trash import (
     entry_dir,
     entry_payload_path,
     is_safe_folder_id,
+    mint_entry_id,
     parse_trash_entry,
     plan_trash_sweep,
     resolve_trash_settings,
@@ -413,14 +413,8 @@ class TrashStore:
         except OSError as exc:
             return MoveResult(reason=f"unreadable: {exc}")
 
-        # ``<seconds>-<nanoseconds><random>``: the fixed-width nanosecond field
-        # keeps the id ordered by creation even for two deletions of the same
-        # path inside one second, where a random-only suffix would decide by
-        # chance which copy a bare ``restore <path>`` brings back. The random
-        # tail only breaks a same-nanosecond tie; the shape still matches
-        # ``is_safe_entry_id`` / the published ``entry_id_pattern``.
         now_ns = time.time_ns()
-        entry_id = f"{now_ns // 1_000_000_000}-{now_ns:016x}{uuid.uuid4().hex[:8]}"
+        entry_id = mint_entry_id(now_ns)
         directory: Path | None = None
         try:
             directory = entry_dir(self.root, str(self.folder_id), entry_id)

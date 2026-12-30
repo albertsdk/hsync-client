@@ -46,6 +46,7 @@ from hsync_common.protocol.tls_trust import (
     DEFAULT_SELF_SIGNED_POLICY,
     TrustPolicy,
 )
+from hsync_common.ratelimit import KeyedCounter
 from hsync_common.text import compact_json_bytes
 from loguru import logger as log
 from requests import RequestException, Response
@@ -592,7 +593,7 @@ class P2PSourceResolver:
         # capacity. The condition doubles as the admission gate: a worker waits
         # (bounded) for a slot instead of firing an attempt the seeder would refuse,
         # so a saturated seeder is neither punished nor bypassed by its own fleet.
-        self._inflight: dict[str, int] = {}
+        self._inflight = KeyedCounter()
         self._slot_condition = threading.Condition(self._lock)
 
     def acquire_slot(
@@ -623,9 +624,7 @@ class P2PSourceResolver:
                 if not self.enabled or not sources:
                     return None
                 for source in sources:
-                    taken = self._inflight.get(source.cid, 0)
-                    if taken < source.serve_slots:
-                        self._inflight[source.cid] = taken + 1
+                    if self._inflight.acquire(source.cid, source.serve_slots):
                         return source
                 remaining = deadline - self._clock()
                 if remaining <= 0:
@@ -635,11 +634,7 @@ class P2PSourceResolver:
     def release_slot(self, source: P2PPeerSource) -> None:
         """Release one read slot for *source* and wake a waiting worker."""
         with self._slot_condition:
-            current = self._inflight.get(source.cid, 0)
-            if current <= 1:
-                self._inflight.pop(source.cid, None)
-            else:
-                self._inflight[source.cid] = current - 1
+            self._inflight.release(source.cid)
             self._slot_condition.notify_all()
 
     @property
