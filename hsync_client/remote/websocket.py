@@ -33,6 +33,7 @@ from urllib.parse import urlsplit
 from hsync_common.endpoint import url_host_port
 from hsync_common.models.event import Event, EventName
 from hsync_common.models.file import File
+from hsync_common.pools import get_singleton_executor
 from hsync_common.protocol.handshake import (
     PROTOCOL_VERSION_WS,
     build_ws_auth_request,
@@ -97,11 +98,9 @@ def _get_remote_upload_executor() -> ThreadPoolExecutor:
     """Return the process-wide realtime-upload pool (lazy singleton).
 
     The lazy-singleton machinery is shared by every hsync pool:
-    ``hsync_client.runtime.pools`` (the reference stays a module attribute so the
+    ``hsync_common.pools`` (the reference stays a module attribute so the
     test-suite isolation fixture can reset it).
     """
-    from hsync_client.runtime.pools import get_singleton_executor
-
     return get_singleton_executor(
         sys.modules[__name__],
         "_remote_upload_executor",

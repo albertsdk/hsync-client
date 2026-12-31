@@ -12,6 +12,7 @@ from typing import Any
 from hsync_common.models.file import (
     File,
 )
+from hsync_common.pools import get_singleton_executor
 from loguru import logger as log
 
 from hsync_client.net.autotune import update_bw_ema
@@ -40,7 +41,7 @@ def _count_transfer_failure(counters: dict[str, int] | None) -> None:
 # sync cycles so worker threads — and their per-thread requests.Session
 # keep-alive connections — are not torn down at the end of every cycle.
 # The lazy-singleton machinery is shared by every hsync pool:
-# ``hsync_client.runtime.pools`` (the reference stays a module attribute so the
+# ``hsync_common.pools`` (the reference stays a module attribute so the
 # test-suite isolation fixture can reset it).
 _transfer_executor: ThreadPoolExecutor | None = None
 
@@ -55,8 +56,6 @@ def _get_transfer_executor(max_workers: int) -> ThreadPoolExecutor:
     is resized (old instance shut down without waiting) when the requested
     worker count changes, e.g. after an autotune concurrency refresh.
     """
-    from hsync_client.runtime.pools import get_singleton_executor
-
     return get_singleton_executor(
         sys.modules[__name__],
         "_transfer_executor",

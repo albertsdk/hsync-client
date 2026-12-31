@@ -86,46 +86,7 @@ class TestRemoteRealtimePool:
         assert mock_upload.call_args.kwargs.get("permissions_only") is True
 
 
-class TestPoolsFactory:
-    """Direct tests for the shared lazy-singleton factory (hsync_client.runtime.pools)."""
-
-    def test_fixed_pool_is_singleton_and_ignores_worker_count(self):
-        """A non-resizable pool is created once and never replaced."""
-        import types
-
-        from hsync_client.runtime.pools import get_singleton_executor
-
-        module = types.ModuleType("pools_factory_fake_module")
-        executor_a = get_singleton_executor(module, "_pool", max_workers=3, thread_name_prefix="t")
-        # Same worker count and even a DIFFERENT count return the same pool.
-        executor_b = get_singleton_executor(module, "_pool", max_workers=3, thread_name_prefix="t")
-        executor_c = get_singleton_executor(module, "_pool", max_workers=8, thread_name_prefix="t")
-        assert executor_a is executor_b
-        assert executor_a is executor_c
-        assert executor_a._max_workers == 3
-        executor_a.shutdown(wait=False, cancel_futures=True)
-
-    def test_resizable_pool_is_replaced_on_worker_count_change(self):
-        """A resizable pool is swapped when the requested size changes."""
-        import types
-
-        from hsync_client.runtime.pools import get_singleton_executor
-
-        module = types.ModuleType("pools_factory_fake_module")
-        small = get_singleton_executor(
-            module, "_pool", max_workers=2, thread_name_prefix="t", resizable=True
-        )
-        large = get_singleton_executor(
-            module, "_pool", max_workers=5, thread_name_prefix="t", resizable=True
-        )
-        assert small is not large
-        assert large._max_workers == 5
-        same = get_singleton_executor(
-            module, "_pool", max_workers=5, thread_name_prefix="t", resizable=True
-        )
-        assert same is large
-        large.shutdown(wait=False, cancel_futures=True)
-
+class TestLogFutureError:
     def test_log_future_error_surfaces_exception(self):
         """A failed Future logs once (with the label); a completed one is silent."""
         from concurrent.futures import Future

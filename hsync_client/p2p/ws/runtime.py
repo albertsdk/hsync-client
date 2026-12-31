@@ -8,6 +8,8 @@ import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
+from hsync_common.pools import get_singleton_executor
+
 from hsync_client.config.constants import (
     WS_MOBILE_OPEN_TIMEOUT_S,
     WS_MOBILE_PING_INTERVAL_S,
@@ -58,11 +60,9 @@ def _get_realtime_executor() -> ThreadPoolExecutor:
     means the workers — and their warm keep-alive sessions to the master —
     survive handler recreation (e.g. after a master change). The
     lazy-singleton machinery is shared by every hsync pool:
-    ``hsync_client.runtime.pools`` (the reference stays a module attribute so the
+    ``hsync_common.pools`` (the reference stays a module attribute so the
     test-suite isolation fixture can reset it).
     """
-    from hsync_client.runtime.pools import get_singleton_executor
-
     return get_singleton_executor(
         sys.modules[__name__],
         "_realtime_executor",

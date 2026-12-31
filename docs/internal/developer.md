@@ -149,7 +149,7 @@ seeder read cap) with `bench/bench_p2p_peer_transfer.py` /
   response on persistent connections.
 - **Persistent worker pools**: the transfer executor and both realtime
   pools (p2p slave ops, remote uploads) are process-wide singletons
-  (`pools.py`), keeping per-thread keep-alive `requests.Session`s warm
+  (`hsync_common.pools`), keeping per-thread keep-alive `requests.Session`s warm
   across sync cycles instead of paying a fresh TLS handshake per worker.
 - **Streaming compressed upload**: the zstd frame is built incrementally
   into a temp file (`hsync_common.compress_file_to_file`) and streamed as
