@@ -1248,7 +1248,6 @@ def _upload_file_attempt_inner(file: File, permissions_only: bool = False) -> bo
         data = {
             "cid": CONFIG["CID"],
             "path": path,
-            "ctime": file.ctime,
             "mtime": file.mtime,
             "size": file.size,
             "sha256sum": file.sha256sum,

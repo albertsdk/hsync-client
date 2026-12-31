@@ -1034,7 +1034,6 @@ class _UploadEndpointsMixin(_EndpointHost):
         dest_path = ctx.dest_path
         assert dest_path is not None
         mtime = form_fields.get("mtime", "")
-        ctime = form_fields.get("ctime", "")
         permissions = form_fields.get("permissions", "664")
 
         commit()
@@ -1048,17 +1047,14 @@ class _UploadEndpointsMixin(_EndpointHost):
             origin_cid=cid if is_valid_cid(cid) else None,
         )
 
-        if mtime or ctime:
+        if mtime:
             try:
-                now = time.time()
-                mtime_val = float(mtime) if mtime else None
-                atime_val = mtime_val or (float(ctime) if ctime else None)
+                mtime_val = float(mtime)
                 if mtime_val:
                     # Clamp far-future peer-supplied timestamps (conflict
                     # engineering would favour the newest mtime).
-                    mtime_val = clamp_incoming_raw_mtime(mtime_val, now)
-                    atime_val = clamp_incoming_raw_mtime(atime_val, now) if atime_val else mtime_val
-                    os.utime(dest_path, (atime_val, mtime_val))
+                    mtime_val = clamp_incoming_raw_mtime(mtime_val, time.time())
+                    os.utime(dest_path, (mtime_val, mtime_val))
             except (ValueError, OSError):
                 pass
 

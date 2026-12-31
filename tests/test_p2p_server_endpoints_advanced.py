@@ -58,7 +58,6 @@ class TestLANRequestHandlerInboundOriginMarking:
                 "cid": "PeerCID0123456789abcd",
                 "path": "",
                 "mtime": "",
-                "ctime": "",
                 "sha256sum": _sha256(b"hello").hexdigest(),
             }
             files = {"file": ("inbound.txt", b"hello")}
@@ -135,7 +134,6 @@ class TestLANRequestHandlerInboundOriginMarking:
                 "cid": "SpoofCid1234567890abc",
                 "path": "",
                 "mtime": "",
-                "ctime": "",
                 "sha256sum": _sha256(b"hello").hexdigest(),
             }
             files = {"file": ("inbound.txt", b"hello")}

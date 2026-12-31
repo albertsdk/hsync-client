@@ -218,7 +218,6 @@ class TestLANRequestHandler:
             data = {
                 "cid": "test-client-id",
                 "path": "subdir",
-                "ctime": "1700000000.0",
                 "mtime": "1700000001.0",
                 "size": "12",
                 "sha256sum": _sha256(b"test content").hexdigest(),
@@ -254,7 +253,6 @@ class TestLANRequestHandler:
                 "cid": "test",
                 "path": "",
                 "mtime": "",
-                "ctime": "",
                 "sha256sum": _sha256(b"content").hexdigest(),
             }
             files = {"file": ("test.txt", b"content")}
@@ -335,7 +333,6 @@ class TestLANSyncIntegration:
                 "cid": "test-client",
                 "path": "",
                 "mtime": str(time.time()),
-                "ctime": str(time.time()),
                 "sha256sum": _sha256(b"client content").hexdigest(),
             }
             files = {"file": ("new_from_client.txt", b"client content")}
@@ -378,7 +375,6 @@ class TestLANSyncIntegration:
             fields = {
                 "cid": "test-client",
                 "path": "",
-                "ctime": str(time.time()),
                 "mtime": str(time.time()),
                 "size": str(len(file_data)),
                 "sha256sum": sha,
@@ -443,7 +439,6 @@ class TestLANSyncIntegration:
             fields = {
                 "cid": "TestClientX1234567890",
                 "path": "",
-                "ctime": str(time.time()),
                 "mtime": str(time.time()),
                 "size": str(len(file_data)),
                 "sha256sum": sha,

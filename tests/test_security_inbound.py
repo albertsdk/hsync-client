@@ -613,7 +613,6 @@ class TestLANServerHardening:
                 "cid": "t",
                 "path": "..",
                 "mtime": "",
-                "ctime": "",
                 "sha256sum": sha256(b"x").hexdigest(),
             }
             files = {"file": ("evil.txt", b"x")}
@@ -631,7 +630,6 @@ class TestLANServerHardening:
                 "cid": "t",
                 "path": "",
                 "mtime": "",
-                "ctime": "",
                 "sha256sum": sha256(b"*").hexdigest(),
             }
             files = {"file": (".hsyncignore", b"*")}
@@ -649,7 +647,6 @@ class TestLANServerHardening:
                 "cid": "t",
                 "path": "",
                 "mtime": "",
-                "ctime": "",
                 "sha256sum": "0" * 64,
             }
             files = {"file": ("f.txt", b"real content")}
@@ -663,7 +660,7 @@ class TestLANServerHardening:
         srv, port = server
         with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(tmp_path))):
             url = f"http://localhost:{port}/api/v1/buckets/test/files"
-            data = {"cid": "t", "path": "", "mtime": "", "ctime": ""}
+            data = {"cid": "t", "path": "", "mtime": ""}
             files = {"file": ("f.txt", b"real content")}
             response = requests.post(url, data=data, files=files, timeout=5)
             assert response.status_code == 400
@@ -683,7 +680,6 @@ class TestLANServerHardening:
                 "cid": "t",
                 "path": "",
                 "mtime": "",
-                "ctime": "",
                 "compressed": "true",
                 "size": "100",  # lie: real content is 1 MB
                 "sha256sum": sha256(content).hexdigest(),
@@ -730,7 +726,6 @@ class TestLANServerHardening:
                 "cid": "t",
                 "path": "",
                 "mtime": future,
-                "ctime": "",
                 "sha256sum": sha256(b"x").hexdigest(),
             }
             files = {"file": ("f.txt", b"x")}

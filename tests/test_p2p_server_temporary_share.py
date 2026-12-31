@@ -53,7 +53,6 @@ def _form(name: str, content: bytes, *, declared: int | None = None) -> dict[str
         "permissions": "644",
         "offset": "0",
         "mtime": str(int(time.time())),
-        "ctime": str(int(time.time())),
         "vclock": "",
         "version_id": "",
         "corrected_mtime": "0",
