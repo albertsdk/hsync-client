@@ -436,50 +436,33 @@ class P2PEndpointMixin(
             slots.release()
 
     def _dispatch_bucket_get(self, path: str, query: dict) -> bool:
-        """Route a bucket-scoped GET by suffix (most specific first); True if handled."""
-        # List directory permissions: /api/v1/buckets/{bucket}/dirs
-        if path.endswith(core.ENDPOINT_DIRS_SUFFIX):
-            self._handle_list_dirs()
-            return True
-        # List files: /api/v1/buckets/{bucket}/files
-        if path.endswith(core.ENDPOINT_FILES_SUFFIX):
-            self._handle_list_files(query)
-            return True
-        # Download file: /api/v1/buckets/{bucket}/files/download
-        if path.endswith(core.ENDPOINT_FILES_DOWNLOAD_SUFFIX):
-            if self._reject_temporary_operation(OPERATION_DOWNLOAD):
-                return True
-            self._handle_download(query)
-            return True
-        # Upload status: /api/v1/buckets/{bucket}/files/upload-status
-        if path.endswith(core.ENDPOINT_FILES_UPLOAD_STATUS_SUFFIX):
-            self._handle_upload_status(query)
-            return True
-        # Delta signatures: /api/v1/buckets/{bucket}/files/delta/signatures
-        if path.endswith(core.ENDPOINT_DELTA_SIGNATURES_SUFFIX):
-            if self._reject_temporary_operation(OPERATION_DELTA):
-                return True
-            from hsync_client.p2p.delta import handle_delta_signatures_get
-
-            handle_delta_signatures_get(self, query)
-            return True
-        # Delta literal payload: /api/v1/buckets/{bucket}/files/delta/data/{token}
+        """Route an authenticated bucket-scoped GET; True if handled."""
+        # The only route that ends with a parameter (the token), so it is
+        # matched by its marker and not by suffix.
         if core.ENDPOINT_DELTA_DATA_MARKER in path:
-            if self._reject_temporary_operation(OPERATION_DELTA):
-                return True
-            from hsync_client.p2p.delta import handle_delta_data
-
-            bucket = path.split(f"{core.ENDPOINT_BUCKETS_PREFIX}/", 1)[-1].split("/", 1)[0]
-            token = path.rsplit(core.ENDPOINT_DELTA_DATA_MARKER, 1)[-1]
-            handle_delta_data(self, bucket, token)
+            if not self._reject_temporary_operation(OPERATION_DELTA):
+                self._handle_delta_data(path)
             return True
-        # Tombstones: /api/v1/buckets/{bucket}/tombstones
-        if path.endswith(core.ENDPOINT_TOMBSTONES_SUFFIX):
-            if self._reject_temporary_operation(OPERATION_TOMBSTONES_GET):
+        for suffix, operation, handle in _BUCKET_GET_ROUTES:
+            if path.endswith(suffix):
+                if operation is None or not self._reject_temporary_operation(operation):
+                    handle(self, query)
                 return True
-            self._handle_tombstones()
-            return True
         return False
+
+    def _handle_delta_signatures(self, query: dict) -> None:
+        """Serve GET /api/v1/buckets/{bucket}/files/delta/signatures."""
+        from hsync_client.p2p.delta import handle_delta_signatures_get
+
+        handle_delta_signatures_get(self, query)
+
+    def _handle_delta_data(self, path: str) -> None:
+        """Serve GET /api/v1/buckets/{bucket}/files/delta/data/{token}."""
+        from hsync_client.p2p.delta import handle_delta_data
+
+        bucket = path.split(f"{core.ENDPOINT_BUCKETS_PREFIX}/", 1)[-1].split("/", 1)[0]
+        token = path.rsplit(core.ENDPOINT_DELTA_DATA_MARKER, 1)[-1]
+        handle_delta_data(self, bucket, token)
 
     def do_POST(self) -> None:
         """Serve one request; a data-plane upload is one reported attempt."""
@@ -897,6 +880,33 @@ class P2PEndpointMixin(
         finally:
             self._discard_temp_artifact(literal_path, raw_file)
 
+
+# Reads under /api/v1/buckets/{bucket}, matched by path suffix: the operation a
+# temporary share must allow (None: always served) and the handler.
+_BUCKET_GET_ROUTES: tuple[tuple[str, str | None, Callable[[P2PEndpointMixin, dict], None]], ...] = (
+    (core.ENDPOINT_DIRS_SUFFIX, None, lambda handler, _query: handler._handle_list_dirs()),
+    (core.ENDPOINT_FILES_SUFFIX, None, lambda handler, query: handler._handle_list_files(query)),
+    (
+        core.ENDPOINT_FILES_DOWNLOAD_SUFFIX,
+        OPERATION_DOWNLOAD,
+        lambda handler, query: handler._handle_download(query),
+    ),
+    (
+        core.ENDPOINT_FILES_UPLOAD_STATUS_SUFFIX,
+        None,
+        lambda handler, query: handler._handle_upload_status(query),
+    ),
+    (
+        core.ENDPOINT_DELTA_SIGNATURES_SUFFIX,
+        OPERATION_DELTA,
+        lambda handler, query: handler._handle_delta_signatures(query),
+    ),
+    (
+        core.ENDPOINT_TOMBSTONES_SUFFIX,
+        OPERATION_TOMBSTONES_GET,
+        lambda handler, _query: handler._handle_tombstones(),
+    ),
+)
 
 # Slave -> master mutations under /api/v1/buckets/{bucket}, matched by path
 # suffix. Lambdas resolve the handler on the instance, so overrides and test
