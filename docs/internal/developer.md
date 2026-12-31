@@ -134,7 +134,8 @@ For usage details, see [Configuration > Bandwidth Limiting](../configuration.md#
 
 Transfers are optimized end-to-end; the effects are measurable with
 `scripts/benchmark_p2p_transfers.py` (HTTP-level micro-benchmark against
-the p2p master — sequential requests run ~3× faster with keep-alive), and the
+the p2p master: over loopback and plain HTTP, a reused connection cuts the
+median latency of small requests by a factor of 1.2–1.6), and the
 peer-download half (exact-hash peer fetch vs master fallback, source lookup,
 seeder read cap) with `bench/bench_p2p_peer_transfer.py` /
 `bench/bench_p2p_sources.py` — see `bench/README.md`:
@@ -145,7 +146,7 @@ seeder read cap) with `bench/bench_p2p_peer_transfer.py` /
   connections are reaped after 300 s.
 - **TCP_NODELAY on every master connection**: without it, Nagle parks the
   small response body behind the peer's delayed ACK — a ~40 ms stall per
-  response on persistent connections (24 vs 5500 req/s in the benchmark).
+  response on persistent connections.
 - **Persistent worker pools**: the transfer executor and both realtime
   pools (p2p slave ops, remote uploads) are process-wide singletons
   (`pools.py`), keeping per-thread keep-alive `requests.Session`s warm
