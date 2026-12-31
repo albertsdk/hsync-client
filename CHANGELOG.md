@@ -41,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A P2P master no longer serves its deletion markers while recent deletions are still waiting to be recorded.
 - A file edited while a P2P master is sending it is no longer reported as a failed transfer: the other device fetches the new version.
 - A P2P master no longer waits for a send-only (`upload-only`) device to fetch files, so a file every other device holds is reported as synced.
+- `compile.sh`: with a prerelease version, the `deb-all` summary lists the packages it built, and the `deb-all` and `rpm-all` install commands name the right files.
 
 ### Security
 

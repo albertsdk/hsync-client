@@ -112,8 +112,11 @@ fi
 # --strip needs binutils and is unreliable on Windows; omit it there.
 readonly STRIP_FLAG="$([[ "${OS_NAME}" == "windows" ]] && echo "" || echo "--strip")"
 
-# PyInstaller flags for the RPM container build. The WD OS5 package lives in
-# the hsync-wd-os5 repository and carries its own copy.
+# PyInstaller flags for the deb-all and rpm-all container builds. The WD OS5
+# package lives in the hsync-wd-os5 repository and carries its own copy.
+# Backslash continuations (not embedded newlines) keep the expansion on a
+# single line: inside a ``bash -c`` string a newline would separate
+# ``pyinstaller`` from its arguments.
 readonly PYINSTALLER_COMMON_FLAGS="--clean --onedir --noconfirm --strip \
     --name ${APP_NAME} \
     --log-level ERROR \
@@ -821,35 +824,6 @@ build_deb_all() {
     # ── qemu (required for arm64/armhf on amd64 hosts) ────────────────────────
     ensure_qemu_binfmt qemu-aarch64 qemu-arm
 
-    # Common PyInstaller flags — used for all arch builds.
-    # NOTE: backslash continuations (not embedded newlines) are used so the
-    # variable expands to a single line.  When this variable is later
-    # interpolated inside a ``bash -c "…"`` string, embedded newlines would
-    # be treated as command separators, splitting ``pyinstaller`` away from
-    # its arguments and triggering "error: the following arguments are
-    # required: scriptname".
-    local pyinstaller_flags="--clean --onedir --noconfirm --strip \
-        --name ${APP_NAME} \
-        --log-level ERROR \
-        --hidden-import websockets.legacy \
-        --hidden-import websockets.legacy.client \
-        --hidden-import websockets.client \
-        --hidden-import websockets.exceptions \
-        --hidden-import watchdog.observers \
-        --hidden-import watchdog.observers.inotify \
-        --hidden-import watchdog.events \
-        --hidden-import rich._unicode_data \
-        --hidden-import rich._unicode_data._versions \
-        --collect-submodules pathspec \
-        --collect-submodules hsync_common \
-        --exclude-module pytest --exclude-module pytest_asyncio \
-        --exclude-module pytest_cov --exclude-module tkinter \
-        --exclude-module unittest --exclude-module pdb \
-        --exclude-module doctest --exclude-module pip \
-        --exclude-module setuptools --exclude-module wheel \
-        --exclude-module pkg_resources --exclude-module rapidfuzz \
-        ${ENTRY_POINT}"
-
     # Architecture definitions: deb_arch → docker_platform. The builder base
     # image is the multi-arch ``python:3.14.11-bookworm`` (Dockerfile default), so
     # ``--platform`` alone selects the architecture.
@@ -912,7 +886,7 @@ build_deb_all() {
                 done
                 [ \"\${install_ok}\" -eq 1 ] || { echo 'poetry install failed after 3 attempts' >&2; exit 1; }
                 poetry run pyinstaller \
-                    ${pyinstaller_flags} \
+                    ${PYINSTALLER_COMMON_FLAGS} \
                     --distpath ${bin_dir} \
                     --workpath ${work_dir} \
                     --specpath ${work_dir}
@@ -1023,12 +997,12 @@ build_deb_all() {
     echo -e "${GREEN}${BOLD}${sep}${RESET}"
     echo -e "${GREEN}${BOLD}  📦  Installation packages:${RESET}"
     for deb_arch in "${deb_archs[@]}"; do
-        local f="${out_abs}/${DEB_PKG_NAME}_${version}_${deb_arch}.deb"
+        local f="${out_abs}/${DEB_PKG_NAME}_${deb_version}_${deb_arch}.deb"
         [[ -f "${f}" ]] && echo -e "${GREEN}${BOLD}      $(basename "${f}")${RESET}"
     done
     echo -e "${GREEN}${BOLD}${sep}${RESET}"
     echo
-    echo -e "${DIM}Install with:  sudo dpkg -i ${out_abs}/${DEB_PKG_NAME}_${version}_<arch>.deb${RESET}"
+    echo -e "${DIM}Install with:  sudo dpkg -i ${out_abs}/${DEB_PKG_NAME}_${deb_version}_<arch>.deb${RESET}"
 }
 
 # -----------------------------------------------------------------------------
@@ -1203,8 +1177,9 @@ build_rpm() {
 # baseline. Separate from the Debian build: the binary is compiled inside the
 # Rocky 9 image so its glibc requirement is <= 2.34 (RHEL 9 compatible).
 build_rpm_all() {
-    local version
+    local version rpm_version
     version="$(get_version)"
+    rpm_version="$(_semver_to_rpm "${version}")"
 
     log_step "Building ${RPM_PKG_NAME} v${version} for x86_64 and aarch64..."
 
@@ -1329,7 +1304,7 @@ build_rpm_all() {
     echo -e "  ${BOLD}Version:${RESET}   ${version}"
     echo -e "  ${BOLD}Output:${RESET}    ${out_abs}/"
     echo
-    echo -e "${DIM}Install with:  sudo dnf install ${out_abs}/${RPM_PKG_NAME}-${version}-1.el9.<arch>.rpm${RESET}"
+    echo -e "${DIM}Install with:  sudo dnf install ${out_abs}/${RPM_PKG_NAME}-${rpm_version}-1.el9.<arch>.rpm${RESET}"
 }
 
 # -----------------------------------------------------------------------------

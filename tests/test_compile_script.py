@@ -201,3 +201,19 @@ def test_releases_build_against_the_sibling_repositories_at_the_same_tag() -> No
         refs = re.findall(r"repository: albertsdk/hsync-common\n\s+ref: (.+)", workflow)
         assert refs, name
         assert set(refs) == {"${{ env.SIBLING_REF }}"}, name
+
+
+def test_deb_all_summary_names_the_packages_it_built() -> None:
+    """The .deb files carry the Debian version (``~`` before a prerelease): a
+    summary built from the SemVer string lists nothing for ``1.2.0-beta.1``."""
+    body = _script().split("\nbuild_deb_all() {\n", 1)[1].split("\n}\n", 1)[0]
+    assert "${DEB_PKG_NAME}_${version}_" not in body
+    assert "dpkg -i ${out_abs}/${DEB_PKG_NAME}_${deb_version}_<arch>.deb" in body
+
+
+def test_rpm_all_hint_names_the_packages_it_built() -> None:
+    """The .rpm files carry the RPM version (``~`` before a prerelease), so a
+    ``dnf install`` hint built from the SemVer string names a missing file."""
+    body = _script().split("\nbuild_rpm_all() {\n", 1)[1].split("\n}\n", 1)[0]
+    assert "${RPM_PKG_NAME}-${version}-" not in body
+    assert "dnf install ${out_abs}/${RPM_PKG_NAME}-${rpm_version}-1.el9." in body
