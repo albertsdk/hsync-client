@@ -17,7 +17,6 @@ from hsync_common.models.file import File
 from hsync_common.models.tombstone import tombstone_key
 
 from hsync_client.config.model import CONFIG
-from hsync_client.p2p.peers import get_free_port
 from hsync_client.p2p.server import P2PServer
 from hsync_client.runtime.errors import NetworkError
 from hsync_client.state import sync_state
@@ -26,6 +25,7 @@ from hsync_client.sync.cycle import periodic_resync, sync
 from hsync_client.sync.reconcile import get_sync_actions
 from hsync_client.sync.tombstones import _apply_local_rename
 from tests.p2p_helpers import unauth_write_config
+from tests.ports import get_free_port
 from tests.sync_owner import patch_sync
 
 from .tree_files import listed

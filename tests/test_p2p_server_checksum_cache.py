@@ -20,8 +20,8 @@ from hsync_common.fs_identity import open_file_identity
 from hsync_common.hashing import digest_of_descriptor
 
 from hsync_client.p2p.endpoints.core import _ChecksumCache, _same_open_file
-from hsync_client.p2p.peers import get_free_port
 from hsync_client.p2p.server import P2PServer
+from tests.ports import get_free_port
 
 from .p2p_helpers import unauth_write_config
 

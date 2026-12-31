@@ -11,10 +11,10 @@ from unittest.mock import patch
 import pytest
 from hsync_common.models.tombstone import tombstone_key
 
-from hsync_client.p2p.peers import get_free_port
 from hsync_client.p2p.server import P2PServer
 from hsync_client.state import tombstones as ts_mod
 from tests.peer_session import session_headers
+from tests.ports import get_free_port
 from tests.state_helpers import record_deletion
 
 from .p2p_helpers import unauth_write_config
@@ -34,7 +34,7 @@ class TestLANRequestHandlerInboundOriginMarking:
 
     @pytest.fixture
     def server(self):
-        from hsync_client.p2p.peers import get_free_port
+        from tests.ports import get_free_port
 
         port = get_free_port()
         server = P2PServer(port=port)
@@ -192,7 +192,7 @@ class TestLANRequestHandlerRange:
     @pytest.fixture
     def server(self):
         """Create and start a test server."""
-        from hsync_client.p2p.peers import get_free_port
+        from tests.ports import get_free_port
 
         port = get_free_port()
         server = P2PServer(port=port)
@@ -273,7 +273,7 @@ class TestLANRequestHandlerTime:
     @pytest.fixture
     def server(self):
         """Create and start a test server."""
-        from hsync_client.p2p.peers import get_free_port
+        from tests.ports import get_free_port
 
         port = get_free_port()
         server = P2PServer(port=port)
@@ -307,7 +307,7 @@ class TestLANRequestHandlerListFilesFilter:
     @pytest.fixture
     def server(self):
         """Create and start a test server."""
-        from hsync_client.p2p.peers import get_free_port
+        from tests.ports import get_free_port
 
         port = get_free_port()
         server = P2PServer(port=port)
@@ -343,7 +343,7 @@ class TestLANRequestHandlerUpload:
     @pytest.fixture
     def server(self):
         """Create and start a test server."""
-        from hsync_client.p2p.peers import get_free_port
+        from tests.ports import get_free_port
 
         port = get_free_port()
         server = P2PServer(port=port)

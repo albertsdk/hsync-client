@@ -14,20 +14,12 @@ from hsync_common.constants import HEADER_CHECKSUM_SHA256
 from hsync_client.p2p.endpoints.core import SEEDER_RETRY_AFTER_S, P2PServerMode
 from hsync_client.p2p.server import P2PServer
 from tests.peer_session import session_headers
-
-
-def _free_port() -> int:
-    sock = socket.socket()
-    try:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
-    finally:
-        sock.close()
+from tests.ports import get_free_port
 
 
 @pytest.fixture
 def seeder(tmp_path):
-    port = _free_port()
+    port = get_free_port()
     server = P2PServer(
         port=port,
         mode=P2PServerMode.seeder,

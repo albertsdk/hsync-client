@@ -6,8 +6,8 @@ from unittest.mock import patch
 import pytest
 import requests
 
-from hsync_client.p2p.peers import get_free_port
 from hsync_client.p2p.server import P2PServer
+from tests.ports import get_free_port
 
 from .p2p_helpers import unauth_write_config
 

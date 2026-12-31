@@ -20,13 +20,13 @@ from watchdog.events import FileClosedEvent, FileMovedEvent
 
 from hsync_client.config.model import CONFIG
 from hsync_client.p2p.endpoints.streams import reset_stream_sessions, stream_sessions
-from hsync_client.p2p.peers import get_free_port
 from hsync_client.p2p.server import P2PServer
 from hsync_client.p2p.ws.handlers import P2PSlaveFileEventHandler
 from hsync_client.state import sync_state
 from hsync_client.transfer import early_transfer, upload
 from hsync_client.transfer.early_transfer import EarlyTransfers, early_transfers
 from hsync_client.transfer.upload import upload_file
+from tests.ports import get_free_port
 
 from .p2p_helpers import _P2P_KEY
 from .peer_session import session_headers

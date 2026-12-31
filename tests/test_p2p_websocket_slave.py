@@ -442,10 +442,10 @@ class TestSlaveFileEventHandler:
         assert not handler.is_outbound_dir_descendant("/b/ABC-123-keeper", "/b/ABC-123-X-keeper")
         assert not handler.is_outbound_dir_descendant("/b/other", "/b/ABC-123-X/sub")
 
-    def test_is_temp_file(self, handler):
-        """Test detecting temporary files."""
-        assert handler._is_temp_file("/path/to/file.hsync-part")
-        assert not handler._is_temp_file("/path/to/file.txt")
+    def test_watcher_events_on_partial_files_are_ignored(self, handler):
+        """An in-flight transfer artifact is not broadcast as a local change."""
+        assert handler._ignore_watcher_paths("/path/to/file.hsync-part")
+        assert not handler._ignore_watcher_paths("/path/to/file.txt")
 
     def test_wait_pending_no_operations(self, handler):
         """Test waiting for pending operations when there are none."""

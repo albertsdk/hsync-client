@@ -539,7 +539,7 @@ class TestLANServerHardening:
 
     @pytest.fixture
     def server(self):
-        from hsync_client.p2p.peers import get_free_port
+        from tests.ports import get_free_port
 
         port = get_free_port()
         server = P2PServer(port=port)

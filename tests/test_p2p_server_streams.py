@@ -30,11 +30,11 @@ from hsync_client.p2p.endpoints.streams import (
     stream_reads,
     stream_sessions,
 )
-from hsync_client.p2p.peers import get_free_port
 from hsync_client.p2p.server import P2PServer
 from hsync_client.runtime import capabilities
 from hsync_client.sync import paths as sync_paths
 from hsync_client.sync.maintenance import _cleanup_partial_files
+from tests.ports import get_free_port
 
 from .early_transfer_helpers import wait_until
 from .p2p_helpers import _P2P_KEY

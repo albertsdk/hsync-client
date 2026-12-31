@@ -17,8 +17,8 @@ import pytest
 from hsync_common.protocol.p2p import P2P_ADMISSION_RETRY_AFTER_S
 
 from hsync_client.p2p.endpoints.core import P2P_MAX_INFLIGHT_PER_IP
-from hsync_client.p2p.peers import get_free_port
 from hsync_client.p2p.server import P2PServer
+from tests.ports import get_free_port
 
 _CONFIG = {"LOCAL_BUCKET": "/tmp", "P2P_KEY": None, "REMOTE_BUCKET": "b"}
 

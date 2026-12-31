@@ -11,8 +11,8 @@ self-record, so the advertised clock actually progresses.
 from http.client import HTTPConnection
 from unittest.mock import patch
 
-from hsync_client.p2p.peers import get_free_port
 from hsync_client.p2p.server import P2PServer
+from tests.ports import get_free_port
 
 
 def _bucket_entry(listing: list[dict], filepath: str) -> dict:

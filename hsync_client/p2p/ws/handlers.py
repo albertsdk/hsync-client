@@ -624,11 +624,6 @@ class P2PSlaveFileEventHandler(SubdirScopedEventHandler):
 
         return timed_out
 
-    def _is_temp_file(self, filepath: str) -> bool:
-        """Check if a file is a temporary file that should be ignored."""
-        # .hsync-part files are used during downloads
-        return is_partial_file(filepath)
-
     def _ignore_watcher_paths(self, *paths: str) -> bool:
         """Whether an event on any of *paths* must not be broadcast back.
 
@@ -636,7 +631,7 @@ class P2PSlaveFileEventHandler(SubdirScopedEventHandler):
         the master must not echo back as a local change. One predicate so the
         five watcher handlers cannot drift on the suppression policy.
         """
-        return any(self._is_temp_file(path) or self.is_receiving(path) for path in paths)
+        return any(is_partial_file(path) or self.is_receiving(path) for path in paths)
 
     def _upload_to_master(
         self, file_obj: File, from_closed: bool = False, permissions_only: bool = False

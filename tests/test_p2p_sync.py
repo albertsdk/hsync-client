@@ -178,7 +178,7 @@ class TestGetFreePort:
     """Tests for the get_free_port helper."""
 
     def test_returns_a_bindable_port(self):
-        from hsync_client.p2p.peers import get_free_port
+        from tests.ports import get_free_port
 
         port = get_free_port()
         assert isinstance(port, int)

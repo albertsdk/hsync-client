@@ -27,7 +27,6 @@ from hsync_client.p2p.endpoints.streams import (
     stream_reads,
 )
 from hsync_client.p2p.inventory import NOOP_INVENTORY_OBSERVER
-from hsync_client.p2p.peers import get_free_port
 from hsync_client.p2p.server import P2PServer
 from hsync_client.runtime import capabilities
 from hsync_client.runtime.errors import DownloadPostponedError
@@ -36,6 +35,7 @@ from hsync_client.sync.maintenance import _cleanup_partial_files
 from hsync_client.transfer import download, early_download
 from hsync_client.transfer.download import download_file
 from hsync_client.transfer.early_download import EarlyDownloads, early_downloads
+from tests.ports import get_free_port
 
 from .p2p_helpers import _P2P_KEY
 from .peer_session import session_headers

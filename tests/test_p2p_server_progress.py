@@ -18,10 +18,10 @@ from unittest.mock import patch
 import pytest
 from hsync_common.compression import decompress_data
 
-from hsync_client.p2p.peers import get_free_port
 from hsync_client.p2p.server import P2PServer
 from hsync_client.telemetry import progress as progress_mod
 from tests.p2p_helpers import unauth_write_config
+from tests.ports import get_free_port
 
 _PAYLOAD = b"0123456789abcdef" * 40_000  # 640 KB: several serve chunks
 

@@ -22,7 +22,6 @@ from watchdog.events import (
     FileSystemEvent,
 )
 
-from hsync_client.p2p.peers import get_free_port
 from hsync_client.p2p.ws.handlers import P2PMasterFileEventHandler, P2PSlaveFileEventHandler
 from hsync_client.remote.websocket import RemoteFileEventHandler
 from hsync_client.runtime.errors import BucketMissingError
@@ -30,6 +29,7 @@ from hsync_client.state import sync_state
 from hsync_client.sync.deletions import plan_offline_deletions
 from hsync_client.sync.file_event_handler import SubdirScopedEventHandler
 from hsync_client.sync.listings import DiskSnapshot, _retain_merge_bases, get_files_remote
+from tests.ports import get_free_port
 from tests.sync_owner import patch_sync
 
 

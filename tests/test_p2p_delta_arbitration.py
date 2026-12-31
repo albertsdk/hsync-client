@@ -11,9 +11,9 @@ import requests
 
 from hsync_client.config.model import CONFIG
 from hsync_client.p2p.endpoints.endpoints import P2PEndpointMixin
-from hsync_client.p2p.peers import get_free_port
 from hsync_client.p2p.server import P2PServer
 from hsync_client.state import sync_state
+from tests.ports import get_free_port
 from tests.state_helpers import stored_vclock
 
 from .p2p_helpers import unauth_write_config

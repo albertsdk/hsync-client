@@ -13,9 +13,9 @@ from unittest.mock import patch
 import pytest
 
 from hsync_client.p2p.endpoints.endpoints import P2PEndpointMixin
-from hsync_client.p2p.peers import get_free_port
 from hsync_client.p2p.server import P2PServer
 from tests.peer_session import session_headers
+from tests.ports import get_free_port
 from tests.sync_owner import patch_sync
 
 from .p2p_helpers import unauth_write_config

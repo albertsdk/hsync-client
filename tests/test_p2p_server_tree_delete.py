@@ -21,8 +21,8 @@ import pytest
 from hsync_common import deletions
 from hsync_common.fs import rmtree_converging
 
-from hsync_client.p2p.peers import get_free_port
 from hsync_client.p2p.server import P2PServer
+from tests.ports import get_free_port
 
 from .p2p_helpers import unauth_write_config
 from .tree_files import listed

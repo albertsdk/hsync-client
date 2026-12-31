@@ -20,12 +20,12 @@ from hsync_common.ssl_utils import create_service_identity
 
 from tests.conftest import (
     BB_API_KEY,
-    _free_port,
     _start_server_proc,
     _stop_proc,
     _wait_for_server_ready_https,
     run_client_cli,
 )
+from tests.ports import get_free_port
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("HSYNC_BB_SERVER") != "1",
@@ -48,7 +48,7 @@ def private_server(tmp_path_factory):
     )
     for name in ("buckets", "state"):
         (root / name).mkdir()
-    port = _free_port()
+    port = get_free_port()
     base = f"https://127.0.0.1:{port}"
     proc = _start_server_proc(port, str(root / "buckets"), str(root / "state"), str(cert), str(key))
     try:

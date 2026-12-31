@@ -15,8 +15,8 @@ from unittest.mock import patch
 import pytest
 from hsync_common.compression import decompress_data
 
-from hsync_client.p2p.peers import get_free_port
 from hsync_client.p2p.server import P2PServer
+from tests.ports import get_free_port
 
 _CONTENT = b"0123456789" * 15_000  # 150 KB of trivially compressible data
 

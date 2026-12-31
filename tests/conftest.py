@@ -25,6 +25,7 @@ from .p2p_helpers import (  # noqa: F401
     p2p_slave_dir,
     response_body,
 )
+from .ports import get_free_port
 
 
 @pytest.fixture(autouse=True)
@@ -600,23 +601,6 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config) -> None:
         terminalreporter.write_line(line)
 
 
-def _free_port() -> int:
-    """Reserve and release an ephemeral port for the server's wildcard bind.
-
-    The probe binds ``0.0.0.0`` — what ``hsync_server`` binds by default — not
-    loopback: an ephemeral port free on ``127.0.0.1`` can already be taken on
-    another local address, in which case the server's wildcard bind fails.
-    """
-    import socket
-
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        sock.bind(("0.0.0.0", 0))
-        return sock.getsockname()[1]
-    finally:
-        sock.close()
-
-
 def _self_signed_cert(cert_dir):
     """Generate a self-signed cert + unencrypted key for loopback HTTPS.
 
@@ -729,7 +713,7 @@ def live_server(tmp_path_factory):
     state_dir = tempfile.mkdtemp(prefix="hsync_bb_state_")
     cert_dir = tmp_path_factory.mktemp("bbssl")
     cert_file, key_file = _self_signed_cert(cert_dir)
-    port = _free_port()
+    port = get_free_port()
 
     env = _server_env(buckets_dir, state_dir)
 
@@ -857,7 +841,7 @@ def restartable_live_server(tmp_path):
     cert_dir = tmp_path / "bbssl"
     cert_dir.mkdir()
     cert_file, key_file = _self_signed_cert(cert_dir)
-    port = _free_port()
+    port = get_free_port()
     server = _RestartableServer(
         f"https://127.0.0.1:{port}",
         port,

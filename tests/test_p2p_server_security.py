@@ -18,7 +18,7 @@ class TestLANRequestHandlerDownloadSecurity:
     @pytest.fixture
     def server(self):
         """Create and start a test server."""
-        from hsync_client.p2p.peers import get_free_port
+        from tests.ports import get_free_port
 
         port = get_free_port()
         server = P2PServer(port=port)
@@ -55,7 +55,7 @@ class TestLANRequestHandlerUploadSecurity:
     @pytest.fixture
     def server(self):
         """Create and start a test server."""
-        from hsync_client.p2p.peers import get_free_port
+        from tests.ports import get_free_port
 
         port = get_free_port()
         server = P2PServer(port=port)
@@ -91,7 +91,7 @@ class TestLANRequestHandlerDeleteSecurity:
     @pytest.fixture
     def server(self):
         """Create and start a test server."""
-        from hsync_client.p2p.peers import get_free_port
+        from tests.ports import get_free_port
 
         port = get_free_port()
         server = P2PServer(port=port)
@@ -119,7 +119,7 @@ class TestLANRequestHandlerRenameSecurity:
     @pytest.fixture
     def server(self):
         """Create and start a test server."""
-        from hsync_client.p2p.peers import get_free_port
+        from tests.ports import get_free_port
 
         port = get_free_port()
         server = P2PServer(port=port)
@@ -167,7 +167,7 @@ class TestLANUploadAbsoluteCap:
     @pytest.fixture
     def server(self):
         """Create and start a test server."""
-        from hsync_client.p2p.peers import get_free_port
+        from tests.ports import get_free_port
 
         port = get_free_port()
         server = P2PServer(port=port)
@@ -266,7 +266,7 @@ class TestLANUploadCidValidation:
     @pytest.fixture
     def server(self):
         """Create and start a test server."""
-        from hsync_client.p2p.peers import get_free_port
+        from tests.ports import get_free_port
 
         port = get_free_port()
         server = P2PServer(port=port)
@@ -335,7 +335,7 @@ class TestLANMultipartCaps:
     @pytest.fixture
     def server(self):
         """Create and start a test server."""
-        from hsync_client.p2p.peers import get_free_port
+        from tests.ports import get_free_port
 
         port = get_free_port()
         server = P2PServer(port=port)
@@ -366,7 +366,7 @@ class TestLANRequestHandlerBucketNotConfigured:
     @pytest.fixture
     def server(self):
         """Create and start a test server."""
-        from hsync_client.p2p.peers import get_free_port
+        from tests.ports import get_free_port
 
         port = get_free_port()
         server = P2PServer(port=port)

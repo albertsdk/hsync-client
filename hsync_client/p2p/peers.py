@@ -5,7 +5,7 @@
 
 This module holds the rendezvous-agnostic half of the peer mode: the
 ``PeerManager`` that tracks liveness/staleness and runs the election (ordering
-from ``hsync_common.protocol.p2p``), and the candidate/port helpers. The ``Peer``
+from ``hsync_common.protocol.p2p``), and the dial-candidate helper. The ``Peer``
 record, its ``PeerSnapshot`` projection and ``LivenessSource`` live in
 ``hsync_client.p2p.peer_models``.
 
@@ -18,7 +18,6 @@ Consumers: ``hsync-client`` (p2p handler, the two rendezvous plans, tests).
 
 from __future__ import annotations
 
-import socket
 import threading
 import time
 from collections.abc import Callable, Iterable, Sequence
@@ -62,21 +61,6 @@ HSYNC_P2P_LISTEN_PORT = 0
 # Keep the most recent ones and evict FIFO; an evicted signature only means the
 # same clash could be logged again much later.
 _DUPLICATE_IDENTITY_MAX_SIGNATURES = 256
-
-
-def get_free_port() -> int:
-    """
-    Find a free port on the local machine.
-
-    Uses the OS to allocate a random available port by binding to port 0.
-
-    Returns:
-        An available port number.
-    """
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("", 0))
-        s.listen(1)
-        return s.getsockname()[1]
 
 
 def dial_candidates(
