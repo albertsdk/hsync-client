@@ -176,7 +176,7 @@ def _scenarios(
             ("source_help", [*source_cmd, "--help"], _contains("Usage"), 30),
         ]
     # The version/capabilities probes are the exact two subprocess calls the
-    # Desktop GUI performs at startup (engine.get_binary_version /
+    # Desktop GUI performs at startup (engine.BinaryVersionProbe /
     # get_binary_capabilities), so they are the representative binary scenarios.
     if binary is not None:
         scenarios += [

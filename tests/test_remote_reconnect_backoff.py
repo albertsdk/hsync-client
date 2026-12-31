@@ -106,13 +106,16 @@ async def test_an_outage_of_the_server_does_not_slow_the_channel():
 
 
 @pytest.mark.asyncio
-async def test_a_dropped_channel_is_not_reported_as_connected():
+async def test_a_dropped_channel_is_not_reported_as_connected(monkeypatch):
     """While the loop waits, a periodic REST round must not claim a live link."""
     events.set_event_channel_ready(True)
     events.set_link_status("connected")
+    published = []
+    monkeypatch.setattr(events, "emit_event", lambda name, **data: published.append((name, data)))
     await _attempts_seen([HEALTHY])
     assert events.event_channel_ready() is False
-    assert events.get_link_status() == "waiting"
+    statuses = [data["status"] for name, data in published if name == events.UiEventName.status]
+    assert statuses[-1] == "waiting"
 
 
 @pytest.mark.asyncio

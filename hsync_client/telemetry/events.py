@@ -45,9 +45,7 @@ __all__ = [
     "emit_warning_cleared",
     "end_activity",
     "event_channel_ready",
-    "get_activity",
     "get_emitter",
-    "get_link_status",
     "init_emitter",
     "note_condition_standing",
     "reset_warning_dedup",
@@ -338,11 +336,6 @@ def emit_warning_cleared(source: str) -> None:
     emit_event(UiEventName.warning_cleared, source=source)
 
 
-def get_link_status() -> str | None:
-    """Return the last published link status (``None`` before the first one)."""
-    return _link_status
-
-
 def set_link_status(status: str) -> None:
     """Publish a *transition* of the link status (``connected``/``waiting``…).
 
@@ -357,11 +350,6 @@ def set_link_status(status: str) -> None:
         return
     _link_status = status
     emit_event(UiEventName.status, status=status)
-
-
-def get_activity() -> str | None:
-    """Return the last published activity phase (``None`` before the first one)."""
-    return _activity
 
 
 def begin_activity() -> None:

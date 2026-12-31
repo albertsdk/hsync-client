@@ -29,9 +29,7 @@ from hsync_client.telemetry.events import (
     emit_warning,
     emit_warning_cleared,
     end_activity,
-    get_activity,
     get_emitter,
-    get_link_status,
     init_emitter,
     note_condition_standing,
     set_link_status,
@@ -483,7 +481,6 @@ class TestLinkStatus:
         set_link_status("connected")
 
         assert self._statuses(read_fd) == ["connected", "waiting", "connected"]
-        assert get_link_status() == "connected"
 
     def test_drops_a_repeated_status(self):
         read_fd = self._capture()
@@ -499,7 +496,6 @@ class TestLinkStatus:
         assert self._statuses(read_fd) == ["connected"]
 
         read_fd = self._capture()  # init_emitter installs a fresh channel
-        assert get_link_status() is None
         set_link_status("connected")
 
         assert self._statuses(read_fd) == ["connected"]
@@ -543,7 +539,6 @@ class TestActivity:
         end_activity()  # the last cycle ends the phase
 
         assert self._published(read_fd) == [("activity", "syncing"), ("activity", "idle")]
-        assert get_activity() == "idle"
 
     def test_the_phase_never_moves_the_link_status(self):
         read_fd = self._capture()
@@ -561,7 +556,6 @@ class TestActivity:
             ("status", "waiting"),
             ("status", "connected"),
         ]
-        assert get_link_status() == "connected"
 
     def test_a_new_channel_resets_the_published_phase(self):
         read_fd = self._capture()
@@ -570,7 +564,6 @@ class TestActivity:
         assert self._published(read_fd) == [("activity", "syncing"), ("activity", "idle")]
 
         read_fd = self._capture()  # init_emitter installs a fresh channel
-        assert get_activity() is None
         begin_activity()
         end_activity()
 
