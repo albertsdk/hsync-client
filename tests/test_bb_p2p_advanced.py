@@ -457,13 +457,15 @@ class TestMasterFailover:
 
         master = _p2p_start(p2p_master_dir, p2p_bucket, prefer_master=True)
         try:
+            # A serving incumbent out-ranks prefer_master, so the neutral peers
+            # may only join once the preferred master is serving.
+            assert _wait_for_text_in_stderr(master, "[READY]", timeout=30), (
+                "Master did not reach [READY]"
+            )
             a = _p2p_start(peer_a, p2p_bucket)
             try:
                 b = _p2p_start(peer_b, p2p_bucket)
                 try:
-                    assert _wait_for_text_in_stderr(master, "[READY]", timeout=30), (
-                        "Master did not reach [READY]"
-                    )
                     (Path(p2p_master_dir) / "before.txt").write_bytes(b"before\n")
                     assert _wait_for_file(str(Path(peer_a) / "before.txt"), timeout=30), (
                         "peer_a did not sync from the master"
@@ -520,13 +522,15 @@ class TestMasterFailover:
 
         master = _p2p_start(p2p_master_dir, p2p_bucket, prefer_master=True, extra_env=fast_env)
         try:
+            # A serving incumbent out-ranks prefer_master, so the neutral peers
+            # may only join once the preferred master is serving.
+            assert _wait_for_text_in_stderr(master, "[READY]", timeout=30), (
+                "master did not reach [READY]"
+            )
             a = _p2p_start(peer_a, p2p_bucket, extra_env=fast_env)
             try:
                 b = _p2p_start(peer_b, p2p_bucket, extra_env=fast_env)
                 try:
-                    assert _wait_for_text_in_stderr(master, "[READY]", timeout=30), (
-                        "master did not reach [READY]"
-                    )
                     assert _wait_for_text_in_stderr(a, "[READY]", timeout=30), (
                         "peer_a did not reach [READY]"
                     )
@@ -613,11 +617,13 @@ class TestNoSplitBrainOnQuiescentPeer:
 
         master = _p2p_start(p2p_master_dir, p2p_bucket, prefer_master=True, extra_env=fast_env)
         try:
+            # A serving incumbent out-ranks prefer_master, so the neutral peers
+            # may only join once the preferred master is serving.
+            assert _wait_for_text_in_stderr(master, "[READY]", timeout=30), (
+                "master did not reach [READY]"
+            )
             a = _p2p_start(peer_a, p2p_bucket, extra_env=fast_env)
             try:
-                assert _wait_for_text_in_stderr(master, "[READY]", timeout=30), (
-                    "master did not reach [READY]"
-                )
                 assert _wait_for_text_in_stderr(a, "[READY]", timeout=30), (
                     "peer_a did not reach [READY]"
                 )
