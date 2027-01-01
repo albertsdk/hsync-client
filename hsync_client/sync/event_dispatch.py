@@ -37,7 +37,7 @@ from hsync_common.models.dir import Dir
 from hsync_common.models.event import EventName
 from hsync_common.models.file import File
 from hsync_common.models.symlink import Symlink
-from hsync_common.models.tombstone import tombstone_key
+from hsync_common.models.tombstone import relpath_in_bucket, tombstone_key
 from hsync_common.path_validation import (
     is_safe_symlink_target,
     links_stay_confined,
@@ -734,8 +734,20 @@ def _inbound_tree_held(listed: list[File]) -> bool:
         for file in listed
         if Path(str(file.filepath)).name != HSYNCKEEP_FILENAME
     }
-    population = sum(1 for _ in sync_state.iter_merge_bases())
-    return live_batch_held(CONFIG, "local", entries, population)
+    return live_batch_held(CONFIG, "local", entries, sync_state.tracked_count())
+
+
+def _inbound_file_held(local: str, deleted_hash: object) -> bool:
+    """Whether the guard holds a peer's deletion of one file (ADR-0015).
+
+    A burst of single deletions counts like a batch. A file already gone costs
+    nothing to delete, so it is not counted.
+    """
+    relpath = relpath_in_bucket(local, CONFIG["LOCAL_BUCKET"])
+    if not relpath or Path(local).name == HSYNCKEEP_FILENAME or not path_present(local):
+        return False
+    entries = {tombstone_key(relpath): str(deleted_hash or sync_state.get_base_hash(local) or "")}
+    return live_batch_held(CONFIG, "local", entries, sync_state.tracked_count())
 
 
 async def _delete_directory(
@@ -808,7 +820,7 @@ async def _apply_delete(
         await _delete_directory(src, ctx, origin_cid, whole_tree)
     elif "filepath" in src:
         local = _confined_local(src.get("filepath"), EventName.deleted.value, resolve_final=False)
-        if local is None:
+        if local is None or _inbound_file_held(local, src.get("sha256sum")):
             return
         _mark(ctx, local)
         try:

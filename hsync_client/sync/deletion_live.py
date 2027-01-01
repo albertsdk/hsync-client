@@ -31,5 +31,4 @@ def live_batch_held_for(pending: list[tuple[str, bool]], config: Mapping[str, ob
             entries[tombstone_key(relpath)] = base_hash
     if not entries:
         return False
-    population = sum(1 for _ in sync_state.iter_merge_bases())
-    return live_batch_held(config, "remote", entries, population)
+    return live_batch_held(config, "remote", entries, sync_state.tracked_count())

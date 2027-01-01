@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import threading
 import time
-from collections import deque
+from collections import OrderedDict
 from collections.abc import Mapping
 
 from hsync_common.defaults import MASS_DELETE_PERCENT_MIN_FILES
@@ -31,7 +31,8 @@ LIVE_WINDOW_S = 10.0
 
 _lock = threading.Lock()
 _override_armed = False
-_recent: dict[str, deque[tuple[float, int]]] = {}
+# side -> {tombstone key: (when it was seen, files tracked then)}, oldest first
+_recent: dict[str, OrderedDict[str, tuple[float, int]]] = {}
 # side -> {tombstone key: content hash}
 _held: dict[str, dict[str, str]] = {}
 
@@ -130,11 +131,17 @@ def live_batch_held(
     now = time.monotonic()
     with _lock:
         holding = side in _held
-        window = _recent.setdefault(side, deque())
-        window.append((now, len(entries)))
-        while window and now - window[0][0] > LIVE_WINDOW_S:
-            window.popleft()
-        count = sum(n for _when, n in window)
+        window = _recent.setdefault(side, OrderedDict())
+        for key in entries:
+            # A file reported twice (on its own, then with its directory) is one.
+            window[key] = (now, population)
+            window.move_to_end(key)
+        while now - next(iter(window.values()))[0] > LIVE_WINDOW_S:
+            window.popitem(last=False)
+        count = len(window)
+        # Deletions already let through no longer count as tracked files: judge
+        # the burst against the folder as it was when the burst began.
+        population = max(population, next(iter(window.values()))[1])
     reason = "a deletion batch is waiting for confirmation" if holding else ""
     reason = reason or limit_reason(config, count, population)
     if not reason:

@@ -138,3 +138,51 @@ def test_tombstoned_incoming_deletions_count(config):
 
     assert (applied, unconfirmed, held) == ([], [], True)
     assert set(deletion_guard.held("local")) == {tombstone_key(f"f{i}.txt") for i in range(6)}
+
+
+def _inbound_delete(path: str) -> None:
+    import asyncio
+
+    from hsync_client.sync.event_dispatch import EventDispatchContext, _apply_delete
+
+    name = path.rsplit("/", 1)[1]
+    asyncio.run(_apply_delete({"filepath": name, "sha256sum": _sha(path)}, EventDispatchContext()))
+
+
+def test_a_burst_of_single_incoming_deletions_is_held(config):
+    import os
+
+    files = _track(config, 20)
+
+    for path in files[:7]:
+        _inbound_delete(path)
+
+    assert [os.path.exists(path) for path in files[:7]] == [False] * 4 + [True] * 3
+    assert set(deletion_guard.held("local")) == {tombstone_key(f"f{i}.txt") for i in (4, 5, 6)}
+
+
+def test_an_incoming_deletion_of_an_absent_file_is_not_counted(config):
+    import asyncio
+
+    from hsync_client.sync.event_dispatch import EventDispatchContext, _apply_delete
+
+    _track(config, 20)
+    for index in range(50, 60):
+        asyncio.run(_apply_delete({"filepath": f"f{index}.txt"}, EventDispatchContext()))
+
+    assert deletion_guard.held("local") == {}
+
+
+def test_a_file_reported_twice_counts_once(config):
+    entries = {f"k{index}": "" for index in range(3)}
+
+    assert not deletion_guard.live_batch_held(config, "local", entries, 100)
+    assert not deletion_guard.live_batch_held(config, "local", entries, 100)
+
+
+def test_a_burst_is_judged_against_the_folder_it_started_from(config):
+    config["MASS_DELETE_THRESHOLD"] = 0
+
+    for index in range(40):
+        entry = {f"k{index}": ""}
+        assert not deletion_guard.live_batch_held(config, "local", entry, 100 - index)
