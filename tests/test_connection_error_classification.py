@@ -90,8 +90,9 @@ class TestReportSyncFailure:
             NetworkError(message="Error downloading files list: Connection refused")
         )
 
-        assert events
-        event, payload = events[0]
+        # The failed attempt is stated first, then explained.
+        assert [name for name, _payload in events] == ["sync_failed", "error"]
+        event, payload = events[1]
         assert event == "error"
         assert payload["reason"] == "connection"
         assert payload["code"] == "refused"
@@ -135,7 +136,7 @@ class TestReportSyncFailure:
             NetworkError(message="Error downloading files list: Read timed out")
         )
 
-        assert events and events[0][0] == "error"
+        assert [name for name, _payload in events] == ["sync_failed", "error"]
 
     def test_a_truncated_body_is_not_a_gone_primary(self, monkeypatch):
         """A partial stream is a real defect, whatever the mode."""
@@ -146,14 +147,14 @@ class TestReportSyncFailure:
             NetworkError(message="Invalid files list response: Expecting value")
         )
 
-        assert events and events[0][0] == "error"
+        assert [name for name, _payload in events] == ["sync_failed", "error"]
 
     def test_a_server_error_is_not_a_connection_reason(self, monkeypatch):
         events = self._capture(monkeypatch)
 
         sync_mod__report_sync_failure(ServerError(message="500 Internal Server Error"))
 
-        event, payload = events[0]
+        event, payload = events[1]
         assert event == "error"
         assert payload["reason"] == ""
         assert "code" not in payload
@@ -166,6 +167,6 @@ class TestReportSyncFailure:
 
         sync_mod__report_sync_failure(BucketMissingError(message="Bucket 'barbara' does not exist"))
 
-        event, payload = events[0]
+        event, payload = events[1]
         assert event == "error"
         assert payload["reason"] == "share_missing"

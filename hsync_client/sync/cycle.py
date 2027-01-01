@@ -314,6 +314,7 @@ def _finalize_cycle(
         skipped=skipped,
         failed=failed,
         conflicts=conflicts,
+        guard_tripped=guard_tripped,
         **send_report,
     )
     from hsync_client.utils.ready import _write_ready_file as _signal_ready
@@ -390,6 +391,9 @@ def _report_sync_failure(e: Exception) -> None:
             "reachable (connection refused)"
         )
         return
+    # Before the error itself: a front-end that stops the run on it must already
+    # know that the attempt failed.
+    emit_event(UiEventName.sync_failed)
     if isinstance(e, BucketMissingError):
         # The bucket is missing (or unreachable for this account) and the cycle
         # cannot start: the GUI localizes this reason and offers to create it.
@@ -471,6 +475,7 @@ async def sync(
         log.error(
             f"Local directory '{paths.CONFIG['LOCAL_BUCKET']}' is not available. Sync aborted."
         )
+        emit_event(UiEventName.sync_failed)
         return SyncCycleResult(
             completed=False,
             downloaded=0,

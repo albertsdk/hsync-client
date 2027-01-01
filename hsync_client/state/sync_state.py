@@ -182,6 +182,12 @@ def iter_merge_bases() -> Iterator[tuple[str, str, dict[str, int]]]:
             yield key, version["base_hash"], version["vclock"]
 
 
+def tracked_count() -> int:
+    """How many files the folder tracks (the recorded merge bases)."""
+    with _lock:
+        return len(get_sync_state_store())
+
+
 def flush() -> None:
     """Persist the local bucket's sync-state (one SQLite transaction)."""
     with _lock:
@@ -475,11 +481,12 @@ def move_base(abs_src: str, abs_dst: str) -> None:
 def synced_at_for_relpath(relpath: str) -> int:
     """When this peer last agreed on the shared version of *relpath* (epoch s).
 
-    ``0`` means no agreement is recorded yet: the path never reached a base on
-    this device. The merge base already answers this — its ``ts`` is stamped when
-    the version is recorded, i.e. when a transfer lands or a reconciliation
-    settles on the common version — so "last synced" needs no second store and
-    cannot disagree with the causal state.
+    ``0`` means no agreement is recorded: the path never reached a base on this
+    device, or its base is a local edit the other side has not confirmed (the
+    moment recorded there is the edit's). The merge base already answers this —
+    its ``ts`` is stamped when the version is recorded, i.e. when a transfer
+    lands or a reconciliation settles on the common version — so "last synced"
+    needs no second store and cannot disagree with the causal state.
 
     Consumers: the ``file_status`` emitters (``hsync_client/sync/preview.py``,
     ``hsync_client/p2p/master_status.py``) publish it as the event's ``synced_at``;
@@ -489,7 +496,7 @@ def synced_at_for_relpath(relpath: str) -> int:
         return 0
     with _lock:
         entry = get_sync_state_store().get(relpath)
-    return int(entry["ts"]) if entry else 0
+    return int(entry["ts"]) if entry and "synced_hash" not in entry else 0
 
 
 def version_info_for_path(abs_path: str) -> VersionInfo | None:

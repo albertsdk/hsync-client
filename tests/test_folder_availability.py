@@ -104,6 +104,7 @@ class TestUnavailableFolder:
         assert result.folder_unavailable is True
         assert result.completed is False
         assert not bucket.exists(), "a missing root must never be re-created"
+        assert UiEventName.sync_failed in [name for name, _ in events]
         _cleanup()
 
     def test_a_tracked_folder_losing_its_marker_aborts_and_is_not_reanchored(self, tmp_path):
@@ -148,6 +149,8 @@ class TestOutgoingDeletionGuard:
         record.assert_not_called()
         paused = [payload for name, payload in events if name == UiEventName.sync_paused]
         assert paused and paused[0]["side"] == "remote"
+        (complete,) = [payload for name, payload in events if name == UiEventName.sync_complete]
+        assert complete["guard_tripped"] is True
         with patch("hsync_client.state.backend.CONFIG", cfg):
             assert list(sync_state.iter_merge_bases()), (
                 "the bases stay, so the next cycle re-evaluates"

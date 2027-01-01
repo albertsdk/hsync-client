@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections.abc import Generator
 
 import pytest
+from hsync_common.models.tombstone import tombstone_key
 
 from hsync_client.config.model import CONFIG
 
@@ -51,6 +52,14 @@ class TestSyncedAtStamp:
         _record("docs/a.txt", 1_700_000_000)
 
         assert synced_at_for_relpath("docs/a.txt") == 1_700_000_000
+
+    def test_an_unconfirmed_local_edit_is_not_an_agreement(self, share):
+        from hsync_client.state.sync_state import get_sync_state_store, synced_at_for_relpath
+
+        _record("docs/a.txt", 1_700_000_000)
+        get_sync_state_store()._data[tombstone_key("docs/a.txt")]["synced_hash"] = "b" * 64
+
+        assert synced_at_for_relpath("docs/a.txt") == 0
 
     def test_dropping_the_agreement_drops_the_stamp(self, share):
         from hsync_client.state.sync_state import clear_base, synced_at_for_relpath
