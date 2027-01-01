@@ -173,7 +173,7 @@ producing false positives. A scenario present in `before` but missing from
   loop used `record_deletion_by_key` (persist per marker) for every file deleted
   while offline. `record_deletion_by_key` now takes `persist=False`
   (in-memory record) and the loop calls `tombstones.flush()` once after minting
-  (`sync.py`), so a bulk mint pays one SQLite write instead of one per marker:
+  (`hsync_client/sync/deletions.py::mint_missing_base_deletions`), so a bulk mint pays one SQLite write instead of one per marker:
   `mint_50(memory)` ~0.078 ms, `mint_50_then_flush` ~0.425 ms vs the old
   50 × `record_deletion(persist)` ≈ 50 × 0.108 ms = ~5.4 ms (**~12.7x**; the
   A-followup also removed the 50 per-marker store resolves from the inner loop).
@@ -245,7 +245,7 @@ producing false positives. A scenario present in `before` but missing from
   resolutions + two lock acquisitions + two reads of the same store entry). A
   single `sync_state.local_version_and_base` (`hsync_client/state/sync_state.py::local_version_and_base`) now returns
   both the effective version and the stored base hash in one read;
-  `get_sync_actions` and `update_file` use it (`sync.py`).
+  `hsync_client/sync/reconcile.py::get_sync_actions` and `hsync_client/sync/update.py::update_file` use it.
   `local_version_and_base(same)` costs ~0.0022 ms vs the old pair
   (`local_version_for_compare` ~0.0035 + `get_base_hash` ~0.0020 = ~0.0055 ms),
   and `get_sync_actions(100 in_sync)` dropped ~24.6 → ~22.7 µs/file.
@@ -375,11 +375,11 @@ Warmup cycles included; the first value is the coldest cycle. Seven cycles each
   better than matching them to slots.
 * **The RTT cost that does exist is the per-file request round trip**, not the
   handshake: 325–621 ms per 24-file cycle at 0 ms RTT against 815–1066 ms at
-  40 ms. No download-scheduling change in `sync.py` can remove it; it would need
+  40 ms. No download-scheduling change in `hsync_client/sync/transfers.py` can remove it; it would need
   request batching, which is a different feature (and would not help the file
   sizes the peer path is for).
 * This is why the worker-to-seeder affinity phase of the ADR-0030 rollout was
-  closed **on measurement**, with no scheduling change to `sync.py`.
+  closed **on measurement**, with no scheduling change to `hsync_client/sync/transfers.py`.
 
 ### Bounded bulk parallelism: measured (`--latency`, master path)
 

@@ -27,7 +27,7 @@ New cross-repo decisions: add the ADR in `hsync-common` first, then map it here.
 | 0062 role-transition-drain | `hsync_client/p2p/master_status.py::MasterSyncStatus.stop`; `hsync_client/p2p/handler.py::_retire_master_channel`; `MASTER_STATUS_STOP_TIMEOUT_S` fails closed |
 
 p2p transport/security rationale (TOFU pinning, p2p-key policy, threat model): `hsync-common/docs/p2p-protocol.md`;
-code in `hsync_client/trust/pinning.py` and `hsync_client/net/ssl_utils.py`.
+code in `hsync_client/trust/pinning.py` and `hsync_client/net/tls.py`.
 
 ## Client-only rules — identity, state, safety
 
