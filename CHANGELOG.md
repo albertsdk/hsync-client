@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- UI event `sync_failed` when a sync cycle cannot finish; `sync_complete` reports `guard_tripped` when the mass-deletion guard held part of it.
+
+### Changed
+
+- A P2P master compresses a download only for a device that asks for zstd.
+
+### Fixed
+
+- A deletion never removes a version of the file that the deleting device had not seen.
+- The mass-deletion guard counts files deleted one by one on another device, not only whole batches.
+- A P2P master bounds the local connections opened through the tunnel by devices that have not authenticated.
+- A delta transfer that fails on the other side falls back to the full transfer.
+- A download resumed after the remote file changed starts again from the new version.
+- A file edited after an interrupted upload to a P2P master restarts at once instead of failing at the end.
+- A local edit no other device has confirmed is not reported as synced.
+- setuid, setgid and sticky bits no longer make a file or folder differ at every sync.
+- Sockets of the P2P bridge are released when the client stops or changes role.
+- Every handover of the master role is logged with `[MASTER YIELD]`, and a conflict between two preferred masters names what decided it.
+- A received file survives a power loss right after it is saved.
+- A P2P master answers an invalid `Range` with a well-formed `Content-Range`.
+
 ## [1.2.8] - 2027-01-01
 
 First release published after 1.2.6: it includes everything listed under 1.2.7.
