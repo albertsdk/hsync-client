@@ -539,15 +539,13 @@ def _serve_slave_stint(
     """Act as a requester for one iteration; return ``(continue_loop, exit_code)``."""
     # Retire any serving role before acting as a requester. The process-wide
     # listener stays bound and is reconfigured.
-    if state.master_serving:
-        _stop_p2p_serving(state.p2p_ws_server, state.p2p_server)
-        state.master_serving = False
-        p2p_sync.set_connected_clients_provider(None)
-        p2p_sync.update_server_not_ready()
-        set_link_status("connecting")
     # Readiness is gone before the wait; a channel still draining cannot publish
     # into the requester's comparison.
-    if not _retire_master_channel(state, log):
+    if state.master_serving:
+        retired = _handle_mastership_yield(state, p2p_sync, peer_manager, log)
+    else:
+        retired = _retire_master_channel(state, log)
+    if not retired:
         return False, int(ExitCode.FATAL)
 
     _warn_no_master(state, peer_manager, log)

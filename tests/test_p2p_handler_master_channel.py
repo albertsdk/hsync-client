@@ -283,6 +283,36 @@ class TestRoleTransitionBarrier:
         assert (cont, code) == (False, int(ExitCode.FATAL))
         assert started == []
 
+    def test_losing_the_role_between_two_stints_is_logged_as_a_yield(self, monkeypatch):
+        from hsync_client.p2p import handler as p2p_handler
+
+        for name in ("_stop_p2p_serving", "set_link_status", "_warn_no_master"):
+            monkeypatch.setattr(p2p_handler, name, lambda *_a, **_k: None)
+        monkeypatch.setattr(p2p_handler, "_run_as_slave", lambda **_kwargs: (True, 0))
+        state = SimpleNamespace(
+            master_channel=None,
+            master_serving=True,
+            inventory_publisher=None,
+            seeder_attempted=True,
+            p2p_ws_server=MagicMock(),
+            p2p_server=MagicMock(),
+        )
+        log = MagicMock()
+
+        p2p_handler._serve_slave_stint(
+            state,
+            config=MagicMock(),
+            log=log,
+            p2p_sync=MagicMock(),
+            peer_manager=MagicMock(),
+            one_shot=True,
+            wait_indefinitely_for_peer=False,
+            notified={},
+        )
+
+        assert state.master_serving is False
+        assert "[MASTER YIELD]" in log.warning.call_args.args[0]
+
     def test_a_lost_lease_never_starts_the_status_producer(self, monkeypatch):
         """The producer must not be born after the lease is already gone."""
         from hsync_client.p2p import handler as p2p_handler
