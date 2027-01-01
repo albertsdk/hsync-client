@@ -45,6 +45,7 @@ from hsync_common.path_validation import (
     validate_remote_relpath,
     wire_relpaths,
 )
+from hsync_common.permissions import same_shared_permissions
 from hsync_common.symlink_fs import SymlinkResult
 from loguru import logger as log
 
@@ -519,7 +520,9 @@ async def _apply_add_or_modify(
             # nothing. Log at DEBUG and record the path in the dedup cache so
             # a concurrent duplicate burst stays suppressed. A directory that
             # did NOT exist before is a real creation and stays INFO.
-            if pre_dir is not None and (not permissions or permissions == pre_dir.permissions):
+            if pre_dir is not None and (
+                not permissions or same_shared_permissions(permissions, pre_dir.permissions or "")
+            ):
                 if ctx.dir_dedup is not None and path_key:
                     ctx.dir_dedup.record(path_key, permissions)
                 log.debug(f'{_tag(label)} Already converged: "{path_key}"')

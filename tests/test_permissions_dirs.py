@@ -15,7 +15,7 @@ import asyncio
 import os
 from contextlib import ExitStack
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from hsync_common.models.file import File
@@ -87,6 +87,20 @@ class TestConvergeDirectoryPermissions:
                 converge_directory_permissions([{"path": "special", "permissions": "4755"}])
 
         assert oct(Path(sub).stat().st_mode & 0o7777) == "0o755"
+
+    @pytest.mark.parametrize("remote", ["755", "1755"])
+    def test_a_local_setgid_is_neither_a_divergence_nor_lost(self, tmp_path, remote):
+        sub = tmp_path / "shared"
+        sub.mkdir()
+        os.chmod(sub, 0o2755)
+
+        with (
+            patch_sync("CONFIG", {"LOCAL_BUCKET": str(tmp_path)}),
+            patch("hsync_client.sync.directories.set_permissions_on_dir") as apply,
+        ):
+            converge_directory_permissions([{"path": "shared", "permissions": remote}])
+
+        apply.assert_not_called()
 
     def test_missing_local_dir_is_skipped(self, tmp_path):
 
@@ -250,3 +264,10 @@ class TestSyncRunsDirConverge:
 
         converge.assert_not_called()
         assert order == ["transfers"], order
+
+
+def test_file_modes_that_differ_only_in_special_bits_do_not_diverge():
+    from hsync_client.sync.paths import _permissions_diverge
+
+    assert not _permissions_diverge("4755", "755")
+    assert _permissions_diverge("4755", "644")

@@ -17,6 +17,7 @@ from hsync_common.path_validation import (
 )
 from hsync_common.permissions import (
     get_permissions,
+    same_shared_permissions,
     sanitize_remote_permissions,
 )
 from loguru import logger as log
@@ -100,7 +101,7 @@ def converge_directory_permissions(remote_dirs: list[dict]) -> None:
             sanitized = sanitize_remote_permissions(remote_permissions)
         except ValueError:
             continue
-        if local_dir.permissions == sanitized:
+        if same_shared_permissions(local_dir.permissions or "", sanitized):
             continue
         if not _directory_permissions_diverge(local_dir.permissions, sanitized):
             # A lossy host cannot represent a non-writable directory (it always

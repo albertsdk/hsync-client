@@ -21,6 +21,7 @@ from hsync_common.models.version import (
 from hsync_common.permissions import (
     has_owner_write,
     local_permissions_are_lossy,
+    same_shared_permissions,
 )
 from loguru import logger as log
 
@@ -61,12 +62,13 @@ def _permissions_diverge(local_permissions: str | None, remote_permissions: str 
     peer advertised ``readonly_permissions`` — can represent nothing beyond that
     bit, so a difference confined to the other bits is not a divergence:
     applying it would ping-pong a POSIX ``600`` against its canonical ``644`` on
-    every cycle. The single definition of "permissions diverge" for the
-    reconciliation, the directory converge and the event appliers.
+    every cycle. The special bits never count: they are local to each device.
+    The single definition of "permissions diverge" for the reconciliation, the
+    directory converge and the event appliers.
     """
     if not local_permissions or not remote_permissions:
         return False
-    if local_permissions == remote_permissions:
+    if same_shared_permissions(local_permissions, remote_permissions):
         return False
     if local_permissions_are_lossy() or CONFIG.get("REMOTE_READONLY_PERMISSIONS", False):
         return has_owner_write(local_permissions) != has_owner_write(remote_permissions)
@@ -82,11 +84,11 @@ def _directory_permissions_diverge(
     directory — it always keeps its tree traversable — so converging any
     directory mode would ping-pong 555/755 on every cycle.
     """
-    if local_permissions == remote_permissions:
+    if not local_permissions or not remote_permissions:
         return False
     if local_permissions_are_lossy() or CONFIG.get("REMOTE_READONLY_PERMISSIONS", False):
         return False
-    return bool(local_permissions and remote_permissions)
+    return not same_shared_permissions(local_permissions, remote_permissions)
 
 
 # =============================================================================
