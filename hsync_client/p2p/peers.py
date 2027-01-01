@@ -1042,9 +1042,14 @@ class PeerManager:
             if winner_key[4] is False:
                 return _ELECTION_REASON_LABELS[4]
             return _ELECTION_REASON_LABELS[5]
-        runner_key = election_sort_key(ranked[1])
+        return self._deciding_reason(winner, ranked[1])
+
+    @staticmethod
+    def _deciding_reason(winner: ElectionCandidate, loser: ElectionCandidate) -> str:
+        """Name the first sort-key component on which *winner* beats *loser*."""
+        winner_key, loser_key = election_sort_key(winner), election_sort_key(loser)
         for index, label in enumerate(_ELECTION_REASON_LABELS):
-            if winner_key[index] != runner_key[index]:
+            if winner_key[index] != loser_key[index]:
                 return label
         return _ELECTION_REASON_LABELS[-1]
 
@@ -1053,9 +1058,11 @@ class PeerManager:
         # Detect prefer_master conflicts
         prefer_master_candidates = [c for c in ranked if c.prefer_master]
         if len(prefer_master_candidates) > 1:
-            winner_cid = prefer_master_candidates[0].cid
+            winner = prefer_master_candidates[0]
+            winner_cid = winner.cid
             for loser in prefer_master_candidates[1:]:
                 loser_cid = loser.cid
+                reason = self._deciding_reason(winner, loser)
                 loser_peer = self._peers.get(loser_cid)
                 winner_peer = self._peers.get(winner_cid)
                 if loser_cid == self._local_cid:
@@ -1064,7 +1071,7 @@ class PeerManager:
                     log.warning(
                         f"{ActionLabel.MASTER_CONFLICT} prefer_master conflict: "
                         f"another master {winner_cid} at {winner_addr} "
-                        f"has priority (started earlier). "
+                        f"has priority ({reason}). "
                         f"This client will operate as client."
                     )
                     emit_event(
@@ -1080,7 +1087,7 @@ class PeerManager:
                         f"{ActionLabel.MASTER_CONFLICT} prefer_master conflict: "
                         f"peer {loser_cid} at {loser_addr} also has "
                         f"prefer_master enabled. This client wins "
-                        f"(started earlier)."
+                        f"({reason})."
                     )
                     emit_event(
                         UiEventName.master_conflict,

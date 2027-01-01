@@ -6,6 +6,8 @@
 import time
 from unittest.mock import patch
 
+import pytest
+
 from hsync_client.config.constants import (
     DEPARTED_PEER_QUARANTINE_S,
     PEER_TIMEOUT,
@@ -1045,6 +1047,31 @@ class TestPreferMasterConflictWon:
             ]
             assert len(conflict_events) == 1
             assert conflict_events[0].kwargs["peer_cid"] == "remote"
+
+    @pytest.mark.parametrize(
+        ("server_ready", "reason"), [(False, "lowest cid"), (True, "server_ready")]
+    )
+    def test_the_conflict_names_what_decided_it(self, server_ready, reason):
+        pm = PeerManager(local_cid="zzz999", bucket="photos", prefer_master=True)
+        with patch("hsync_client.p2p.peers.log") as mock_log:
+            pm.add_peer(
+                Peer(
+                    cid="aaa111",
+                    bucket="photos",
+                    address="192.168.1.100",
+                    port=9753,
+                    prefer_master=True,
+                    server_ready=server_ready,
+                )
+            )
+
+        assert pm.get_master_cid() == "aaa111"
+        conflicts = [
+            call.args[0]
+            for call in mock_log.warning.call_args_list
+            if "MASTER CONFLICT" in call.args[0]
+        ]
+        assert conflicts and f"({reason})" in conflicts[-1]
 
 
 class TestRemoteMasterLogging:
