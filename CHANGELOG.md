@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.8] - 2027-01-01
+
+First release published after 1.2.6: it includes everything listed under 1.2.7.
+
+### Fixed
+
+- A P2P master on Windows lists nested directories with forward slashes, as the other devices expect.
+
+## [1.2.7] - 2027-01-01
+
+Tagged but not published: these changes are available from 1.2.8.
+
 ### Added
 
 - Device names: every device shows a readable name next to its device ID, by default the host name. Set it with `hsync device rename`, `--device-name` or `HSYNC_DEVICE_NAME`; `hsync device show [--json]` prints the name and the device ID. The device ID stays the only identity.
@@ -15,8 +27,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** devices on this version do not connect to older ones in P2P mode (`p2p/3`): update every device of a group together.
+- **Breaking:** the group key derived from a shared password depends on the bucket name. If a discovery server stores the key, replace it with the output of `hsync derive-group-key --bucket NAME`.
+- The mass-deletion guard judges every batch of deletions, sent or received, including live ones, and holds it until you confirm it or restore the files, while uploads and downloads go on. The percentage counts from 10 deletions up.
+- With `--rendezvous-server`, a run without a group key requires `--allow-unauthenticated-p2p`.
+- `--subdir` implies `--never-master` in P2P mode and cannot be combined with `--prefer-master`: the master serves its whole folder.
+- Option values that cannot be used, such as an unknown trust policy or a `--subdir` outside the folder, are refused at startup.
+- The lock that stops two clients from syncing the same folder lives in the state directory, so a scheduled run and a desktop session see each other. `HSYNC_LOCKS_DIR` still overrides it.
 - The P2P and server handshakes require a device name: update the server and every device of a group together.
-- An upload refused with `403` reports the server's reason (e.g. storage quota) instead of "access denied".
 - `--insecure` (trust policy `none`) logs a warning about its consequences at startup.
 - The rendezvous trust store records the `--rendezvous-server-fingerprint` value that matched.
 - Dependencies: cryptography 51 (OpenSSL 4.1 in the prebuilt wheels) and zstandard 0.26 (zstd 1.6); the compressed format stays compatible.
@@ -24,6 +42,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Deleting a directory removes on the other devices only the files the sender knew; unlisted or newer files stay.
+- A file edited while a remote version, rename or deletion is being applied is no longer overwritten or removed.
+- A folder that cannot be listed is treated as unknown, never as deleted, and a sync stops when the deletion markers cannot be fetched.
+- Undoing a rename while another device was offline no longer deletes the file when that device comes back.
+- A change made within 10 seconds of another device's rename or deletion on the same path reaches that device at once.
+- A P2P master applies deltas with the same conflict rules as full uploads, and keeps its own version when the conflicted copy cannot be stored.
+- When a network partition heals, only one P2P master keeps the role.
+- An upload to a P2P master whose connection dropped, and an interrupted compressed download, resume instead of starting over.
+- `--subdir` also limits what a device sends, lists and deletes.
+- The bandwidth limits apply to deltas and to the uploads a P2P master receives.
+- `HSYNC_IGNORE_PATTERNS`, `HSYNC_MASS_DELETE_GUARD` and `HSYNC_RENDEZVOUS_SERVER_FINGERPRINTS` are honoured when the matching option is not given.
+- `--ca-cert` applies to the startup checks too.
+- In server mode, the client waits longer between attempts when the event channel keeps failing, instead of reconnecting at once.
+- A metadata-only change the P2P master could not take is sent again.
+- Local discovery recovers after a network change, and closing one share no longer hides the device from its other shares.
+- A P2P device waiting for a master that is not ready no longer uses a full CPU core; a `--once` run ends with exit code 5.
+- Refused or incomplete transfers count as failed (exit code 2).
 - An edit whose upload failed or was interrupted is uploaded again, instead of being overwritten by the older remote version at the next sync.
 - An upload refused with an unrecognised `409`, such as a duplicate device identity after a network change, is reported and retried instead of being recorded as synced.
 - A P2P master names the conflicted copy that keeps a refused upload (`conflicted_copy`) and answers `500` when it cannot store one.
@@ -45,8 +80,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- P2P devices authenticate each other: a master, an election candidate or a download source proves it holds the group key before it is used, and the key never leaves the device.
+- P2P connections require TLS 1.3.
+- A P2P master bounds unauthenticated requests, connections and failed authentications.
+- Invalid-settings errors no longer show the API key or the P2P passphrase.
 - A P2P client refuses a keyless master that announces a different protocol version.
 - A directory renamed by a P2P peer keeps owner access on the master, whatever mode the peer sends.
+
+## [1.2.6] - 2026-12-20
+
+### Changed
+
+- An upload refused with `403` reports the server's reason (e.g. storage quota) instead of "access denied".
+
+### Security
+
 - Inbound renames and P2P master renames are refused when they would rebase a symlink outside the bucket.
 
 ## [1.2.0] - 2026-12-05
