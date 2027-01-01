@@ -135,7 +135,29 @@ def run_loop_thread(
         log.debug(f"{log_label}: {exc}")
     finally:
         owner._ready.set()
-        loop.close()
+        try:
+            loop.run_until_complete(_cancel_remaining_tasks())
+        finally:
+            loop.close()
+
+
+# Longest a cancelled task may take to release what it holds.
+_TASK_CLEANUP_TIMEOUT_S = 2.0
+
+
+async def _cancel_remaining_tasks() -> None:
+    """Let every task of the running loop end before the loop is closed.
+
+    A task dropped with its loop never runs its ``finally``: the sockets it
+    bridges would stay open until they are garbage-collected.
+    """
+    tasks = asyncio.all_tasks() - {asyncio.current_task()}
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.wait(tasks, timeout=_TASK_CLEANUP_TIMEOUT_S)
+    # Transports close their socket on the next loop iteration.
+    await asyncio.sleep(0)
 
 
 async def sleep_or_stop(stop: asyncio.Event | None, seconds: float) -> None:
