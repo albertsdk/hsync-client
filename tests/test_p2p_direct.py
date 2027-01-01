@@ -24,9 +24,20 @@ from loguru import logger as log
 from hsync_client.net.nat import TCP_PROTO, UDP_PROTO, CandidateEndpoint
 from hsync_client.net.stun import binding_request
 from hsync_client.net.tls import load_or_create_master_cert
+from hsync_client.p2p.transport import direct
 from hsync_client.p2p.transport import master_connect as p2p_master_connect
-from hsync_client.p2p.transport.direct import DirectAcceptor, DirectDialer, DirectTunnel
-from hsync_client.p2p.transport.tunnel import LoopbackTunnel
+from hsync_client.p2p.transport.direct import (
+    MAX_STREAMS_PER_CONNECTION,
+    DirectAcceptor,
+    DirectDialer,
+    DirectTunnel,
+)
+from hsync_client.p2p.transport.tunnel import (
+    SUBSTREAM_DATA,
+    LoopbackTunnel,
+    encode_substream,
+    tunnel_origin,
+)
 from hsync_client.p2p.transport.udp import P2pUdpSocket
 
 
@@ -533,3 +544,95 @@ def test_a_failed_punch_warns_once_and_a_paired_session_clears_it(monkeypatch):
     )
     assert endpoint == ("127.0.0.1", 41234)
     assert cleared == ["p2p_quic"]
+
+
+@pytest.mark.asyncio
+async def test_a_direct_peer_keeps_one_identity_and_cannot_multiply_streams(tmp_path, monkeypatch):
+    """A new stream or connection must not reset the limits of an anonymous peer."""
+    monkeypatch.setenv("HSYNC_DEVICE_DIR", str(tmp_path))
+    fingerprint = load_or_create_master_cert().fingerprint
+    origins: list[str | None] = []
+
+    async def _handle(reader, writer) -> None:
+        await reader.read(1)
+        origins.append(tunnel_origin(writer.get_extra_info("peername")[1]))
+        await reader.read(-1)
+        writer.close()
+
+    local = await asyncio.start_server(_handle, "127.0.0.1", 0)
+    udp_master = P2pUdpSocket()
+    assert udp_master.ensure_open()
+    published = udp_master.port
+    acceptor = DirectAcceptor(udp_master, local_port=local.sockets[0].getsockname()[1])
+    sockets, sessions, streams = [], [], []
+    frame = encode_substream(SUBSTREAM_DATA, 0, b"x")
+
+    async def _wait_origins(count: int) -> None:
+        async with asyncio.timeout(10):
+            while len(origins) < count:
+                await asyncio.sleep(0.01)
+
+    try:
+        assert await asyncio.to_thread(acceptor.start) is True
+        for _ in range(2):
+            sockets.append(P2pUdpSocket())
+            dialer = DirectDialer(
+                sockets[-1], cert_fingerprint=fingerprint, window_s=10.0, handshake_timeout_s=10.0
+            )
+            session = await dialer.connect([_udp_candidate(published)])
+            assert session is not None
+            sessions.append(session)
+            for _ in range(2):
+                # A dropped stream pair closes its stream: keep them all.
+                streams.append(await session.open_stream())
+                streams[-1][1].write(frame)
+        await _wait_origins(4)
+        assert set(origins) == {"127.0.0.1"}
+
+        # One stream too many: the master closes the whole connection.
+        with pytest.raises(ConnectionError):
+            async with asyncio.timeout(10):
+                while True:
+                    streams.append(await sessions[0].open_stream())
+                    streams[-1][1].write(frame)
+                    await asyncio.sleep(0.02)
+        assert len(origins) <= 4 + MAX_STREAMS_PER_CONNECTION
+    finally:
+        for session in sessions:
+            await session.close()
+        acceptor.stop()
+        udp_master.close()
+        for udp in sockets:
+            udp.close()
+        local.close()
+        await local.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_connections_past_the_limit_are_not_accepted(tmp_path, monkeypatch):
+    monkeypatch.setenv("HSYNC_DEVICE_DIR", str(tmp_path))
+    monkeypatch.setattr(direct, "MAX_DIRECT_CONNECTIONS", 1)
+    fingerprint = load_or_create_master_cert().fingerprint
+    udp_master = P2pUdpSocket()
+    assert udp_master.ensure_open()
+    published = udp_master.port
+    acceptor = DirectAcceptor(udp_master, local_port=9)
+    first_udp, second_udp = P2pUdpSocket(), P2pUdpSocket()
+    first = None
+
+    def _dialer(udp: P2pUdpSocket, window_s: float) -> DirectDialer:
+        return DirectDialer(
+            udp, cert_fingerprint=fingerprint, window_s=window_s, handshake_timeout_s=window_s
+        )
+
+    try:
+        assert await asyncio.to_thread(acceptor.start) is True
+        first = await _dialer(first_udp, 10.0).connect([_udp_candidate(published)])
+        assert first is not None
+        assert await _dialer(second_udp, 1.0).connect([_udp_candidate(published)]) is None
+    finally:
+        if first is not None:
+            await first.close()
+        acceptor.stop()
+        for udp in (udp_master, first_udp, second_udp):
+            udp.close()

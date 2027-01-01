@@ -39,11 +39,13 @@ from typing import Any
 
 from aioquic.asyncio.protocol import QuicConnectionProtocol
 from aioquic.asyncio.server import QuicServer
+from aioquic.buffer import Buffer
 from aioquic.quic.configuration import QuicConfiguration
 from aioquic.quic.connection import QuicConnection
 from aioquic.quic.events import ConnectionTerminated, QuicEvent
+from aioquic.quic.packet import pull_quic_header
 from cryptography.hazmat.primitives import serialization
-from hsync_common.net import parse_ip_literal
+from hsync_common.net import parse_ip_literal, source_budget_key
 from hsync_common.protocol.pairing import normalize_fingerprint
 from hsync_common.ssl_utils import fingerprint_from_der
 from hsync_common.stun import STUN_MAX_REQUEST_BYTES, binding_response
@@ -88,6 +90,11 @@ _MIN_SESSION_LIFETIME_S = 1.0
 
 # Log label of the direct tier, shared with the lease loop's candidate line.
 _DIRECT_LABEL = ActionLabel.P2P_QUIC
+
+# A dialer multiplexes everything onto one stream; the margin covers a re-attach.
+MAX_STREAMS_PER_CONNECTION = 8
+# QUIC connections the listener holds at once, handshakes included.
+MAX_DIRECT_CONNECTIONS = 64
 
 
 class DirectPinMismatch(Exception):
@@ -142,7 +149,21 @@ class DirectServer(QuicServer):
             if answer is not None:
                 transport.sendto(answer, addr)
                 return
+        if isinstance(data, bytes) and self._opens_excess_connection(data):
+            return
         super().datagram_received(data, addr)
+
+    def _opens_excess_connection(self, data: bytes) -> bool:
+        """Whether *data* would start a connection past the limit."""
+        if len(set(self._protocols.values())) < MAX_DIRECT_CONNECTIONS:
+            return False
+        try:
+            header = pull_quic_header(
+                Buffer(data=data), host_cid_length=self._configuration.connection_id_length
+            )
+        except ValueError:
+            return True
+        return header.destination_cid not in self._protocols
 
     def punch(self, host: str, port: int, *, attempts: int = _PUNCH_BURST) -> int:
         """Burst punch probes at *host*:*port* so our NAT opens that path.
@@ -174,10 +195,24 @@ class _DirectServerProtocol(QuicConnectionProtocol):
         self._local_port = local_port
         self._tasks: set[asyncio.Task[None]] = set()
         self._stream_handler = self._spawn_bridge
+        self._peer_host = ""
+
+    def datagram_received(self, data: bytes | str, addr: Any) -> None:
+        self._peer_host = str(addr[0])
+        super().datagram_received(data, addr)
 
     def _spawn_bridge(self, reader: Any, writer: Any) -> None:
+        if len(self._tasks) >= MAX_STREAMS_PER_CONNECTION:
+            log.debug(f"Direct peer {self._peer_host} opened too many streams: closing")
+            self.close()
+            return
         task = asyncio.create_task(
-            bridge_stream_to_local(reader, writer, local_port=self._local_port)
+            bridge_stream_to_local(
+                reader,
+                writer,
+                local_port=self._local_port,
+                origin=source_budget_key(self._peer_host),
+            )
         )
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)

@@ -14,7 +14,10 @@ from __future__ import annotations
 import asyncio
 import socket
 
+import pytest
+
 from hsync_client.p2p.transport.tunnel import (
+    MAX_LOCAL_STREAMS,
     SUBSTREAM_CLOSE,
     SUBSTREAM_DATA,
     SUBSTREAM_HEADER,
@@ -173,6 +176,57 @@ def test_the_local_connection_is_opened_lazily_on_the_first_byte():
         finally:
             reader.push(b"")  # EOF ends the bridge
             await asyncio.wait_for(bridge, timeout=5.0)
+            for connection in accepted:
+                connection.close()
+            local.close()
+            await local.wait_closed()
+
+    asyncio.run(scenario())
+
+
+def _closed(writer: _StubWriter) -> set[int]:
+    headers = [SUBSTREAM_HEADER.unpack(chunk[:9]) for chunk in writer.chunks]
+    return {stream_id for kind, stream_id, _size in headers if kind == SUBSTREAM_CLOSE}
+
+
+@pytest.mark.parametrize("bridges", [1, 2])
+def test_an_unauthenticated_peer_opens_a_bounded_number_of_connections(bridges):
+    """The cap holds for the peer, however many streams it opens."""
+
+    async def scenario() -> None:
+        accepted: list[asyncio.StreamWriter] = []
+
+        async def _local(reader, writer) -> None:
+            accepted.append(writer)
+            await reader.read(-1)
+
+        local = await asyncio.start_server(_local, "127.0.0.1", 0)
+        port = local.sockets[0].getsockname()[1]
+        readers = [_QueueReader() for _ in range(bridges)]
+        writers = [_StubWriter() for _ in range(bridges)]
+        tasks = [
+            asyncio.create_task(
+                bridge_stream_to_local(reader, writer, local_port=port, origin="peer")
+            )
+            for reader, writer in zip(readers, writers, strict=True)
+        ]
+        offered = MAX_LOCAL_STREAMS + 10
+        try:
+            for stream_id in range(offered):
+                frame = encode_substream(SUBSTREAM_DATA, stream_id, b"x")
+                readers[stream_id % bridges].push(frame)
+            await _wait_until(lambda: sum(len(_closed(w)) for w in writers) == 10)
+            await _wait_until(lambda: len(accepted) == MAX_LOCAL_STREAMS)
+
+            # A finished connection gives its slot back.
+            accepted[0].close()
+            await _wait_until(lambda: sum(len(_closed(w)) for w in writers) == 11)
+            readers[0].push(encode_substream(SUBSTREAM_DATA, offered, b"x"))
+            await _wait_until(lambda: len(accepted) == MAX_LOCAL_STREAMS + 1)
+        finally:
+            for reader in readers:
+                reader.push(b"")
+            await asyncio.wait_for(asyncio.gather(*tasks), timeout=5.0)
             for connection in accepted:
                 connection.close()
             local.close()

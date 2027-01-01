@@ -31,7 +31,8 @@ import asyncio
 import contextlib
 import itertools
 import threading
-from collections.abc import Callable
+from collections import Counter, OrderedDict
+from collections.abc import Callable, Container
 from typing import Any, Protocol
 
 from hsync_common.protocol.relay_tunnel import (
@@ -49,6 +50,7 @@ from loguru import logger as log
 from hsync_client.config.constants import RELAY_KEEPALIVE_INTERVAL
 
 __all__ = [
+    "MAX_LOCAL_STREAMS",
     "SUBSTREAM_CLOSE",
     "SUBSTREAM_DATA",
     "SUBSTREAM_HEADER",
@@ -266,7 +268,11 @@ class LoopbackTunnel:
 
 
 async def _pump_frames(
-    reader: Any, local_writers: dict[int, Any], closed_streams: set[int], close_stream, start_pump
+    reader: Any,
+    local_writers: dict[int, Any],
+    closed_streams: Container[int],
+    close_stream,
+    start_pump,
 ) -> None:
     """Demultiplex tunneled substream frames onto local connections.
 
@@ -314,46 +320,88 @@ async def _teardown_session(
     close_writer(writer)
 
 
-# Source port of each bridged local connection -> the tunnelled session it
-# carries. Every relayed or direct peer reaches the listener from loopback; this
-# is what tells them apart before they authenticate. A peer obtains a new
-# identifier only by pairing a new tunnel.
-_tunnel_origins: dict[int, int] = {}
+# The far end of a tunnel is not authenticated yet: it may not open local
+# connections without bound, neither from one origin nor by multiplying origins.
+MAX_LOCAL_STREAMS = 64
+MAX_TUNNELLED_CONNECTIONS = 512
+# Closed stream ids remembered to drop late frames. Those arrive within a round
+# trip of the close, so only the recent ones matter.
+_CLOSED_STREAMS_KEPT = 1024
+
+# Source port of each bridged local connection -> the peer it carries. Every
+# relayed or direct peer reaches the listener from loopback; this is what tells
+# them apart before they authenticate. A direct peer is its network address; a
+# relayed one, whose address only the node sees, is its paired session.
+_tunnel_origins: dict[int, str] = {}
 _tunnel_session_ids = itertools.count(1)
+# Local connections held or being opened per peer. Each transport bridges on its
+# own thread, hence the lock.
+_open_connections: Counter[str] = Counter()
+_open_connections_lock = threading.Lock()
 
 
-def tunnel_origin(local_port: int) -> int | None:
-    """The tunnelled session behind the loopback connection from *local_port*."""
+def tunnel_origin(local_port: int) -> str | None:
+    """The tunnelled peer behind the loopback connection from *local_port*."""
     return _tunnel_origins.get(local_port)
 
 
-async def bridge_stream_to_local(reader: Any, writer: Any, *, local_port: int) -> None:
+def _reserve_connection(peer: str) -> bool:
+    """Take one of *peer*'s local connections; False past either limit."""
+    with _open_connections_lock:
+        if (
+            _open_connections[peer] >= MAX_LOCAL_STREAMS
+            or _open_connections.total() >= MAX_TUNNELLED_CONNECTIONS
+        ):
+            return False
+        _open_connections[peer] += 1
+        return True
+
+
+def _release_connection(peer: str, port: int | None) -> None:
+    """Give back a connection of *peer* before its socket (and *port*) is closed."""
+    if port is not None:
+        _tunnel_origins.pop(port, None)
+    with _open_connections_lock:
+        _open_connections[peer] -= 1
+        if _open_connections[peer] <= 0:
+            del _open_connections[peer]
+
+
+async def bridge_stream_to_local(
+    reader: Any, writer: Any, *, local_port: int, origin: str | None = None
+) -> None:
     """Bridge one tunneled stream onto the local listener at *local_port*.
 
     The local connection is opened lazily on the first DATA frame for a stream
     id, so a stream that never carries bytes (a probing or already closed
     connection) never reaches the listener; a late frame for a finished stream is
     dropped instead of re-opening it.
+
+    *origin* names the peer when the transport knows its address; otherwise the
+    stream is a peer of its own. An origin past :data:`MAX_LOCAL_STREAMS` gets a
+    CLOSE for every further stream.
     """
     frame_lock = asyncio.Lock()
     local_writers: dict[int, Any] = {}
-    closed_streams: set[int] = set()
+    closed_streams: OrderedDict[int, None] = OrderedDict()
     pumps: set[asyncio.Task[Any]] = set()
-    session_id = next(_tunnel_session_ids)
-    source_ports: dict[int, int] = {}
+    peer = origin or f"session-{next(_tunnel_session_ids)}"
+    # Streams holding a local connection -> its source port, once connected.
+    held: dict[int, int | None] = {}
 
-    def _forget_origin(stream_id: int) -> None:
-        port = source_ports.pop(stream_id, None)
-        if port is not None and _tunnel_origins.get(port) == session_id:
-            del _tunnel_origins[port]
+    def _release(stream_id: int) -> None:
+        if stream_id in held:
+            _release_connection(peer, held.pop(stream_id))
 
     async def _close_stream(stream_id: int) -> None:
         """Drop one local connection and tell the peer it is finished."""
-        _forget_origin(stream_id)
+        _release(stream_id)
         close_writer(local_writers.pop(stream_id, None))
         if stream_id in closed_streams:
             return
-        closed_streams.add(stream_id)
+        closed_streams[stream_id] = None
+        if len(closed_streams) > _CLOSED_STREAMS_KEPT:
+            closed_streams.popitem(last=False)
         async with frame_lock:
             with contextlib.suppress(ConnectionError, OSError):
                 writer.write(encode_substream(SUBSTREAM_CLOSE, stream_id))
@@ -375,6 +423,11 @@ async def bridge_stream_to_local(reader: Any, writer: Any, *, local_port: int) -
                 await _close_stream(stream_id)
 
     async def _start_pump(stream_id: int) -> Any:
+        if not _reserve_connection(peer):
+            log.debug(f"Tunnel: refused a local connection past the limit of {peer}")
+            await _close_stream(stream_id)
+            return None
+        held[stream_id] = None
         try:
             local_reader, local_writer = await asyncio.open_connection("127.0.0.1", local_port)
         except (ConnectionError, OSError):
@@ -384,8 +437,8 @@ async def bridge_stream_to_local(reader: Any, writer: Any, *, local_port: int) -
             return None
         source = local_writer.get_extra_info("sockname")
         if source:
-            source_ports[stream_id] = source[1]
-            _tunnel_origins[source[1]] = session_id
+            held[stream_id] = source[1]
+            _tunnel_origins[source[1]] = peer
         local_writers[stream_id] = local_writer
         task = asyncio.create_task(_local_to_session(stream_id, local_reader))
         pumps.add(task)
@@ -395,8 +448,8 @@ async def bridge_stream_to_local(reader: Any, writer: Any, *, local_port: int) -
     try:
         await _pump_frames(reader, local_writers, closed_streams, _close_stream, _start_pump)
     finally:
-        for stream_id in list(source_ports):
-            _forget_origin(stream_id)
+        for stream_id in list(held):
+            _release(stream_id)
         await _teardown_session(writer, local_writers, pumps)
 
 
