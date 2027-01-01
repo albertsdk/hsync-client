@@ -27,6 +27,7 @@ from hsync_common.constants import (
 )
 from hsync_common.disk import check_free_space
 from hsync_common.format import format_bytes, format_duration
+from hsync_common.fs import sync_directory
 from hsync_common.hashing import adaptive_chunk_size, compute_sha256, is_sha256_hex
 from hsync_common.models.file import File
 from hsync_common.models.sentinel import is_sentinel_file
@@ -1194,6 +1195,7 @@ def _move_into_place(
         log.error(f'Could not apply metadata to "{file.filepath}": {exc}')
     clear_read_only(full_save_path)
     replace_with_retry(staging, full_save_path)
+    sync_directory(Path(full_save_path).parent)
     return True
 
 

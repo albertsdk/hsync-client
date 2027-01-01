@@ -61,6 +61,7 @@ from hsync_common.delta import (
     reconstruct_and_verify,
 )
 from hsync_common.format import format_bytes, format_duration
+from hsync_common.fs import sync_directory
 from hsync_common.hashing import compute_sha256, is_sha256_hex
 from hsync_common.models.delta import (
     BlockSignature,
@@ -590,6 +591,7 @@ def download_file_delta(file: File, ctx: DeltaDownloadContext) -> None:
         # An OSError here reaches the caller's full-transfer fallback.
         apply_remote_metadata(file, part_path)
         replace(part_path, ctx.local_path)
+        sync_directory(Path(ctx.local_path).parent)
         log.info(
             f'[DELTA ↓] "{file.filepath}" {format_bytes(Path(payload_path).stat().st_size)} literal '
             f"(saved {format_bytes(max(new_size - Path(payload_path).stat().st_size, 0))}) "

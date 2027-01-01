@@ -20,6 +20,7 @@ from typing import Any
 
 from hsync_common.constants import CONTENT_TYPE_OCTET_STREAM
 from hsync_common.deletions import covered_by_tree_delete
+from hsync_common.fs import sync_directory
 from hsync_common.hashing import compute_block_digests
 from hsync_common.ignore import should_skip
 from hsync_common.models.sentinel import nearest_existing_dir, prune_empty_ancestors
@@ -471,6 +472,7 @@ class _StreamEndpointsMixin(_UploadEndpointsMixin):
                     # an empty directory.
                     parent.mkdir(parents=True, exist_ok=True)
                     replace_with_retry(session.staging, dest_path)
+                    sync_directory(parent)
                     # Before the watcher can announce the file.
                     _reads.commit(
                         session.read_id,

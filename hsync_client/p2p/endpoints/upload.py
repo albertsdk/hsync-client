@@ -24,6 +24,7 @@ from hsync_common.constants import (
 )
 from hsync_common.deletions import covered_by_tree_delete
 from hsync_common.disk import check_free_space
+from hsync_common.fs import sync_directory
 from hsync_common.hashing import (
     compute_block_digests,
     compute_sha256,
@@ -880,6 +881,7 @@ class _UploadEndpointsMixin(_EndpointHost):
 
         def publish() -> None:
             replace_with_retry(tmp_path, dest_path)
+            sync_directory(Path(dest_path).parent)
             if ctx.read_id is not None and blocks is not None:
                 from hsync_client.p2p.endpoints.streams import stream_reads
 

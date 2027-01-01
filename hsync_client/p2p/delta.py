@@ -64,6 +64,7 @@ from hsync_common.delta import (
     plan_delta_download,
     reconstruct_and_verify,
 )
+from hsync_common.fs import sync_directory
 from hsync_common.hashing import compute_sha256
 from hsync_common.ids import is_valid_cid
 from hsync_common.ignore import should_skip
@@ -689,6 +690,7 @@ def _commit_delta(
             {"error": "Cannot keep the replaced version as a conflicted copy"},
         )
     replace_with_retry(part_path, filepath)
+    sync_directory(Path(filepath).parent)
     record_accepted_version(
         filepath,
         instructions.new_sha256,
