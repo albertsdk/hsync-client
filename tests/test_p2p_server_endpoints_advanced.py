@@ -263,6 +263,7 @@ class TestLANRequestHandlerRange:
             )
 
             assert response.status_code == 416
+            assert response.headers["Content-Range"] == "bytes */10"
 
 
 class TestLANRequestHandlerTime:

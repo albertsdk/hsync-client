@@ -178,6 +178,6 @@ class TestP2PDownloadRange:
                 verify=False,
             )
 
-            # Then it is unsatisfiable: 416 with a "*/size" Content-Range
+            # Then it is unsatisfiable: 416 with a "bytes */size" Content-Range
             assert rr.status_code == 416, f"expected 416, got {rr.status_code} {rr.text}"
-            assert rr.headers.get("Content-Range") == f"*/{len(content)}", sample.ctx
+            assert rr.headers.get("Content-Range") == f"bytes */{len(content)}", sample.ctx

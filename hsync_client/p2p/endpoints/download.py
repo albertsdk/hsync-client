@@ -318,7 +318,7 @@ class _DownloadEndpointsMixin(_EndpointHost):
                 range_tuple = parse_range_header(range_header, file_size)
                 if range_header and range_tuple is None:
                     self.send_response(core.HTTP_RANGE_NOT_SATISFIABLE)
-                    self.send_header("Content-Range", f"*/{file_size}")
+                    self.send_header("Content-Range", f"bytes */{file_size}")
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
