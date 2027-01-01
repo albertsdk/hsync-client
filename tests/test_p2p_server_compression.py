@@ -101,6 +101,17 @@ class TestCompressedDownload:
         # chunked body (progress and anti-bomb), so it travels with the frame.
         assert headers.get("x-uncompressed-size") == str(len(_CONTENT))
 
+    @pytest.mark.parametrize("accepted", ["", "*", "gzip, deflate", "zstd;q=0"])
+    def test_a_client_that_does_not_name_zstd_gets_the_plain_file(self, server, tmp_path, accepted):
+        _, port = server
+        (tmp_path / "big.txt").write_bytes(_CONTENT)
+
+        status, headers, body = _serve(port, tmp_path, accept_encoding=accepted)
+
+        assert status == 200
+        assert "content-encoding" not in headers
+        assert body == _CONTENT
+
     def test_a_large_file_is_still_compressed(self, server, tmp_path):
         """No size cap: the branch streams whatever the file's size is."""
         _, port = server

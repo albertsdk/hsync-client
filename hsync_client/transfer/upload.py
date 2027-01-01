@@ -49,6 +49,7 @@ from hsync_client.p2p.inventory import NOOP_INVENTORY_OBSERVER, InventoryObserve
 from hsync_client.runtime.errors import (
     PermanentUploadError,
     RateLimitedError,
+    ServerBusyError,
     ServerError,
 )
 from hsync_client.runtime.retry import (
@@ -86,13 +87,13 @@ from hsync_client.transfer.common import (
     _record_synced_base,
     _suppress_temporary_conflict,
     is_file_stable,
+    server_error,
 )
 from hsync_client.transfer.delta import (
     DeltaTransferError,
     prepare_delta_upload,
     upload_file_delta,
 )
-from hsync_client.transfer.download import server_error
 from hsync_client.transfer.early_transfer import SourceChangedError, early_transfers
 from hsync_client.utils.http import bucket_uri, get_ssl_verify, parse_retry_after
 from hsync_client.utils.http import http_get as get
@@ -1038,7 +1039,9 @@ def _try_delta_upload(file: File, delta_ctx, t0: float) -> bool:
     """Send only the changed blocks via the delta endpoint; False to fall back."""
     try:
         upload_file_delta(file, delta_ctx)
-    except (DeltaTransferError, OSError) as exc:
+    except ServerBusyError:
+        raise
+    except (DeltaTransferError, ServerError, OSError) as exc:
         log.warning(f'Delta upload for "{file.filepath}" fell back to full transfer ({exc})')
         return False
     log.info(

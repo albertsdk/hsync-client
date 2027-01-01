@@ -491,7 +491,7 @@ class TestBusyDeferral:
 
     def test_a_5xx_without_retry_after_is_a_counted_failure(self):
         from hsync_client.runtime.errors import ServerBusyError, ServerError
-        from hsync_client.transfer.download import server_error
+        from hsync_client.transfer.common import server_error
 
         assert type(server_error("500", None)) is ServerError
         assert type(server_error("500", "soon")) is ServerError

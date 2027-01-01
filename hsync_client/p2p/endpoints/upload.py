@@ -41,6 +41,7 @@ from hsync_common.protocol.transfer_progress import (
 )
 from hsync_common.transfer_paths import transfer_sidecar
 from hsync_common.upload_status import (
+    PartialDigests,
     parse_upload_byte_count,
     partial_upload_body,
     probe_resumable_upload,
@@ -163,25 +164,9 @@ class _UploadContext:
     resumable: bool = False
 
 
-# ``.hsync-part`` path -> declared SHA-256 of the file its bytes belong to. A sender
-# whose file changed since the interruption must start over: appended to the
-# bytes of another version it could only fail the final checksum. In memory
-# only: the leftover sweep removes the parts of a previous process.
-_partial_digests: dict[str, str] = {}
-_partial_digests_guard = threading.Lock()
-
-
-def _set_partial_digest(part_path: str, sha256sum: str) -> None:
-    """Record which file version the bytes of *part_path* belong to."""
-    with _partial_digests_guard:
-        _partial_digests[part_path] = sha256sum.lower()
-
-
-def _holds_other_version(part_path: str, sha256sum: str) -> bool:
-    """Whether *part_path* is known to hold bytes of a different version."""
-    with _partial_digests_guard:
-        known = _partial_digests.get(part_path, "")
-    return bool(known and sha256sum) and known != sha256sum.lower()
+# Which version each resumable ``.hsync-part`` holds. In memory only: the leftover
+# sweep removes the parts of a previous process.
+_partial_digests = PartialDigests()
 
 
 def _path_lock_for(dest_path: str) -> threading.Lock:
@@ -244,10 +229,8 @@ class _UploadEndpointsMixin(_EndpointHost):
                 sha256sum=sha256sum,
                 size=size,
                 hash_fn=compute_sha256,
-                resume_disabled=temporary_host_direction() == "download-only"
-                or _holds_other_version(
-                    transfer_sidecar(file_path, PARTIAL_DOWNLOAD_SUFFIX), sha256sum
-                ),
+                resume_disabled=temporary_host_direction() == "download-only",
+                partials=_partial_digests,
             ),
         )
 
@@ -476,7 +459,7 @@ class _UploadEndpointsMixin(_EndpointHost):
         if is_resumable:
             tmp_exists = Path(ctx.tmp_path).exists()
             current_size = Path(ctx.tmp_path).stat().st_size if tmp_exists else 0
-            if _holds_other_version(ctx.tmp_path, incoming_sha):
+            if _partial_digests.holds_other_version(ctx.tmp_path, incoming_sha):
                 # Bytes of another version: the peer must restart from zero.
                 current_size = 0
             if current_size != offset_val:
@@ -495,7 +478,7 @@ class _UploadEndpointsMixin(_EndpointHost):
             # must not redirect the streamed write outside the bucket.
             raw = open_partial_no_follow(ctx.tmp_path, "wb")
         if ctx.resync is None and ctx.resumable:
-            _set_partial_digest(ctx.tmp_path, incoming_sha)
+            _partial_digests.record(ctx.tmp_path, incoming_sha)
         ctx.raw_file = raw
         # Cap the bytes landing on disk (decompression bomb containment
         # on the receiving side). The peer-declared size alone is not a
@@ -1229,8 +1212,7 @@ class _UploadEndpointsMixin(_EndpointHost):
         """
         if ctx.registered_partial:
             if not Path(ctx.registered_partial).exists():
-                with _partial_digests_guard:
-                    _partial_digests.pop(ctx.registered_partial, None)
+                _partial_digests.forget(ctx.registered_partial)
             unregister_inflight_partial(ctx.registered_partial)
             ctx.registered_partial = None
 

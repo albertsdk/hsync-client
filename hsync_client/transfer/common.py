@@ -22,6 +22,7 @@ from hsync_client.config.constants import (
     FILE_STABILITY_INTERVAL_DEFAULT,
 )
 from hsync_client.config.model import CONFIG
+from hsync_client.runtime.errors import ServerBusyError, ServerError
 from hsync_client.telemetry.events import (
     UiEventName,
     emit_event,
@@ -29,8 +30,22 @@ from hsync_client.telemetry.events import (
 from hsync_client.telemetry.progress import (
     current_transfer_id,
 )
+from hsync_client.utils.http import parse_retry_after
 from hsync_client.utils.permissions import set_permissions
 from hsync_client.utils.throttle import get_throttle_delay
+
+
+def server_error(message: str, retry_after_header: str | None) -> ServerError:
+    """The retryable error for a 5xx: a deferral when it names a ``Retry-After``.
+
+    A peer that sheds load (its per-peer in-flight cap) answers 503 with a
+    ``Retry-After``; that refusal must not spend the file's attempt budget
+    (``ServerBusyError``). A 5xx without one is a genuine server failure.
+    """
+    retry_after_s = parse_retry_after(retry_after_header)
+    if retry_after_s is None:
+        return ServerError(message)
+    return ServerBusyError(message, retry_after_s=retry_after_s)
 
 
 def apply_remote_metadata(file: File, part_path: str) -> None:

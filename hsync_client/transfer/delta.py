@@ -17,10 +17,12 @@ shared core in ``hsync_common.delta``:
   rebuild into ``.delta.hsync-part`` → SHA-256 verify → atomic rename.
 
 Every operational failure raises :class:`DeltaTransferError` and the caller
-falls back to the full transfer within the same attempt; transient transport
-errors (``RequestException``/``ServerError``) propagate to the existing retry
-policy unchanged. This module works against both the FastAPI server and the
-stdlib P2P master: the wire contract is identical (``hsync_common.delta``).
+falls back to the full transfer within the same attempt, as it does for a
+transport error or a 5xx (``ServerError``): the delta endpoints failing says
+nothing about the plain one. Only a peer that names a ``Retry-After``
+(``ServerBusyError``) is left to the retry policy, which waits that long. This
+module works against both the FastAPI server and the stdlib P2P master: the wire
+contract is identical (``hsync_common.delta``).
 """
 
 from __future__ import annotations
@@ -72,14 +74,14 @@ from loguru import logger as log
 from requests import Response
 
 from hsync_client.config.model import CONFIG, get_env_settings
-from hsync_client.runtime.errors import DownloadNotCommittedError, ServerError
+from hsync_client.runtime.errors import DownloadNotCommittedError
 from hsync_client.state.sync_state import (
     get_base_hash,
     get_synced_hash,
     resolve_upload_version_fields,
 )
 from hsync_client.telemetry.progress import ProgressReporter, progress_reporter
-from hsync_client.transfer.common import _CountingReader, apply_remote_metadata
+from hsync_client.transfer.common import _CountingReader, apply_remote_metadata, server_error
 from hsync_client.utils.http import bucket_uri, get_ssl_verify
 from hsync_client.utils.http import http_connect_timeout as _timeout
 from hsync_client.utils.http import http_get as get
@@ -209,7 +211,10 @@ def _fetch_delta_signatures(
         timeout=_timeout(),
     )
     if response.status_code >= 500:
-        raise ServerError(f"Server error on delta signatures: {response.status_code}")
+        raise server_error(
+            f"Server error on delta signatures: {response.status_code}",
+            response.headers.get("Retry-After"),
+        )
     if response.status_code != 200:
         # 404 covers both "file missing" and "peer without delta endpoints".
         raise DeltaTransferError(f"signatures unavailable ({response.status_code})")
@@ -252,7 +257,8 @@ def upload_file_delta(file: File, ctx: DeltaUploadContext) -> None:
     Raises:
         DeltaTransferError: Recoverable condition → full-upload fallback.
         RequestException: Connection-level failure (retryable by the caller).
-        ServerError: Server-side 5xx (retryable by the caller).
+        ServerError: Server-side 5xx → full-transfer fallback, unless the peer
+            asked to come back later (``ServerBusyError``).
     """
     t0 = monotonic()
     headers = dict(cast(dict[str, str], CONFIG["REQUEST_HEADERS"]))
@@ -370,7 +376,10 @@ def upload_file_delta(file: File, ctx: DeltaUploadContext) -> None:
             _handle_delta_apply_conflict(response, file, new_sha256)
             return
         if response.status_code >= 500:
-            raise ServerError(f"Server error on delta apply: {response.status_code}")
+            raise server_error(
+                f"Server error on delta apply: {response.status_code}",
+                response.headers.get("Retry-After"),
+            )
         if response.status_code != 200:
             raise DeltaTransferError(f"apply rejected ({response.status_code})")
 
@@ -486,7 +495,8 @@ def download_file_delta(file: File, ctx: DeltaDownloadContext) -> None:
     Raises:
         DeltaTransferError: Recoverable condition → full-download fallback.
         RequestException: Connection-level failure (retryable by the caller).
-        ServerError: Server-side 5xx (retryable by the caller).
+        ServerError: Server-side 5xx → full-transfer fallback, unless the peer
+            asked to come back later (``ServerBusyError``).
         DownloadNotCommittedError: The local file changed during the rebuild.
     """
     t0 = monotonic()
@@ -509,7 +519,10 @@ def download_file_delta(file: File, ctx: DeltaDownloadContext) -> None:
         timeout=_timeout(),
     )
     if response.status_code >= 500:
-        raise ServerError(f"Server error on delta signatures: {response.status_code}")
+        raise server_error(
+            f"Server error on delta signatures: {response.status_code}",
+            response.headers.get("Retry-After"),
+        )
     if response.status_code != 200:
         raise DeltaTransferError(f"signatures rejected ({response.status_code})")
 
@@ -535,7 +548,10 @@ def download_file_delta(file: File, ctx: DeltaDownloadContext) -> None:
             timeout=_timeout(),
         ) as response:
             if response.status_code >= 500:
-                raise ServerError(f"Server error on delta data: {response.status_code}")
+                raise server_error(
+                    f"Server error on delta data: {response.status_code}",
+                    response.headers.get("Retry-After"),
+                )
             if response.status_code != 200:
                 # 404/410: token lost or expired → full-download fallback.
                 raise DeltaTransferError(f"payload unavailable ({response.status_code})")

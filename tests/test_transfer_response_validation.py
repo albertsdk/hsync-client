@@ -87,6 +87,40 @@ def test_invalid_content_range_on_206_is_malformed():
     assert peer.call_args.kwargs["discard_partial"] is True
 
 
+def test_a_206_of_a_newer_version_discards_the_partial_and_defers():
+    response = _Response(
+        206, {"Content-Range": "bytes 5-19/20", HEADER_CHECKSUM_SHA256: _OTHER.upper()}
+    )
+
+    with (
+        patch("hsync_client.transfer.download._discard_partial") as discard,
+        pytest.raises(RemoteVersionChangedError),
+    ):
+        _accept_download_response(response, _file(), None, 5, "file.bin.hsync-part")
+
+    assert response.closed is True
+    discard.assert_called_once_with("file.bin.hsync-part")
+
+
+@pytest.mark.parametrize(("enabled", "coding"), [(True, "zstd"), (False, "identity")])
+def test_the_master_request_names_the_coding_it_accepts(monkeypatch, enabled, coding):
+    from hsync_client.transfer import download
+
+    config = {
+        "API": {"buckets": "http://localhost/api/v1/buckets"},
+        "REMOTE_BUCKET": "test",
+        "REQUEST_HEADERS": {},
+        "COMPRESSION_ENABLED": enabled,
+    }
+    monkeypatch.setattr(download, "CONFIG", config)
+
+    def headers(offset: int) -> dict:
+        return download._build_download_request(_file(), "file.bin", None, None, offset, None)[1]
+
+    assert headers(0)["Accept-Encoding"] == coding
+    assert headers(5)["Accept-Encoding"] == "identity"
+
+
 def test_a_200_for_a_ranged_request_restarts_from_zero():
     result, discard, _peer = _accept(_Response(200), resume=5)
 

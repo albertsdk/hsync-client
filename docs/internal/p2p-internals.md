@@ -423,9 +423,9 @@ Authorization: Bearer <session token>
 
 > **Compression**: when compression is enabled, eligible files are served with
 > `Content-Encoding: zstd` only when the requester explicitly advertises
-> `Accept-Encoding: zstd`. The sender creates the frame in a bounded temporary
-> file, not RAM. `Range` requests force identity encoding. `Content-Length`
-> always describes wire bytes; the requester validates decoded size separately.
+> `Accept-Encoding: zstd`. The frame is produced while it is sent, as a chunked
+> body without `Content-Length`; `X-Uncompressed-Size` carries the decoded
+> length, which the requester validates. `Range` requests force identity encoding.
 
 The slave seeder exposes only `/health`, `/time`, and exact-hash download. Its
 download query requires exactly one normalized `filename`, lowercase `sha256`,

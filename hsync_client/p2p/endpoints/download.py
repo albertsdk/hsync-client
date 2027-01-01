@@ -13,6 +13,7 @@ from typing import Any
 import zstandard as zstd
 from hsync_common.compression import (
     CONTENT_ENCODING_ZSTD,
+    accepts_zstd,
     compression_level,
     should_compress,
 )
@@ -336,13 +337,10 @@ class _DownloadEndpointsMixin(_EndpointHost):
                     )
                     return
 
-                accept_encoding = self.headers.get("Accept-Encoding", "").lower()
-                identity_only = "identity" in accept_encoding and "zstd" not in accept_encoding
                 use_compression = (
                     core.CONFIG.get("COMPRESSION_ENABLED", False)
                     and should_compress(display_path, file_size, is_p2p=True)
-                    and not identity_only
-                    and (not self._is_seeder() or "zstd" in accept_encoding)
+                    and accepts_zstd(self.headers.get("Accept-Encoding"))
                 )
                 serve = (
                     self._serve_compressed_download

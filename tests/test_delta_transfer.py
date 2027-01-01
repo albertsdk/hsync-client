@@ -895,3 +895,54 @@ class TestP2PDelta:
         status, resp_body = handler.sent[0]
         assert status == 409
         assert resp_body["detail"] == "base_file_changed"
+
+
+class TestFallbackOnServerErrors:
+    """A failing delta endpoint says nothing about the plain transfer."""
+
+    def _errors(self):
+        from hsync_client.runtime.errors import ServerBusyError, ServerError
+
+        return ServerError("500"), ServerBusyError("503", retry_after_s=2)
+
+    def test_upload(self, client_config, tmp_path, monkeypatch):
+        from hsync_client.transfer import upload
+
+        failure, busy = self._errors()
+        file = File(filepath=str(tmp_path / "f.bin"), size=1, sha256sum="a" * 64)
+
+        monkeypatch.setattr(upload, "upload_file_delta", MagicMock(side_effect=failure))
+        assert upload._try_delta_upload(file, MagicMock(), 0.0) is False
+
+        monkeypatch.setattr(upload, "upload_file_delta", MagicMock(side_effect=busy))
+        with pytest.raises(type(busy)):
+            upload._try_delta_upload(file, MagicMock(), 0.0)
+
+    def test_download(self, client_config, tmp_path, monkeypatch):
+        from hsync_client.transfer import download
+
+        failure, busy = self._errors()
+        file = File(filepath="f.bin", size=1, sha256sum="a" * 64)
+        monkeypatch.setattr(download, "prepare_delta_download", lambda *_a: MagicMock())
+
+        monkeypatch.setattr(download, "download_file_delta", MagicMock(side_effect=failure))
+        assert download._try_delta_download(file, "f.bin", 0.0, MagicMock()) is False
+
+        monkeypatch.setattr(download, "download_file_delta", MagicMock(side_effect=busy))
+        with pytest.raises(type(busy)):
+            download._try_delta_download(file, "f.bin", 0.0, MagicMock())
+
+    def test_a_busy_delta_endpoint_keeps_its_retry_after(
+        self, client_config, tmp_path, monkeypatch
+    ):
+        from hsync_client.runtime.errors import ServerBusyError
+
+        busy = _response(503)
+        busy.headers = {"Retry-After": "7"}
+        monkeypatch.setattr(dt, "get", lambda *a, **k: busy)
+        file = File(filepath=str(tmp_path / "f.bin"), size=1, sha256sum="a" * 64)
+
+        with pytest.raises(ServerBusyError) as caught:
+            upload_file_delta(file, dt.DeltaUploadContext(relpath="f.bin", base_hash="b" * 64))
+
+        assert caught.value.retry_after_s == 7

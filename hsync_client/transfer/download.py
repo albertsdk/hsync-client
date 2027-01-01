@@ -88,6 +88,7 @@ from hsync_client.transfer.common import (
     _record_synced_base,
     apply_remote_metadata,
     nothing_to_do,
+    server_error,
 )
 from hsync_client.transfer.delta import (
     DeltaTransferError,
@@ -130,19 +131,6 @@ def _local_dest_path(file: File) -> str | None:
 
 
 _CONTENT_RANGE_RE = re.compile(r"bytes ([0-9]+)-([0-9]+)/([0-9]+)\Z")
-
-
-def server_error(message: str, retry_after_header: str | None) -> ServerError:
-    """The retryable error for a 5xx: a deferral when it names a ``Retry-After``.
-
-    A peer that sheds load (its per-peer in-flight cap) answers 503 with a
-    ``Retry-After``; that refusal must not spend the file's attempt budget
-    (``ServerBusyError``). A 5xx without one is a genuine server failure.
-    """
-    retry_after_s = parse_retry_after(retry_after_header)
-    if retry_after_s is None:
-        return ServerError(message)
-    return ServerBusyError(message, retry_after_s=retry_after_s)
 
 
 class _PeerSourceFailure(Exception):
@@ -353,6 +341,9 @@ def _build_download_request(
     if source is None:
         uri = bucket_uri(CONFIG, "files/download")
         headers: dict[str, str] = request_headers()
+        headers["Accept-Encoding"] = (
+            CONTENT_ENCODING_ZSTD if CONFIG.get("COMPRESSION_ENABLED", True) else "identity"
+        )
         params: dict[str, str] = {"filename": normalized_path}
         if own_cid:
             params["cid"] = own_cid
@@ -519,7 +510,7 @@ def _try_delta_download(
     """Rebuild the file from its recorded base; True when the delta succeeded.
 
     Any recoverable failure falls through to the full-download body (same
-    attempt, retry policy unchanged).
+    attempt). A busy peer is left to the retry policy, which waits as asked.
     """
     ctx = prepare_delta_download(file, full_save_path)
     if ctx is None:
@@ -532,7 +523,9 @@ def _try_delta_download(
             t0,
             inventory_observer=inventory_observer,
         )
-    except (DeltaTransferError, OSError) as exc:
+    except ServerBusyError:
+        raise
+    except (DeltaTransferError, ServerError, OSError) as exc:
         log.warning(f'Delta download for "{file.filepath}" fell back to full transfer ({exc})')
         return False
     return True
@@ -625,6 +618,23 @@ def _raise_source_status_failure(status: int, response) -> None:
     )
 
 
+def _serves_another_version(response, file: File) -> bool:
+    """Whether the response names a content digest other than the listed one."""
+    listed = file.sha256sum
+    served = response.headers.get(HEADER_CHECKSUM_SHA256)
+    if not (is_sha256_hex(listed) and is_sha256_hex(served)):
+        return False
+    return not hmac.compare_digest(served.lower(), cast(str, listed).lower())
+
+
+def _version_changed_error(file: File) -> RemoteVersionChangedError:
+    """The deferral for a remote copy that is newer than its listing."""
+    return RemoteVersionChangedError(
+        f'"{file.filepath}" is no longer the version the listing declares; '
+        "the remote copy changed since it was listed"
+    )
+
+
 def _accept_download_response(
     response,
     file: File,
@@ -635,7 +645,8 @@ def _accept_download_response(
     """Validate the response status; return the effective resume offset.
 
     ``None`` means the caller must skip the file. Retryable channels
-    (``_PeerSourceFailure``, ``ServerError``, ``_RestartMasterDownload``) are
+    (``_PeerSourceFailure``, ``ServerError``, ``_RestartMasterDownload``,
+    ``RemoteVersionChangedError``) are
     raised so the caller's retry policy reacts. A server that ignores ``Range``
     is normalized to a full restart.
     """
@@ -679,6 +690,13 @@ def _accept_download_response(
         log.error(f'Unexpected status downloading "{file.filepath}": {status}')
         response.close()
         return None
+
+    if status == 206 and source is None and _serves_another_version(response, file):
+        # The partial holds the listed version: the bytes offered here belong to
+        # a later one, so neither may be appended to the other.
+        response.close()
+        _discard_partial(partial_file_path)
+        raise _version_changed_error(file)
 
     if status == 206 and (
         resume_offset == 0
@@ -803,15 +821,8 @@ def _validate_download_headers(
     # The response says which version it is about to send. When that version is
     # not the one the listing describes, streaming the body could only end in a
     # digest mismatch: report the deferral now instead of transferring it.
-    if (
-        source is None
-        and is_sha256_hex(server_sha256)
-        and not hmac.compare_digest(cast(str, server_sha256).lower(), expected_sha)
-    ):
-        raise RemoteVersionChangedError(
-            f'"{file.filepath}" is no longer the version the listing declares; '
-            "the remote copy changed since it was listed"
-        )
+    if source is None and _serves_another_version(response, file):
+        raise _version_changed_error(file)
 
     return _DownloadPlan(
         content_length=content_length,
