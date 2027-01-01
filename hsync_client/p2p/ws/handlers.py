@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import threading
 from collections.abc import Callable
@@ -68,6 +69,7 @@ from hsync_client.runtime.errors import ServerBusyError
 from hsync_client.runtime.pools import log_future_error
 from hsync_client.state.lineage import (
     confirm_rename,
+    last_known_version,
     record_deletions,
     record_dir_rename,
     record_rename,
@@ -846,6 +848,9 @@ class P2PSlaveFileEventHandler(SubdirScopedEventHandler):
         is retried a bounded number of times instead of dropping the user's
         deletion: one lost DELETE leaves the two sides diverged until the next
         reconcile, which then re-downloads what should have been removed.
+
+        A file goes with the hash and clock of its deletion marker, so the
+        master keeps (409) a version this device never saw (ADR-0003).
         """
         from hsync_client.utils.http import http_delete
 
@@ -853,10 +858,19 @@ class P2PSlaveFileEventHandler(SubdirScopedEventHandler):
             params = self._master_params(
                 path=self._rel_in_bucket(filepath), is_dir=str(is_dir).lower()
             )
+            if not is_dir:
+                deleted_hash, version = last_known_version(filepath)
+                if deleted_hash:
+                    params["expected_sha256"] = deleted_hash
+                if version and version["vclock"]:
+                    params["vclock"] = json.dumps(version["vclock"])
             log.info(f'{ActionLabel.LOCAL_DELETE} "{filepath}"')
             response = self._call_master_retrying(http_delete, REST_FILES_SUFFIX, params, body)
             code = response.status_code
             if code in (200, 204, 404):
+                return
+            if code == 409:
+                log.info(f'The master holds a newer version: not deleted there: "{filepath}"')
                 return
             if code >= 500 or code == 429:
                 log.error(

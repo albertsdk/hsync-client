@@ -492,6 +492,10 @@ DELETE /api/v1/buckets/photos/files?path=vacation/photo2.jpg&cid=client123 HTTP/
 Authorization: Bearer <session token>
 ```
 
+`expected_sha256` (the deleted content) and `vclock` (the clock of the deletion
+marker, JSON) name the deleted version. The master answers `409` and keeps the
+file when it holds a version the sender never saw.
+
 To delete a directory, add `is_dir=true`:
 
 ```http

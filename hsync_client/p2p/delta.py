@@ -100,6 +100,7 @@ from hsync_client.telemetry.progress import (
 )
 from hsync_client.utils.fs_ops import replace_with_retry
 from hsync_client.utils.paths import (
+    path_lock,
     register_inflight_partial,
     unregister_inflight_partial,
 )
@@ -653,7 +654,8 @@ def _apply_delta(form_fields: dict, literal_path: str, filepath: str) -> dict[st
                 instructions.new_sha256,
                 instructions.new_size,
             )
-            _commit_delta(filepath, part_path, request, dest_existed, dest_marker)
+            with path_lock(filepath):
+                _commit_delta(filepath, part_path, request, dest_existed, dest_marker)
         finally:
             _remove_leftover(part_path)
             unregister_inflight_partial(part_path)

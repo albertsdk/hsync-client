@@ -60,7 +60,11 @@ from hsync_client.telemetry.progress import (
     transfer_attempt,
 )
 from hsync_client.utils.fs_ops import replace_with_retry
-from hsync_client.utils.paths import register_inflight_partial, unregister_inflight_partial
+from hsync_client.utils.paths import (
+    path_lock,
+    register_inflight_partial,
+    unregister_inflight_partial,
+)
 
 __all__ = ["reset_stream_sessions", "set_frame_sink", "stream_reads", "stream_sessions"]
 
@@ -441,7 +445,7 @@ class _StreamEndpointsMixin(_UploadEndpointsMixin):
         digest = self._check_upload_integrity(form, session.staging, ctx, actual_sha=actual)
         if digest is None:
             return
-        with _path_lock_for(dest_path):
+        with _path_lock_for(dest_path), path_lock(dest_path):
             refusal = self._destination_refusal(dest_path)
             if refusal is not None:
                 self._refuse_upload(ctx, *refusal, refusal[1])

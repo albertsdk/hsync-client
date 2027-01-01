@@ -112,3 +112,22 @@ class TestDeleteFileRemote:
         ):
             with pytest.raises(ServerError):
                 delete_file_remote(file)
+
+    @pytest.mark.parametrize("p2p_mode", [False, True])
+    def test_the_listed_version_is_named_and_a_newer_one_stays(self, tmp_path, p2p_mode):
+        """The peer compares the listed hash; its 409 is an answer, not a failure."""
+        file = File.from_dict({"filepath": "gone.txt", "sha256sum": "a" * 64}, str(tmp_path), False)
+
+        with (
+            patch("hsync_client.transfer.upload.CONFIG", _config(tmp_path, p2p_mode=p2p_mode)),
+            patch("hsync_client.transfer.upload.get_ssl_verify", return_value=True),
+            patch("hsync_client.transfer.upload.emit_event") as emit,
+            patch(
+                "hsync_client.utils.http.http_delete", return_value=MagicMock(status_code=409)
+            ) as mock_delete,
+        ):
+            delete_file_remote(file)
+
+        fields = mock_delete.call_args.kwargs["params" if p2p_mode else "data"]
+        assert fields["expected_sha256"] == "a" * 64
+        emit.assert_not_called()

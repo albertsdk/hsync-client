@@ -2,6 +2,7 @@
 Tests for client file event handler functionality.
 """
 
+import json
 import threading
 import time
 from unittest.mock import ANY, MagicMock, patch
@@ -890,6 +891,24 @@ class TestSlaveFileEventHandler:
             mock_del.return_value = MagicMock(status_code=200)
             handler._delete_on_master("/bucket/file.txt", is_dir=False)
             mock_del.assert_called_once()
+
+    def test_delete_on_master_names_the_version_it_deletes(self, handler):
+        """The master keeps a newer version, so the request says which one goes."""
+        config = {"LOCAL_BUCKET": "/bucket", "REMOTE_BUCKET": "remote"}
+        version = {"vclock": {"p" * 21: 3}, "version_id": "v"}
+        with (
+            patch("hsync_client.p2p.ws.runtime.CONFIG", config),
+            patch(
+                "hsync_client.p2p.ws.handlers.last_known_version", return_value=("a" * 64, version)
+            ),
+            patch("hsync_client.utils.http.http_delete") as mock_del,
+        ):
+            mock_del.return_value = MagicMock(status_code=409)
+            handler._delete_on_master("/bucket/file.txt")
+            params = mock_del.call_args.kwargs["params"]
+            assert mock_del.call_count == 1
+        assert params["expected_sha256"] == "a" * 64
+        assert json.loads(params["vclock"]) == {"p" * 21: 3}
 
     def test_delete_on_master_failure_status(self, handler):
         """A transient 5xx is retried; a persistent one is reported, not dropped."""

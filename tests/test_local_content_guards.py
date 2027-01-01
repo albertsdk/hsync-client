@@ -5,8 +5,11 @@
 
 import asyncio
 import hashlib
+import json
 import os
 import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import suppress
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -302,6 +305,128 @@ def _track(path: Path, data: bytes, clock: int = 1) -> Path:
     _write(path, data)
     sync_state.merge_and_record(str(path), _sha(data), {PEER: clock})
     return path
+
+
+@pytest.fixture
+def master_url(bucket):
+    """The ``/files`` endpoint of a live p2p master serving the bucket."""
+    port = get_free_port()
+    server = P2PServer(port=port, use_https=False)
+    server.start()
+
+    with patch("hsync_client.p2p.endpoints.core.CONFIG", unauth_write_config(str(bucket))):
+        yield f"http://localhost:{port}/api/v1/buckets/test/files"
+    server.stop()
+
+
+@pytest.fixture
+def ask_master_to_delete(master_url):
+    """Send the DELETE of ``a.txt`` to the master."""
+
+    def _delete(**params: str) -> int:
+        return requests.delete(
+            master_url, params={"path": "a.txt", **params}, timeout=5
+        ).status_code
+
+    return _delete
+
+
+def test_the_p2p_master_keeps_a_version_the_deleter_never_saw(bucket, ask_master_to_delete):
+    path = _track(bucket / "a.txt", b"v2", clock=2)
+    clock = json.dumps({PEER: 1, SELF: 9})
+    assert ask_master_to_delete(expected_sha256=_sha(b"v1"), vclock=clock) == 409
+    assert path.read_bytes() == b"v2"
+
+
+def test_the_p2p_master_keeps_its_unsent_edit_from_a_dominating_deletion(
+    bucket, ask_master_to_delete
+):
+    """The recorded clock belongs to the content agreed on, not to the edit."""
+    path = _track(bucket / "a.txt", b"v1")
+    _write(path, b"edited here")
+    clock = json.dumps({PEER: 1, SELF: 9})
+    assert ask_master_to_delete(expected_sha256=_sha(b"v1"), vclock=clock) == 409
+    assert ask_master_to_delete() == 409
+    assert path.read_bytes() == b"edited here"
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        pytest.param({"expected_sha256": _sha(b"v1")}, id="same content"),
+        pytest.param(
+            {"expected_sha256": _sha(b"never sent"), "vclock": json.dumps({PEER: 1, SELF: 9})},
+            id="descends from it",
+        ),
+        pytest.param({}, id="names no version"),
+    ],
+)
+def test_the_p2p_master_deletes_a_version_the_deleter_knew(bucket, ask_master_to_delete, params):
+    path = _track(bucket / "a.txt", b"v1")
+    assert ask_master_to_delete(**params) == 200
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("params", [{"expected_sha256": "x"}, {"vclock": "[1]"}])
+def test_the_p2p_master_refuses_a_malformed_deletion(bucket, ask_master_to_delete, params):
+    path = _track(bucket / "a.txt", b"v1")
+    assert ask_master_to_delete(**params) == 400
+    assert path.exists()
+
+
+def _while_publishing(path: Path, request: Callable[[], int], publish: Callable[[], object]) -> int:
+    """The answer to *request*, sent while an upload of *path* is being published."""
+    from hsync_client.utils.paths import path_lock
+
+    with ThreadPoolExecutor(1) as pool:
+        with path_lock(str(path)):
+            answer = pool.submit(request)
+            wait([answer], timeout=0.5)
+            publish()
+        return answer.result(timeout=5)
+
+
+def test_a_deletion_waits_for_the_version_being_published(bucket, ask_master_to_delete):
+    path = _track(bucket / "a.txt", b"v1")
+    status = _while_publishing(
+        path,
+        lambda: ask_master_to_delete(expected_sha256=_sha(b"v1")),
+        lambda: _track(path, b"v2", clock=2),
+    )
+    assert status == 409
+    assert path.read_bytes() == b"v2"
+
+
+@pytest.mark.parametrize("published", ["a.txt", "b.txt"])
+def test_a_rename_waits_for_the_version_being_published(bucket, master_url, published):
+    """Neither a newer source is moved nor a new destination is overwritten."""
+    source = _track(bucket / "a.txt", b"v1")
+    params = {"src": "a.txt", "dst": "b.txt", "expected_sha256": _sha(b"v1")}
+    status = _while_publishing(
+        bucket / published,
+        lambda: requests.patch(master_url, params=params, timeout=5).status_code,
+        lambda: _track(bucket / published, b"v2", clock=2),
+    )
+    assert status == 409
+    assert (bucket / published).read_bytes() == b"v2"
+    assert source.exists()
+
+
+def test_an_upload_publishes_under_the_path_lock(bucket, master_url):
+    path = bucket / "new.txt"
+    fields = {"cid": PEER, "path": "", "size": "2", "sha256sum": _sha(b"v1")}
+    seen: list[bool] = []
+    status = _while_publishing(
+        path,
+        lambda: (
+            requests.post(
+                master_url, data=fields, files={"file": ("new.txt", b"v1")}, timeout=5
+            ).status_code
+        ),
+        lambda: seen.append(path.exists()),
+    )
+    assert (status, seen) == (201, [False])
+    assert path.read_bytes() == b"v1"
 
 
 async def _inbound(event: dict, download: MagicMock | None = None) -> None:

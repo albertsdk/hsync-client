@@ -7,7 +7,7 @@ import os
 import threading
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from os.path import abspath, normpath
 from pathlib import Path
 from typing import IO
@@ -399,3 +399,12 @@ def path_lock(path: str) -> Iterator[None]:
                 entry[1] -= 1
                 if entry[1] <= 0:
                     del _path_locks[key]
+
+
+@contextmanager
+def path_locks(*paths: str) -> Iterator[None]:
+    """Hold :func:`path_lock` on every one of *paths*, in one order for all callers."""
+    with ExitStack() as held:
+        for path in sorted({normpath(abspath(path)) for path in paths}):
+            held.enter_context(path_lock(path))
+        yield

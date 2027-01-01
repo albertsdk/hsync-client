@@ -16,7 +16,12 @@ from hsync_common.clock import (
 from hsync_common.constants import (
     MTIME_PROPAGATION_TOLERANCE_SECONDS,
 )
-from hsync_common.deletions import begin_tree_delete, covered_by_tree_delete, end_tree_delete
+from hsync_common.deletions import (
+    begin_tree_delete,
+    covered_by_tree_delete,
+    deletion_covers,
+    end_tree_delete,
+)
 from hsync_common.fs import rmtree_converging
 from hsync_common.hashing import content_digest_matches, is_sha256_hex
 from hsync_common.ignore import should_skip
@@ -24,6 +29,7 @@ from hsync_common.listing import file_entry
 from hsync_common.models.dir import Dir
 from hsync_common.models.file import File
 from hsync_common.models.sentinel import prune_empty_ancestors
+from hsync_common.models.version import decode_wire_vclock, parse_vclock
 from hsync_common.path_validation import links_stay_confined, resolve_within
 from hsync_common.symlink_fs import SymlinkResult
 from hsync_common.time_utils import utc_now_epoch
@@ -36,6 +42,7 @@ from hsync_client.p2p.endpoints.core import (
     _first,
 )
 from hsync_client.telemetry.events import UiEventName, emit_event
+from hsync_client.utils.paths import path_lock, path_locks
 
 # Bounds of the list a directory DELETE carries. A sender splits a larger tree.
 DELETE_LIST_MAX_BYTES = 4 * 1024 * 1024
@@ -286,10 +293,6 @@ class _MutationEndpointsMixin(_EndpointHost):
         if self._reject_duplicate_cid(_first(query, "cid")):
             return
 
-        from os import rename
-
-        from hsync_client.p2p.ws.events import deletion_mark, rename_mark
-
         src_rel = _first(query, "src")
         dst_rel = _first(query, "dst")
 
@@ -300,6 +303,20 @@ class _MutationEndpointsMixin(_EndpointHost):
         local_bucket = self._require_bucket()
         if not local_bucket:
             return
+
+        # Uploads publish under the same locks: what is checked is what is moved,
+        # and nothing appears at the destination in between.
+        ends = (
+            resolve_within(local_bucket, rel, resolve_final=False) for rel in (src_rel, dst_rel)
+        )
+        with path_locks(*filter(None, ends)):
+            self._rename_entry(query, local_bucket, src_rel, dst_rel)
+
+    def _rename_entry(self, query: dict, local_bucket: str, src_rel: str, dst_rel: str) -> None:
+        """Check, move and answer one rename, the locks of both ends held."""
+        from os import rename
+
+        from hsync_client.p2p.ws.events import deletion_mark, rename_mark
 
         resolved = self._resolve_rename_paths(local_bucket, src_rel, dst_rel)
         if resolved is None:
@@ -401,10 +418,48 @@ class _MutationEndpointsMixin(_EndpointHost):
             self._send_error_response(core.HTTP_BAD_REQUEST, "Invalid list of deleted files")
             return None
 
+    def _refuse_unseen_deletion(self, query: dict, full_path: str) -> bool:
+        """Answer 409 when the file is not a version the deleting peer knew.
+
+        ``expected_sha256`` is the content the peer deleted and ``vclock`` the
+        clock of its deletion marker. Modification beats deletion (add-wins,
+        ADR-0003). A request that names neither protects only an unsent edit.
+        """
+        from hsync_client.state.lineage import last_known_version
+        from hsync_client.sync.tree_delete import holds_unsent_edit
+
+        expected = _first(query, "expected_sha256") or ""
+        raw_vclock = _first(query, "vclock") or ""
+        if expected and not is_sha256_hex(expected):
+            self._send_error_response(core.HTTP_BAD_REQUEST, "Invalid 'expected_sha256' parameter")
+            return True
+        vclock = parse_vclock(decode_wire_vclock(raw_vclock)) if raw_vclock else None
+        if raw_vclock and vclock is None:
+            self._send_error_response(core.HTTP_BAD_REQUEST, "Invalid 'vclock' parameter")
+            return True
+        if not expected and not vclock:
+            covered = not holds_unsent_edit(full_path)
+        elif Path(full_path).name == HSYNCKEEP_FILENAME:
+            covered = True
+        else:
+            current = File.get(full_path)
+            base_hash, version = last_known_version(full_path)
+            # The recorded clock describes the recorded content only.
+            recorded = current is not None and base_hash == current.sha256sum
+            covered = current is not None and deletion_covers(
+                expected,
+                vclock,
+                current.sha256sum,
+                version["vclock"] if version and recorded else None,
+            )
+        if covered:
+            return False
+        log.info(f'{ActionLabel.DELETE} Kept "{full_path}": the deleting peer never saw it')
+        self._send_error_response(core.HTTP_CONFLICT, "File has a version the peer never saw")
+        return True
+
     def _handle_delete(self, query: dict) -> None:
         """Handle file/directory deletion from client."""
-        from hsync_client.p2p.ws.events import deletion_mark
-
         rel_path = _first(query, "path")
         is_dir = _first(query, "is_dir", "false").lower() == "true"
 
@@ -433,6 +488,17 @@ class _MutationEndpointsMixin(_EndpointHost):
             return
         full_path, _ = resolved
 
+        # An upload publishes under the same lock: the version checked here is the
+        # one removed.
+        with path_lock(full_path):
+            self._delete_entry(query, full_path, is_dir=is_dir, listed=listed)
+
+    def _delete_entry(
+        self, query: dict, full_path: str, *, is_dir: bool, listed: list[File]
+    ) -> None:
+        """Check, remove and answer one confined path, its lock held."""
+        from hsync_client.p2p.ws.events import deletion_mark
+
         if not (Path(full_path).is_symlink() or Path(full_path).exists()):
             # Already deleted, return success. No mark_inbound_origin is
             # recorded here, so if another concurrent request's rmtree fires
@@ -443,6 +509,13 @@ class _MutationEndpointsMixin(_EndpointHost):
                 f"origin_cid={_first(query, 'cid')}"
             )
             self._send_json_response(core.HTTP_OK, {"info": "File already deleted"})
+            return
+
+        if (
+            not is_dir
+            and not Path(full_path).is_symlink()
+            and self._refuse_unseen_deletion(query, full_path)
+        ):
             return
 
         # Mark the deletion as inbound so the resulting `deleted` event from the
@@ -524,9 +597,10 @@ class _MutationEndpointsMixin(_EndpointHost):
         store = store_for_local_bucket(core.CONFIG)
 
         def remove_file(path: str, deleted_hash: str | None) -> bool:
-            if holds_unsent_edit(path, deleted_hash):
-                return False
-            delete_local_file(store, path)
+            with path_lock(path):
+                if holds_unsent_edit(path, deleted_hash):
+                    return False
+                delete_local_file(store, path)
             return True
 
         def remove_whole(_covered: list[str]) -> None:

@@ -74,6 +74,7 @@ from hsync_client.utils.fs_ops import replace_with_retry
 from hsync_client.utils.paths import (
     inbound_size_cap,
     open_partial_no_follow,
+    path_lock,
     register_inflight_partial,
     unregister_inflight_partial,
 )
@@ -812,7 +813,6 @@ class _UploadEndpointsMixin(_EndpointHost):
         tmp_path = ctx.tmp_path
         assert dest_path is not None
         assert tmp_path is not None
-        from hsync_client.sync.arbitration import ArbitrationOutcome
 
         # Integrity is mandatory: the received bytes must hash to the
         # declared SHA-256 before they are committed over the destination
@@ -848,6 +848,26 @@ class _UploadEndpointsMixin(_EndpointHost):
                 cid=cid,
             )
             return
+
+        # A deletion or rename of the path waits: it must see either the old
+        # version or the new one with its clock. Not held while the body streams.
+        with path_lock(dest_path):
+            self._replace_destination(ctx, form_fields, expected_sha, blocks)
+
+    def _replace_destination(
+        self,
+        ctx: _UploadContext,
+        form_fields: dict[str, str],
+        expected_sha: str,
+        blocks: list[bytes] | None,
+    ) -> None:
+        """Arbitrate the verified bytes against the destination and publish them."""
+        from hsync_client.sync.arbitration import ArbitrationOutcome
+
+        dest_path, tmp_path = ctx.dest_path, ctx.tmp_path
+        assert dest_path is not None
+        assert tmp_path is not None
+        cid = form_fields.get("cid", "")
 
         # Causal arbitration (ADR-0022): the master is a transport hub,
         # not an authority. Compare the incoming version against the stored

@@ -320,6 +320,10 @@ def delete_file_remote(file: File) -> None:
     ``p2p_server._handle_delete``). The branch below picks the wire shape
     from ``CONFIG["P2P_MODE"]`` so the same action works in both modes.
 
+    ``expected_sha256`` names the listed content the reconcile judged. A peer
+    that received another version meanwhile answers 409 and keeps it (add-wins,
+    ADR-0003); the next cycle compares that version with the marker.
+
     Raises:
         NetworkError: On a connection-level error.
         ServerError: On a server-side error response (except 404: the file is
@@ -331,16 +335,23 @@ def delete_file_remote(file: File) -> None:
     filename = wire_relpath(file)
 
     p2p_mode = bool(CONFIG.get("P2P_MODE", False))
+    fields = {"cid": CONFIG["CID"]}
+    fields |= {"path": filename, "is_dir": "false"} if p2p_mode else {"filename": filename}
+    if file.sha256sum:
+        fields["expected_sha256"] = file.sha256sum
     response = http_delete(
         uri,
-        params=({"path": filename, "is_dir": "false", "cid": CONFIG["CID"]} if p2p_mode else None),
-        data=None if p2p_mode else {"cid": CONFIG["CID"], "filename": filename},
+        params=fields if p2p_mode else None,
+        data=None if p2p_mode else fields,
         headers=dict(CONFIG["REQUEST_HEADERS"]),
         verify=get_ssl_verify(),
         timeout=CONFIG.get("HTTP_TIMEOUT", HTTP_TIMEOUT_DEFAULT),
     )
     if response.status_code == 404:
         log.debug(f'"{filename}" already absent on server')
+        return
+    if response.status_code == 409:
+        log.info(f'"{filename}" has a newer version on server: not deleted')
         return
     if response.status_code not in (200, 204):
         raise ServerError(
