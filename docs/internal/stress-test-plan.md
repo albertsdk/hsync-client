@@ -249,6 +249,10 @@ After the initial burst converges:
 5. Re-verify with the updated manifest (strict for files, floor for server dirs).
 6. Optionally repeat for `HSYNC_BB_STRESS_WAVES` waves (default 1).
 
+The clients run with `--no-mass-delete-guard` (`tests/stress_tree.py::MUTATION_ARGS`):
+a wave deletes about 5% of the files, which reaches the guard's default threshold
+at 1000 files, and a held deletion never converges.
+
 This exercises the **delta path**, **tombstone path**, **permission-only
 chmod detection** (`file_event_handler.py` `[PERMISSION]` branch), and the
 **reconcile fast-path** under load.

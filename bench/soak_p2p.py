@@ -64,13 +64,17 @@ def run(args: argparse.Namespace) -> int:
         master_dir.mkdir()
         slave_dir.mkdir()
         bucket = f"soak-lan-{uuid.uuid4().hex[:8]}"
-        master = _p2p_start(str(master_dir), bucket, prefer_master=True)
+        master = _p2p_start(
+            str(master_dir), bucket, prefer_master=True, extra_args=stress_tree.MUTATION_ARGS
+        )
         slave = None
         try:
             assert _wait_for_text_in_stderr(master, "Registered mDNS service", timeout=30), (
                 "master mDNS service did not register"
             )
-            slave = _p2p_start(str(slave_dir), bucket, never_master=True)
+            slave = _p2p_start(
+                str(slave_dir), bucket, never_master=True, extra_args=stress_tree.MUTATION_ARGS
+            )
             assert _wait_for_slave_events(slave, timeout=120), "slave did not become ready"
             assert_realtime_watcher(master, "Master")
             assert_realtime_watcher(slave, "Slave")

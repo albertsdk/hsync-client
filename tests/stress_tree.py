@@ -804,6 +804,11 @@ def converge_quiet_poll(
         time.sleep(poll_interval)
 
 
+# A mutation wave deletes ~5% of the tree on purpose: past 1000 files that reaches
+# the mass-deletion guard's threshold, which would hold the wave for a confirmation.
+MUTATION_ARGS: Final[tuple[str, ...]] = ("--no-mass-delete-guard",)
+
+
 # ---------------------------------------------------------------------------
 # Knobs and reporting (plan §7, §10)
 # ---------------------------------------------------------------------------

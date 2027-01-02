@@ -346,7 +346,7 @@ class TestServerModeStress:
             )
             n_files, n_dirs, total_bytes = stress_tree.manifest_totals(manifest)
             t0 = time.perf_counter()
-            result = sync_runner(bb_bucket, str(src))
+            result = sync_runner(bb_bucket, str(src), *stress_tree.MUTATION_ARGS)
             t_sync = time.perf_counter() - t0
             assert result.exit_code == 0, result.output
             t0 = time.perf_counter()

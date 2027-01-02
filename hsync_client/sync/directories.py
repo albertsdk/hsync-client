@@ -165,6 +165,17 @@ def _remote_dir_rels(remote_dirs: list[dict]) -> set[str]:
     return rels
 
 
+def _listed_dirs(local_files: Iterable[dict], local_bucket: str) -> set[str]:
+    """Bucket-relative directories holding, at any depth, an entry of *local_files*."""
+    dirs: set[str] = set()
+    for entry in local_files:
+        parent = _bucket_key(str(entry.get("filepath") or ""), local_bucket).rpartition("/")[0]
+        while parent and parent not in dirs:
+            dirs.add(parent)
+            parent = parent.rpartition("/")[0]
+    return dirs
+
+
 def _marked_dirs(local_files: Iterable[dict], local_bucket: str) -> set[str]:
     """Bucket-relative directories whose ``.hsynckeep`` *local_files* names."""
     dirs: set[str] = set()
@@ -201,7 +212,7 @@ def _remove_marked_dir(directory: str, inventory_observer: InventoryObserver) ->
 def sweep_empty_local_dirs(
     remote_dirs: list[dict],
     *,
-    local_files: Iterable[dict] = (),
+    local_files: list[dict],
     p2p_mode: bool = False,
     inventory_observer: InventoryObserver = NOOP_INVENTORY_OBSERVER,
 ) -> int:
@@ -217,12 +228,15 @@ def sweep_empty_local_dirs(
     suspended when deletions are kept (``keep`` policy) or when this node is
     the source (``upload-only``, where a local empty folder is user intent).
 
+    Only a directory that held an entry of *local_files*, the listing this cycle
+    started from, can be such a shell: the cycle marks every directory that is
+    empty at its start. One missing from that listing was created meanwhile, and
+    *remote_dirs* may simply predate it.
+
     A ``.hsynckeep`` marker keeps its directory, because it may be a folder
     created here on purpose. The exception is a P2P ``download-only`` device: it
     mirrors the master, so a directory holding only its marker goes like any
-    local-only file. Only markers named by *local_files* qualify: that listing
-    predates *remote_dirs*, so a directory a live event creates meanwhile is
-    never mistaken for one the master dropped.
+    local-only file, when *local_files* names the marker.
 
     Consumers: hsync-client's ``sync()`` only (the desktop and Android drive the
     same engine, so they inherit it).
@@ -242,11 +256,12 @@ def sweep_empty_local_dirs(
     local_bucket = paths.CONFIG["LOCAL_BUCKET"]
     filter_path = paths.CONFIG.get("FILTER_PATH")
     mirrors_master = p2p_mode and direction == "download-only"
+    listed = _listed_dirs(local_files, local_bucket)
     marked = _marked_dirs(local_files, local_bucket) if mirrors_master else set()
     removed = 0
     for root, _dirs, _files in os.walk(local_bucket, topdown=False):
         rel = os.path.relpath(root, local_bucket).replace("\\", "/")
-        if rel == "." or rel in remote_rels:
+        if rel == "." or rel in remote_rels or rel not in listed:
             continue
         if filter_path and not _in_subdir_rel(rel, filter_path):
             continue

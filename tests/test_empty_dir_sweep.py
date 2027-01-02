@@ -39,61 +39,68 @@ def _listing(*paths: str) -> list[dict]:
     return [{"path": path, "permissions": "0755"} for path in paths]
 
 
+def _sweep_emptied(remote: list[dict], *emptied) -> int:
+    """Sweep after the cycle removed the one file each *emptied* directory held."""
+    return sync_module_sweep_empty_local_dirs(
+        remote, local_files=[{"filepath": str(path / "deleted.txt")} for path in emptied]
+    )
+
+
 class TestSweepEmptyLocalDirs:
     def test_removes_an_empty_dir_missing_remotely(self, bucket):
         (bucket / "gone").mkdir()
 
-        assert sync_module_sweep_empty_local_dirs(_listing("kept")) == 1
+        assert _sweep_emptied(_listing("kept"), bucket / "gone") == 1
         assert not (bucket / "gone").exists()
 
     def test_never_removes_a_dir_that_still_holds_content(self, bucket):
         (bucket / "gone").mkdir()
         (bucket / "gone" / "file.txt").write_text("x")
 
-        assert sync_module_sweep_empty_local_dirs([]) == 0
+        assert _sweep_emptied([], bucket / "gone") == 0
         assert (bucket / "gone" / "file.txt").exists()
 
     def test_keeps_a_dir_that_still_exists_remotely(self, bucket):
         (bucket / "kept").mkdir()
 
-        assert sync_module_sweep_empty_local_dirs(_listing("kept")) == 0
+        assert _sweep_emptied(_listing("kept"), bucket / "kept") == 0
         assert (bucket / "kept").is_dir()
 
     def test_removes_nested_empty_dirs_bottom_up(self, bucket):
         (bucket / "a" / "b" / "c").mkdir(parents=True)
 
-        assert sync_module_sweep_empty_local_dirs([]) == 3
+        assert _sweep_emptied([], bucket / "a" / "b" / "c") == 3
         assert not (bucket / "a").exists()
 
     def test_never_removes_the_sync_root(self, bucket):
-        assert sync_module_sweep_empty_local_dirs([]) == 0
+        assert _sweep_emptied([], bucket) == 0
         assert bucket.is_dir()
 
     def test_keeps_hidden_dirs(self, bucket):
         (bucket / ".hidden").mkdir()
 
-        assert sync_module_sweep_empty_local_dirs([]) == 0
+        assert _sweep_emptied([], bucket / ".hidden") == 0
         assert (bucket / ".hidden").is_dir()
 
     def test_keep_policy_suspends_the_sweep(self, bucket, monkeypatch):
         monkeypatch.setitem(sync_module.CONFIG, "DELETION_POLICY", "keep")
         (bucket / "gone").mkdir()
 
-        assert sync_module_sweep_empty_local_dirs([]) == 0
+        assert _sweep_emptied([], bucket / "gone") == 0
         assert (bucket / "gone").is_dir()
 
     def test_upload_only_suspends_the_sweep(self, bucket, monkeypatch):
         monkeypatch.setitem(sync_module.CONFIG, "SYNC_DIRECTION", "upload-only")
         (bucket / "gone").mkdir()
 
-        assert sync_module_sweep_empty_local_dirs([]) == 0
+        assert _sweep_emptied([], bucket / "gone") == 0
         assert (bucket / "gone").is_dir()
 
     def test_dry_run_never_removes(self, bucket, monkeypatch):
         monkeypatch.setitem(sync_module.CONFIG, "DRYRUN", True)
         (bucket / "gone").mkdir()
 
-        assert sync_module_sweep_empty_local_dirs([]) == 0
+        assert _sweep_emptied([], bucket / "gone") == 0
         assert (bucket / "gone").is_dir()
 
     def test_filter_path_limits_the_sweep(self, bucket, monkeypatch):
@@ -102,7 +109,7 @@ class TestSweepEmptyLocalDirs:
         (bucket / "inside" / "kept.txt").write_text("x")
         (bucket / "outside").mkdir()
 
-        assert sync_module_sweep_empty_local_dirs([]) == 1
+        assert _sweep_emptied([], bucket / "inside" / "gone", bucket / "outside") == 1
         assert not (bucket / "inside" / "gone").exists()
         assert (bucket / "outside").is_dir()
 
@@ -110,8 +117,16 @@ class TestSweepEmptyLocalDirs:
         """A traversal-shaped entry never protects a local directory."""
         (bucket / "gone").mkdir()
 
-        assert sync_module_sweep_empty_local_dirs(_listing("../gone")) == 1
+        assert _sweep_emptied(_listing("../gone"), bucket / "gone") == 1
         assert not (bucket / "gone").exists()
+
+    def test_keeps_an_empty_dir_created_after_the_local_listing(self, bucket):
+        """Created while the cycle runs: the peer's listing may predate it."""
+        (bucket / "gone").mkdir()
+        (bucket / "new" / "nested").mkdir(parents=True)
+
+        assert _sweep_emptied([], bucket / "gone") == 1
+        assert (bucket / "new" / "nested").is_dir()
 
 
 class TestSweepMarkedDirs:
@@ -297,6 +312,33 @@ class TestSweepHook:
         observer.remove_file.assert_called_once_with(
             str(tmp_path / "dist" / "deb" / HSYNCKEEP_FILENAME)
         )
+
+    def test_cycle_keeps_a_dir_created_while_the_peer_lists(self, tmp_path):
+        """End to end: a folder made after the peer built its listing survives."""
+        config = {
+            **sync_module.CONFIG,
+            "LOCAL_BUCKET": str(tmp_path),
+            "SYNC_DIRECTION": "bidirectional",
+            "DELETION_POLICY": "propagate",
+            "DRYRUN": False,
+            "FILTER_PATH": None,
+        }
+
+        def _list_then_create():
+            (tmp_path / "new").mkdir()
+            return []
+
+        with (
+            patch_sync("CONFIG", config),
+            patch_sync("get_files_remote", return_value=[]),
+            patch_sync("get_tombstones_remote", return_value={}),
+            patch_sync("push_tombstones_remote"),
+            patch_sync("sync_state"),
+            patch_sync("get_dirs_remote", side_effect=_list_then_create),
+        ):
+            asyncio.run(sync_module_sync(p2p_mode=True))
+
+        assert (tmp_path / "new").is_dir()
 
     def test_cycle_sweeps_with_a_successful_listing(self, tmp_path):
         sweep = MagicMock()

@@ -50,7 +50,7 @@ _PEER_ROLE_OFF = os.environ.get("HSYNC_BB_STRESS_PEER_ROLE_OFF") == "1"
 # Diagnostic: run both peers with ``-v`` so the debug echo/attribution lines are
 # captured in the per-peer log files. Test-only, opt-in.
 _DEBUG = os.environ.get("HSYNC_BB_STRESS_DEBUG") == "1"
-_DEBUG_ARGS = ("-v",) if _DEBUG else ()
+_PEER_ARGS = (*stress_tree.MUTATION_ARGS, *(("-v",) if _DEBUG else ()))
 
 
 def _rate_limited_count(master_local_dir: str) -> int:
@@ -140,7 +140,7 @@ class TestP2PStress:
     ) -> None:
         # Given a master–slave pair with a live realtime watcher on both peers
         seed = int(_K["seed"]) + iteration  # derived seed, plan §7
-        master = _p2p_start(p2p_master_dir, p2p_bucket, prefer_master=True, extra_args=_DEBUG_ARGS)
+        master = _p2p_start(p2p_master_dir, p2p_bucket, prefer_master=True, extra_args=_PEER_ARGS)
         try:
             assert _wait_for_text_in_stderr(master, "Registered mDNS service", timeout=15), (
                 "Master mDNS service did not register"
@@ -149,9 +149,7 @@ class TestP2PStress:
                 p2p_slave_dir,
                 p2p_bucket,
                 never_master=True,
-                extra_args=(
-                    (*_DEBUG_ARGS, "--peer-role", "off") if _PEER_ROLE_OFF else _DEBUG_ARGS
-                ),
+                extra_args=((*_PEER_ARGS, "--peer-role", "off") if _PEER_ROLE_OFF else _PEER_ARGS),
             )
             try:
                 assert _wait_for_slave_events(slave, timeout=90), (

@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Every handover of the master role is logged with `[MASTER YIELD]`, and a conflict between two preferred masters names what decided it.
 - A received file survives a power loss right after it is saved.
 - A P2P master answers an invalid `Range` with a well-formed `Content-Range`.
+- A folder created while a sync is running is no longer deleted as an empty leftover.
 
 ## [1.2.8] - 2027-01-01
 
